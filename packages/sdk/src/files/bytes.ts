@@ -21,7 +21,6 @@ import {
   type BlockRule,
   blockAdvice,
   checkHttpUrl,
-  checkLocator,
   DEFAULT_GATEWAYS,
   type GatewayPolicy,
   normalizeOrigin,
@@ -52,7 +51,10 @@ import { clearTimer, setTimer } from "../core/platform.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
+import { digestSiblings, externalLocation } from "./siblings.js";
 import { readWeb3 } from "./web3read.js";
+
+export { externalLocation };
 
 export interface FileRef {
   kind: "file";
@@ -662,8 +664,10 @@ type BodyReader = {
   cancel(): Promise<void>;
 };
 
-/** Read a response body, refusing more than `max` bytes while reading (never trusting content-length alone). */
-async function boundedBody(
+/**
+ * @internal Read a response body, refusing more than `max` bytes while reading (never trusting content-length alone).
+ */
+export async function boundedBody(
   res: { body?: unknown; arrayBuffer(): Promise<ArrayBuffer> },
   max: bigint,
 ): Promise<Uint8Array | "TOO_LARGE"> {
@@ -737,18 +741,6 @@ export const withinGateway = (gateway: Origin | null, target: Origin | null): bo
 /** In browsers the page's own network policy applies and redirects are followed; elsewhere each hop is re-checked. */
 const inBrowser = (): boolean =>
   typeof (globalThis as { document?: unknown }).document !== "undefined";
-
-/**
- * @internal A files-external/1 locator as a Location. An encrypted Swarm reference carries its decryption key, so it
- * is never repeated (no `uri`) and never fetched; every other locator keeps its uri, checked when it is read.
- */
-export function externalLocation(locator: string, descriptor: RecordId): Location {
-  const scheme = locator.slice(0, Math.max(0, locator.indexOf(":"))).toLowerCase();
-  const check = checkLocator(locator);
-  return !check.ok && check.rule === "encrypted-reference"
-    ? { scheme, descriptor }
-    : { scheme, uri: locator, descriptor };
-}
 
 /** @internal The gateway policy in force for this client. */
 export function gatewayPolicyOf(efs: Efs, allowOrigins?: readonly string[]): GatewayPolicy {
@@ -857,6 +849,8 @@ export interface QueuedLocation {
   loc: Location;
   uri: string;
   hops: number;
+  /** An on-chain copy found through the digest list (no uri): read through the client's own RPC. */
+  ledger?: { layout: "chunk" | "span"; root: RecordId };
 }
 /** @internal The file's locations in order; redirects are inserted right after the location that sent them. */
 export const locationQueue = (file: OpenedFile): QueuedLocation[] =>
@@ -910,6 +904,8 @@ export async function fetchExternal(
   efs: Efs,
   file: OpenedFile,
   o: BytesOpts,
+  /** checkRetrieval reads one location as it is: no cached bytes, no other locations. */
+  internal: { cache?: boolean; siblings?: boolean } = {},
 ): Promise<{
   grade: ByteGrade;
   bytes?: Uint8Array;
@@ -930,7 +926,7 @@ export async function fetchExternal(
     };
   // Verified bytes already held for this digest: re-checked, then served with no request at all (so no policy is
   // involved: nobody learns anything from a cache hit).
-  const hit = await cachedContent(efs, file);
+  const hit = internal.cache === false ? undefined : await cachedContent(efs, file);
   if (hit) {
     attempts.push({ location: "cache", outcome: "VERIFIED" });
     return { grade: "VERIFIED", bytes: hit, location: { scheme: "cache" }, attempts };
@@ -941,8 +937,56 @@ export async function fetchExternal(
   let sawSupported = false;
   let lastBlocked: ByteGrade = "UNSUPPORTED_LOCATOR";
   const queue = locationQueue(file);
-  for (let qi = 0; qi < queue.length; qi++) {
-    const { loc, uri, hops } = queue[qi] as QueuedLocation;
+  let siblingsRead = internal.siblings === false;
+  for (let qi = 0; ; qi++) {
+    if (qi >= queue.length) {
+      // The revision's own location failed: other locations of the same bytes, through the digest list (siblings.ts).
+      if (siblingsRead) break;
+      siblingsRead = true;
+      throwIfAborted(o.signal);
+      const sib = await digestSiblings(efs, file, o);
+      if (!sib.ok)
+        attempts.push({
+          location: "digest-list",
+          outcome: "FAILED",
+          detail: sib.reason.detail ? `${sib.reason.code}: ${sib.reason.detail}` : sib.reason.code,
+        });
+      else
+        for (const x of sib.siblings)
+          queue.push({
+            loc: x.loc,
+            uri: x.loc.uri ?? "",
+            hops: 0,
+            ...(x.ledger ? { ledger: x.ledger } : {}),
+          });
+      if (qi >= queue.length) break;
+    }
+    const { loc, uri, hops, ledger } = queue[qi] as QueuedLocation;
+    if (ledger) {
+      sawSupported = true;
+      const copy = await readRange(
+        efs,
+        { ...file, layout: ledger.layout, root: ledger.root, locations: [loc] },
+        { offset: 0n, length: file.size },
+        o,
+      );
+      if (
+        copy.grade === "VERIFIED" &&
+        copy.bytes &&
+        BigInt(copy.bytes.length) === file.size &&
+        sha256(copy.bytes) === file.sha256
+      ) {
+        attempts.push({ location: "ledger", outcome: "VERIFIED" });
+        await keep(copy.bytes);
+        return { grade: "VERIFIED", bytes: copy.bytes, location: loc, attempts };
+      }
+      attempts.push({
+        location: "ledger",
+        outcome: copy.grade === "MISMATCH" ? "MISMATCH" : "FAILED",
+        ...(copy.reason ? { detail: copy.reason.code } : {}),
+      });
+      continue;
+    }
     const plan = planLocator(uri, policy);
     if (!plan.ok) {
       attempts.push({
@@ -1144,7 +1188,7 @@ export async function readRange(
       evidence,
     };
   }
-  if (file.layout === "external") {
+  if (file.layout === "external" || file.layout === "remote") {
     const got = await fetchExternal(efs, file, o);
     const evidence = { attempts: [], requests: 0 };
     if (got.grade !== "VERIFIED" || !got.bytes)

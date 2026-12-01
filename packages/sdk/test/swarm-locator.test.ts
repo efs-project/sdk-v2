@@ -87,7 +87,7 @@ describe("reading bzz://", () => {
     });
     const r = await readBytes(efs, file);
     expect(r.grade).not.toBe("VERIFIED");
-    expect(log).toEqual([]);
+    expect(log.filter((u) => !u.startsWith("http://127.0.0.1:1"))).toEqual([]); // the app's own RPC only
     expect(JSON.stringify(r, (_, v) => (typeof v === "bigint" ? String(v) : v))).not.toContain(KEY);
     // Every other locator keeps its uri.
     expect(externalLocation(`bzz://${REF}/`, `0x${"03".repeat(32)}` as RecordId)).toMatchObject({

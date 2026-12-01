@@ -40,25 +40,30 @@ function save(name: string, note: string, result: unknown): void {
   writeFileSync(join(OUT, `${name}.json`), `${toJson(doc, 2)}\n`);
 }
 
-/** A fake gateway: serves `body` for every URL, or a status code. */
+/**
+ * A fake gateway: serves `body` for every URL but the fixture chain's, or a status code. The chain stays real: a read
+ * whose location fails also reads the digest list there (other locations of the same bytes).
+ */
 const gateway =
   (body: Uint8Array | number): FetchLike =>
-  async () =>
-    typeof body === "number"
-      ? {
-          ok: false,
-          status: body,
-          headers: { get: () => null },
-          text: async () => "",
-          arrayBuffer: async () => new ArrayBuffer(0),
-        }
-      : {
-          ok: true,
-          status: 200,
-          headers: { get: () => String(body.length) },
-          text: async () => "",
-          arrayBuffer: async () => body.slice().buffer,
-        };
+  async (url, init) =>
+    url.startsWith(fixture.rpcUrl)
+      ? (globalThis.fetch as unknown as FetchLike)(url, init)
+      : typeof body === "number"
+        ? {
+            ok: false,
+            status: body,
+            headers: { get: () => null },
+            text: async () => "",
+            arrayBuffer: async () => new ArrayBuffer(0),
+          }
+        : {
+            ok: true,
+            status: 200,
+            headers: { get: () => String(body.length) },
+            text: async () => "",
+            arrayBuffer: async () => body.slice().buffer,
+          };
 
 describe.runIf(RECORD)("record fixtures", () => {
   it("records pin, open, bytes and journal results", async () => {

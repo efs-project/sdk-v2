@@ -93,7 +93,8 @@ describe("publisher https:// locations", () => {
     const r = await readBytes(client(n.fetch), file(cid));
     expect(r.grade).toBe("POLICY_BLOCKED");
     expect(r.reason?.detail).toContain("gateways.ipfs");
-    expect(n.log).toEqual([]); // nothing was fetched
+    // No gateway or publisher was contacted (only the app's own RPC, for other locations of the bytes).
+    expect(n.log.filter((x) => !x.url.startsWith("http://127.0.0.1:1"))).toEqual([]);
     // Named by the app: tried.
     const named = await readBytes(client(n.fetch, { ipfs: ["https://gw.example"] }), file(cid));
     expect(named.grade).not.toBe("POLICY_BLOCKED");
@@ -243,6 +244,7 @@ describe("publisher https:// locations", () => {
       "https://files.example.org",
       "http://plain.example.org",
       "https://10.0.0.7",
+      "digest-list", // other locations of the bytes: this test's RPC answers nothing, so none were found
     ]);
   });
 });

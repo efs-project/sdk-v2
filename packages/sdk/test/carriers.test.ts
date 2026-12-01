@@ -217,7 +217,7 @@ for (const row of ROWS) {
       const r = await readBytes(client(n.fetch, {}), file(loc));
       expect(r.grade).toBe("POLICY_BLOCKED");
       expect(r.reason?.detail).toContain(`gateways.${list}`);
-      expect(n.log).toEqual([]);
+      expect(n.log.filter((x) => !x.url.startsWith("http://127.0.0.1:1"))).toEqual([]); // the app's own RPC only
     });
 
     it("is blocked by scheme when the app leaves it out of allowSchemes", () => {
