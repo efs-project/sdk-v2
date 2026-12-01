@@ -86,17 +86,61 @@ export type MediaTypeCheck =
   | { ok: true; mediaType: string }
   | { ok: false; code: number; reason: string };
 
+const TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const PARAM = new RegExp(`^(${TOKEN})=(${TOKEN}|"(?:[^"\\\\]|\\\\.)*")$`);
+
 /**
- * Normalize a caller's media type for planning: lowercase A–Z in the type and subtype (before the first ";"), keep
- * the parameters exactly as given, then check the chain's grammar. Returns the exact string to store, or the chain's
- * refusal code and why. "" is admitted: the media type is unknown.
+ * The parameters after the subtype in one spelling: each `; name=value`, the name lowercased (names are
+ * case-insensitive), the value exactly as given (a token, or a quoted string with its quotes), one space after each
+ * ";", empty parameters dropped. Null when a parameter is not `token=token` or `token="quoted"`: those are kept as
+ * given.
+ */
+function canonicalParameters(rest: string): string | null {
+  const parts: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i] as string;
+    if (quoted && c === "\\" && i + 1 < rest.length) {
+      cur += c + (rest[++i] as string);
+      continue;
+    }
+    if (c === '"') quoted = !quoted;
+    if (c === ";" && !quoted) {
+      parts.push(cur);
+      cur = "";
+    } else cur += c;
+  }
+  if (quoted) return null;
+  parts.push(cur);
+  let out = "";
+  for (const p of parts) {
+    const t = p.replace(/^[ \t]+|[ \t]+$/g, "");
+    if (t === "") continue;
+    const m = PARAM.exec(t);
+    if (!m) return null;
+    out += `; ${(m[1] as string).toLowerCase()}=${m[2] as string}`;
+  }
+  return out;
+}
+
+/**
+ * Normalize a caller's media type for planning, to the one spelling a writer stores (contracts LARGE-FILES.md "Media
+ * types": `text/html; charset=utf-8`), so one location with one type is one record: the type and subtype lowercased
+ * (A–Z only), then each parameter as `; name=value` with the name lowercased and the value exactly as given (values
+ * such as `codecs="avc1.42E01E"` keep their case), and empty parameters dropped. Parameters that are not
+ * `name=value` are kept as given. Then the chain's grammar is checked: returns the exact string to store, or the
+ * chain's refusal code and why. "" is admitted: the media type is unknown. Readers accept any admitted spelling.
  */
 export function normalizeMediaType(input: string): MediaTypeCheck {
   const semi = input.indexOf(";");
   const head = semi === -1 ? input : input.slice(0, semi);
+  const tail = input.slice(head.length);
   // Only A–Z fold: anything else outside the name bytes is refused, never mapped.
-  const mediaType = head.replace(/[A-Z]/g, (c) => c.toLowerCase()) + input.slice(head.length);
-  const code = mediaTypeRefusal(mediaTypeBytes(mediaType));
-  if (code === 0) return { ok: true, mediaType };
-  return { ok: false, code, reason: REFUSAL[code] as string };
+  const lowered = head.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const asGiven = lowered + tail;
+  const code = mediaTypeRefusal(mediaTypeBytes(asGiven));
+  if (code !== 0) return { ok: false, code, reason: REFUSAL[code] as string };
+  const params = tail === "" ? "" : canonicalParameters(tail.slice(1));
+  return { ok: true, mediaType: params === null ? asGiven : lowered + params };
 }

@@ -73,15 +73,21 @@ describe("media-type vectors (contracts test/vectors/media.json)", () => {
   it.each(rules.filter((v) => v.media !== undefined))("planning: $label", (v) => {
     const media = v.media as string;
     const got = normalizeMediaType(media);
+    // An admitted string plans as an admitted string (its one spelling), and that spelling plans as itself.
     if (v.accepted) {
-      expect(got).toEqual({ ok: true, mediaType: media }); // admitted strings pass through unchanged
+      expect(got.ok).toBe(true);
+      const once = got.ok ? got.mediaType : "";
+      expect(mediaTypeRefusal(mediaTypeBytes(once))).toBe(0);
+      expect(normalizeMediaType(once)).toEqual({ ok: true, mediaType: once });
+      expect(once.split(";")[0]).toBe(media.split(";")[0]); // the type and subtype are already lowercase
       return;
     }
     // The chain never lowercases; planning does, for the type and subtype only. Everything else stays refused, with
     // the chain's own code.
     const lowered = media.replace(/^[^;]*/, (h) => h.replace(/[A-Z]/g, (c) => c.toLowerCase()));
     if (lowered !== media && mediaTypeRefusal(mediaTypeBytes(lowered)) === 0) {
-      expect(got).toEqual({ ok: true, mediaType: lowered });
+      expect(got.ok).toBe(true);
+      expect(got.ok && got.mediaType.split(";")[0]).toBe(lowered.split(";")[0]);
       return;
     }
     expect(got.ok).toBe(false);
@@ -165,7 +171,29 @@ describe("media-type decoding and encoding refusals", () => {
     expect(normalizeMediaType("text/plain; t=\u{1F600}")).toMatchObject({ ok: false, code: 6 });
     expect(normalizeMediaType("TEXT/PLAIN; Charset=UTF-8")).toEqual({
       ok: true,
-      mediaType: "text/plain; Charset=UTF-8",
+      mediaType: "text/plain; charset=UTF-8",
     });
+  });
+
+  it("writes one spelling: `; name=value`, names lowercased, values as given (efs/locators/1 with media types)", () => {
+    const one = (m: string) => {
+      const r = normalizeMediaType(m);
+      return r.ok ? r.mediaType : `refused ${r.code}`;
+    };
+    for (const [input, out] of [
+      ["text/html;charset=utf-8", "text/html; charset=utf-8"],
+      ["text/html; charset=utf-8", "text/html; charset=utf-8"],
+      ["text/html;   CHARSET=utf-8  ", "text/html; charset=utf-8"],
+      ["text/plain;", "text/plain"],
+      ["text/plain;;a=b;", "text/plain; a=b"],
+      ['video/mp4;Codecs="avc1.42E01E, mp4a.40.2"', 'video/mp4; codecs="avc1.42E01E, mp4a.40.2"'],
+      ['text/plain; a="x;y"; B=c', 'text/plain; a="x;y"; b=c'],
+      ['text/plain; a="x\\"y";b=c', 'text/plain; a="x\\"y"; b=c'],
+      // Not name=value: kept exactly as given (the grammar admits it; nothing is guessed).
+      ["text/plain; Weird", "text/plain; Weird"],
+      ['text/plain; a="unterminated', 'text/plain; a="unterminated'],
+      ["text/plain; a = b", "text/plain; a = b"],
+    ] as const)
+      expect(one(input), input).toBe(out);
   });
 });
