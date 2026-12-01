@@ -21,6 +21,7 @@ export {
   checkGatewayUrl,
   checkLocator,
   DEFAULT_ALLOW_SCHEMES,
+  isPrivateHost,
 } from "./content/locator.js";
 export type {
   AbortSignalLike,

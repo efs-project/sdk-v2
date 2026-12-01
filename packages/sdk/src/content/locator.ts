@@ -309,9 +309,10 @@ function v6Groups(h: string): number[] | null {
 }
 
 /**
- * True for a canonical hostname (as the WHATWG parser serializes it) that a locator must not reach unless
- * allowPrivateHosts: loopback, private, link-local, CGNAT, benchmarking, multicast/reserved, unique-local IPv6,
- * IPv4-mapped/NAT64 forms of those, and local names. DNS rebinding is out of reach here: servers that fetch
+ * Whether a hostname is one a record's location may not reach unless allowPrivateHosts: pass `new URL(x).hostname`,
+ * the canonical form the WHATWG parser (and so fetch) serializes, never raw text (`127.1`, `0x7f.0.0.1` and
+ * `[::ffff:7f00:1]` are loopback only once parsed). Covers loopback, private, link-local, CGNAT, benchmarking,
+ * multicast/reserved, unique-local IPv6, IPv4-mapped/NAT64 forms of those, and local names. DNS rebinding is out of reach here: servers that fetch
  * untrusted locations should also restrict egress at the network layer.
  */
 export function isPrivateHost(hostname: string): boolean {
