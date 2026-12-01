@@ -141,7 +141,8 @@ export async function uploadToSwarm(input: UploadToSwarmInput): Promise<UploadTo
   if (!(input.bytes instanceof Uint8Array))
     throw new EfsFault("MISUSE", "bytes must be a Uint8Array");
   const name = input.name ?? "file";
-  if (name === "" || /[\x00-\x1f\x7f/]/.test(name))
+  const control = [...name].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+  if (name === "" || control || name.includes("/"))
     throw new EfsFault("MISUSE", "name must be non-empty, with no control character or '/'");
   const contentType = input.contentType ?? "application/octet-stream";
   if (!/^[\x20-\x7e]{1,255}$/.test(contentType))

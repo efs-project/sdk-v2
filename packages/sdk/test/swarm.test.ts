@@ -95,6 +95,16 @@ describe("uploadToSwarm", () => {
     });
   });
 
+  it("refuses a name with a control character or '/', and an empty one", async () => {
+    const bee = mockBee();
+    for (const name of ["", "a\nb", "a/b", "tab\there", "del\u007f"])
+      await expect(
+        uploadToSwarm({ endpoint: bee.origin, bytes: KITE, name, fetch: bee.fetch }),
+        JSON.stringify(name),
+      ).rejects.toMatchObject({ code: "MISUSE" });
+    expect(bee.uploads).toEqual([]);
+  });
+
   it("checks the endpoint like a gateway: loopback http is fine, a public http host needs the option", async () => {
     const bee = mockBee({ origin: "http://bee.example" });
     await expect(
