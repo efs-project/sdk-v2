@@ -951,14 +951,19 @@ export async function fetchExternal(
           outcome: "FAILED",
           detail: sib.reason.detail ? `${sib.reason.code}: ${sib.reason.detail}` : sib.reason.code,
         });
-      else
-        for (const x of sib.siblings)
+      else {
+        // Never a location this read already tried, its own or a redirect's target (compared as written).
+        const tried = new Set(queue.map((q) => q.uri).filter((u) => u !== ""));
+        for (const x of sib.siblings) {
+          if (x.loc.uri && tried.has(x.loc.uri)) continue;
           queue.push({
             loc: x.loc,
             uri: x.loc.uri ?? "",
             hops: 0,
             ...(x.ledger ? { ledger: x.ledger } : {}),
           });
+        }
+      }
       if (qi >= queue.length) break;
     }
     const { loc, uri, hops, ledger } = queue[qi] as QueuedLocation;
