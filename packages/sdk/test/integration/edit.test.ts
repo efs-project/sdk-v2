@@ -228,6 +228,7 @@ describe("planEditFile (fixture)", () => {
         length: BigInt(payload.length),
         sha256: sha256(payload),
         locator,
+        verify: false, // the record path only: reading a location first is covered in swarm.test.ts
       },
       lens,
     });
@@ -391,7 +392,8 @@ describe("planEditFile (fixture)", () => {
     expect(cleared.head.layout).toBe("inline");
     expect("mediaType" in cleared.head).toBe(false);
 
-    // External: the type is the rest of the files-external/1 body, after the locator; parameters keep their case.
+    // External: the type is the rest of the files-external/1 body, after the locator; parameter names are lowercased,
+    // values keep their case.
     const payload = text("elsewhere\n");
     const ext = await save(
       cleared.head.revision,
@@ -400,13 +402,14 @@ describe("planEditFile (fixture)", () => {
         length: BigInt(payload.length),
         sha256: sha256(payload),
         locator: "ipfs://bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+        verify: false, // the media type only; retrieval is covered in swarm.test.ts
       },
       "TEXT/Plain; Charset=UTF-8",
     );
     expect(ext.review).toMatchObject({
       layout: "external",
-      mediaType: "text/plain; Charset=UTF-8",
+      mediaType: "text/plain; charset=UTF-8",
     });
-    expect(ext.head).toMatchObject({ layout: "external", mediaType: "text/plain; Charset=UTF-8" });
+    expect(ext.head).toMatchObject({ layout: "external", mediaType: "text/plain; charset=UTF-8" });
   });
 });

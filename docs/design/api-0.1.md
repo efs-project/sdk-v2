@@ -30,10 +30,11 @@
 | `@efs/sdk/files` | the Files reader (`resolve`, `list`, `lookup`, `open`, `read`, `stream`, `history`, `folderNames`, …) | yes |
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
+| `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
-| `@efs/sdk/node` | `fileJournal`, file-system stores (Node condition only) | no |
-| `@efs/sdk/testing` | `guestProbe`, RPC transcript replay, `planLoneHide` (a lone hide, for Unhide tests), `planOtherEntry` (a junk row, for blocking tests), `planHeadNo` / `planHeadRelease` (a "not this" or a take-back on a file's HEAD, for fileVersions tests) | dev only |
+| `@efs/sdk/node` | `fileJournal`, file-system stores, `serveMockBee` (the mock Bee over HTTP, for tests) (Node condition only) | no |
+| `@efs/sdk/testing` | `guestProbe`, RPC transcript replay, `mockBee` (an in-memory Bee with failure modes), `planLoneHide` (a lone hide, for Unhide tests), `planOtherEntry` (a junk row, for blocking tests), `planHeadNo` / `planHeadRelease` (a "not this" or a take-back on a file's HEAD, for fileVersions tests) | dev only |
 | `@efs/sdk/fixtures/*.json` | recorded result fixtures (§9) | dev only |
 | `@efs/sdk/protocol-inputs.json` | the contracts commit (later, the release digest) this build targets | — |
 
@@ -86,11 +87,15 @@ export interface Eip1193Like {
 export interface GatewayConfig {
   // Ordered gateway origins, tried in order (the first whose bytes match the descriptor's length and sha256 wins).
   // None by default: the SDK names no third party (which one sees a reader's IP and content ids is the app's visible
-  // choice), so ipfs:// and ar:// are POLICY_BLOCKED (rule "no-gateway") until the app names its gateways.
+  // choice), so ipfs://, ar:// and bzz:// are POLICY_BLOCKED (rule "no-gateway") until the app names its gateways.
+  // Checked and normalized at createEfs (efs.gateways is a frozen copy; checkGatewayUrl checks one entry the same way).
   ipfs?: readonly string[];
   arweave?: readonly string[];
-  /** Which location schemes may be fetched at all (default: ipfs, ar, web3, data; a publisher's https is off). */
+  swarm?: readonly string[];    // Bee origins: GET <bee>/bzz/<ref>/<path>, no redirects
+  /** Which location schemes may be fetched at all (default DEFAULT_ALLOW_SCHEMES: ipfs, ar, bzz, data, web3). */
   allowSchemes?: readonly string[];
+  allowInsecureHttp?: boolean;  // plain http locations (a named gateway on a private host never needs it)
+  allowPrivateHosts?: boolean;  // locations naming private hosts (a named gateway never needs it)
   maxBytes?: bigint;            // per file (default 50 MiB)
   timeoutMs?: number;           // per attempt (default 10 000)
 }
@@ -597,8 +602,9 @@ export type OpenResult =
 // and answers UNKNOWN (with the INVALID reason) for such a base, whether or not a media type is named.
 
 export interface Location {
-  scheme: "inline" | "ledger" | "ipfs" | "ar" | "https" | "web3" | (string & Record<never, never>);
-  uri?: string; author?: PrincipalId; descriptor?: RecordId;
+  scheme: "inline" | "ledger" | "ipfs" | "ar" | "bzz" | "https" | "web3" | (string & Record<never, never>);
+  uri?: string; descriptor?: RecordId;
+  other?: { publisher: PrincipalId };   // the bytes came from another location of them (the digest list)
 }
 
 export type ByteGrade =
@@ -681,8 +687,23 @@ tier. The result has four parts:
 
 ### Gateway policy and publisher locations (0.1)
 
-The default `gateways.allowSchemes` is `["ipfs", "ar", "data", "web3"]`: a publisher's `https://` location is fetched only
-when the app allows it. The reason is that the author chose that server, and it sees the reader's IP address.
+The default `gateways.allowSchemes` is `["ipfs", "ar", "bzz", "data", "web3"]`: a publisher's `https://` location is
+fetched only when the app allows it. The reason is that the author chose that server, and it sees the reader's IP
+address.
+- **The gateway lists (`ipfs`, `arweave`, `swarm`) are the app's own configuration**, none by default, checked once at
+  `createEfs` (MISUSE naming the list and index, never the entry): each entry is an http(s) origin, optionally with a
+  path prefix, with no credentials, query or fragment, normalized (`efs.gateways` holds the normalized lists). Plain
+  http needs `allowInsecureHttp` unless the host is private or loopback (a node on the app's own machine or network,
+  such as a local Bee at `http://localhost:1633`). A named gateway needs neither `allowInsecureHttp` for a local node
+  nor `allowPrivateHosts`: those two govern only the locations records name, so naming a local node never lets a
+  stranger's record make the reader probe its network.
+- No external read sends cookies (`credentials: "omit"`).
+- **Redirects:** a hop that stays on a configured gateway (its scheme, port, host or a subdomain) keeps that trust;
+  any other hop is a location of its own (its scheme in `allowSchemes`, or its origin granted for the call; its host
+  checked). bzz:// follows none, and a stranger's location (below) follows no hop off its gateway (in browsers,
+  `redirect: "error"`).
+- **Timeouts:** `gateways.timeoutMs` per attempt; a timed-out request is aborted, never left downloading. A body is
+  never read past the file's size.
 - `gateways.allowSchemes` including `"https"` allows such locations for the whole client.
 - `allowOrigins: ["https://host[:port]"]` on `readBytes`, `readRange`, `fileChunks`, `streamFile`,
   `streamUnverified` and `unverifiedChunks` allows exact origins for one call. A fetch allowed that way never
@@ -711,6 +732,111 @@ so no new party sees the reader, and `web3` is in the default `allowSchemes`.
   contracts in manual mode, and other chains (the client has endpoints for its own chain only).
 - Fixtures: `bytes-web3-verified`, `bytes-web3-no-contract` (the seed's locator names the zero address), and
   `bytes-external-unsupported` (web3:// on another chain).
+
+### Carriers: IPFS, Arweave, Swarm (0.1)
+
+`ipfs://`, `ar://` and `bzz://` are one adapter each (`src/content/carriers.ts`), with the same policy and the same
+conformance suite (`test/carriers.test.ts`: grammar, canonical spelling, URL building, no-gateway, fail-over on a
+wrong answer, the MISMATCH and UNAVAILABLE grades, bounds, redirects, no cookies). A carrier reached by a URI that
+does not exist yet is one more adapter and one more `GatewayConfig` list.
+- **The file's identity is the record's length and sha256**, never a carrier's id. A Swarm reference is a manifest's
+  address (it changes with the file's name and media type), a CID changes with the chunker, an Arweave id is the hash
+  of a signature. Every external read is checked against the length and sha256 before a byte is returned.
+- **Swarm reads:** `GET <bee>/bzz/<64-hex root>/<path>` from `gateways.swarm`, in order. No redirect is followed (Bee
+  answers the slash form; a 3xx is a failed attempt and the next Bee is tried). Until the app names a Bee, a bzz://
+  read is POLICY_BLOCKED, rule "no-gateway", advice naming `gateways.swarm`.
+- **What checkLocator refuses, and why** (`rule`, for the app to word):
+  - `"encrypted-reference"`: a decryption key may be in it (MALFORMED). The v1 SDK's rule (ADR-0021), so the
+    ecosystem has one: any token of the percent-decoded locator (a host label, path segment or query value) holding
+    128 or more hex digits, in any scheme but `data:`, so `https://<gateway>/bzz/<128 hex>/`, a subdomain gateway, a
+    query parameter and `bzz://` alike. Deliberately broad: a published key can never be withdrawn, so an unrelated
+    128-hex token (a SHA-512 file name) is refused too. Refused before planning, never fetched or followed (a
+    redirect to one included), and never repeated in a check, detail, attempt, error or opened file (an opened file
+    whose on-chain locator is one has no `uri`).
+  - `"mutable-name"`: `bzz://site.eth` and other names, which can be pointed elsewhere later (UNSUPPORTED_LOCATOR).
+  - `"bad-id"`, `"bad-path"` (MALFORMED), for ipfs:// and ar:// too.
+  - `"not-publishable"` (MALFORMED): readable, but never a spelling a writer publishes: a fragment, a web3:// with no
+    chain id or a name, or longer than 2,048 bytes in its one spelling. `checkLocator` refuses exactly what the
+    planners refuse.
+- **Feeds can't be told from roots by their spelling** (both 64 hex). A moved feed is a digest MISMATCH, never
+  content. `checkRetrieval` refuses a location any Bee marks as served through a feed (`Swarm-Feed-Index`), so a
+  planner never publishes one (MUTABLE); a whole-file read that verifies is still served. In a browser the Bee must
+  allow the app's origin (CORS) and expose `Swarm-Feed-Index`, or the mark can't be seen.
+- **One spelling per location** (`canonicalLocator`, contracts `efs/locators/1`): the chain folds nothing, so planners
+  publish one spelling and the same location of the same bytes is always one record. The scheme in lowercase, no
+  fragment; a path's bytes outside `A-Z a-z 0-9 - . _ ~` as `%XX` in uppercase; Swarm `bzz://<64 lowercase hex>/`
+  then the path; IPFS a CIDv1 in lowercase base32 (any base this SDK reads converted, a `Qm…` CIDv0 too) with nothing
+  after a bare CID; Arweave the id as issued; web3:// a lowercase address and the chain id always written (a web3://
+  with no chain id or a name is MISUSE for a writer); https a lowercase host, the rest as given. The media type is
+  written in one spelling too (`normalizeMediaType`: `text/html; charset=utf-8`). Readers accept every admitted
+  spelling.
+- **Streams:** `streamUnverified` / `unverifiedChunks` never emit bzz:// bytes before they verify (decision D4): a
+  root can turn out to be a feed, so Swarm content is read whole within `gateways.maxBytes` (`timeoutMs` between
+  chunks), checked, then emitted. It never uses other locations.
+
+### Other locations of the same bytes (the digest list, 0.1)
+
+A revision names ONE descriptor. Every `files-content/1` and `files-external/1` record is also filed, at its first
+admission, in the digest list of its sha256 (index family 15, `DeploymentInfo.index.digestFamily`), whoever published
+it. When the revision's own location fails (blocked, unreachable, wrong bytes), a whole-file read (`readBytes`,
+`readRange` of an external file, `fileChunks`) reads that list once and tries the other locations, each checked
+against the file's length and sha256:
+1. on-chain copies (`files-content/1` chunks or spans, read through the client's own RPC: no third party sees it);
+2. locations published by the file's author, then by the client's default Lens (in Lens order), then by anyone else,
+   each oldest first; a location whose every publication was withdrawn (occurrences 0) last;
+3. from an author outside the Lens, only a location resolved through the app's own gateways (ipfs://, ar://, bzz://),
+   never an https, http, data or web3 one: following a stranger's server tells it who is reading;
+4. at most 32 list entries, the oldest 16 and the newest 16 when there are more (anyone can append entries for a
+   public sha256); a list the index does not vouch for, or one that cannot be read, means "nothing more to try",
+   never "no other location" (a failed list read is an attempt named `digest-list`; a partial one is noted in the
+   failure's `reason.detail`);
+5. six timeouts in all for the whole pass.
+
+- **They never change how a read fails:** when nothing verifies, the grade and reason come from the revision's own
+  locations alone. A stranger's wrong bytes never make the file MISMATCH, and an unreachable one never hides the
+  option that would unblock the file's own location (POLICY_BLOCKED "name a gateway with gateways.swarm").
+- **Which one served it:** `location.other.publisher` is set when the bytes came from another location, with its
+  `descriptor` (the location record) and `uri`.
+- **Cost:** only when the own location fails, a few batched RPC reads (the list, then each entry's admission,
+  publisher and record), then those locations. `otherLocations: false` (BytesOpts) reads the revision's own location
+  only.
+
+Every location still goes through the gateway policy. A file whose descriptor is a remote-only `files-content/1`
+(no location of its own) is read the same way. `planAddLocation` publishes another location (below).
+
+### Publishing an external location (0.1)
+
+- **Read before planning** (decision D1): `planCreateFile`, `planEditFile` and `planAddLocation` read an external
+  location through the client's gateway policy and plan only when it serves exactly the claimed length and sha256.
+  Otherwise the result is `LOCATION_UNVERIFIED` with the check (`CreateFilePlanResult`, `EditPlanResult`,
+  `AddLocationPlanResult`), and nothing is planned. "Check again" is planning again (one read each time).
+  `allowOrigins` in the planner's options lets an https location the client's policy blocks be read for the check.
+  For a Swarm upload, list the Bee you uploaded to in `gateways.swarm`, or the check reads only other Bees, which may
+  not have the chunks yet. `verify: false` in the content skips the read (for bytes uploaded after the record lands);
+  the record may then name a location nobody can read. The reviews name the locator as published (`review.locator`).
+- **`checkRetrieval(efs, { locator, length, sha256 })`** is that check, for an app that wants to show it: this one
+  location as a reader would read it (its canonical spelling), no cache, no other locations, the body hashed as it
+  streams (never held, so a large file can be checked). Statuses: VERIFIED, MISMATCH, UNAVAILABLE, POLICY_BLOCKED
+  (with the option that would allow it), UNSUPPORTED_LOCATOR, MUTABLE (a Swarm feed).
+- **`planAddLocation(efs, writer, { content, mediaType? })`** plans one `files-external/1` record (and the empty chunk
+  every external descriptor references), no bind: another location for bytes any file may already name. Anyone may
+  publish one; readers order it by who published it (above). The same location with another media type is another
+  record. Its save's effect is `files.addLocation` (SequenceEffect `{ kind: "files.addLocation", descriptor,
+  locator, sha256, size }`): what the person signs, checked by the signed-equals-reviewed suite.
+- **`uploadToSwarm({ endpoint, bytes, name?, contentType?, postageBatchId? })`** (`@efs/sdk/swarm`) sends `POST
+  <endpoint>/bzz?name=…` to the app's own Bee. Its result is `{ kind: "efs.swarmUpload", status }`: UPLOADED
+  (`reference`, `locator` in its canonical spelling, and `length` and `sha256` computed from the bytes), REFUSED (a
+  4xx, `httpStatus`: for example no usable batch), UNAVAILABLE (no answer, a timeout, a 5xx or 429) or BAD_ANSWER.
+  No cookies, no redirects, no tokens, never encryption; a 128-hex answer is refused unrepeated; one deadline
+  (`timeoutMs`, default 120 s) after which the request is aborted. The endpoint follows the gateway rule. The bytes are
+  held in memory (a streaming upload is a follow-up). `swarmStamp({ endpoint, batchId })` reads a postage batch's
+  `usable` flag and time to live (KNOWN, or UNKNOWN): a hint, never a promise (a batch runs out, its price moves, an
+  expired one cannot be topped up).
+- **Tests:** `mockBee()` (`@efs/sdk/testing`) and `serveMockBee()` (`@efs/sdk/node`) are one in-memory Bee: modes
+  "ok", "wrong-bytes", "unavailable", "feed", "redirect", "refuse-upload", and `delayMs`. It answers CORS preflights
+  and exposes `Swarm-Feed-Index`. Pass `mockBee({ fallback })` so the client's RPC still reaches its chain; in a
+  Playwright route, `route.fulfill({ status, headers, body: Buffer.from(res.body) })`. Its references are a stand-in,
+  not Swarm's.
 
 ## 6. Caches (shipped in 0.1)
 
@@ -1722,11 +1848,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
-| `checkLocator` | function | Whether a files-external/1 locator could ever be read, by its shape alone: pure, for checking one as it is typed (as checkName is for names). |
+| `canonicalLocator` | function | The one spelling a writer publishes for a locator (efs/locators/1), or null when a writer may not publish it. |
+| `checkGatewayUrl` | function | Check one gateway entry (for gateways.ipfs, arweave or swarm) as createEfs will, for a settings screen: the normalized URL, or why it is refused (never repeating the entry). |
+| `checkLocator` | function | Whether a writer may publish a files-external/1 locator, by its shape alone: pure, for checking one as it is typed (as checkName is for names), and exactly what the planners refuse. |
 | `checkName` | function | Check a name against files-name/3. |
 | `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
 | `checksumAddress` | function | EIP-55 checksum form of an address (for display). |
 | `createEfs` | function | Create a client for one EFS deployment. |
+| `DEFAULT_ALLOW_SCHEMES` | const | The schemes read by default: content-addressed carriers, data: and web3:// (a publisher's https is left out). |
 | `displaySegment` | function | Human-friendly display segment for name text. |
 | `EfsFault` | class | The only thing the SDK throws: caller misuse, the caller's own abort, a bad caller-supplied limit, an attempt journal that cannot be read or written, a byte stream that cannot continue (STREAM_FAILED: a stream has no other way to report), or an internal invariant failure. |
 | `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
@@ -1779,6 +1908,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LinkTarget` | type | What `link` accepts: an object, path, revision, topic or home link, or a FileRef / RevisionRef from ` |
 | `LiveDeployment` | interface | What the pin learned about the live deployment at its basis. |
 | `LocatorCheck` | type | Whether a location could ever be read (checkLocator). |
+| `LocatorRule` | type | Why checkLocator refused an ipfs://, ar:// or bzz:// locator, for an app to word (its `rule`). |
 | `ManifestCheck` | type |  |
 | `NameCheck` | type |  |
 | `NameInput` | type |  |
@@ -1848,6 +1978,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
+| `checkRetrieval` | function | Read `input.locator` as a reader would and check it serves `length` bytes with this `sha256`. |
 | `fileChunks` | function | Verified chunks of an opened file, pulled on demand. |
 | `fileVersions` | function | Everyone's versions of a file under a Lens: the Lens decision, the Lens tier, the creator's row and a page of the public tier, read at one block. "N versions" is `public.live`, never `count`. |
 | `folderNames` | function | Names for folders by the spec §3.7 order, at one block: for each folder, the reader's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's (in Lens order), else null; newest entry first within one author. |
@@ -1856,11 +1987,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `lookupEntry` | function | Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named entries as a list. |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
-| `normalizeMediaType` | function | Normalize a caller's media type for planning: lowercase A–Z in the type and subtype (before the first ";"), keep the parameters exactly as given, then check the chain's grammar. |
+| `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |
 | `openFile` | function | Resolve a file's HEAD revision under the Lens, then its content layout. |
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
 | `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
+| `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
 | `planCreateFile` | function | Plan a new file `name` in `folder`: one review, one prompt in the common case (large content splits into parts, the finish kept in one publication so the file appears whole). |
 | `planCreateFolder` | function | Plan a new, empty folder `name` in `folder`. |
 | `planEditFile` | function | Plan an edit of `file` from `base` to `content`, for writer.runSequence. |
@@ -1873,10 +2005,15 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `readRange` | function | Read [offset, offset + length) of an opened file, verified. |
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
 | `unverifiedChunks` | function | Stream a whole file, emitting external bytes before they can be verified. |
+| `AddLocationInput` | interface |  |
+| `AddLocationOpts` | interface |  |
+| `AddLocationPlanResult` | type |  |
+| `AddLocationReview` | interface |  |
 | `ByteGrade` | type |  |
 | `ByteRangeResult` | interface |  |
 | `BytesOpts` | interface |  |
 | `CreateFileInput` | interface |  |
+| `CreateFilePlanResult` | type | planCreateFile's result: a folder plan, or (external content only) LOCATION_UNVERIFIED: the location did not read as these bytes now (see RetrievalCheck), so nothing was planned. |
 | `CreateFileReview` | interface |  |
 | `CreateFolderInput` | interface |  |
 | `CreateFolderReview` | interface |  |
@@ -1948,6 +2085,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RestoreEntriesInput` | interface |  |
 | `RestoreReview` | interface |  |
 | `RestoreReviewItem` | interface |  |
+| `RetrievalCheck` | interface | Whether one location serves a file's bytes now (checkRetrieval). |
+| `RetrievalInput` | interface |  |
+| `RetrievalOpts` | interface |  |
 | `RevisionRef` | interface |  |
 | `StreamFailure` | interface |  |
 | `StreamOpts` | interface |  |
@@ -2180,7 +2320,21 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | Export | Kind | Summary |
 | --- | --- | --- |
 | `fileJournal` | function | The journal for Node clients. |
+| `serveMockBee` | function | Serve a fresh mock Bee (see mockBee) on 127.0.0.1 only, for tests: `port` 0, the default, picks a free one. |
 | `FileJournalOptions` | interface |  |
+| `ServedMockBee` | interface |  |
+
+#### `@efs/sdk/swarm`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `swarmStamp` | function | Ask the app's Bee about a postage batch: `GET <endpoint>/stamps/<batchId>`. |
+| `uploadToSwarm` | function | Upload bytes to the app's own Bee as one file: `POST <endpoint>/bzz?name=<name>` with the bytes, their Content-Type and, only when given, `swarm-postage-batch-id`. |
+| `SwarmEndpointOpts` | interface | Where and how to reach the app's Bee. |
+| `SwarmFetch` | type | The fetch this module needs: FetchLike with a binary body. |
+| `SwarmStampResult` | type | A postage batch as the app's Bee sees it: KNOWN or UNKNOWN. |
+| `UploadToSwarmInput` | interface |  |
+| `UploadToSwarmResult` | type | What an upload did: UPLOADED, REFUSED (a 4xx), UNAVAILABLE (no answer, a timeout, a 5xx or 429) or BAD_ANSWER. |
 
 #### `@efs/sdk/testing`
 
@@ -2189,6 +2343,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `createRecorder` | function | Record the RPC half (a fetch) and, optionally, the wallet half of a flow, numbering every answer and every mark in one sequence. |
 | `createReplay` | function | Replay transcripts with the head gated by their writes and marks (see the header). |
 | `createRpcReplay` | function | Replay recorded RPC transcripts as a fetch and an EIP-1193 provider, for chain-free tests: each request gets its recorded answer in order, and unmatched calls are misses (createReplay adds epochs, for heads that move). |
+| `mockBee` | function | A fresh in-memory Bee for tests, with switches for the failure cases (`mode`, `delayMs`). |
 | `planFolderEntry` | function | Test tooling: the writer's own entry `name` in `folder`, pointing at an existing folder `target` (the name record when missing, then the FOLDER bind). |
 | `planHeadNo` | function | Test-only (exported from ` |
 | `planHeadRelease` | function | Test-only (exported from ` |
@@ -2204,6 +2359,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `HeadStatementReview` | interface |  |
 | `LoneHideInput` | interface |  |
 | `LoneHideReview` | interface |  |
+| `MockBee` | interface |  |
+| `MockBeeMode` | type | The mock Bee's behaviour, switched at any time. |
+| `MockBeeRequest` | interface |  |
+| `MockBeeResponse` | interface | A response, with CORS headers a page can read (any origin; `swarm-feed-index` exposed). |
+| `MockBeeUpload` | interface |  |
 | `OtherEntryInput` | interface |  |
 | `OtherEntryReview` | interface |  |
 | `RecordedMark` | interface | A harness's mark: where the chain's head moved without a page write (an actor's write, a mine). |

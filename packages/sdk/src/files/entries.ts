@@ -31,6 +31,7 @@ import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs, Lens } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
+import { canonicalLocator } from "../content/locator.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -71,6 +72,7 @@ import {
   SNAPSHOT_CHUNK,
   withGuard,
 } from "./guardheads.js";
+import { type RetrievalCheck, unverifiedLocation } from "./location.js";
 import {
   askedMediaType,
   buildContent,
@@ -147,7 +149,21 @@ export type FolderPlanResult<R> =
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
+/**
+ * planCreateFile's result: a folder plan, or (external content only) LOCATION_UNVERIFIED: the location did not read
+ * as these bytes now (see RetrievalCheck), so nothing was planned. Plan again to check again; pass `verify: false` in
+ * the content to publish it anyway.
+ */
+export type CreateFilePlanResult =
+  | FolderPlanResult<CreateFileReview>
+  | { kind: "efs.folderPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck };
+
 export interface FolderPlanOpts extends CallOpts, GasOpts {
+  /**
+   * planCreateFile with external content: exact origins its location may be read from for the verify step (see
+   * BytesOpts.allowOrigins), so an https location the client's policy blocks can still be checked.
+   */
+  allowOrigins?: readonly string[];
   /** Refuse (TOO_LARGE) rather than plan more parts than this. Default 64. */
   maxParts?: number;
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
@@ -768,6 +784,8 @@ export interface CreateFileReview extends FolderReviewBase, LensView {
   layout: ContentLayout;
   /** The media type the revision declares ("" = none: always for inline layout). */
   mediaType: string;
+  /** External content: the location as published (its one spelling, canonicalLocator), which is what is signed. */
+  locator?: string;
 }
 
 /** files-root/1 header: abi.encode(file, form). */
@@ -789,7 +807,7 @@ export async function planCreateFile(
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: CreateFileInput,
   o: FolderPlanOpts = {},
-): Promise<FolderPlanResult<CreateFileReview>> {
+): Promise<CreateFilePlanResult> {
   const types = typesOf(efs);
   const place = placeOf(input.folder, input.name, 0);
   const mediaType = askedMediaType(input.mediaType) ?? "";
@@ -816,6 +834,10 @@ export async function planCreateFile(
   const nameId = nameRecord(types, place);
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
+  // External content is read before anything is planned (D1), so the plan's basis is fresh when it is returned.
+  const unverified = await unverifiedLocation(efs, input.content, o);
+  if (unverified)
+    return { kind: "efs.folderPlan", status: "LOCATION_UNVERIFIED", check: unverified };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
     const r = await readSeen(
       ctx,
@@ -920,6 +942,9 @@ export async function planCreateFile(
             sha256: built.sha256,
             layout: built.layout,
             mediaType: built.layout === "inline" ? "" : mediaType,
+            ...(input.content instanceof Uint8Array
+              ? {}
+              : { locator: canonicalLocator(input.content.locator) as string }),
             ...viewAfterBind(principals, st, me),
           }),
           me,

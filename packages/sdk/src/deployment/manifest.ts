@@ -112,6 +112,11 @@ export interface DeploymentInfo {
      * of either sign, in order. Null when the deployment keeps none (fileVersions' public tier is then UNKNOWN).
      */
     headAuthorsFamily: Hex | null;
+    /**
+     * The kind-15 digest lists (universe 5): every files-content/1 and files-external/1 record by its sha256, filed at
+     * its first admission (contracts LARGE-FILES.md). Null when the deployment keeps none (no other locations are read).
+     */
+    digestFamily: Hex | null;
     /** The generation's bitmap store, which holds the scope lists. */
     bitmapStore: Address | null;
   };
@@ -350,6 +355,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       backlinkFamily: familyOf(indexDoc, 5, 4),
       scopeFamily: familyOf(indexDoc, 10, 3),
       headAuthorsFamily: familyOf(indexDoc, 22, 3),
+      digestFamily: familyOf(indexDoc, 15, 5),
       bitmapStore: isAddress(indexStores["bitmap"])
         ? (lower(indexStores["bitmap"] as Address) as Address)
         : null,

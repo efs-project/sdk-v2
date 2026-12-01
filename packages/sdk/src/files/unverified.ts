@@ -15,6 +15,7 @@
 import { sha256 as sha256Hasher } from "@noble/hashes/sha2";
 import type { FetchLike } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
+import { carrierFor } from "../content/carriers.js";
 import { planLocator } from "../content/locator.js";
 import {
   type AbortSignalLike,
@@ -29,6 +30,7 @@ import { clearTimer, setTimer } from "../core/platform.js";
 import {
   Blocked,
   type ByteGrade,
+  boundedBody,
   cachedContent,
   type FetchResponse,
   follow,
@@ -383,6 +385,41 @@ export function unverifiedChunks(
             detail: `declares ${declared} bytes`,
           });
           continue;
+        }
+        if (carrierFor(plan.scheme)?.immutable === false) {
+          // D4: an id that can serve other bytes later (a Swarm feed looks exactly like a root) is never streamed
+          // unverified: read it whole within the client's cap, verify, then emit (failing over is still honest).
+          const cap = efs.gateways.maxBytes ?? 50n * 1024n * 1024n;
+          if (file.size > cap) {
+            attempts.push({
+              location: origin,
+              outcome: "TOO_LARGE",
+              detail: `${plan.scheme}:// is verified before it is emitted; file is ${file.size} bytes, limit ${cap}`,
+            });
+            continue;
+          }
+          let whole: Uint8Array | "TOO_LARGE";
+          try {
+            whole = await boundedBody(res, file.size, timed); // `timeoutMs` between chunks, as a stream
+          } catch (e) {
+            if (o.signal?.aborted)
+              throw new EfsFault("ABORTED", "aborted by the caller", { cause: o.signal.reason });
+            attempts.push({
+              location: origin,
+              outcome: "FAILED",
+              detail: e instanceof Error ? e.message : "read failed",
+            });
+            continue;
+          }
+          const ok =
+            whole !== "TOO_LARGE" &&
+            BigInt(whole.length) === file.size &&
+            toHex(sha256Hasher(whole)) === file.sha256.toLowerCase();
+          attempts.push({ location: origin, outcome: ok ? "VERIFIED" : "MISMATCH" });
+          if (!ok || whole === "TOO_LARGE") continue;
+          yield whole;
+          finish({ grade: "VERIFIED", emitted: BigInt(whole.length), location: loc, attempts });
+          return;
         }
         yield* body(res, loc, origin); // from the first byte on, this location is final
         return;

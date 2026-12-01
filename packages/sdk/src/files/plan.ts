@@ -15,7 +15,7 @@ import {
 import type { ActionData } from "../actions/types.js";
 import type { Efs } from "../client.js";
 import { CARRIER, CHUNK_PAYLOAD, chunkTree, encode } from "../content/codec.js";
-import { checkLocator } from "../content/locator.js";
+import { canonicalLocator, checkLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
 import { bytesToHex, type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
@@ -28,8 +28,18 @@ export interface ExternalContent {
   kind: "external";
   length: bigint;
   sha256: Hex;
-  /** Printable ASCII, e.g. "ipfs://…", "ar://…", "https://…", "web3://…". */
+  /**
+   * Printable ASCII, e.g. "ipfs://…", "ar://…", "bzz://…", "https://…", "web3://…". An ipfs://, ar:// or bzz://
+   * locator is published in its canonical spelling (canonicalLocator), so one content is never two records.
+   */
   locator: string;
+  /**
+   * Read the location before planning (default true; PM decision D1): through this client's gateway policy and
+   * gateways, it must serve exactly `length` bytes with this sha256 now, or the planner returns LOCATION_UNVERIFIED
+   * with the check (checkRetrieval) instead of a plan. `false`: publish without reading it (for example bytes you will
+   * upload after the record lands); the record may then name a location nobody can read.
+   */
+  verify?: boolean;
 }
 
 export const blank: ActionData = {
@@ -129,20 +139,31 @@ export function checkContent(content: Uint8Array | ExternalContent): void {
   if (content instanceof Uint8Array) return;
   if (!printableAscii(content.locator))
     throw new EfsFault("MISUSE", "an external locator must be printable ASCII");
-  // A location nobody could ever read would confirm on chain and never open: refuse it before anything is sent.
+  // A location nobody could ever read would confirm on chain and never open, and one a writer never publishes (an
+  // encrypted reference, a fragment, a web3:// with no chain id) must never land: refuse both before anything is sent.
   const loc = checkLocator(content.locator);
-  if (!loc.ok)
+  if (!loc.ok) {
+    const what =
+      loc.rule === "not-publishable"
+        ? "not publishable"
+        : loc.why === "MALFORMED"
+          ? "malformed"
+          : loc.rule
+            ? "not readable"
+            : "of a scheme no reader fetches";
     throw new EfsFault(
       "MISUSE",
-      `the external locator is ${loc.why === "MALFORMED" ? "malformed" : "of a scheme no reader fetches"}${loc.detail ? `: ${loc.detail}` : ""}`,
+      `the external locator is ${what}${loc.detail ? `: ${loc.detail}` : ""}`,
       {
         details: {
           why: loc.why,
           scheme: loc.scheme,
           ...(loc.detail ? { detail: loc.detail } : {}),
+          ...(loc.rule ? { rule: loc.rule } : {}),
         },
       },
     );
+  }
   if (!/^0x[0-9a-fA-F]{64}$/.test(content.sha256))
     throw new EfsFault("MISUSE", "sha256 must be 32 bytes of hex");
   if (content.length < 0n || content.length >= 1n << 256n)
@@ -229,7 +250,9 @@ export function buildContent(
   const digest = lower(content.sha256);
   const sentinelBody = encode.chunk(new Uint8Array());
   const sentinel = recordId(types.bytes, sentinelBody);
-  const body = encode.external(sentinel, content.length, digest, content.locator, mediaType);
+  // checkContent refused a malformed one already; any other scheme is published as given.
+  const locator = canonicalLocator(content.locator) ?? content.locator;
+  const body = encode.external(sentinel, content.length, digest, locator, mediaType);
   if (body.length > maxBodyBytes)
     return {
       ok: false,

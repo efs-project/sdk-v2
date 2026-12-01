@@ -17,6 +17,11 @@
         "location": "web3",
         "outcome": "FAILED",
         "detail": "UNSUPPORTED_LOCATOR: web3:// on chain 1; this client has RPC endpoints for chain 31337 only"
+      },
+      {
+        "location": "web3://0x0000000000000000000000000000000000000000:31337",
+        "outcome": "FAILED",
+        "detail": "no contract at 0x0000000000000000000000000000000000000000"
       }
     ],
     "evidence": {

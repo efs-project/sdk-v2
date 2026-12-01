@@ -171,7 +171,7 @@ export function fileChunks(efs: Efs, file: OpenedFile, o: StreamOpts = {}): File
       yield* ledger();
       return;
     }
-    if (file.layout === "external") {
+    if (file.layout === "external" || file.layout === "remote") {
       const got = await fetchExternal(efs, file, {
         ...call,
         ...(o.maxBytes !== undefined ? { maxBytes: o.maxBytes } : {}),

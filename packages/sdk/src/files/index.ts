@@ -34,6 +34,7 @@ export type {
 export { planEditFile } from "./edit.js";
 export type {
   CreateFileInput,
+  CreateFilePlanResult,
   CreateFileReview,
   CreateFolderInput,
   CreateFolderReview,
@@ -106,6 +107,16 @@ export {
   openPath,
   resolvePath,
 } from "./folders.js";
+export type {
+  AddLocationInput,
+  AddLocationOpts,
+  AddLocationPlanResult,
+  AddLocationReview,
+  RetrievalCheck,
+  RetrievalInput,
+  RetrievalOpts,
+} from "./location.js";
+export { checkRetrieval, planAddLocation } from "./location.js";
 export type { MediaTypeCheck } from "./media.js";
 export { MAX_MEDIA_TYPE_BYTES, normalizeMediaType } from "./media.js";
 export type {

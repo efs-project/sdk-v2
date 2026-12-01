@@ -8,6 +8,7 @@ import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Attempt, type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
 import type { Efs, Lens } from "../client.js";
+import { carrierFor } from "../content/carriers.js";
 import {
   CARRIER,
   decodeChunk,
@@ -19,6 +20,8 @@ import {
 import {
   type BlockRule,
   blockAdvice,
+  canonicalLocator,
+  carriesEncryptedReference,
   checkHttpUrl,
   DEFAULT_GATEWAYS,
   type GatewayPolicy,
@@ -50,7 +53,10 @@ import { clearTimer, setTimer } from "../core/platform.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
+import { digestSiblings, externalLocation } from "./siblings.js";
 import { readWeb3 } from "./web3read.js";
+
+export { externalLocation };
 
 export interface FileRef {
   kind: "file";
@@ -70,6 +76,11 @@ export interface Location {
   scheme: string;
   uri?: string;
   descriptor?: RecordId;
+  /**
+   * Set when the bytes came from another location of the same bytes (the digest list), not the revision's own:
+   * `publisher` is who published that location's record (its first admission).
+   */
+  other?: { publisher: PrincipalId };
 }
 
 export interface OpenedFile {
@@ -470,7 +481,6 @@ export async function resolveRevision(
           reason: reason("UNSUPPORTED_PROFILE", "never", "malformed external descriptor"),
         },
       };
-    const scheme = ext.locator.slice(0, Math.max(0, ext.locator.indexOf(":"))).toLowerCase();
     return {
       ok: true,
       value: {
@@ -480,7 +490,7 @@ export async function resolveRevision(
           size: ext.length,
           sha256: ext.sha256,
           layout: "external",
-          locations: [{ scheme, uri: ext.locator, descriptor }],
+          locations: [externalLocation(ext.locator, descriptor)],
           ...(ext.mediaType ? { mediaType: ext.mediaType } : {}),
         },
       },
@@ -577,6 +587,12 @@ export interface BytesOpts extends CallOpts {
    * with a path, credentials, http (without allowInsecureHttp) or a private host (without allowPrivateHosts) are MISUSE.
    */
   allowOrigins?: readonly string[];
+  /**
+   * When the revision's own location fails, read the digest list and try other locations of the same bytes (default
+   * true): a few batched RPC reads (the list, each entry's admission, publisher and record) and then those locations,
+   * within six timeouts in all. False: the revision's own location only.
+   */
+  otherLocations?: boolean;
 }
 
 /** Bounds on a span walk, independent of the sizes the tree declares. */
@@ -661,20 +677,31 @@ type BodyReader = {
   cancel(): Promise<void>;
 };
 
-/** Read a response body, refusing more than `max` bytes while reading (never trusting content-length alone). */
-async function boundedBody(
+/**
+ * @internal Read a response body, refusing more than `max` bytes while reading (never trusting content-length alone).
+ */
+export async function boundedBody(
   res: { body?: unknown; arrayBuffer(): Promise<ArrayBuffer> },
   max: bigint,
+  /** Wraps each read (an idle timeout between chunks); the reader is cancelled if it throws. */
+  eachRead: <T>(p: Promise<T>) => Promise<T> = (p) => p,
 ): Promise<Uint8Array | "TOO_LARGE"> {
   const reader = (res.body as { getReader?: () => BodyReader } | undefined)?.getReader?.();
   if (!reader) {
-    const all = new Uint8Array(await res.arrayBuffer());
+    const all = new Uint8Array(await eachRead(res.arrayBuffer()));
     return BigInt(all.length) > max ? "TOO_LARGE" : all;
   }
   const parts: Uint8Array[] = [];
   let total = 0n;
   for (;;) {
-    const { done, value } = await reader.read();
+    let next: { done: boolean; value?: Uint8Array };
+    try {
+      next = await eachRead(reader.read());
+    } catch (e) {
+      await reader.cancel().catch(() => {});
+      throw e;
+    }
+    const { done, value } = next;
     if (done) break;
     if (!value) continue;
     total += BigInt(value.length);
@@ -742,6 +769,7 @@ export function gatewayPolicyOf(efs: Efs, allowOrigins?: readonly string[]): Gat
   const base: GatewayPolicy = {
     ipfs: efs.gateways.ipfs ?? DEFAULT_GATEWAYS.ipfs,
     arweave: efs.gateways.arweave ?? DEFAULT_GATEWAYS.arweave,
+    swarm: efs.gateways.swarm ?? DEFAULT_GATEWAYS.swarm,
     allowSchemes: efs.gateways.allowSchemes ?? DEFAULT_GATEWAYS.allowSchemes,
     allowInsecureHttp: efs.gateways.allowInsecureHttp ?? false,
     allowPrivateHosts: efs.gateways.allowPrivateHosts ?? false,
@@ -781,9 +809,12 @@ export class Blocked {
 export type FetchResponse = Awaited<ReturnType<FetchLike>>;
 
 /**
- * @internal GET one candidate URL. Outside browsers, follow at most 5 redirects, checking every target against the
- * policy. A gateway the user configured (even a local, plain-http one) keeps that trust for hops on its own scheme
- * and port and its host or a subdomain (a subdomain gateway); every other target is checked as untrusted.
+ * @internal GET one candidate URL, with no cookies. Outside browsers, follow at most 5 redirects. A gateway the user
+ * configured (even a local, plain-http one) keeps that trust for hops on its own scheme and port and its host or a
+ * subdomain (a subdomain gateway); every other target is planned as a location of its own (its scheme must be allowed,
+ * or its origin granted for this call). A carrier whose redirect rule is "none" follows no redirect at all, and a
+ * stranger's location (`stranger`) follows no hop off its gateway: a 3xx is then a failed attempt (in browsers, which
+ * cannot check a hop, `redirect: "error"`).
  */
 export async function getChecked(
   fetchImpl: FetchLike,
@@ -793,11 +824,15 @@ export async function getChecked(
   signal: AbortSignalLike | undefined,
   timeout: Promise<never>,
   sameOriginOnly = false,
+  stranger = false,
 ): Promise<FetchResponse> {
+  const carrier = carrierFor(scheme);
+  const noRedirects = carrier?.redirects === "none";
   const follow = inBrowser();
   // Allowed only through allowOrigins: no other origin may ever see the request. A browser cannot be told "same
-  // origin only", so it refuses every redirect; elsewhere each hop must keep the exact origin.
-  const mode = follow ? (sameOriginOnly ? "error" : "follow") : "manual";
+  // origin only", so it refuses every redirect; elsewhere each hop must keep the exact origin. A carrier with no
+  // redirects: a browser errors on a 3xx, elsewhere it comes back as a failed response.
+  const mode = follow ? (sameOriginOnly || noRedirects || stranger ? "error" : "follow") : "manual";
   const start = sameOriginOnly ? originOfUrl(url) : null;
   const get = (u: string) =>
     Promise.race([
@@ -805,12 +840,14 @@ export async function getChecked(
         method: "GET",
         headers: {},
         redirect: mode,
+        credentials: "omit",
         ...(signal ? { signal } : {}),
       }),
       timeout,
     ]);
   let res = await get(url);
-  const gateway = scheme === "ipfs" || scheme === "ar" ? originOf(url) : null;
+  if (noRedirects) return res;
+  const gateway = carrier?.redirects === "within-gateway" ? originOf(url) : null;
   const gatewayPolicy: GatewayPolicy = {
     ...policy,
     allowInsecureHttp: true,
@@ -821,12 +858,25 @@ export async function getChecked(
     const target = next ? resolveUrl(next, url) : null;
     if (!target) break;
     if (start !== null && originOfUrl(target) !== start) break; // a granted origin never redirects elsewhere
+    if (carriesEncryptedReference(target)) break; // never followed, even within a gateway: it carries a key
     const trusted = withinGateway(gateway, originOf(target));
-    if (checkHttpUrl(target, trusted ? gatewayPolicy : policy) !== "ok") break;
+    if (
+      trusted
+        ? checkHttpUrl(target, gatewayPolicy) !== "ok"
+        : stranger || !offGatewayHopOk(target, policy)
+    )
+      break;
     res = await get(target);
   }
   return res;
 }
+
+/** An off-gateway hop is a location of its own: its scheme allowed (or its origin granted) and its host checked. */
+const offGatewayHopOk = (target: string, policy: GatewayPolicy): boolean => {
+  if (carriesEncryptedReference(target)) return false;
+  const p = planLocator(target, policy);
+  return p.ok && "urls" in p;
+};
 
 /** @internal The origin of a URL for attempt records (never the path or query). */
 export const originLabel = (url: string, fallback: string): string =>
@@ -837,6 +887,10 @@ export interface QueuedLocation {
   loc: Location;
   uri: string;
   hops: number;
+  /** An on-chain copy found through the digest list (no uri): read through the client's own RPC. */
+  ledger?: { layout: "chunk" | "span"; root: RecordId };
+  /** A location published by an author outside the Lens: no redirect off its gateway is followed. */
+  stranger?: true;
 }
 /** @internal The file's locations in order; redirects are inserted right after the location that sent them. */
 export const locationQueue = (file: OpenedFile): QueuedLocation[] =>
@@ -869,6 +923,15 @@ export function follow(
     return;
   }
   const target = location.startsWith("/") ? `${web3Label(from)}${location}` : location;
+  if (carriesEncryptedReference(target)) {
+    // Never followed, never repeated: the target carries a decryption key.
+    attempts.push({
+      location: label,
+      outcome: "FAILED",
+      detail: "redirected to an encrypted Swarm reference, which is never read",
+    });
+    return;
+  }
   attempts.push({
     location: label,
     outcome: "REDIRECTED",
@@ -890,6 +953,8 @@ export async function fetchExternal(
   efs: Efs,
   file: OpenedFile,
   o: BytesOpts,
+  /** checkRetrieval reads one location as it is: no cached bytes, no other locations. */
+  internal: { cache?: boolean; siblings?: boolean } = {},
 ): Promise<{
   grade: ByteGrade;
   bytes?: Uint8Array;
@@ -910,7 +975,7 @@ export async function fetchExternal(
     };
   // Verified bytes already held for this digest: re-checked, then served with no request at all (so no policy is
   // involved: nobody learns anything from a cache hit).
-  const hit = await cachedContent(efs, file);
+  const hit = internal.cache === false ? undefined : await cachedContent(efs, file);
   if (hit) {
     attempts.push({ location: "cache", outcome: "VERIFIED" });
     return { grade: "VERIFIED", bytes: hit, location: { scheme: "cache" }, attempts };
@@ -918,11 +983,132 @@ export async function fetchExternal(
   const keep = (bytes: Uint8Array) =>
     cachePut(() => efs._internal.cache.bytes.put(file.sha256, bytes));
   const fetchImpl = efs._internal.fetch ?? (globalThis as { fetch?: FetchLike }).fetch;
+  const timeoutMs = efs.gateways.timeoutMs ?? 10_000;
   let sawSupported = false;
   let lastBlocked: ByteGrade = "UNSUPPORTED_LOCATOR";
   const queue = locationQueue(file);
-  for (let qi = 0; qi < queue.length; qi++) {
-    const { loc, uri, hops } = queue[qi] as QueuedLocation;
+  let siblingsRead = internal.siblings === false || o.otherLocations === false;
+  /**
+   * How the read ends when nothing verifies: decided by the revision's own locations alone. Other locations are a
+   * bonus: a stranger's wrong bytes never make the file MISMATCH, and an unreachable one never hides the option
+   * that would unblock the file's own location (POLICY_BLOCKED).
+   */
+  let own: { attempts: number; sawSupported: boolean; lastBlocked: ByteGrade } | undefined;
+  let otherNote = "";
+  let siblingsUntil = Number.POSITIVE_INFINITY;
+  const Ctl = (globalThis as { AbortController?: new () => ControllerLike }).AbortController;
+  const outOfTime = (): void => {
+    attempts.push({
+      location: "digest-list",
+      outcome: "FAILED",
+      detail: `other locations stopped after ${(OTHER_LOCATIONS_TIMEOUTS * timeoutMs) / 1000} s`,
+    });
+  };
+  /**
+   * Run one read of another location within what is left of the pass's one deadline: past it, the read is aborted
+   * and the pass stops. The revision's own locations run as they always have.
+   */
+  const withinBudget = async <T>(
+    run: (opts: BytesOpts) => Promise<T>,
+  ): Promise<T | "OUT_OF_TIME"> => {
+    if (!own) return run(o);
+    const left = siblingsUntil - Date.now();
+    if (left <= 0) return "OUT_OF_TIME";
+    const ctl = Ctl ? new Ctl() : undefined;
+    const forward = (): void => ctl?.abort(o.signal?.reason);
+    o.signal?.addEventListener("abort", forward, { once: true });
+    let timer: unknown;
+    let expired = false;
+    try {
+      return await Promise.race([
+        run(ctl ? { ...o, signal: ctl.signal } : o),
+        new Promise<"OUT_OF_TIME">((resolve) => {
+          timer = setTimer(() => {
+            expired = true;
+            ctl?.abort(new Error("deadline"));
+            resolve("OUT_OF_TIME");
+          }, left);
+        }),
+      ]);
+    } catch (e) {
+      if (expired && !o.signal?.aborted) return "OUT_OF_TIME";
+      throw e;
+    } finally {
+      clearTimer(timer);
+      o.signal?.removeEventListener("abort", forward);
+    }
+  };
+  for (let qi = 0; ; qi++) {
+    if (qi >= queue.length) {
+      // The revision's own location failed: other locations of the same bytes, through the digest list (siblings.ts).
+      if (siblingsRead) break;
+      siblingsRead = true;
+      own = { attempts: attempts.length, sawSupported, lastBlocked };
+      throwIfAborted(o.signal);
+      const sib = await digestSiblings(efs, file, o);
+      if (!sib.ok)
+        attempts.push({
+          location: "digest-list",
+          outcome: "FAILED",
+          detail: sib.reason.detail ? `${sib.reason.code}: ${sib.reason.detail}` : sib.reason.code,
+        });
+      else {
+        if (sib.note) otherNote = sib.note;
+        // Never a location this read already tried (its own, or a redirect's target), compared by the spelling a
+        // reader requests (a carrier's one spelling; any other locator as written, never decoded).
+        const tried = new Set(queue.map((q) => sameKey(q.uri)).filter((u) => u !== ""));
+        for (const x of sib.siblings) {
+          if (x.loc.uri && tried.has(sameKey(x.loc.uri))) continue;
+          if (x.loc.uri) tried.add(sameKey(x.loc.uri));
+          queue.push({
+            loc: x.loc,
+            uri: x.loc.uri ?? "",
+            hops: 0,
+            ...(x.ledger ? { ledger: x.ledger } : {}),
+            ...(x.stranger ? { stranger: true as const } : {}),
+          });
+        }
+        // One deadline for all of them, so a list of slow strangers can't hold a read for minutes.
+        siblingsUntil = Date.now() + OTHER_LOCATIONS_TIMEOUTS * timeoutMs;
+      }
+      if (qi >= queue.length) break;
+    }
+    if (own && Date.now() >= siblingsUntil) {
+      outOfTime();
+      break;
+    }
+    const { loc, uri, hops, ledger, stranger } = queue[qi] as QueuedLocation;
+    if (ledger) {
+      sawSupported = true;
+      const copy = await withinBudget((opts) =>
+        readRange(
+          efs,
+          { ...file, layout: ledger.layout, root: ledger.root, locations: [loc] },
+          { offset: 0n, length: file.size },
+          opts,
+        ),
+      );
+      if (copy === "OUT_OF_TIME") {
+        outOfTime();
+        break;
+      }
+      if (
+        copy.grade === "VERIFIED" &&
+        copy.bytes &&
+        BigInt(copy.bytes.length) === file.size &&
+        sha256(copy.bytes) === file.sha256
+      ) {
+        attempts.push({ location: "ledger", outcome: "VERIFIED" });
+        await keep(copy.bytes);
+        return { grade: "VERIFIED", bytes: copy.bytes, location: loc, attempts };
+      }
+      attempts.push({
+        location: "ledger",
+        outcome: copy.grade === "MISMATCH" ? "MISMATCH" : "FAILED",
+        ...(copy.reason ? { detail: copy.reason.code } : {}),
+      });
+      continue;
+    }
     const plan = planLocator(uri, policy);
     if (!plan.ok) {
       attempts.push({
@@ -932,7 +1118,7 @@ export async function fetchExternal(
       });
       if (plan.why === "POLICY_BLOCKED") {
         lastBlocked = "POLICY_BLOCKED";
-        blocked.note(plan);
+        if (!own) blocked.note(plan);
       }
       continue;
     }
@@ -948,7 +1134,13 @@ export async function fetchExternal(
     if ("web3" in plan) {
       throwIfAborted(o.signal);
       const label = web3Label(plan.web3);
-      const out = await readWeb3(efs, plan.web3, { size: file.size, max }, o);
+      const out = await withinBudget((opts) =>
+        readWeb3(efs, plan.web3, { size: file.size, max }, opts),
+      );
+      if (out === "OUT_OF_TIME") {
+        outOfTime();
+        break;
+      }
       if (out.kind === "REDIRECT") {
         follow(queue, qi, out.location, plan.web3, loc, hops, attempts, label);
         continue;
@@ -965,6 +1157,7 @@ export async function fetchExternal(
       attempts.push({ location: label, outcome: "MISMATCH" });
       continue;
     }
+    let spent = false;
     for (const url of plan.urls) {
       throwIfAborted(o.signal);
       const origin = originLabel(url, plan.scheme);
@@ -972,19 +1165,33 @@ export async function fetchExternal(
         attempts.push({ location: origin, outcome: "FAILED", detail: "no fetch implementation" });
         continue;
       }
+      // Another location's gateway gets what is left of the pass's deadline, never a fresh full timeout.
+      const budget = own ? Math.min(timeoutMs, siblingsUntil - Date.now()) : timeoutMs;
+      if (budget <= 0) {
+        spent = true;
+        break;
+      }
+      // One controller per attempt, aborted on timeout or by the caller: a timed-out request never keeps downloading.
+      const ctl = Ctl ? new Ctl() : undefined;
+      const forward = (): void => ctl?.abort(o.signal?.reason);
+      o.signal?.addEventListener("abort", forward, { once: true });
       let timer: unknown;
       try {
         const timeout = new Promise<never>((_, reject) => {
-          timer = setTimer(() => reject(new Error("timeout")), efs.gateways.timeoutMs ?? 10_000);
+          timer = setTimer(() => {
+            ctl?.abort(new Error("timeout"));
+            reject(new Error("timeout"));
+          }, budget);
         });
         const res = await getChecked(
           fetchImpl,
           url,
           plan.scheme,
           policy,
-          o.signal,
+          ctl?.signal ?? o.signal,
           timeout,
           plan.originGrant === true,
+          stranger === true,
         );
         if (!res.ok) {
           attempts.push({ location: origin, outcome: "FAILED", detail: `HTTP ${res.status}` });
@@ -995,9 +1202,10 @@ export async function fetchExternal(
           attempts.push({ location: origin, outcome: "TOO_LARGE" });
           continue;
         }
-        const bytes = await Promise.race([boundedBody(res, max), timeout]);
+        // Never more than the file: a longer body stops at once (a wrong answer, never a download of maxBytes).
+        const bytes = await Promise.race([boundedBody(res, file.size), timeout]);
         if (bytes === "TOO_LARGE") {
-          attempts.push({ location: origin, outcome: "TOO_LARGE" });
+          attempts.push({ location: origin, outcome: "MISMATCH", detail: "longer than the file" });
           continue;
         }
         if (BigInt(bytes.length) === file.size && sha256(bytes) === file.sha256) {
@@ -1016,20 +1224,59 @@ export async function fetchExternal(
         });
       } finally {
         clearTimer(timer);
+        o.signal?.removeEventListener("abort", forward);
       }
     }
+    if (spent) {
+      outOfTime();
+      break;
+    }
   }
-  if (!sawSupported)
-    return lastBlocked === "POLICY_BLOCKED"
-      ? { grade: lastBlocked, attempts, reason: blocked.reason(), blockedOrigins: blocked.origins }
-      : { grade: lastBlocked, attempts };
-  const anyMismatch = attempts.some((a) => a.outcome === "MISMATCH");
+  const ownAttempts = own ? attempts.slice(0, own.attempts) : attempts;
+  const ownSupported = own ? own.sawSupported : sawSupported;
+  const ownBlocked = own ? own.lastBlocked : lastBlocked;
+  const also = otherNote ? `; other locations: ${otherNote}` : "";
+  if (!ownSupported)
+    return ownBlocked === "POLICY_BLOCKED"
+      ? {
+          grade: ownBlocked,
+          attempts,
+          reason: withDetail(blocked.reason(), also),
+          blockedOrigins: blocked.origins,
+        }
+      : {
+          grade: ownBlocked,
+          attempts,
+          ...(also ? { reason: reason("UNSUPPORTED_PROFILE", "never", also.slice(2)) } : {}),
+        };
+  const anyMismatch = ownAttempts.some((a) => a.outcome === "MISMATCH");
   return {
     grade: anyMismatch ? "MISMATCH" : "UNAVAILABLE",
     attempts,
-    reason: reason(anyMismatch ? "DIGEST_MISMATCH" : "GATEWAY_UNAVAILABLE", "transient"),
+    reason: also
+      ? reason(anyMismatch ? "DIGEST_MISMATCH" : "GATEWAY_UNAVAILABLE", "transient", also.slice(2))
+      : reason(anyMismatch ? "DIGEST_MISMATCH" : "GATEWAY_UNAVAILABLE", "transient"),
     ...(blocked.origins.length ? { blockedOrigins: blocked.origins } : {}),
   };
+}
+
+/** Other locations get this many timeouts in all (one deadline for the whole pass). */
+const OTHER_LOCATIONS_TIMEOUTS = 6;
+
+/** A reason with more words after its detail. */
+const withDetail = (r: Reason, more: string): Reason =>
+  more ? { ...r, detail: `${r.detail ?? r.code}${more}` } : r;
+
+/** How a location is compared with the ones a read already tried: a carrier's one spelling, else as written. */
+const sameKey = (uri: string): string => {
+  if (uri === "") return "";
+  const scheme = uri.slice(0, Math.max(0, uri.indexOf(":"))).toLowerCase();
+  return carrierFor(scheme) ? (canonicalLocator(uri) ?? uri) : uri;
+};
+
+interface ControllerLike {
+  signal: AbortSignalLike;
+  abort(reason?: unknown): void;
 }
 
 /** Read [offset, offset + length) of an opened file, verified. */
@@ -1124,7 +1371,7 @@ export async function readRange(
       evidence,
     };
   }
-  if (file.layout === "external") {
+  if (file.layout === "external" || file.layout === "remote") {
     const got = await fetchExternal(efs, file, o);
     const evidence = { attempts: [], requests: 0 };
     if (got.grade !== "VERIFIED" || !got.bytes)

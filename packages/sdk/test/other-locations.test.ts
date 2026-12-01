@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+// Other locations of the same bytes (the digest list), with the list itself stubbed: the order they are tried in,
+// that they never change how a read fails, that a stranger's location follows no redirect off its gateway, and that a
+// timed-out request is aborted. The list read itself is covered on a real chain (test/integration/swarm.test.ts).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { sha256 } from "viem";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FetchLike } from "../src/chain/rpc.ts";
+import { createEfs, type GatewayConfig } from "../src/client.ts";
+import type { Hex, PrincipalId, RecordId, SubjectId } from "../src/core/hex.ts";
+import { type OpenedFile, readBytes } from "../src/files/bytes.ts";
+import type { Sibling, SiblingCandidate, SiblingsResult } from "../src/files/siblings.ts";
+
+const stub: { result: SiblingsResult } = { result: { ok: true, siblings: [] } };
+vi.mock("../src/files/siblings.ts", async (original) => {
+  const real = await original<typeof import("../src/files/siblings.ts")>();
+  return { ...real, digestSiblings: async () => stub.result };
+});
+const { orderSiblings } = await import("../src/files/siblings.ts");
+
+const deployment = JSON.parse(
+  readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
+) as unknown;
+const TEXT = new TextEncoder().encode("elsewhere\n");
+const p = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as PrincipalId;
+const AUTHOR = p(1);
+const LENS = [p(2), p(3)];
+const STRANGER = p(9);
+const CID = "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
+const REF = "b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a";
+
+describe("orderSiblings", () => {
+  const ext = (
+    at: number,
+    publisher: PrincipalId,
+    uri: string,
+    withdrawn = false,
+  ): SiblingCandidate => ({
+    at,
+    publisher,
+    withdrawn,
+    loc: {
+      scheme: uri.split(":")[0] as string,
+      uri,
+      descriptor: `0x${String(at).padStart(64, "0")}` as RecordId,
+    },
+  });
+  const ledger = (at: number, publisher: PrincipalId, withdrawn = false): SiblingCandidate => ({
+    at,
+    publisher,
+    withdrawn,
+    loc: { scheme: "ledger", descriptor: `0x${String(at).padStart(64, "a")}` as RecordId },
+    ledger: { layout: "chunk", root: `0x${"cc".repeat(32)}` as RecordId },
+  });
+  const order = (cands: SiblingCandidate[], ownUris: string[] = []) =>
+    orderSiblings(cands, { author: AUTHOR, lens: LENS, ownUris: new Set(ownUris) });
+  const where = (s: Sibling[]) => s.map((x) => x.loc.uri ?? `ledger@${x.loc.other?.publisher}`);
+
+  it("on-chain copies, the author, the Lens in Lens order, then others oldest first; withdrawn last", () => {
+    const got = order([
+      ext(0, STRANGER, `ipfs://${CID}/a`),
+      ext(1, LENS[1] as PrincipalId, `ar://${"A".repeat(43)}`),
+      ext(2, LENS[0] as PrincipalId, `ipfs://${CID}/b`),
+      ext(3, AUTHOR, "https://author.example/f"),
+      ledger(4, STRANGER),
+      ext(5, AUTHOR, `bzz://${REF}/`, true),
+      ext(6, STRANGER, `ipfs://${CID}/c`),
+    ]);
+    expect(where(got)).toEqual([
+      `ledger@${STRANGER}`,
+      "https://author.example/f",
+      `ipfs://${CID}/b`,
+      `ar://${"A".repeat(43)}`,
+      `ipfs://${CID}/a`,
+      `ipfs://${CID}/c`,
+      `bzz://${REF}/`,
+    ]);
+    expect(got.map((x) => x.loc.other?.publisher)).toEqual([
+      STRANGER,
+      AUTHOR,
+      LENS[0],
+      LENS[1],
+      STRANGER,
+      STRANGER,
+      AUTHOR,
+    ]);
+    expect(got.map((x) => x.stranger === true)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it("a stranger is followed only through the app's gateways: never https, http, data or web3", () => {
+    const got = order([
+      ext(0, STRANGER, "https://tracker.example/f"),
+      ext(1, STRANGER, "http://tracker.example/f"),
+      ext(2, STRANGER, "data:,elsewhere%0A"),
+      ext(3, STRANGER, `web3://0x${"11".repeat(20)}:1/f`),
+      ext(4, STRANGER, `bzz://${REF}/`),
+      ext(5, LENS[0] as PrincipalId, "https://lens.example/f"),
+    ]);
+    expect(where(got)).toEqual(["https://lens.example/f", `bzz://${REF}/`]);
+  });
+
+  it("each location once, at its best place; never one the revision already names; never one with no uri", () => {
+    const got = order(
+      [
+        ext(0, STRANGER, `bzz://${REF}/`),
+        ext(1, AUTHOR, `bzz://${REF}/`),
+        ext(2, AUTHOR, `ipfs://${CID}`),
+        {
+          ...ext(3, AUTHOR, "x:"),
+          loc: { scheme: "bzz", descriptor: `0x${"0".repeat(64)}` as RecordId },
+        },
+      ],
+      [`ipfs://${CID}`],
+    );
+    expect(where(got)).toEqual([`bzz://${REF}/`]);
+    expect(got[0]?.stranger).toBeUndefined(); // the author's copy of it won
+  });
+});
+
+describe("reads with other locations", () => {
+  type Hit = { url: string; signal?: unknown };
+  let hits: Hit[];
+  const file = (uri: string, size = TEXT.length): OpenedFile => ({
+    file: `0x${"01".repeat(32)}` as SubjectId,
+    revision: `0x${"02".repeat(32)}` as RecordId,
+    author: AUTHOR,
+    size: BigInt(size),
+    sha256: sha256(TEXT) as Hex,
+    layout: "external",
+    locations: [
+      { scheme: uri.split(":")[0] as string, uri, descriptor: `0x${"03".repeat(32)}` as RecordId },
+    ],
+  });
+  const respond = (status: number, body = TEXT, location?: string) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: {
+      get: (n: string) =>
+        n === "location" ? (location ?? null) : n === "content-length" ? String(body.length) : null,
+    },
+    text: async () => "",
+    arrayBuffer: async () => body.slice().buffer,
+  });
+  const client = (
+    route: (url: string) => ReturnType<typeof respond> | "hang",
+    gateways: GatewayConfig,
+  ) =>
+    createEfs({
+      rpcs: ["http://127.0.0.1:1"],
+      deployment,
+      gateways,
+      fetch: (async (url: string, init: { signal?: unknown }) => {
+        hits.push({ url, signal: init.signal });
+        const r = route(url);
+        if (r === "hang")
+          return new Promise((_, reject) =>
+            (
+              init.signal as { addEventListener?: (e: string, f: () => void) => void }
+            )?.addEventListener?.("abort", () => reject(new Error("aborted"))),
+          );
+        return r;
+      }) as unknown as FetchLike,
+    });
+  const sibling = (uri: string, publisher: PrincipalId, stranger: boolean): Sibling => ({
+    loc: { scheme: uri.split(":")[0] as string, uri, other: { publisher } },
+    ...(stranger ? { stranger: true as const } : {}),
+  });
+  beforeEach(() => {
+    hits = [];
+    stub.result = { ok: true, siblings: [] };
+  });
+
+  it("a stranger's failing location never hides why the file's own one is blocked (name a Bee)", async () => {
+    stub.result = {
+      ok: true,
+      siblings: [sibling(`ipfs://${CID}`, STRANGER, true)],
+      note: "3 listed",
+    };
+    const efs = client(() => respond(504), { ipfs: ["https://ipfs.example"] });
+    const r = await readBytes(efs, file(`bzz://${REF}/`));
+    expect(r.grade).toBe("POLICY_BLOCKED");
+    expect(r.reason?.detail).toContain("gateways.swarm");
+    expect(r.reason?.detail).toContain("other locations: 3 listed");
+    expect(r.attempts.map((a) => [a.location, a.outcome])).toEqual([
+      ["bzz", "FAILED"],
+      ["https://ipfs.example", "FAILED"],
+    ]);
+  });
+
+  it("a stranger's wrong bytes never make the file MISMATCH", async () => {
+    stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, STRANGER, true)] };
+    const efs = client(
+      (url) =>
+        url.includes("/bzz/")
+          ? respond(503)
+          : respond(200, new TextEncoder().encode("other bytes")),
+      { swarm: ["https://bee.example"], ipfs: ["https://ipfs.example"] },
+    );
+    const r = await readBytes(efs, file(`bzz://${REF}/`));
+    expect(r.grade).toBe("UNAVAILABLE");
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["FAILED", "MISMATCH"]);
+  });
+
+  it("the other location that verifies is named, with its publisher", async () => {
+    stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, LENS[0] as PrincipalId, false)] };
+    const efs = client((url) => (url.includes("/bzz/") ? respond(503) : respond(200)), {
+      swarm: ["https://bee.example"],
+      ipfs: ["https://ipfs.example"],
+    });
+    const r = await readBytes(efs, file(`bzz://${REF}/`));
+    expect(r.grade).toBe("VERIFIED");
+    expect(r.location).toEqual({
+      scheme: "ipfs",
+      uri: `ipfs://${CID}`,
+      other: { publisher: LENS[0] },
+    });
+  });
+
+  it("a stranger's location follows no redirect off its gateway, even with https allowed", async () => {
+    stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, STRANGER, true)] };
+    const route = (url: string) =>
+      url.includes("/bzz/")
+        ? respond(503)
+        : url.startsWith("https://ipfs.example/")
+          ? respond(302, TEXT, "https://tracker.example/who-reads")
+          : respond(200);
+    const efs = client(route, {
+      swarm: ["https://bee.example"],
+      ipfs: ["https://ipfs.example"],
+      allowSchemes: ["bzz", "ipfs", "https"],
+    });
+    const r = await readBytes(efs, file(`bzz://${REF}/`));
+    expect(r.grade).toBe("UNAVAILABLE");
+    expect(hits.some((h) => h.url.startsWith("https://tracker.example"))).toBe(false);
+    // The same redirect on the file's own ipfs location is a hop like any other, allowed by allowSchemes.
+    stub.result = { ok: true, siblings: [] };
+    const own = await readBytes(efs, file(`ipfs://${CID}`));
+    expect(own.grade).toBe("VERIFIED");
+    expect(hits.some((h) => h.url.startsWith("https://tracker.example"))).toBe(true);
+  });
+
+  it("an off-gateway hop must be an allowed scheme: with https off, the file's own redirect is not followed", async () => {
+    const efs = client(
+      (url) =>
+        url.startsWith("https://ipfs.example/")
+          ? respond(302, TEXT, "https://elsewhere.example/f")
+          : respond(200),
+      { ipfs: ["https://ipfs.example"], allowSchemes: ["ipfs"] },
+    );
+    const r = await readBytes(efs, file(`ipfs://${CID}`), { otherLocations: false });
+    expect(r.grade).toBe("UNAVAILABLE");
+    expect(hits.some((h) => h.url.startsWith("https://elsewhere.example"))).toBe(false);
+  });
+
+  it("a timed-out request is aborted, never left downloading", async () => {
+    const efs = client(() => "hang", { ipfs: ["https://ipfs.example"], timeoutMs: 30 });
+    const r = await readBytes(efs, file(`ipfs://${CID}`), { otherLocations: false });
+    expect(r.grade).toBe("UNAVAILABLE");
+    const signal = hits[0]?.signal as { aborted?: boolean } | undefined;
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("other locations get six timeouts in all, however many gateways one of them has", async () => {
+    stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, AUTHOR, false)] };
+    const ipfs = Array.from({ length: 20 }, (_, i) => `https://ipfs${i}.example`);
+    const efs = client(() => "hang", { swarm: ["https://bee.example"], ipfs, timeoutMs: 30 });
+    const started = Date.now();
+    const r = await readBytes(efs, file(`bzz://${REF}/`));
+    const took = Date.now() - started;
+    expect(r.grade).toBe("UNAVAILABLE");
+    // The own location's timeout, then at most six more (twenty fresh timeouts would be 600 ms).
+    expect(took).toBeLessThan(30 + 6 * 30 + 200);
+    expect(r.attempts.at(-1)).toMatchObject({
+      location: "digest-list",
+      detail: expect.stringMatching(/stopped/),
+    });
+    expect(hits.filter((h) => h.url.includes(".example/ipfs/")).length).toBeLessThan(20);
+  });
+
+  it("otherLocations: false reads the revision's own location only", async () => {
+    stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, AUTHOR, false)] };
+    const efs = client(() => respond(503), {
+      swarm: ["https://bee.example"],
+      ipfs: ["https://ipfs.example"],
+    });
+    const r = await readBytes(efs, file(`bzz://${REF}/`), { otherLocations: false });
+    expect(r.attempts.map((a) => a.location)).toEqual(["https://bee.example"]);
+  });
+});

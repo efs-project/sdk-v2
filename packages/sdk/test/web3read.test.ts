@@ -36,9 +36,14 @@ function hostile(chunkBytes: number, statusCode = 200) {
         parentHash: `0x${"aa".repeat(32)}`,
       };
     if (req.method === "eth_call") {
-      calls++;
       const { data } = req.params[0] as { data: Hex };
-      const f = decodeFunctionData({ abi, data });
+      let f: ReturnType<typeof decodeFunctionData<typeof abi>>;
+      try {
+        f = decodeFunctionData({ abi, data });
+      } catch {
+        return null; // not the hostile contract (the digest-list reads after it fails): no such ledger here
+      }
+      calls++; // calls to the hostile contract only: what amplification would multiply
       if (f.functionName === "resolveMode")
         return encodeFunctionResult({
           abi,

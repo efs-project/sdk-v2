@@ -34,6 +34,10 @@
  * `planFolderEntry(efs, writer, { folder, name, target })` places your entry pointing at an existing folder: a folder
  * reachable two ways, or a cycle, which it deliberately allows (the chain does).
  * All are for tests on a real chain; an app does not need them.
+ *
+ * `mockBee()` is an in-memory Bee (upload, bzz reads, stamps) with switches for the failure cases (`mode`): pass its
+ * `fetch` to createEfs or uploadToSwarm, call `handle(request)` from a Playwright `page.route`, or serve it over
+ * HTTP with `serveMockBee` from `@efs/sdk/node`. Its references are a stand-in, not Swarm's.
  */
 import type { Eip1193Like, FetchLike } from "../chain/rpc.js";
 import { utf8Encode } from "../core/platform.js";
@@ -55,6 +59,14 @@ export {
   planLoneHide,
   planOtherEntry,
 } from "../files/entries.js";
+export type {
+  MockBee,
+  MockBeeMode,
+  MockBeeRequest,
+  MockBeeResponse,
+  MockBeeUpload,
+} from "./bee.js";
+export { mockBee } from "./bee.js";
 
 export interface RpcCall {
   /** The request body as sent: one JSON-RPC object or a batch array. */

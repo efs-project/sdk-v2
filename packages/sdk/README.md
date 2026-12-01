@@ -37,11 +37,14 @@ journal, a stream that cannot continue, or an internal invariant.
 A file stored outside the chain may list a publisher's `https://` location. That server is chosen by the file's
 author and sees the reader's IP address, so the SDK does not fetch it unless the app allows it. A blocked read is
 `POLICY_BLOCKED`. Its `blockedOrigins` names the origins, and its `reason` names the exact option that would
-allow each one. IPFS and Arweave locations go through the configured gateways and are allowed by default.
+allow each one. IPFS, Arweave and Swarm locations go through the gateways the app names (`gateways.ipfs`, `arweave`,
+`swarm`; none by default) and their schemes are allowed by default (`DEFAULT_ALLOW_SCHEMES`).
 
 ```ts
+import { createEfs, DEFAULT_ALLOW_SCHEMES } from "@efs/sdk";
+
 // Always (an app setting): allow https locations for this client.
-const efs = createEfs({ rpcs, deployment, gateways: { allowSchemes: ["https", "ipfs", "ar", "data"] } });
+const efs = createEfs({ rpcs, deployment, gateways: { allowSchemes: [...DEFAULT_ALLOW_SCHEMES, "https"] } });
 
 // Once ("Load from files.example.org"): allow one exact origin for one call. No redirect may leave that origin.
 await readBytes(efs, opened.file, { allowOrigins: ["https://files.example.org"] });
@@ -109,14 +112,15 @@ if (edit.status === "BASE_CHANGED") {
 | --- | --- |
 | `@efs/sdk` | `createEfs`, pinning, names, links, ids, `principalDisplay` (and `efs.lens.displayOf`), the JSON codec, memory caches |
 | `@efs/sdk/links` | the route and link grammar alone, with no runtime dependencies (for startup routers) |
-| `@efs/sdk/files` | `openFile`, `readBytes`, `readRange`, `fileChunks`, `unverifiedChunks`, `planEditFile`, `fileVersions` (everyone's versions of a file); folders and homes (an address as a parent): `listFolder`, `lookupEntry`, `resolvePath`, `openObject`, `openPath`, `openHome`, `listRemoved`, and the planners `planCreateFile`, `planCreateFolder`, `planMoveEntries`, `planRemoveEntries`, `planRestoreEntries`, `planHideEntries`, `planUnhideEntries` |
+| `@efs/sdk/files` | `openFile`, `readBytes`, `readRange`, `fileChunks`, `unverifiedChunks`, `planEditFile`, `fileVersions` (everyone's versions of a file), `checkRetrieval` and `planAddLocation` (external locations); folders and homes (an address as a parent): `listFolder`, `lookupEntry`, `resolvePath`, `openObject`, `openPath`, `openHome`, `listRemoved`, and the planners `planCreateFile`, `planCreateFolder`, `planMoveEntries`, `planRemoveEntries`, `planRestoreEntries`, `planHideEntries`, `planUnhideEntries` |
 | `@efs/sdk/actions` | `createWriter`: plan, review, send and reconcile writes, exactly once |
 | `@efs/sdk/tags` | topics, tags and homes: `planTag`, `planDeny`, `planUntag`, `planLabel`, `planSame`, `planBroader`, `topicItems`, `tagsOf`, `topicChildren`, `wordPage`, `labelOf`, `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf` |
+| `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: bytes onto Swarm through the app's own Bee |
 | `@efs/sdk/web` | `streamFile` / `streamUnverified` (ReadableStream) |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, the durable write journal for pages and workers |
 | `@efs/sdk/web/cache` | `indexedDbByteStore`, an opt-in persistent cache of verified bytes |
-| `@efs/sdk/node` | `fileJournal` (Node only) |
-| `@efs/sdk/testing` | RPC transcript replay for chain-free tests; `planLoneHide`, `planOtherEntry`, `planHeadNo` and `planHeadRelease` for fixture tests (development only) |
+| `@efs/sdk/node` | `fileJournal`, `serveMockBee` (Node only) |
+| `@efs/sdk/testing` | RPC transcript replay for chain-free tests; `mockBee` (an in-memory Bee); `planLoneHide`, `planOtherEntry`, `planHeadNo` and `planHeadRelease` for fixture tests (development only) |
 | `@efs/sdk/fixtures/*.json` | recorded results and RPC transcripts from a real fixture chain |
 
 License: MIT.

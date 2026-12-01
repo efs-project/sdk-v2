@@ -381,6 +381,22 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
       });
       return v ? { kind: "tags.label", ...v } : undefined;
     }
+    case "files.addLocation": {
+      const v = same((e) => {
+        const descriptor = word(e, "descriptor");
+        const sha256 = word(e, "sha256");
+        const locator = text(e, "locator");
+        const size = e.args["size"];
+        return descriptor &&
+          sha256 &&
+          locator &&
+          size !== undefined &&
+          /^(0|[1-9][0-9]*)$/.test(size)
+          ? { descriptor, locator, sha256, size }
+          : undefined;
+      });
+      return v ? { kind: "files.addLocation", ...v } : undefined;
+    }
     case "tags.same":
     case "tags.broader": {
       const v = same((e) => {
