@@ -997,6 +997,47 @@ export async function fetchExternal(
   let otherNote = "";
   let siblingsUntil = Number.POSITIVE_INFINITY;
   const Ctl = (globalThis as { AbortController?: new () => ControllerLike }).AbortController;
+  const outOfTime = (): void => {
+    attempts.push({
+      location: "digest-list",
+      outcome: "FAILED",
+      detail: `other locations stopped after ${(OTHER_LOCATIONS_TIMEOUTS * timeoutMs) / 1000} s`,
+    });
+  };
+  /**
+   * Run one read of another location within what is left of the pass's one deadline: past it, the read is aborted
+   * and the pass stops. The revision's own locations run as they always have.
+   */
+  const withinBudget = async <T>(
+    run: (opts: BytesOpts) => Promise<T>,
+  ): Promise<T | "OUT_OF_TIME"> => {
+    if (!own) return run(o);
+    const left = siblingsUntil - Date.now();
+    if (left <= 0) return "OUT_OF_TIME";
+    const ctl = Ctl ? new Ctl() : undefined;
+    const forward = (): void => ctl?.abort(o.signal?.reason);
+    o.signal?.addEventListener("abort", forward, { once: true });
+    let timer: unknown;
+    let expired = false;
+    try {
+      return await Promise.race([
+        run(ctl ? { ...o, signal: ctl.signal } : o),
+        new Promise<"OUT_OF_TIME">((resolve) => {
+          timer = setTimer(() => {
+            expired = true;
+            ctl?.abort(new Error("deadline"));
+            resolve("OUT_OF_TIME");
+          }, left);
+        }),
+      ]);
+    } catch (e) {
+      if (expired && !o.signal?.aborted) return "OUT_OF_TIME";
+      throw e;
+    } finally {
+      clearTimer(timer);
+      o.signal?.removeEventListener("abort", forward);
+    }
+  };
   for (let qi = 0; ; qi++) {
     if (qi >= queue.length) {
       // The revision's own location failed: other locations of the same bytes, through the digest list (siblings.ts).
@@ -1032,23 +1073,25 @@ export async function fetchExternal(
       }
       if (qi >= queue.length) break;
     }
-    if (own && Date.now() > siblingsUntil) {
-      attempts.push({
-        location: "digest-list",
-        outcome: "FAILED",
-        detail: `other locations stopped after ${(OTHER_LOCATIONS_TIMEOUTS * timeoutMs) / 1000} s`,
-      });
+    if (own && Date.now() >= siblingsUntil) {
+      outOfTime();
       break;
     }
     const { loc, uri, hops, ledger, stranger } = queue[qi] as QueuedLocation;
     if (ledger) {
       sawSupported = true;
-      const copy = await readRange(
-        efs,
-        { ...file, layout: ledger.layout, root: ledger.root, locations: [loc] },
-        { offset: 0n, length: file.size },
-        o,
+      const copy = await withinBudget((opts) =>
+        readRange(
+          efs,
+          { ...file, layout: ledger.layout, root: ledger.root, locations: [loc] },
+          { offset: 0n, length: file.size },
+          opts,
+        ),
       );
+      if (copy === "OUT_OF_TIME") {
+        outOfTime();
+        break;
+      }
       if (
         copy.grade === "VERIFIED" &&
         copy.bytes &&
@@ -1091,7 +1134,13 @@ export async function fetchExternal(
     if ("web3" in plan) {
       throwIfAborted(o.signal);
       const label = web3Label(plan.web3);
-      const out = await readWeb3(efs, plan.web3, { size: file.size, max }, o);
+      const out = await withinBudget((opts) =>
+        readWeb3(efs, plan.web3, { size: file.size, max }, opts),
+      );
+      if (out === "OUT_OF_TIME") {
+        outOfTime();
+        break;
+      }
       if (out.kind === "REDIRECT") {
         follow(queue, qi, out.location, plan.web3, loc, hops, attempts, label);
         continue;
@@ -1108,12 +1157,19 @@ export async function fetchExternal(
       attempts.push({ location: label, outcome: "MISMATCH" });
       continue;
     }
+    let spent = false;
     for (const url of plan.urls) {
       throwIfAborted(o.signal);
       const origin = originLabel(url, plan.scheme);
       if (!fetchImpl) {
         attempts.push({ location: origin, outcome: "FAILED", detail: "no fetch implementation" });
         continue;
+      }
+      // Another location's gateway gets what is left of the pass's deadline, never a fresh full timeout.
+      const budget = own ? Math.min(timeoutMs, siblingsUntil - Date.now()) : timeoutMs;
+      if (budget <= 0) {
+        spent = true;
+        break;
       }
       // One controller per attempt, aborted on timeout or by the caller: a timed-out request never keeps downloading.
       const ctl = Ctl ? new Ctl() : undefined;
@@ -1125,7 +1181,7 @@ export async function fetchExternal(
           timer = setTimer(() => {
             ctl?.abort(new Error("timeout"));
             reject(new Error("timeout"));
-          }, timeoutMs);
+          }, budget);
         });
         const res = await getChecked(
           fetchImpl,
@@ -1170,6 +1226,10 @@ export async function fetchExternal(
         clearTimer(timer);
         o.signal?.removeEventListener("abort", forward);
       }
+    }
+    if (spent) {
+      outOfTime();
+      break;
     }
   }
   const ownAttempts = own ? attempts.slice(0, own.attempts) : attempts;

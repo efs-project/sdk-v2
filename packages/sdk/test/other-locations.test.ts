@@ -269,6 +269,23 @@ describe("reads with other locations", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("other locations get six timeouts in all, however many gateways one of them has", async () => {
+    stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, AUTHOR, false)] };
+    const ipfs = Array.from({ length: 20 }, (_, i) => `https://ipfs${i}.example`);
+    const efs = client(() => "hang", { swarm: ["https://bee.example"], ipfs, timeoutMs: 30 });
+    const started = Date.now();
+    const r = await readBytes(efs, file(`bzz://${REF}/`));
+    const took = Date.now() - started;
+    expect(r.grade).toBe("UNAVAILABLE");
+    // The own location's timeout, then at most six more (twenty fresh timeouts would be 600 ms).
+    expect(took).toBeLessThan(30 + 6 * 30 + 200);
+    expect(r.attempts.at(-1)).toMatchObject({
+      location: "digest-list",
+      detail: expect.stringMatching(/stopped/),
+    });
+    expect(hits.filter((h) => h.url.includes(".example/ipfs/")).length).toBeLessThan(20);
+  });
+
   it("otherLocations: false reads the revision's own location only", async () => {
     stub.result = { ok: true, siblings: [sibling(`ipfs://${CID}`, AUTHOR, false)] };
     const efs = client(() => respond(503), {
