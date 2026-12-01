@@ -23,7 +23,13 @@ import type { Journal } from "../../src/actions/journal.ts";
 import type { SequencePartInput } from "../../src/actions/sequence.ts";
 import type { ActionData, EffectView } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
-import { decodeChunk, decodeContent, decodeRevision, decodeSpan } from "../../src/content/codec.ts";
+import {
+  decodeChunk,
+  decodeContent,
+  decodeExternal,
+  decodeRevision,
+  decodeSpan,
+} from "../../src/content/codec.ts";
 import { type Address, bytesToHex, type Hex, hexToBytes, lower } from "../../src/core/hex.ts";
 import { utf8Encode } from "../../src/core/platform.ts";
 import { planEditFile } from "../../src/files/edit.ts";
@@ -37,6 +43,7 @@ import {
   planUnhideEntries,
 } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
+import { planAddLocation } from "../../src/files/location.ts";
 import { ledgerAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import {
@@ -95,6 +102,7 @@ const T = {
   root: typeOf("files-root/1"),
   child: typeOf("files-child/1"),
   content: typeOf("files-content/1"),
+  external: typeOf("files-external/1"),
   bytes: typeOf("files-bytes/1"),
   span: typeOf("files-span/1"),
   directory: typeOf("files-directory/1"),
@@ -493,6 +501,31 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
       revisions.push({ id: a.target, code: "files.edit", args, content });
       p.did.push({ code: "files.edit", args, stage: "finish" });
     });
+    // Another location: a files-external/1 record that no revision here names, and the empty chunk it references.
+    actions.forEach((a, i) => {
+      if (p.used.has(i) || a.kind !== ACTION.PUBLISH || a.typeId !== T.external) return;
+      const body = p.tx.bodies[i] as Hex;
+      const e = decodeExternal(hexToBytes(body));
+      if (!e) return;
+      use(i);
+      const bytesRef = lower(bytesToHex(hexToBytes(body).subarray(0, 32)));
+      const chunk = pubs.get(bytesRef);
+      if (chunk?.typeId === T.bytes && decodeChunk(chunk.body)?.payload.length === 0) {
+        const j = pubIndex(bytesRef);
+        if (j >= 0) use(j);
+      }
+      p.did.push({
+        code: "files.addLocation",
+        args: {
+          descriptor: lower(recordId(T.external, body)),
+          locator: e.locator,
+          sha256: lower(e.sha256),
+          size: String(e.length),
+          ...(e.mediaType ? { mediaType: e.mediaType } : {}),
+        },
+        stage: "finish",
+      });
+    });
     // Folder entries left: moves (a release followed by a bind), restores, removes, hides and unhides.
     const mine = (a: Tx["actions"][number]) =>
       p.tx.pre.get(lower(bindingKey(ME, positionKey(a.purpose, a.subject, a.role)))) as Head;
@@ -861,6 +894,38 @@ describe("folders and files: every planner, signed as reviewed", () => {
     expect(progress.state).toBe("COMPLETE");
     expect(r.review.sha256).toBe(lower(sha256(content)));
     expect(r.review.size).toBe(40_000n);
+  });
+
+  it("planAddLocation: one location record and its empty chunk, no bind", async () => {
+    const bytes = bytesOf(1_000, 11);
+    const locator = `bzz://${"c0".repeat(32)}/`;
+    const r = planned(
+      await planAddLocation(
+        efs,
+        { principal: ME },
+        {
+          content: {
+            kind: "external",
+            length: 1_000n,
+            sha256: sha256(bytes),
+            locator: `BZZ://${"C0".repeat(32)}`, // published in its one spelling
+            verify: false, // what is signed, not whether a Bee serves it (test/integration/swarm.test.ts)
+          },
+          mediaType: "Application/Octet-Stream",
+        },
+      ),
+    );
+    expect(r.review).toMatchObject({ locator, mediaType: "application/octet-stream", records: 2 });
+    const { progress, asked } = await run(r.parts);
+    signedIsReviewed(r.parts, asked, known());
+    expect(progress.state).toBe("COMPLETE");
+    expect(progress.effect).toEqual({
+      kind: "files.addLocation",
+      descriptor: r.review.descriptor,
+      locator,
+      sha256: lower(sha256(bytes)),
+      size: "1000",
+    });
   });
 
   it("planMoveEntries: a rename and a move to another folder", async () => {

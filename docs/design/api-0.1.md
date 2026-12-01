@@ -787,7 +787,8 @@ Every location still goes through the gateway policy. A file whose descriptor is
 - **`planAddLocation(efs, writer, { content, mediaType? })`** plans one `files-external/1` record (and the empty chunk
   every external descriptor references), no bind: another location for bytes any file may already name. Anyone may
   publish one; readers order it by who published it (above). The same location with another media type is another
-  record.
+  record. Its save's effect is `files.addLocation` (SequenceEffect `{ kind: "files.addLocation", descriptor,
+  locator, sha256, size }`): what the person signs, checked by the signed-equals-reviewed suite.
 - **`uploadToSwarm({ endpoint, bytes, name?, contentType?, postageBatchId? })`** (`@efs/sdk/swarm`) sends `POST
   <endpoint>/bzz?name=…` to the app's own Bee and returns `{ ok: true, reference, locator, length, sha256 }`, the
   locator in its canonical spelling and the claim computed from the bytes. No cookies, no redirects, no tokens, never

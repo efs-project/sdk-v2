@@ -152,7 +152,13 @@ export type SequenceEffect =
   /** A label of a topic or home in one language, or (remove) its RELEASE. */
   | { kind: "tags.label"; subject: Hex; lang: string; remove: boolean }
   /** "Same as" or "broader than" between two topics, or (remove) its RELEASE. */
-  | { kind: "tags.same" | "tags.broader"; subject: Hex; other: Hex; remove: boolean };
+  | { kind: "tags.same" | "tags.broader"; subject: Hex; other: Hex; remove: boolean }
+  /**
+   * Another location published for bytes (planAddLocation): its files-external/1 record, the locator as published,
+   * and the bytes' sha256 and size (a decimal string). Any file whose revision has that sha256 and size can be read
+   * from it.
+   */
+  | { kind: "files.addLocation"; descriptor: Hex; locator: string; sha256: Hex; size: string };
 
 export interface SequenceRecord {
   schema: "efs-sdk-sequence/1";

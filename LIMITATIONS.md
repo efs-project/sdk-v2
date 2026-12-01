@@ -53,7 +53,9 @@ depend on anything in this repository yet.
   - Only the SDK that uploaded a file can promise the empty-path spelling (`bzz://<ref>/`); a locator with the index
     document's own name is a second record for the same bytes.
 - **Other locations (the digest list):** at most 32 entries are read, from the list's start; the Lens tier is the
-  client's default Lens (byte reads take no Lens). A save of `planAddLocation` carries no named `SequenceEffect` yet.
+  client's default Lens (byte reads take no Lens).
+- **Uploads are held in memory:** `uploadToSwarm` takes a `Uint8Array` (the client caps uploads at 50 MiB). A
+  streaming upload is a follow-up.
 - **Authoring as a contract principal:** the writer is key-principal only.
 - **Edits of another author's revision:** guarded, the chain checks the base (your HEAD and every Lens author's up to
   the base's author: `review.chainChecked`); unguarded, only the planning-time base check covers it ("Writes" below).

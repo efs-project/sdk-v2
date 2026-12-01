@@ -295,6 +295,24 @@ export async function unverifiedLocation(
 
 // ---- another location for the same bytes
 
+/** A locator's network, for an effect's words. */
+const carrierName = (locator: string): string => {
+  const scheme = locator.slice(0, Math.max(0, locator.indexOf(":"))).toLowerCase();
+  return (
+    (
+      {
+        bzz: "Swarm",
+        ipfs: "IPFS",
+        ar: "Arweave",
+        https: "web",
+        http: "web",
+        web3: "web3://",
+        data: "inline",
+      } as Record<string, string>
+    )[scheme] ?? scheme
+  );
+};
+
 export interface AddLocationInput {
   /** The bytes' length and sha256 and where they are. Read first unless `verify: false` (see ExternalContent). */
   content: ExternalContent;
@@ -419,16 +437,20 @@ export async function planAddLocation(
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
     records: built.records.length + 1,
   };
+  // What the person signs: this record, at this locator, for these bytes (SequenceEffect "files.addLocation").
   const effect = (i: number, n: number): EffectView => ({
     code: "files.addLocation",
     args: {
       descriptor: review.descriptor,
+      locator: review.locator,
       sha256: review.sha256,
       size: review.size.toString(),
+      ...(review.mediaType ? { mediaType: review.mediaType } : {}),
       part: String(i + 1),
       parts: String(n),
+      stage: "finish",
     },
-    text: `Publish another location for ${review.size} bytes (sha256 ${review.sha256.slice(0, 10)}…)`,
+    text: `Add a ${carrierName(review.locator)} location for ${review.size} bytes: ${review.locator}`,
   });
   const n = split.parts.length;
   const parts = split.parts.map(

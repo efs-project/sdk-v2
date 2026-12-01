@@ -289,6 +289,40 @@ describe("SequenceProgress.effect", () => {
     expect((await openJournal(efs, { journal }).pendingSequences())[0]?.effect).toEqual(effect);
   });
 
+  it("an added location: named from its one effect, and survives the journal codec", async () => {
+    const D = `0x${"d1".repeat(32)}`;
+    const S = `0x${"5a".repeat(32)}`;
+    const args = {
+      descriptor: D,
+      locator: `bzz://${"ab".repeat(32)}/`,
+      sha256: S,
+      size: "16",
+      part: "1",
+      parts: "1",
+      stage: "finish",
+    };
+    const effect = sequenceEffect([part({ code: "files.addLocation", args })]);
+    expect(effect).toEqual({
+      kind: "files.addLocation",
+      descriptor: D,
+      locator: `bzz://${"ab".repeat(32)}/`,
+      sha256: S,
+      size: "16",
+    });
+    // Malformed: no locator, a size that is not a decimal.
+    expect(
+      sequenceEffect([part({ code: "files.addLocation", args: { ...args, locator: "" } })]),
+    ).toBeUndefined();
+    expect(
+      sequenceEffect([part({ code: "files.addLocation", args: { ...args, size: "0x10" } })]),
+    ).toBeUndefined();
+    const journal = memoryJournal();
+    const stored = record({ sequenceId: `0x${"8".repeat(64)}` as Hex, effect: effect as never });
+    expect(decodeSequenceRecord(encodeSequenceRecord(stored)).effect).toEqual(effect);
+    await journal.putSequence(stored);
+    expect((await openJournal(efs, { journal }).pendingSequences())[0]?.effect).toEqual(effect);
+  });
+
   it("is absent on a record written before it (the client keeps its account-wide hold for those)", async () => {
     const journal = memoryJournal();
     await journal.putSequence(record({}));
