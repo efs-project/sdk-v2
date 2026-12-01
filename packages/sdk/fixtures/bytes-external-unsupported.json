@@ -11,7 +11,7 @@
     "length": {
       "$efs:bigint": "51"
     },
-    "grade": "UNAVAILABLE",
+    "grade": "UNSUPPORTED_LOCATOR",
     "attempts": [
       {
         "location": "web3",
@@ -24,10 +24,6 @@
         "detail": "no contract at 0x0000000000000000000000000000000000000000"
       }
     ],
-    "reason": {
-      "code": "GATEWAY_UNAVAILABLE",
-      "retry": "transient"
-    },
     "evidence": {
       "attempts": [],
       "requests": 0
