@@ -47,15 +47,17 @@ export interface Carrier {
 }
 
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz";
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
-/** Base58btc decode (Bitcoin alphabet), or null. */
-function base58(s: string): Uint8Array | null {
+/** A big-number base decode (base58btc, base36), leading zero digits kept as zero bytes; null on a foreign digit. */
+function baseN(s: string, alphabet: string): Uint8Array | null {
+  const radix = BigInt(alphabet.length);
   let n = 0n;
   for (const c of s) {
-    const v = BASE58.indexOf(c);
+    const v = alphabet.indexOf(c);
     if (v < 0) return null;
-    n = n * 58n + BigInt(v);
+    n = n * radix + BigInt(v);
   }
   const out: number[] = [];
   while (n > 0n) {
@@ -63,10 +65,28 @@ function base58(s: string): Uint8Array | null {
     n >>= 8n;
   }
   for (const c of s) {
-    if (c !== "1") break;
+    if (c !== alphabet[0]) break;
     out.unshift(0);
   }
   return Uint8Array.from(out);
+}
+
+/** RFC 4648 base32 (lowercase alphabet), no padding; null on a foreign digit or nonzero trailing bits. */
+function unbase32(s: string): Uint8Array | null {
+  const out: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const c of s) {
+    const v = BASE32.indexOf(c);
+    if (v < 0) return null;
+    acc = ((acc << 5) | v) & 0xfff;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((acc >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return bits >= 5 || (acc & ((1 << bits) - 1)) !== 0 ? null : Uint8Array.from(out);
 }
 
 /** RFC 4648 base32, lowercase, no padding. */
@@ -75,7 +95,7 @@ function base32(bytes: Uint8Array): string {
   let acc = 0;
   let bits = 0;
   for (const b of bytes) {
-    acc = (acc << 8) | b;
+    acc = ((acc << 8) | b) & 0xfff;
     bits += 8;
     while (bits >= 5) {
       out += BASE32[(acc >>> (bits - 5)) & 31];
@@ -86,12 +106,34 @@ function base32(bytes: Uint8Array): string {
   return out;
 }
 
+/** An unsigned LEB128 varint at `at` (at most 9 bytes, minimal), or null. */
+function varint(b: Uint8Array, at: number): { value: number; next: number } | null {
+  let value = 0;
+  for (let i = 0; i < 9 && at + i < b.length; i++) {
+    const byte = b[at + i] as number;
+    value += (byte & 0x7f) * 2 ** (7 * i);
+    if ((byte & 0x80) === 0) return byte === 0 && i > 0 ? null : { value, next: at + i + 1 };
+  }
+  return null;
+}
+
+/** Whether bytes are a whole CIDv1: version 1, a codec, then one multihash (code, length, digest) and nothing after. */
+function isCidV1(b: Uint8Array): boolean {
+  const version = varint(b, 0);
+  if (version?.value !== 1) return false;
+  const codec = varint(b, version.next);
+  const code = codec && varint(b, codec.next);
+  const len = code && varint(b, code.next);
+  return !!len && len.next + len.value === b.length;
+}
+
 /**
  * A CIDv0 ("Qm…", base58btc of a sha2-256 multihash, implicitly dag-pb) as the CIDv1 that names the same content:
  * "b" + base32(0x01 0x70 ‖ multihash). Null when it is not a sha2-256 multihash.
  */
 export function cidV0ToV1(cid: string): string | null {
-  const mh = base58(cid);
+  if (!/^Qm[1-9A-HJ-NP-Za-km-z]{44}$/.test(cid)) return null;
+  const mh = baseN(cid, BASE58);
   if (mh?.length !== 34 || mh[0] !== 0x12 || mh[1] !== 0x20) return null;
   const v1 = new Uint8Array(36);
   v1[0] = 0x01; // CIDv1
@@ -100,8 +142,33 @@ export function cidV0ToV1(cid: string): string | null {
   return `b${base32(v1)}`;
 }
 
-/** CIDv0 (base58btc "Qm…", 46 chars) or CIDv1 in base32 lowercase ("b…"). */
-const CID = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/;
+/**
+ * A CID in any multibase this SDK reads, as its canonical CIDv1 in lowercase base32 ("b…": "bafy…", "bafk…"):
+ * base32 ("b", "B"), base58btc ("z"), base36 ("k", "K"), base16 ("f", "F"), or a CIDv0 ("Qm…"). The multihash is
+ * kept. Null when it is not a well-formed CID.
+ */
+export function canonicalCid(cid: string): string | null {
+  if (cid.startsWith("Qm")) return cidV0ToV1(cid);
+  const base = cid[0];
+  const digits = cid.slice(1);
+  const bytes =
+    base === "b" || base === "B"
+      ? unbase32(base === "B" ? digits.toLowerCase() : digits)
+      : base === "z"
+        ? baseN(digits, BASE58)
+        : base === "k" || base === "K"
+          ? baseN(base === "K" ? digits.toLowerCase() : digits, BASE36)
+          : (base === "f" || base === "F") && /^([0-9a-fA-F]{2})+$/.test(digits)
+            ? Uint8Array.from(digits.match(/../g) as string[], (h) => Number.parseInt(h, 16))
+            : null;
+  // A base's case is the prefix's: "B" digits are uppercase, "b" digits lowercase.
+  if ((base === "b" || base === "k" || base === "f") && digits !== digits.toLowerCase())
+    return null;
+  if ((base === "B" || base === "K" || base === "F") && digits !== digits.toUpperCase())
+    return null;
+  return bytes && digits.length > 0 && isCidV1(bytes) ? `b${base32(bytes)}` : null;
+}
+
 const AR_ID = /^[A-Za-z0-9_-]{43}$/;
 const HEX = /^[0-9a-fA-F]+$/;
 const DNS_NAME = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
@@ -112,12 +179,14 @@ const tail = (path: string): string => (path === "/" ? "" : path);
 export const IPFS: Carrier = {
   scheme: "ipfs",
   gateways: "ipfs",
-  idOf: (id) =>
-    CID.test(id)
-      ? { ok: true, id, path: "" }
-      : { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a CIDv0 or base32 CIDv1" },
-  canonical: (id, path) =>
-    `ipfs://${id.startsWith("Qm") ? (cidV0ToV1(id) ?? id) : id}${tail(path)}`,
+  // A CIDv0 is asked for as given (every gateway serves it); any CIDv1 base is asked for in lowercase base32.
+  idOf: (id) => {
+    const v1 = canonicalCid(id);
+    return v1 === null
+      ? { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a well-formed CID" }
+      : { ok: true, id: id.startsWith("Qm") ? id : v1, path: "" };
+  },
+  canonical: (id, path) => `ipfs://${canonicalCid(id) ?? id}${tail(path)}`,
   url: (origin, id, path) => `${origin}/ipfs/${id}${path}`,
   redirects: "within-gateway",
   immutable: true,

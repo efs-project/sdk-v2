@@ -55,6 +55,17 @@ const ROWS: Row[] = [
       [`ipfs:${CID1}`, `ipfs://${CID1}`],
       [`ipfs://${CID0}`, `ipfs://${cidV0ToV1(CID0)}`],
       [`ipfs://${CID1}/a%20b/%41.txt`, `ipfs://${CID1}/a%20b/A.txt`],
+      // efs/locators/1: every byte outside A-Z a-z 0-9 - . _ ~ is %XX in uppercase hex.
+      [`ipfs://${CID1}/it's(1)!*~.txt`, `ipfs://${CID1}/it%27s%281%29%21%2A~.txt`],
+      [`ipfs://${CID1}/%c3%a9`, `ipfs://${CID1}/%C3%A9`],
+      // Any multibase this SDK reads becomes lowercase base32 (vectors computed independently).
+      [`ipfs://${CID1.toUpperCase()}`, `ipfs://${CID1}`],
+      ["ipfs://zb2rhk6GMPQF3hfzwXTaNYFLKomMeC6UXdUt6jZKPpeVirLtV", `ipfs://${CID1}`],
+      ["ipfs://k2cwuedmosc65hhh0bee97q5jx3fe55tiyqzep8vgds83agps9dof3da", `ipfs://${CID1}`],
+      [
+        "ipfs://f01551220c7d01489080858c500065836c658f847a6ca67c4864619212be4f8200e4bbace",
+        `ipfs://${CID1}`,
+      ],
     ],
     malformed: [
       "ipfs://not-a-cid",
@@ -62,7 +73,10 @@ const ROWS: Row[] = [
       `ipfs://${CID1}/%2e%2e/x`,
       `ipfs://${CID1}?x=1`,
       `ipfs://${CID1}#f`,
-      `ipfs://${CID1.toUpperCase()}`,
+      `ipfs://${CID1.slice(0, -1)}`, // a truncated multihash
+      `ipfs://B${CID1.slice(1)}`, // an uppercase base with lowercase digits
+      "ipfs://bafy",
+      "ipfs://zzzz",
       `ipfs://${CID1}/a%2Fb`,
     ],
     urlPath: `/ipfs/${CID1}/a%20b/c.txt`,

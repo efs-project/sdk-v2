@@ -120,11 +120,29 @@ describe("writers publish one spelling", () => {
     expect(a.locator).toBe(`bzz://${REF}/`);
     expect(b).toEqual(a);
   });
-  it("an ipfs:// CIDv0 is published as its base32 CIDv1; https and web3 are unchanged", () => {
+  it("an ipfs:// CIDv0 is published as its base32 CIDv1", () => {
     expect(published("ipfs://QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn").locator).toBe(
       "ipfs://bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354",
     );
-    expect(published("https://Example.com/A/").locator).toBe("https://Example.com/A/");
+    expect(published("https://Example.com/A/").locator).toBe("https://example.com/A/");
+  });
+  it("https keeps all but its host's case; web3 writes a lowercase address and its chain id", () => {
+    expect(published("HTTPS://Files.Example.COM/A/b?c=D").locator).toBe(
+      "https://files.example.com/A/b?c=D",
+    );
+    const addr = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+    expect(published(`WEB3://${addr}:31337/f.bin`).locator).toBe(
+      `web3://${addr.toLowerCase()}:31337/f.bin`,
+    );
+  });
+  it("refuses a locator readers could read but writers never publish: a fragment, a web3:// with no chain id", () => {
+    for (const [locator, words] of [
+      ["https://example.com/f.bin#part", "fragment"],
+      ["web3://0x5FbDB2315678afecb367f032d93F642f64180aa3/f.bin", "chain id"],
+    ] as const) {
+      expect(checkLocator(locator).ok, locator).toBe(true);
+      expect(() => checkContent(ext(locator)), locator).toThrow(words);
+    }
   });
   it("an encrypted reference is refused before planning, never echoed", () => {
     let caught: unknown;

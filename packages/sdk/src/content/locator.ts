@@ -86,7 +86,11 @@ export function blockAdvice(label: string, scheme: string, rule: BlockRule): str
 
 const trim = (gw: string): string => gw.replace(/\/+$/, "");
 
-/** Encode the path after an id: each segment percent-encoded; ".", ".." and empty middle segments refused. */
+/**
+ * Encode the path after an id, segment by segment: each segment's UTF-8 bytes with every byte outside
+ * `A-Z a-z 0-9 - . _ ~` written %XX in uppercase hex and nothing inside that set encoded (efs/locators/1).
+ * ".", "..", an encoded "/" and empty middle segments are refused.
+ */
 function encodePath(rest: string): string | null {
   if (rest === "") return "";
   if (!rest.startsWith("/") || /[?#\\]/.test(rest)) return null;
@@ -107,7 +111,12 @@ function encodePath(rest: string): string | null {
       (seg === "" && i < segs.length - 1)
     )
       return null;
-    out.push(encodeURIComponent(decoded));
+    out.push(
+      encodeURIComponent(decoded).replace(
+        /[!'()*]/g,
+        (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+      ),
+    );
   }
   return `/${out.join("/")}`;
 }
@@ -292,17 +301,52 @@ function schemeOf(locator: string): { scheme: string; rest: string } | null {
 }
 
 /**
- * The one spelling a writer publishes for a content-addressed locator, so the same content is never two records:
- * the scheme lowercased, the id normalized (an ipfs:// CIDv0 as its base32 CIDv1), the path encoded once, and a bare
- * trailing "/" dropped. Other schemes (https, web3, data) are returned unchanged. Null when the locator is malformed.
+ * The one spelling a writer publishes for a locator (efs/locators/1), so the same location of the same bytes is
+ * always one record: the scheme in lowercase and no fragment; for ipfs://, ar:// and bzz:// the id normalized (a CID
+ * as CIDv1 in lowercase base32, a Swarm root in lowercase hex followed by "/") and the path encoded once; for
+ * web3:// the address in lowercase with the chain id written; for https:// and http:// the host in lowercase and the
+ * rest as given; data: as given. Null when a writer may not publish it (malformed, a fragment, a web3:// name or
+ * a web3:// with no chain id): checkContent refuses those with the reason.
  */
 export function canonicalLocator(locator: string): string | null {
+  const c = canonicalOf(locator);
+  return c.ok ? c.locator : null;
+}
+
+/** @internal canonicalLocator, or why a writer may not publish the locator (never repeating it). */
+export function canonicalOf(
+  locator: string,
+): { ok: true; locator: string } | { ok: false; detail: string } {
   const s = schemeOf(locator);
-  if (!s) return null;
+  if (!s) return { ok: false, detail: "not a locator" };
   const carrier = carrierFor(s.scheme);
-  if (!carrier) return locator;
-  const parsed = parseCarrier(carrier, s.rest);
-  return parsed.ok ? carrier.canonical(parsed.id, parsed.path) : null;
+  if (carrier) {
+    const parsed = parseCarrier(carrier, s.rest);
+    return parsed.ok
+      ? { ok: true, locator: carrier.canonical(parsed.id, parsed.path) }
+      : { ok: false, detail: parsed.detail ?? "malformed" };
+  }
+  if (s.rest.includes("#")) return { ok: false, detail: "a locator never carries a fragment" };
+  if (s.scheme === "https" || s.scheme === "http") {
+    const m = /^\/\/([^/?#]+)(.*)$/s.exec(s.rest);
+    return m
+      ? { ok: true, locator: `${s.scheme}://${(m[1] as string).toLowerCase()}${m[2] as string}` }
+      : { ok: false, detail: "not an http(s) URL" };
+  }
+  if (s.scheme === "web3") {
+    const m = /^\/\/(0x[0-9a-fA-F]{40}):([1-9][0-9]*)(.*)$/s.exec(s.rest);
+    return m
+      ? {
+          ok: true,
+          locator: `web3://${(m[1] as string).toLowerCase()}:${m[2] as string}${m[3] as string}`,
+        }
+      : {
+          ok: false,
+          detail:
+            "write web3://0x<40 hex>:<chainId>/<path>: an address, never a name, and the chain id",
+        };
+  }
+  return { ok: true, locator: `${s.scheme}:${s.rest}` };
 }
 
 export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan {

@@ -1722,7 +1722,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
-| `canonicalLocator` | function | The one spelling a writer publishes for a content-addressed locator, so the same content is never two records: the scheme lowercased, the id normalized (an ipfs:// CIDv0 as its base32 CIDv1), the path encoded once, and a bare trailing "/" dropped. |
+| `canonicalLocator` | function | The one spelling a writer publishes for a locator (efs/locators/1), so the same location of the same bytes is always one record: the scheme in lowercase and no fragment; for ipfs://, ar:// and bzz:// the id normalized (a CID as CIDv1 in lowercase base32, a Swarm root in lowercase hex followed by "/") and the path encoded once; for web3:// the address in lowercase with the chain id written; for https:// and http:// the host in lowercase and the rest as given; data: as given. |
 | `checkLocator` | function | Whether a files-external/1 locator could ever be read, by its shape alone: pure, for checking one as it is typed (as checkName is for names). |
 | `checkName` | function | Check a name against files-name/3. |
 | `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
