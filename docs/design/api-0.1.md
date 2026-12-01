@@ -746,11 +746,13 @@ does not exist yet is one more adapter and one more `GatewayConfig` list.
   answers the slash form; a 3xx is a failed attempt and the next Bee is tried). Until the app names a Bee, a bzz://
   read is POLICY_BLOCKED, rule "no-gateway", advice naming `gateways.swarm`.
 - **What checkLocator refuses, and why** (`rule`, for the app to word):
-  - `"encrypted-reference"`: 128 hex digits, the address then the decryption key (MALFORMED), in any spelling:
-    anywhere in a bzz:// locator, or as the segment after a Bee API path in a gateway URL
-    (`https://<gateway>/bzz/<128 hex>/`). Refused before planning, never fetched or followed (a redirect to one
-    included), and never repeated in a check, detail, attempt, error or opened file (an opened file whose on-chain
-    locator is one has no `uri`).
+  - `"encrypted-reference"`: a decryption key may be in it (MALFORMED). The v1 SDK's rule (ADR-0021), so the
+    ecosystem has one: any token of the percent-decoded locator (a host label, path segment or query value) holding
+    128 or more hex digits, in any scheme but `data:`, so `https://<gateway>/bzz/<128 hex>/`, a subdomain gateway, a
+    query parameter and `bzz://` alike. Deliberately broad: a published key can never be withdrawn, so an unrelated
+    128-hex token (a SHA-512 file name) is refused too. Refused before planning, never fetched or followed (a
+    redirect to one included), and never repeated in a check, detail, attempt, error or opened file (an opened file
+    whose on-chain locator is one has no `uri`).
   - `"mutable-name"`: `bzz://site.eth` and other names, which can be pointed elsewhere later (UNSUPPORTED_LOCATOR).
   - `"bad-id"`, `"bad-path"` (MALFORMED), for ipfs:// and ar:// too.
   - `"not-publishable"` (MALFORMED): readable, but never a spelling a writer publishes: a fragment, a web3:// with no

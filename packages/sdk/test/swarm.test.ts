@@ -3,7 +3,7 @@
 // back before a record names it (checkRetrieval, ExternalContent.verify), and bzz:// never streamed unverified (D4).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sha256 } from "viem";
+import { decodeFunctionData, encodeFunctionResult, parseAbi, sha256, toHex } from "viem";
 import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
@@ -306,6 +306,76 @@ describe("checkRetrieval", () => {
 });
 
 describe("checkRetrieval, the review's cases", () => {
+  it("a data: location is checked in hand", async () => {
+    const efs = clientOf(mockBee());
+    const claim = { length: BigInt(KITE.length), sha256: sha256(KITE) };
+    expect(
+      (await checkRetrieval(efs, { ...claim, locator: "data:text/plain,a%20kite%20on%20Swarm%0A" }))
+        .status,
+    ).toBe("VERIFIED");
+    expect(
+      (await checkRetrieval(efs, { ...claim, locator: "data:,another%20kite%0A" })).status,
+    ).toBe("MISMATCH");
+  });
+
+  it("a web3:// location is read through the client's own RPC, on its own chain only", async () => {
+    const abi = parseAbi([
+      "function resolveMode() view returns (bytes32)",
+      "function request(string[] resource, (string key, string value)[] params) view returns (uint16 statusCode, bytes body, (string key, string value)[] headers)",
+    ]);
+    const chainId = (deployment as unknown as { chainId: number }).chainId;
+    let body: Uint8Array = KITE;
+    const rpc = (async (_url: string, init: { body?: string }) => {
+      const parsed = JSON.parse(init.body ?? "null");
+      const reqs = Array.isArray(parsed) ? parsed : [parsed];
+      const out = reqs.map((r: { id: number; method: string; params: unknown[] }) => {
+        let result: unknown = null;
+        if (r.method === "eth_chainId") result = `0x${chainId.toString(16)}`;
+        if (r.method === "eth_getBlockByNumber")
+          result = {
+            number: "0x10",
+            hash: `0x${"bb".repeat(32)}`,
+            timestamp: "0x1",
+            parentHash: `0x${"aa".repeat(32)}`,
+          };
+        if (r.method === "eth_call") {
+          const f = decodeFunctionData({ abi, data: (r.params[0] as { data: Hex }).data });
+          result =
+            f.functionName === "resolveMode"
+              ? encodeFunctionResult({
+                  abi,
+                  functionName: "resolveMode",
+                  result: `0x35323139${"0".repeat(56)}`,
+                })
+              : encodeFunctionResult({
+                  abi,
+                  functionName: "request",
+                  result: [200, toHex(body), []],
+                });
+        }
+        return { jsonrpc: "2.0", id: r.id, result };
+      });
+      const text = JSON.stringify(Array.isArray(parsed) ? out : out[0]);
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        text: async () => text,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    }) as unknown as FetchLike;
+    const efs = createEfs({ rpcs: ["https://rpc.example/"], deployment, fetch: rpc });
+    const claim = { length: BigInt(KITE.length), sha256: sha256(KITE) };
+    const here = `web3://0x${"ab".repeat(20)}:${chainId}/kite.txt`;
+    expect((await checkRetrieval(efs, { ...claim, locator: here })).status).toBe("VERIFIED");
+    body = new TextEncoder().encode("a kite on SwarM\n");
+    expect((await checkRetrieval(efs, { ...claim, locator: here })).status).toBe("MISMATCH");
+    const elsewhere = `web3://0x${"ab".repeat(20)}:1/kite.txt`;
+    expect((await checkRetrieval(efs, { ...claim, locator: elsewhere })).status).toBe(
+      "UNSUPPORTED_LOCATOR",
+    );
+  });
+
   it("a compressed answer's Content-Length is not the file's: never a MISMATCH by itself", async () => {
     const fetch = (async () => ({
       ok: true,

@@ -218,16 +218,31 @@ export function checkGatewayUrl(
   return typeof n === "string" ? { ok: true, url: n } : { ok: false, refused: n.refused };
 }
 
+/** Hex digits an encrypted Swarm reference carries (a 32-byte address, then the 32-byte decryption key). */
+const SWARM_KEY_HEX_DIGITS = 128;
+
 /**
- * Whether a locator carries an encrypted Swarm reference (128 hex digits: the address, then the decryption key),
- * whatever its scheme: any 128-hex run in a bzz:// locator, or a 128-hex path segment after a Bee API segment in an
- * http(s) gateway URL (`https://<gateway>/bzz/<128 hex>/`). Such a locator is never published, fetched or shown.
+ * Whether a locator may carry a Swarm decryption key: any one token of it, after percent-decoding (a host label, a
+ * path segment, a query value, a Swarm reference), holds 128 or more hex digits. Counted per token, not as one run, so
+ * `<64 hex>-<64 hex>` and `0x<128 hex>` count too. The same rule as the v1 SDK (ADR-0021) and the v1 Explorer, so the
+ * ecosystem has one: deliberately broad, since a key leaks through an https gateway link (`https://gw/bzz/<128 hex>/`),
+ * a subdomain gateway, a query parameter or `bzz://` alike, and a published key can never be withdrawn, so an
+ * unrelated 128-hex token (a SHA-512 file name) is refused too. `data:` is exempt: its payload is the file itself, not
+ * a locator. Not detected: a key re-encoded as a base32 CID. Such a locator is never published, fetched, followed or
+ * shown.
  */
 export function carriesEncryptedReference(locator: string): boolean {
-  return (
-    (/^bzz:/i.test(locator) && /[0-9a-f]{128}/i.test(locator)) ||
-    /\/(?:bzz|bzz-raw|bytes|chunks|soc|feeds)\/(?:0x)?[0-9a-f]{128}/i.test(locator)
-  );
+  const trimmed = locator.trim();
+  if (/^data:/i.test(trimmed)) return false;
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    // Malformed escapes: the raw text is scanned.
+  }
+  return decoded
+    .split(/[/?#&=.@:;,+\s]+/)
+    .some((token) => (token.match(/[0-9a-f]/gi) ?? []).length >= SWARM_KEY_HEX_DIGITS);
 }
 
 const ENCRYPTED_DETAIL =

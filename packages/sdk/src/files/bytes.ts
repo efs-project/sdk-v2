@@ -858,6 +858,7 @@ export async function getChecked(
     const target = next ? resolveUrl(next, url) : null;
     if (!target) break;
     if (start !== null && originOfUrl(target) !== start) break; // a granted origin never redirects elsewhere
+    if (carriesEncryptedReference(target)) break; // never followed, even within a gateway: it carries a key
     const trusted = withinGateway(gateway, originOf(target));
     if (
       trusted

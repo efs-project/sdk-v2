@@ -53,6 +53,14 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
       `https://gateway.example/bzz/${ref128}/kite.txt`,
       `https://gateway.example/prefix/bytes/${ref128}`,
       `http://localhost:1633/bzz/0x${ref128}/`,
+      // The same rule as the v1 SDK (ADR-0021): any token of the percent-decoded locator with 128+ hex digits.
+      `https://${ref128}.bzz.example/`, // a subdomain gateway
+      `https://gateway.example/read?ref=${ref128}`, // a query value
+      `https://gateway.example/bzz/${[...ref128].map((c) => `%${c.charCodeAt(0).toString(16)}`).join("")}/`, // escaped
+      `https://gateway.example/bzz/${REF}-${KEY}/`, // two halves, one token
+      `https://gateway.example/x/${ref128.toUpperCase()}`,
+      `ipfs://bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy/${ref128}`,
+      `https://cdn.example/files/${ref128}.bin`, // an unrelated SHA-512 name: refused too (a key can't be withdrawn)
     ]) {
       const r = checkLocator(bad);
       expect(r, bad).toMatchObject({ ok: false, why: "MALFORMED", rule: "encrypted-reference" });
@@ -62,11 +70,10 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
         "uri",
       );
     }
-    // A 128-hex segment elsewhere (a sha512 in a URL) is not a Swarm capability: kept.
-    expect(checkLocator(`https://cdn.example/files/${ref128}.bin`)).toEqual({
-      ok: true,
-      scheme: "https",
-    });
+    // Tokens are counted apart (a 64-hex root and a 64-hex path segment are fine), and data: is exempt: its payload is
+    // the file itself, not a locator.
+    expect(checkLocator(`bzz://${REF}/${KEY}`)).toEqual({ ok: true, scheme: "bzz" });
+    expect(checkLocator(`data:text/plain,${ref128}`)).toEqual({ ok: true, scheme: "data" });
   });
 
   it("a redirect to an encrypted reference is never followed or repeated", () => {
@@ -91,7 +98,7 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
 
   it("a locator longer than 2,048 bytes in its one spelling is not publishable", () => {
     const qm = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
-    const pad = `ipfs://${qm}/${"a".repeat(2048 - 8 - qm.length)}`;
+    const pad = `ipfs://${qm}/${"z".repeat(2048 - 8 - qm.length)}`; // not hex: a 128-hex token is a key
     expect(pad.length).toBe(2048);
     expect(checkLocator(pad)).toMatchObject({ ok: false, rule: "not-publishable" }); // CIDv1 is 13 bytes longer
     expect(canonicalLocator(pad)).toBeNull();
