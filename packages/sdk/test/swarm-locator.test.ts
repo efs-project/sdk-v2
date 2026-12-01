@@ -74,6 +74,13 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     // the file itself, not a locator.
     expect(checkLocator(`bzz://${REF}/${KEY}`)).toEqual({ ok: true, scheme: "bzz" });
     expect(checkLocator(`data:text/plain,${ref128}`)).toEqual({ ok: true, scheme: "data" });
+    // A malformed escape elsewhere never hides an escaped key; an escaped non-ASCII path is no key.
+    const escaped = [...ref128].map((c) => `%${c.charCodeAt(0).toString(16)}`).join("");
+    expect(checkLocator(`https://gateway.example/a%zz/bzz/${escaped}/`)).toMatchObject({
+      rule: "encrypted-reference",
+    });
+    const cjk = encodeURIComponent("中".repeat(60)); // 540 escaped bytes, each pair of hex digits a byte, not a key
+    expect(checkLocator(`bzz://${REF}/${cjk}`)).toEqual({ ok: true, scheme: "bzz" });
   });
 
   it("a redirect to an encrypted reference is never followed or repeated", () => {

@@ -229,17 +229,17 @@ const SWARM_KEY_HEX_DIGITS = 128;
  * a subdomain gateway, a query parameter or `bzz://` alike, and a published key can never be withdrawn, so an
  * unrelated 128-hex token (a SHA-512 file name) is refused too. `data:` is exempt: its payload is the file itself, not
  * a locator. Not detected: a key re-encoded as a base32 CID. Such a locator is never published, fetched, followed or
- * shown.
+ * shown. The decode is lenient: each `%XX` is decoded on its own (an ASCII byte as itself, any other byte as a mark
+ * that is no hex digit and no separator), so a malformed escape elsewhere never hides an escaped key. On a locator
+ * that decodeURIComponent accepts this counts exactly as v1 does.
  */
 export function carriesEncryptedReference(locator: string): boolean {
   const trimmed = locator.trim();
   if (/^data:/i.test(trimmed)) return false;
-  let decoded = trimmed;
-  try {
-    decoded = decodeURIComponent(trimmed);
-  } catch {
-    // Malformed escapes: the raw text is scanned.
-  }
+  const decoded = trimmed.replace(/%([0-9a-fA-F]{2})/g, (_, h: string) => {
+    const c = Number.parseInt(h, 16);
+    return c < 0x80 ? String.fromCharCode(c) : "~";
+  });
   return decoded
     .split(/[/?#&=.@:;,+\s]+/)
     .some((token) => (token.match(/[0-9a-f]/gi) ?? []).length >= SWARM_KEY_HEX_DIGITS);
