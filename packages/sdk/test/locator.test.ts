@@ -45,7 +45,12 @@ describe("locator planning", () => {
       ok: false,
       why: "POLICY_BLOCKED",
     });
-    expect(planLocator("bzz://abc", P)).toMatchObject({ ok: false, why: "UNSUPPORTED_LOCATOR" });
+    expect(planLocator("magnet:?xt=urn:btih:abc", P)).toMatchObject({
+      ok: false,
+      why: "UNSUPPORTED_LOCATOR",
+    });
+    // bzz:// is a carrier now: a short id is malformed, not unsupported.
+    expect(planLocator("bzz://abc", P)).toMatchObject({ ok: false, why: "MALFORMED" });
     expect(planLocator(`ipfs://${CID}`, { ...P, allowSchemes: ["https"] })).toMatchObject({
       ok: false,
       why: "POLICY_BLOCKED",

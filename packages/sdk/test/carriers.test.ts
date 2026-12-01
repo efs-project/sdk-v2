@@ -7,7 +7,14 @@ import { sha256 } from "viem";
 import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/chain/rpc.ts";
 import { createEfs, type GatewayConfig } from "../src/client.ts";
-import { ARWEAVE, CARRIERS, type Carrier, cidV0ToV1, IPFS } from "../src/content/carriers.ts";
+import {
+  ARWEAVE,
+  CARRIERS,
+  type Carrier,
+  cidV0ToV1,
+  IPFS,
+  SWARM,
+} from "../src/content/carriers.ts";
 import { canonicalLocator, DEFAULT_GATEWAYS, planLocator } from "../src/content/locator.ts";
 import type { Hex, RecordId, SubjectId } from "../src/core/hex.ts";
 import { type OpenedFile, readBytes } from "../src/files/bytes.ts";
@@ -33,6 +40,8 @@ interface Row {
 const CID1 = "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
 const CID0 = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
 const AR = "Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1u";
+/** The trial's live public root (planning Reviews/2026-12-01-swarm-as-an-efs-carrier.md). */
+const REF = "b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a";
 
 const ROWS: Row[] = [
   {
@@ -69,6 +78,28 @@ const ROWS: Row[] = [
     ],
     malformed: ["ar://short", `ar://${AR}/../x`, `ar://${AR}?x`],
     urlPath: `/${AR}/a%20b/c.txt`,
+  },
+  {
+    carrier: SWARM,
+    list: "swarm",
+    id: REF,
+    canonical: [
+      [`bzz://${REF}`, `bzz://${REF}/`],
+      [`bzz://${REF}/`, `bzz://${REF}/`],
+      [`BZZ://${REF.toUpperCase()}`, `bzz://${REF}/`],
+      [`bzz:${REF}`, `bzz://${REF}/`],
+      [`bzz://${REF}/a/b.txt`, `bzz://${REF}/a/b.txt`],
+      [`bzz://${REF}/a%20b/%41/`, `bzz://${REF}/a%20b/A/`],
+    ],
+    malformed: [
+      `bzz://${REF}${REF}`,
+      "bzz://abc",
+      `bzz://${"g".repeat(64)}`,
+      `bzz://${REF}/../x`,
+      `bzz://${REF}?x`,
+      `bzz://${REF}#f`,
+    ],
+    urlPath: `/bzz/${REF}/a%20b/c.txt`,
   },
 ];
 

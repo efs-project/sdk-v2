@@ -21,6 +21,7 @@ import {
   type BlockRule,
   blockAdvice,
   checkHttpUrl,
+  checkLocator,
   DEFAULT_GATEWAYS,
   type GatewayPolicy,
   normalizeOrigin,
@@ -471,7 +472,6 @@ export async function resolveRevision(
           reason: reason("UNSUPPORTED_PROFILE", "never", "malformed external descriptor"),
         },
       };
-    const scheme = ext.locator.slice(0, Math.max(0, ext.locator.indexOf(":"))).toLowerCase();
     return {
       ok: true,
       value: {
@@ -481,7 +481,7 @@ export async function resolveRevision(
           size: ext.length,
           sha256: ext.sha256,
           layout: "external",
-          locations: [{ scheme, uri: ext.locator, descriptor }],
+          locations: [externalLocation(ext.locator, descriptor)],
           ...(ext.mediaType ? { mediaType: ext.mediaType } : {}),
         },
       },
@@ -738,11 +738,24 @@ export const withinGateway = (gateway: Origin | null, target: Origin | null): bo
 const inBrowser = (): boolean =>
   typeof (globalThis as { document?: unknown }).document !== "undefined";
 
+/**
+ * @internal A files-external/1 locator as a Location. An encrypted Swarm reference carries its decryption key, so it
+ * is never repeated (no `uri`) and never fetched; every other locator keeps its uri, checked when it is read.
+ */
+export function externalLocation(locator: string, descriptor: RecordId): Location {
+  const scheme = locator.slice(0, Math.max(0, locator.indexOf(":"))).toLowerCase();
+  const check = checkLocator(locator);
+  return !check.ok && check.rule === "encrypted-reference"
+    ? { scheme, descriptor }
+    : { scheme, uri: locator, descriptor };
+}
+
 /** @internal The gateway policy in force for this client. */
 export function gatewayPolicyOf(efs: Efs, allowOrigins?: readonly string[]): GatewayPolicy {
   const base: GatewayPolicy = {
     ipfs: efs.gateways.ipfs ?? DEFAULT_GATEWAYS.ipfs,
     arweave: efs.gateways.arweave ?? DEFAULT_GATEWAYS.arweave,
+    swarm: efs.gateways.swarm ?? DEFAULT_GATEWAYS.swarm,
     allowSchemes: efs.gateways.allowSchemes ?? DEFAULT_GATEWAYS.allowSchemes,
     allowInsecureHttp: efs.gateways.allowInsecureHttp ?? false,
     allowPrivateHosts: efs.gateways.allowPrivateHosts ?? false,

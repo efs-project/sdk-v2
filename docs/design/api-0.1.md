@@ -1722,6 +1722,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
+| `canonicalLocator` | function | The one spelling a writer publishes for a content-addressed locator, so the same content is never two records: the scheme lowercased, the id normalized (an ipfs:// CIDv0 as its base32 CIDv1), the path encoded once, and a bare trailing "/" dropped. |
 | `checkLocator` | function | Whether a files-external/1 locator could ever be read, by its shape alone: pure, for checking one as it is typed (as checkName is for names). |
 | `checkName` | function | Check a name against files-name/3. |
 | `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
@@ -1779,6 +1780,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LinkTarget` | type | What `link` accepts: an object, path, revision, topic or home link, or a FileRef / RevisionRef from ` |
 | `LiveDeployment` | interface | What the pin learned about the live deployment at its basis. |
 | `LocatorCheck` | type | Whether a location could ever be read (checkLocator). |
+| `LocatorRule` | type | Why checkLocator refused an ipfs://, ar:// or bzz:// locator, for an app to word (its `rule`). |
 | `ManifestCheck` | type |  |
 | `NameCheck` | type |  |
 | `NameInput` | type |  |

@@ -15,7 +15,7 @@ import {
 import type { ActionData } from "../actions/types.js";
 import type { Efs } from "../client.js";
 import { CARRIER, CHUNK_PAYLOAD, chunkTree, encode } from "../content/codec.js";
-import { checkLocator } from "../content/locator.js";
+import { canonicalLocator, checkLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
 import { bytesToHex, type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
@@ -28,7 +28,10 @@ export interface ExternalContent {
   kind: "external";
   length: bigint;
   sha256: Hex;
-  /** Printable ASCII, e.g. "ipfs://…", "ar://…", "https://…", "web3://…". */
+  /**
+   * Printable ASCII, e.g. "ipfs://…", "ar://…", "bzz://…", "https://…", "web3://…". An ipfs://, ar:// or bzz://
+   * locator is published in its canonical spelling (canonicalLocator), so one content is never two records.
+   */
   locator: string;
 }
 
@@ -140,6 +143,7 @@ export function checkContent(content: Uint8Array | ExternalContent): void {
           why: loc.why,
           scheme: loc.scheme,
           ...(loc.detail ? { detail: loc.detail } : {}),
+          ...(loc.rule ? { rule: loc.rule } : {}),
         },
       },
     );
@@ -229,7 +233,9 @@ export function buildContent(
   const digest = lower(content.sha256);
   const sentinelBody = encode.chunk(new Uint8Array());
   const sentinel = recordId(types.bytes, sentinelBody);
-  const body = encode.external(sentinel, content.length, digest, content.locator, mediaType);
+  // checkContent refused a malformed one already; any other scheme is published as given.
+  const locator = canonicalLocator(content.locator) ?? content.locator;
+  const body = encode.external(sentinel, content.length, digest, locator, mediaType);
   if (body.length > maxBodyBytes)
     return {
       ok: false,

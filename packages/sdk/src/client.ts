@@ -35,8 +35,13 @@ export interface GatewayConfig {
   /** Ordered Arweave gateway origins, as `ipfs` (none by default). */
   arweave?: readonly string[];
   /**
-   * Location schemes that may be fetched (default ipfs, ar, data, web3; a publisher's https is off, since its server
-   * sees the reader). Others return POLICY_BLOCKED.
+   * Ordered Swarm Bee origins, as `ipfs` (none by default): a bzz:// root is read as `GET <origin>/bzz/<ref>/<path>`,
+   * with no redirects followed. A local Bee (`http://localhost:1633`) needs no other option.
+   */
+  swarm?: readonly string[];
+  /**
+   * Location schemes that may be fetched (default ipfs, ar, bzz, data, web3; a publisher's https is off, since its
+   * server sees the reader). Others return POLICY_BLOCKED.
    */
   allowSchemes?: readonly string[];
   /** Allow plain http:// locations (default false). */

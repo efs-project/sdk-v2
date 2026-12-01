@@ -8,10 +8,10 @@
 // against those before anything is returned, so an adapter only decides where to ask, never what to trust.
 
 /** Which `GatewayConfig` list names this carrier's gateways. */
-export type GatewayList = "ipfs" | "arweave";
+export type GatewayList = "ipfs" | "arweave" | "swarm";
 
 /**
- * Why a locator's id is refused, for an app to word (checkLocator's `rule`):
+ * Why checkLocator refused an ipfs://, ar:// or bzz:// locator, for an app to word (its `rule`). The rules:
  * - `"encrypted-reference"`: a 128-hex Swarm reference, which carries its decryption key. MALFORMED, and never echoed.
  * - `"name"`: an ENS or other name, which can be pointed elsewhere later. UNSUPPORTED_LOCATOR: name the root instead.
  * - `"bad-id"`: not an id of this carrier (wrong length, or characters it never uses).
@@ -103,6 +103,8 @@ export function cidV0ToV1(cid: string): string | null {
 /** CIDv0 (base58btc "Qm…", 46 chars) or CIDv1 in base32 lowercase ("b…"). */
 const CID = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/;
 const AR_ID = /^[A-Za-z0-9_-]{43}$/;
+const HEX = /^[0-9a-fA-F]+$/;
+const DNS_NAME = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 
 /** A bare "/" after an id names the id itself, so a canonical ipfs:// or ar:// locator drops it. */
 const tail = (path: string): string => (path === "/" ? "" : path);
@@ -134,10 +136,43 @@ export const ARWEAVE: Carrier = {
   immutable: true,
 };
 
+/**
+ * Swarm: a 64-hex root reference (a manifest), read as `GET <bee>/bzz/<ref>/<path>`. The canonical spelling ends the
+ * root in "/" (the manifest root a Bee resolves), so `bzz://<ref>` and `bzz://<ref>/` are one record, not two.
+ */
+export const SWARM: Carrier = {
+  scheme: "bzz",
+  gateways: "swarm",
+  idOf: (id) => {
+    if (HEX.test(id) && id.length === 64) return { ok: true, id: id.toLowerCase(), path: "" };
+    if (HEX.test(id) && id.length === 128)
+      return {
+        ok: false,
+        why: "MALFORMED",
+        rule: "encrypted-reference",
+        detail:
+          "an encrypted Swarm reference carries its decryption key, so it is never published or read",
+      };
+    if (!HEX.test(id) && DNS_NAME.test(id))
+      return {
+        ok: false,
+        why: "UNSUPPORTED_LOCATOR",
+        rule: "name",
+        detail: "a name can be pointed at other content later: name the 64-hex root reference",
+      };
+    return { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a 64-hex Swarm reference" };
+  },
+  canonical: (id, path) => `bzz://${id}/${path.replace(/^\//, "")}`,
+  url: (origin, id, path) => `${origin}/bzz/${id}/${path.replace(/^\//, "")}`,
+  redirects: "none",
+  immutable: false,
+};
+
 /** Every carrier, by scheme. */
 export const CARRIERS: Readonly<Record<string, Carrier>> = {
   ipfs: IPFS,
   ar: ARWEAVE,
+  bzz: SWARM,
 };
 
 /** The carrier for a lowercase scheme, if there is one. */

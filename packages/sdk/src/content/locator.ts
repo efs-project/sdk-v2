@@ -4,12 +4,14 @@
 // input (anyone can publish one), so the URLs are built strictly: only allowed schemes, strict ids, encoded path
 // segments, no credentials, and no private, loopback or link-local hosts unless the caller opts in.
 import { utf8Encode } from "../core/platform.js";
-import { type Carrier, carrierFor } from "./carriers.js";
+import { type Carrier, carrierFor, type LocatorRule } from "./carriers.js";
 import { parseWeb3Url, type Web3Url } from "./web3.js";
 
 export interface GatewayPolicy {
   ipfs: readonly string[];
   arweave: readonly string[];
+  /** Bee gateways (origins), read as GET <origin>/bzz/<ref>/<path>. */
+  swarm: readonly string[];
   /**
    * Schemes that may be fetched at all. The default leaves out https: a publisher's https:// location is a server
    * the file's author chose, and it sees the reader's IP address. Apps opt in with `gateways.allowSchemes`, or per
@@ -26,13 +28,14 @@ export interface GatewayPolicy {
 }
 /**
  * The SDK names no gateway of its own (PM decision, 2026-11-26): which third party sees a reader's IP address and the
- * content ids it reads is the app's choice, made visibly there (`createEfs({ gateways: { ipfs, arweave } })`). Until
- * an app names one, an ipfs:// or ar:// location is POLICY_BLOCKED (rule "no-gateway").
+ * content ids it reads is the app's choice, made visibly there (`createEfs({ gateways: { ipfs, arweave, swarm } })`).
+ * Until an app names one, an ipfs://, ar:// or bzz:// location is POLICY_BLOCKED (rule "no-gateway").
  */
 export const DEFAULT_GATEWAYS: GatewayPolicy = {
   ipfs: [],
   arweave: [],
-  allowSchemes: ["ipfs", "ar", "data", "web3"],
+  swarm: [],
+  allowSchemes: ["ipfs", "ar", "bzz", "data", "web3"],
   allowInsecureHttp: false,
   allowPrivateHosts: false,
 };
@@ -51,8 +54,10 @@ export type LocatorPlan =
       origin?: string;
       /** Why the policy blocked it, which decides the option that would allow it (see blockAdvice). */
       rule?: BlockRule;
-      /** Why a location is unsupported or malformed, in words. */
+      /** Why a location is unsupported or malformed, in words. Never repeats a refused id. */
       detail?: string;
+      /** Which grammar rule refused a carrier locator (see LocatorRule). */
+      locatorRule?: LocatorRule;
     };
 
 /**
@@ -355,7 +360,14 @@ export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan
   }
   if (carrier) {
     const parsed = parseCarrier(carrier, rest);
-    if (!parsed.ok) return { ok: false, scheme, why: parsed.why };
+    if (!parsed.ok)
+      return {
+        ok: false,
+        scheme,
+        why: parsed.why,
+        locatorRule: parsed.rule,
+        ...(parsed.detail ? { detail: parsed.detail } : {}),
+      };
     const gateways = policy[carrier.gateways];
     // No gateway named: a policy choice the app can change, never "unavailable".
     if (gateways.length === 0)
@@ -391,13 +403,22 @@ export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan
 /** Whether a location could ever be read (checkLocator). */
 export type LocatorCheck =
   | { ok: true; scheme: string }
-  | { ok: false; why: "MALFORMED" | "UNSUPPORTED_LOCATOR"; scheme: string; detail?: string };
+  | {
+      ok: false;
+      why: "MALFORMED" | "UNSUPPORTED_LOCATOR";
+      scheme: string;
+      /** In words; never repeats a refused id (an encrypted reference carries its key). */
+      detail?: string;
+      /** For ipfs://, ar:// and bzz://: which rule refused it, for an app to word (see LocatorRule). */
+      rule?: LocatorRule;
+    };
 
 /** Every scheme a reader can enable, every gateway named: what a location's shape alone allows. */
 const ANY_READER: GatewayPolicy = {
   ipfs: ["https://gateway.invalid"],
   arweave: ["https://gateway.invalid"],
-  allowSchemes: ["https", "http", "ipfs", "ar", "data", "web3"],
+  swarm: ["https://gateway.invalid"],
+  allowSchemes: ["https", "http", "ipfs", "ar", "bzz", "data", "web3"],
   allowInsecureHttp: true,
   allowPrivateHosts: true,
 };
@@ -405,7 +426,8 @@ const ANY_READER: GatewayPolicy = {
 /**
  * Whether a files-external/1 locator could ever be read, by its shape alone: pure, for checking one as it is typed
  * (as checkName is for names). MALFORMED: not a well-formed location of its scheme (a bad id, a path that escapes, a
- * URL carrying credentials, which is never fetched). UNSUPPORTED_LOCATOR: a scheme no reader of this SDK fetches. A
+ * URL carrying credentials, which is never fetched; an encrypted Swarm reference, which carries its key).
+ * UNSUPPORTED_LOCATOR: a scheme no reader of this SDK fetches, or a name (bzz://efs.eth) that can change. A
  * location a reader's policy blocks (https off, plain http, a private host, a chain it has no RPC for, no gateway) is
  * readable by another reader, so it passes: read policy is each reader's.
  */
@@ -421,5 +443,11 @@ export function checkLocator(locator: string): LocatorCheck {
           detail: "a URL carrying credentials is never fetched",
         }
       : { ok: true, scheme: p.scheme };
-  return { ok: false, why: p.why, scheme: p.scheme, ...(p.detail ? { detail: p.detail } : {}) };
+  return {
+    ok: false,
+    why: p.why,
+    scheme: p.scheme,
+    ...(p.detail ? { detail: p.detail } : {}),
+    ...(p.locatorRule ? { rule: p.locatorRule } : {}),
+  };
 }
