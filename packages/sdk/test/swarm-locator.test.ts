@@ -9,7 +9,12 @@ import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
 import { decodeExternal } from "../src/content/codec.ts";
-import { canonicalLocator, DEFAULT_GATEWAYS, planLocator } from "../src/content/locator.ts";
+import {
+  canonicalLocator,
+  carriesEncryptedReference,
+  DEFAULT_GATEWAYS,
+  planLocator,
+} from "../src/content/locator.ts";
 import type { Hex, RecordId, SubjectId } from "../src/core/hex.ts";
 import {
   externalLocation,
@@ -74,13 +79,19 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     // the file itself, not a locator.
     expect(checkLocator(`bzz://${REF}/${KEY}`)).toEqual({ ok: true, scheme: "bzz" });
     expect(checkLocator(`data:text/plain,${ref128}`)).toEqual({ ok: true, scheme: "data" });
-    // A malformed escape elsewhere never hides an escaped key; an escaped non-ASCII path is no key.
+    // Each escape decoded on its own: a fully escaped key is refused with or without a malformed escape beside it, and
+    // an escaped non-ASCII name is no key, with or without one. The last case tells this rule from v1's (whole decode,
+    // raw scan on a throw), which reads escaped CJK beside a malformed escape as 128+ hex digits.
     const escaped = [...ref128].map((c) => `%${c.charCodeAt(0).toString(16)}`).join("");
-    expect(checkLocator(`https://gateway.example/a%zz/bzz/${escaped}/`)).toMatchObject({
-      rule: "encrypted-reference",
-    });
-    const cjk = encodeURIComponent("中".repeat(60)); // 540 escaped bytes, each pair of hex digits a byte, not a key
+    for (const key of [
+      `https://gateway.example/bzz/${escaped}/`,
+      `https://gateway.example/a%zz/bzz/${escaped}/`,
+    ])
+      expect(checkLocator(key), key).toMatchObject({ rule: "encrypted-reference" });
+    const cjk = encodeURIComponent("中".repeat(60)); // 540 escaped bytes: their hex digits are bytes, not a key
     expect(checkLocator(`bzz://${REF}/${cjk}`)).toEqual({ ok: true, scheme: "bzz" });
+    expect(carriesEncryptedReference(`https://files.example/${cjk}`)).toBe(false);
+    expect(carriesEncryptedReference(`https://files.example/a%zz/${cjk}`)).toBe(false);
   });
 
   it("a redirect to an encrypted reference is never followed or repeated", () => {
