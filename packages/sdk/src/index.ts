@@ -16,7 +16,12 @@ export type { Capabilities, Efs, EfsConfig, GatewayConfig, Lens, LensTools } fro
 export { createEfs } from "./client.js";
 export type { LocatorRule } from "./content/carriers.js";
 export type { LocatorCheck } from "./content/locator.js";
-export { canonicalLocator, checkLocator } from "./content/locator.js";
+export {
+  canonicalLocator,
+  checkGatewayUrl,
+  checkLocator,
+  DEFAULT_ALLOW_SCHEMES,
+} from "./content/locator.js";
 export type {
   AbortSignalLike,
   CallOpts,

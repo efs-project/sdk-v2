@@ -45,7 +45,8 @@ depend on anything in this repository yet.
   hosts nothing (pending James).
 - **Swarm, known limits:**
   - A feed's reference looks exactly like a root. Planning refuses a location Bee serves through a feed; a read
-    accepts it only while its bytes verify.
+    accepts it only while its bytes verify. In a browser that mark is seen only if the Bee exposes `Swarm-Feed-Index`
+    to the app's origin (CORS).
   - A `/bytes` reference (no manifest) and an access-controlled reference look like a root too: they fail to read.
   - Encrypted Swarm content is refused (its reference carries the key); private bytes are encrypted before upload.
   - ENS contenthash (ENSIP-7) is not converted (decision D5): `bzz://name.eth` is refused as a name.

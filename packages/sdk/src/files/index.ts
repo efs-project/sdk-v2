@@ -34,6 +34,7 @@ export type {
 export { planEditFile } from "./edit.js";
 export type {
   CreateFileInput,
+  CreateFilePlanResult,
   CreateFileReview,
   CreateFolderInput,
   CreateFolderReview,

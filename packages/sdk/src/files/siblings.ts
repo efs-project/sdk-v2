@@ -36,9 +36,66 @@ const COMPLETE = 3; // Coverage.COMPLETE
 
 /** An other location of a file's bytes. */
 export interface Sibling {
+  /** Where, with `other.publisher` (who published this location's record). */
   loc: Location;
   /** An on-chain copy (files-content/1): its layout and root, read and checked like the file's own chunks. */
   ledger?: { layout: "chunk" | "span"; root: RecordId };
+  /** Published by an author outside the Lens (and not the file's author): no redirect off its gateway is followed. */
+  stranger?: true;
+}
+
+/** @internal One digest-list record that could serve the file's bytes, before ordering. */
+export interface SiblingCandidate {
+  /** Its position in the entries read (oldest first). */
+  at: number;
+  /** Who published the record (its first admission's principal). */
+  publisher: PrincipalId;
+  /** Every publication of it was withdrawn (occurrences 0). */
+  withdrawn: boolean;
+  /** An external location (a uri, unless it may never be shown), or an on-chain copy (`ledger`). */
+  loc: Location;
+  ledger?: { layout: "chunk" | "span"; root: RecordId };
+}
+
+/**
+ * @internal The order a whole-file read tries other locations in (see the module comment), as a pure function:
+ * on-chain copies, then the file's author, then the Lens (in Lens order), then anyone else, each oldest first, and
+ * anything withdrawn last. A stranger's location is kept only when it is resolved through the app's own gateways
+ * (ipfs://, ar://, bzz://). A location appears once, at its best place, and never one in `ownUris`.
+ */
+export function orderSiblings(
+  candidates: readonly SiblingCandidate[],
+  who: { author: PrincipalId | null; lens: readonly PrincipalId[]; ownUris: ReadonlySet<string> },
+): Sibling[] {
+  const ranked: { c: SiblingCandidate; tier: number; at: number; stranger: boolean }[] = [];
+  for (const c of candidates) {
+    const lensAt = who.lens.indexOf(c.publisher);
+    const trusted = c.publisher === who.author || lensAt >= 0;
+    let tier = 0;
+    let at = c.at;
+    if (!c.ledger) {
+      if (!c.loc.uri || who.ownUris.has(c.loc.uri)) continue;
+      if (!trusted && !carrierFor(c.loc.scheme)) continue;
+      tier = c.publisher === who.author ? 1 : lensAt >= 0 ? 2 : 3;
+      if (tier === 2) at = lensAt * 1_000_000 + c.at;
+    }
+    if (c.withdrawn) tier = 4;
+    ranked.push({ c, tier, at, stranger: !trusted });
+  }
+  ranked.sort((a, b) => a.tier - b.tier || a.at - b.at);
+  const seen = new Set<string>();
+  const out: Sibling[] = [];
+  for (const r of ranked) {
+    const key = r.c.ledger ? `ledger:${r.c.loc.descriptor ?? ""}` : (r.c.loc.uri as string);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      loc: { ...r.c.loc, other: { publisher: r.c.publisher } },
+      ...(r.c.ledger ? { ledger: r.c.ledger } : {}),
+      ...(r.stranger && !r.c.ledger ? { stranger: true as const } : {}),
+    });
+  }
+  return out;
 }
 
 export type SiblingsResult =
@@ -110,8 +167,6 @@ function decoded<T>(
   }
 }
 
-type Entry = { sibling: Sibling; tier: number; at: number };
-
 /**
  * Other locations of `file`'s bytes from the digest list, in the order a whole-file read tries them (see the module
  * comment). The file's own descriptors are left out, and so is a location already among them (compared as written,
@@ -176,24 +231,44 @@ export async function digestSiblings(
       const notes: string[] = [];
       if (Number(coverage) !== COMPLETE)
         notes.push(`the index does not vouch for this digest list (coverage ${coverage})`);
+      // The oldest and the newest half: anyone can append entries for a public sha256, so a bound read from one end
+      // alone could be filled by strangers ahead of the author's own later location.
+      const half = MAX_SIBLINGS / 2;
+      const ranges: [number, number][] =
+        count <= MAX_SIBLINGS
+          ? [[0, count]]
+          : [
+              [0, half],
+              [count - half, half],
+            ];
       if (count > MAX_SIBLINGS)
-        notes.push(`${count} locations are listed; the first ${MAX_SIBLINGS} were read`);
+        notes.push(
+          `${count} locations are listed; the oldest ${half} and newest ${half} were read`,
+        );
       const note = notes.length ? { note: notes.join("; ") } : {};
       const n = Math.min(count, MAX_SIBLINGS);
       if (n === 0) return { ok: true, value: { siblings: [], ...note } };
 
-      // 2. The first n entries (admission ordinals, oldest first).
-      const [sliceOut] = await callsAt(s, at, [
-        callOf(indexAddr, indexAbi, "postingSliceOf", [family, ZERO_WORD, 0, value, 0, n]),
-      ]);
-      const slice = decoded<[number, readonly bigint[], boolean]>(
-        indexAbi,
-        "postingSliceOf",
-        sliceOut,
+      // 2. Those entries (admission ordinals, oldest first).
+      const slicesOut = await callsAt(
+        s,
+        at,
+        ranges.map(([from, k]) =>
+          callOf(indexAddr, indexAbi, "postingSliceOf", [family, ZERO_WORD, 0, value, from, k]),
+        ),
       );
-      if (!slice.ok) return slice;
-      const admissions = slice.value[1];
-      if (admissions.length !== n) return badReply("postingSliceOf (length)");
+      const admissions: bigint[] = [];
+      for (const [i, out] of slicesOut.entries()) {
+        const slice = decoded<[number, readonly bigint[], boolean]>(
+          indexAbi,
+          "postingSliceOf",
+          out,
+        );
+        if (!slice.ok) return slice;
+        if (slice.value[1].length !== (ranges[i] as [number, number])[1])
+          return badReply("postingSliceOf (length)");
+        admissions.push(...slice.value[1].map((x) => BigInt(x)));
+      }
       if (!strictlyIncreasing(admissions)) return badReply("postingSliceOf (entries out of order)");
 
       // 3. Each entry's record id and publication.
@@ -246,17 +321,16 @@ export async function digestSiblings(
       const bodies = await readRecords(s, d, at, ids, efs._internal.cache.bytes);
       if (!bodies.ok) return bodies;
 
-      const entries: Entry[] = [];
-      const seen = new Set<string>(ownUris);
+      const candidates: SiblingCandidate[] = [];
       for (let k = 0; k < n; k++) {
         const id = ids[k] as Hex;
         const rec = bodies.value[k];
         if (own.has(id) || rec?.status !== "PRESENT" || !rec.body) continue;
-        const withdrawn = BigInt(headers.value[1][k]?.occurrences ?? 0n) === 0n;
-        const by = publishers[k] as Hex;
-        const lensAt = lens.indexOf(by as PrincipalId);
-        const trusted = by === author || lensAt >= 0;
-        const tierOf = (base: number): number => (withdrawn ? 4 : base);
+        const base = {
+          at: k,
+          publisher: publishers[k] as PrincipalId,
+          withdrawn: BigInt(headers.value[1][k]?.occurrences ?? 0n) === 0n,
+        };
         if (contentType && lower(rec.typeId) === lower(contentType)) {
           const c = decodeContent(rec.body);
           if (
@@ -266,37 +340,27 @@ export async function digestSiblings(
             (c.carrier !== CARRIER.span && c.carrier !== CARRIER.inlineChunk)
           )
             continue; // another file with this digest, or a remote-only descriptor: nowhere to read
-          entries.push({
-            sibling: {
-              loc: { scheme: "ledger", descriptor: id as RecordId },
-              ledger: {
-                layout: c.carrier === CARRIER.span ? "span" : "chunk",
-                root: lower(c.bytesRef) as RecordId,
-              },
+          candidates.push({
+            ...base,
+            loc: { scheme: "ledger", descriptor: id as RecordId },
+            ledger: {
+              layout: c.carrier === CARRIER.span ? "span" : "chunk",
+              root: lower(c.bytesRef) as RecordId,
             },
-            tier: tierOf(0),
-            at: k,
           });
           continue;
         }
         if (externalType && lower(rec.typeId) === lower(externalType)) {
           const e = decodeExternal(rec.body);
           if (!e || e.length !== file.size || lower(e.sha256) !== lower(file.sha256)) continue;
-          const loc = externalLocation(e.locator, id as RecordId);
-          if (!loc.uri || seen.has(loc.uri)) continue;
-          // From outside the Lens, only a location resolved through the app's own gateways.
-          if (!trusted && !carrierFor(loc.scheme)) continue;
-          seen.add(loc.uri);
-          entries.push({
-            sibling: { loc },
-            tier: tierOf(by === author ? 1 : lensAt >= 0 ? 2 : 3),
-            at: lensAt >= 0 && by !== author ? lensAt * MAX_SIBLINGS + k : k,
-          });
+          candidates.push({ ...base, loc: externalLocation(e.locator, id as RecordId) });
         }
         // Any other Type is never filed in this list: ignored, never trusted.
       }
-      entries.sort((a, b) => a.tier - b.tier || a.at - b.at);
-      return { ok: true, value: { siblings: entries.map((e) => e.sibling), ...note } };
+      return {
+        ok: true,
+        value: { siblings: orderSiblings(candidates, { author, lens, ownUris }), ...note },
+      };
     },
     o,
   );

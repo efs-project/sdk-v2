@@ -14,7 +14,14 @@ import type { EffectView } from "../actions/types.js";
 import type { FetchLike } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { canonicalLocator, planLocator } from "../content/locator.js";
-import { type CallOpts, EfsFault, type Reason, reason, throwIfAborted } from "../core/errors.js";
+import {
+  type AbortSignalLike,
+  type CallOpts,
+  EfsFault,
+  type Reason,
+  reason,
+  throwIfAborted,
+} from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, type RecordId } from "../core/hex.js";
 import { clearTimer, setTimer } from "../core/platform.js";
 import {
@@ -49,7 +56,7 @@ export interface RetrievalOpts extends CallOpts {
 }
 
 /**
- * Whether one location serves a file's bytes now.
+ * Whether one location serves a file's bytes now (checkRetrieval). Statuses:
  * - VERIFIED: a gateway (or the location itself) served exactly `length` bytes with this sha256.
  * - MISMATCH: every answer that came was other bytes (DIGEST_MISMATCH).
  * - UNAVAILABLE: nothing answered with the bytes (GATEWAY_UNAVAILABLE, transient: try again later).
@@ -74,6 +81,10 @@ export interface RetrievalCheck {
   blockedOrigins?: readonly string[];
 }
 
+interface ControllerLike {
+  signal: AbortSignalLike;
+  abort(reason?: unknown): void;
+}
 type BodyReader = {
   read(): Promise<{ done: boolean; value?: Uint8Array }>;
   cancel(): Promise<void>;
@@ -171,7 +182,7 @@ export async function checkRetrieval(
       clearTimer(timer);
     }
   };
-  let sawFeed = false;
+  const Ctl = (globalThis as { AbortController?: new () => ControllerLike }).AbortController;
   for (const url of plan.urls) {
     throwIfAborted(o.signal);
     const origin = originLabel(url, plan.scheme);
@@ -180,17 +191,24 @@ export async function checkRetrieval(
       continue;
     }
     let reader: BodyReader | undefined;
+    // One controller per attempt, aborted on a timeout or by the caller: a timed-out request never keeps going.
+    const ctl = Ctl ? new Ctl() : undefined;
+    const forward = (): void => ctl?.abort(o.signal?.reason);
+    o.signal?.addEventListener("abort", forward, { once: true });
     try {
       let timer: unknown;
       const headers = new Promise<never>((_, reject) => {
-        timer = setTimer(() => reject(new Error("timeout")), timeoutMs);
+        timer = setTimer(() => {
+          ctl?.abort(new Error("timeout"));
+          reject(new Error("timeout"));
+        }, timeoutMs);
       });
       const res = await getChecked(
         fetchImpl,
         url,
         plan.scheme,
         policy,
-        o.signal,
+        ctl?.signal ?? o.signal,
         headers,
         plan.originGrant === true,
       ).finally(() => clearTimer(timer));
@@ -200,24 +218,27 @@ export async function checkRetrieval(
         continue;
       }
       // A feed's reference looks exactly like a root; Bee marks what it serves through one (contracts LARGE-FILES).
+      // A feed is a property of the reference, not of one gateway: one that says so settles it, whatever another
+      // serves. (In a browser the Bee must expose the header to the page, or it can't be seen.)
       if (res.headers.get("swarm-feed-index") !== null) {
-        sawFeed = true;
         attempts.push({
           location: origin,
           outcome: "FAILED",
           detail: "served through a Swarm feed, which can serve other bytes later",
         });
-        continue;
+        return {
+          ...base,
+          status: "MUTABLE",
+          reason: reason(
+            "POLICY_BLOCKED",
+            "never",
+            "the location answered through a Swarm feed: publish the root reference of the bytes instead",
+          ),
+          attempts,
+        };
       }
-      const declared = res.headers.get("content-length");
-      if (declared && /^\d+$/.test(declared) && BigInt(declared) !== input.length) {
-        attempts.push({
-          location: origin,
-          outcome: "MISMATCH",
-          detail: `declares ${declared} bytes`,
-        });
-        continue;
-      }
+      // No check of a declared Content-Length: under Content-Encoding it is the compressed size, and fetch hands back
+      // the decoded body. The count below stops one byte past the claim.
       const hasher = sha256Hasher.create();
       let total = 0n;
       let longer = false;
@@ -257,19 +278,9 @@ export async function checkRetrieval(
       });
     } finally {
       await reader?.cancel().catch(() => {});
+      o.signal?.removeEventListener("abort", forward);
     }
   }
-  if (sawFeed)
-    return {
-      ...base,
-      status: "MUTABLE",
-      reason: reason(
-        "POLICY_BLOCKED",
-        "never",
-        "the location answered through a Swarm feed: publish the root reference of the bytes instead",
-      ),
-      attempts,
-    };
   const anyMismatch = attempts.some((a) => a.outcome === "MISMATCH");
   return {
     ...base,
@@ -286,10 +297,13 @@ export async function checkRetrieval(
 export async function unverifiedLocation(
   efs: Efs,
   content: Uint8Array | ExternalContent,
-  o: CallOpts,
+  o: RetrievalOpts,
 ): Promise<RetrievalCheck | null> {
   if (content instanceof Uint8Array || content.verify === false) return null;
-  const check = await checkRetrieval(efs, content, o.signal ? { signal: o.signal } : {});
+  const check = await checkRetrieval(efs, content, {
+    ...(o.signal ? { signal: o.signal } : {}),
+    ...(o.allowOrigins ? { allowOrigins: o.allowOrigins } : {}),
+  });
   return check.status === "VERIFIED" ? null : check;
 }
 
@@ -321,6 +335,8 @@ export interface AddLocationInput {
 }
 
 export interface AddLocationOpts extends CallOpts, GasOpts {
+  /** Exact origins the location may be read from for the verify step (see BytesOpts.allowOrigins). */
+  allowOrigins?: readonly string[];
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;
 }
@@ -358,8 +374,9 @@ export type AddLocationPlanResult =
 /**
  * Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty
  * chunk every external descriptor references), no bind, no name. Any file whose revision has this length and sha256
- * can then be read from it, by readers who reach that location through their gateways: for a reader outside your
- * Lens only an ipfs://, ar:// or bzz:// location is followed. Publishing the same location again adds nothing new.
+ * can then be read from it when the revision's own location fails. A reader whose Lens leaves you out (and who is
+ * not reading your own file) follows only an ipfs://, ar:// or bzz:// location of yours, through its own gateways.
+ * Publishing the same location again adds nothing new.
  */
 export async function planAddLocation(
   efs: Efs,

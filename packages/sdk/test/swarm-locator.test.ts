@@ -9,9 +9,16 @@ import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
 import { decodeExternal } from "../src/content/codec.ts";
-import { DEFAULT_GATEWAYS, planLocator } from "../src/content/locator.ts";
+import { canonicalLocator, DEFAULT_GATEWAYS, planLocator } from "../src/content/locator.ts";
 import type { Hex, RecordId, SubjectId } from "../src/core/hex.ts";
-import { externalLocation, type OpenedFile, readBytes } from "../src/files/bytes.ts";
+import {
+  externalLocation,
+  follow,
+  type LocationAttempt,
+  type OpenedFile,
+  type QueuedLocation,
+  readBytes,
+} from "../src/files/bytes.ts";
 import { buildContent, checkContent } from "../src/files/plan.ts";
 import { checkLocator } from "../src/index.ts";
 
@@ -33,12 +40,72 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     expect(r).toMatchObject({ ok: false, why: "MALFORMED", rule: "encrypted-reference" });
     expect(JSON.stringify(r)).not.toContain(KEY);
   });
-  it("name: an ENS or other name is UNSUPPORTED_LOCATOR (it can be pointed elsewhere later)", () => {
+  it("encrypted-reference in any spelling or scheme: refused, never shown, never followed", () => {
+    const ref128 = `${REF}${KEY}`;
+    for (const bad of [
+      `bzz://${ref128}#x`,
+      `bzz://${ref128}?x`,
+      `bzz://${ref128}:1633/`,
+      `bzz://${ref128}.eth/`,
+      `bzz://${ref128}a/`, // 129 hex
+      `bzz://${REF}/${ref128}`,
+      `https://gateway.example/bzz/${ref128}/`, // what a Bee gateway prints for an encrypted upload
+      `https://gateway.example/bzz/${ref128}/kite.txt`,
+      `https://gateway.example/prefix/bytes/${ref128}`,
+      `http://localhost:1633/bzz/0x${ref128}/`,
+    ]) {
+      const r = checkLocator(bad);
+      expect(r, bad).toMatchObject({ ok: false, why: "MALFORMED", rule: "encrypted-reference" });
+      expect(JSON.stringify(r)).not.toContain(KEY);
+      expect(canonicalLocator(bad), bad).toBeNull();
+      expect(externalLocation(bad, `0x${"03".repeat(32)}` as RecordId), bad).not.toHaveProperty(
+        "uri",
+      );
+    }
+    // A 128-hex segment elsewhere (a sha512 in a URL) is not a Swarm capability: kept.
+    expect(checkLocator(`https://cdn.example/files/${ref128}.bin`)).toEqual({
+      ok: true,
+      scheme: "https",
+    });
+  });
+
+  it("a redirect to an encrypted reference is never followed or repeated", () => {
+    const queue: QueuedLocation[] = [];
+    const attempts: LocationAttempt[] = [];
+    const from = {
+      address: `0x${"11".repeat(20)}`,
+      chainId: 31337,
+      resource: [],
+      params: [],
+    } as never;
+    follow(queue, 0, `bzz://${REF}${KEY}/`, from, { scheme: "web3" }, 0, attempts, "web3://x");
+    expect(queue).toEqual([]);
+    expect(attempts).toEqual([
+      {
+        location: "web3://x",
+        outcome: "FAILED",
+        detail: "redirected to an encrypted Swarm reference, which is never read",
+      },
+    ]);
+  });
+
+  it("a locator longer than 2,048 bytes in its one spelling is not publishable", () => {
+    const qm = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn";
+    const pad = `ipfs://${qm}/${"a".repeat(2048 - 8 - qm.length)}`;
+    expect(pad.length).toBe(2048);
+    expect(checkLocator(pad)).toMatchObject({ ok: false, rule: "not-publishable" }); // CIDv1 is 13 bytes longer
+    expect(canonicalLocator(pad)).toBeNull();
+    expect(checkLocator(`bzz://${REF}/${"(".repeat(700)}`)).toMatchObject({
+      rule: "not-publishable",
+    });
+  });
+
+  it("mutable-name: an ENS or other name is UNSUPPORTED_LOCATOR (it can be pointed elsewhere later)", () => {
     for (const name of ["bzz://efs.eth", "bzz://efs.eth/index.html", "bzz://swarm.example.org/"])
       expect(checkLocator(name), name).toMatchObject({
         ok: false,
         why: "UNSUPPORTED_LOCATOR",
-        rule: "name",
+        rule: "mutable-name",
       });
   });
   it("bad-id and bad-path: MALFORMED", () => {
@@ -140,7 +207,12 @@ describe("writers publish one spelling", () => {
       ["https://example.com/f.bin#part", "fragment"],
       ["web3://0x5FbDB2315678afecb367f032d93F642f64180aa3/f.bin", "chain id"],
     ] as const) {
-      expect(checkLocator(locator).ok, locator).toBe(true);
+      // Readable by a reader (a fragment is dropped, web3:// defaults to chain 1), never written: checkLocator says so.
+      expect(checkLocator(locator), locator).toMatchObject({
+        ok: false,
+        why: "MALFORMED",
+        rule: "not-publishable",
+      });
       expect(() => checkContent(ext(locator)), locator).toThrow(words);
     }
   });

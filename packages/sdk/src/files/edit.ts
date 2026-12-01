@@ -31,6 +31,7 @@ import { type Basis, onEndpoint, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs, Lens } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
+import { canonicalLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
 import {
   type Hex,
@@ -98,6 +99,11 @@ export interface EditFileInput {
 
 export interface EditFileOpts extends CallOpts {
   /**
+   * External content: exact origins its location may be read from for the verify step (see BytesOpts.allowOrigins),
+   * so an https location the client's policy blocks can still be checked.
+   */
+  allowOrigins?: readonly string[];
+  /**
    * The gas model to split with. Default: the contracts' fitted model for this deployment's fee schedule
    * (gasPlanFor: release.json gasModel by efs-deployment.chain.feeSchedule). Without either, planning is UNKNOWN.
    */
@@ -128,6 +134,8 @@ export interface EditReview {
   layout: EditLayout;
   /** The media type the new revision declares ("" = none: always for inline layout). */
   mediaType: string;
+  /** External content: the location as published (its one spelling, canonicalLocator), which is what is signed. */
+  locator?: string;
   parts: number;
   /**
    * Wallet approvals: one per part, or `atomicBatch` with an atomic EIP-5792 wallet, which takes consecutive parts
@@ -185,7 +193,7 @@ export type EditPlanResult =
   | { kind: "efs.editPlan"; status: "TOO_LARGE"; reason: Reason }
   /**
    * External content only: the location did not read as these bytes now (see RetrievalCheck), so nothing was
-   * planned. Pass `verify: false` in the content to publish it anyway.
+   * planned. Plan again to check again; pass `verify: false` in the content to publish it anyway.
    */
   | { kind: "efs.editPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
@@ -541,6 +549,9 @@ export async function planEditFile(
     size,
     sha256: digest,
     layout,
+    ...(content instanceof Uint8Array
+      ? {}
+      : { locator: canonicalLocator(content.locator) as string }),
     mediaType, // "" whenever the layout is inline
     parts: split.parts.length,
     prompts: {

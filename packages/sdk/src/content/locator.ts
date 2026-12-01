@@ -31,11 +31,20 @@ export interface GatewayPolicy {
  * content ids it reads is the app's choice, made visibly there (`createEfs({ gateways: { ipfs, arweave, swarm } })`).
  * Until an app names one, an ipfs://, ar:// or bzz:// location is POLICY_BLOCKED (rule "no-gateway").
  */
+/** The schemes read by default: content-addressed carriers, data: and web3:// (a publisher's https is left out). */
+export const DEFAULT_ALLOW_SCHEMES: readonly string[] = Object.freeze([
+  "ipfs",
+  "ar",
+  "bzz",
+  "data",
+  "web3",
+]);
+
 export const DEFAULT_GATEWAYS: GatewayPolicy = {
   ipfs: [],
   arweave: [],
   swarm: [],
-  allowSchemes: ["ipfs", "ar", "bzz", "data", "web3"],
+  allowSchemes: DEFAULT_ALLOW_SCHEMES,
   allowInsecureHttp: false,
   allowPrivateHosts: false,
 };
@@ -181,6 +190,8 @@ export function normalizeOrigin(
 export function normalizeGateway(
   entry: unknown,
   allowInsecureHttp: boolean,
+  /** The option that allows plain http, named in the refusal. */
+  option = "gateways.allowInsecureHttp",
 ): string | { refused: string } {
   if (typeof entry !== "string") return { refused: "is not a string" };
   if (/\\/.test(entry)) return { refused: "contains a backslash" };
@@ -191,9 +202,36 @@ export function normalizeGateway(
   if (u.username !== "" || u.password !== "") return { refused: "contains credentials" };
   if (/[?#]/.test(entry)) return { refused: "has a query or fragment" };
   if (u.protocol === "http:" && !allowInsecureHttp && !isPrivateHost(u.hostname))
-    return { refused: "is plain http to a public host, which needs gateways.allowInsecureHttp" };
+    return { refused: `is plain http to a public host, which needs ${option}` };
   return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
 }
+
+/**
+ * Check one gateway entry (for gateways.ipfs, arweave or swarm) as createEfs will, for a settings screen: the
+ * normalized URL, or why it is refused (never repeating the entry). See GatewayConfig for the rule.
+ */
+export function checkGatewayUrl(
+  entry: string,
+  o: { allowInsecureHttp?: boolean } = {},
+): { ok: true; url: string } | { ok: false; refused: string } {
+  const n = normalizeGateway(entry, o.allowInsecureHttp === true);
+  return typeof n === "string" ? { ok: true, url: n } : { ok: false, refused: n.refused };
+}
+
+/**
+ * Whether a locator carries an encrypted Swarm reference (128 hex digits: the address, then the decryption key),
+ * whatever its scheme: any 128-hex run in a bzz:// locator, or a 128-hex path segment after a Bee API segment in an
+ * http(s) gateway URL (`https://<gateway>/bzz/<128 hex>/`). Such a locator is never published, fetched or shown.
+ */
+export function carriesEncryptedReference(locator: string): boolean {
+  return (
+    (/^bzz:/i.test(locator) && /[0-9a-f]{128}/i.test(locator)) ||
+    /\/(?:bzz|bzz-raw|bytes|chunks|soc|feeds)\/(?:0x)?[0-9a-f]{128}/i.test(locator)
+  );
+}
+
+const ENCRYPTED_DETAIL =
+  "an encrypted Swarm reference carries its decryption key, so it is never published or read";
 
 function privateV4(a: number, b: number): boolean {
   return (
@@ -301,8 +339,8 @@ function schemeOf(locator: string): { scheme: string; rest: string } | null {
 }
 
 /**
- * The one spelling a writer publishes for a locator (efs/locators/1), so the same location of the same bytes is
- * always one record: the scheme in lowercase and no fragment; for ipfs://, ar:// and bzz:// the id normalized (a CID
+ * The one spelling a writer publishes for a locator (efs/locators/1), or null when a writer may not publish it. The
+ * same location of the same bytes is then always one record: the scheme in lowercase and no fragment; for ipfs://, ar:// and bzz:// the id normalized (a CID
  * as CIDv1 in lowercase base32, a Swarm root in lowercase hex followed by "/") and the path encoded once; for
  * web3:// the address in lowercase with the chain id written; for https:// and http:// the host in lowercase and the
  * rest as given; data: as given. Null when a writer may not publish it (malformed, a fragment, a web3:// name or
@@ -317,6 +355,22 @@ export function canonicalLocator(locator: string): string | null {
 export function canonicalOf(
   locator: string,
 ): { ok: true; locator: string } | { ok: false; detail: string } {
+  const c = canonicalSpelling(locator);
+  if (c.ok && c.locator.length > MAX_LOCATOR_BYTES)
+    return {
+      ok: false,
+      detail: `in its one spelling the locator is ${c.locator.length} bytes; the limit is ${MAX_LOCATOR_BYTES}`,
+    };
+  return c;
+}
+
+/** The longest locator a files-external/1 record carries (contracts: locatorLength 1..2,048). */
+const MAX_LOCATOR_BYTES = 2048;
+
+function canonicalSpelling(
+  locator: string,
+): { ok: true; locator: string } | { ok: false; detail: string } {
+  if (carriesEncryptedReference(locator)) return { ok: false, detail: ENCRYPTED_DETAIL };
   const s = schemeOf(locator);
   if (!s) return { ok: false, detail: "not a locator" };
   const carrier = carrierFor(s.scheme);
@@ -468,30 +522,43 @@ const ANY_READER: GatewayPolicy = {
 };
 
 /**
- * Whether a files-external/1 locator could ever be read, by its shape alone: pure, for checking one as it is typed
- * (as checkName is for names). MALFORMED: not a well-formed location of its scheme (a bad id, a path that escapes, a
- * URL carrying credentials, which is never fetched; an encrypted Swarm reference, which carries its key).
- * UNSUPPORTED_LOCATOR: a scheme no reader of this SDK fetches, or a name (bzz://efs.eth) that can change. A
- * location a reader's policy blocks (https off, plain http, a private host, a chain it has no RPC for, no gateway) is
- * readable by another reader, so it passes: read policy is each reader's.
+ * Whether a writer may publish a files-external/1 locator, by its shape alone: pure, for checking one as it is typed
+ * (as checkName is for names), and exactly what the planners refuse. MALFORMED: not a well-formed location of its
+ * scheme (a bad id, a path that escapes, a URL carrying credentials), an encrypted Swarm reference in any scheme (it
+ * carries its key), or a spelling a writer never publishes (rule "not-publishable": a fragment, a web3:// with no
+ * chain id, too long in its one spelling). UNSUPPORTED_LOCATOR: a scheme no reader of this SDK fetches, or a name
+ * (bzz://site.eth) that can change. A location a reader's policy blocks (https off, plain http, a private host, a chain
+ * it has no RPC for, no gateway) is readable by another reader, so it passes: read policy is each reader's.
  */
 export function checkLocator(locator: string): LocatorCheck {
+  const scheme = locator.slice(0, Math.max(0, locator.indexOf(":"))).toLowerCase();
+  if (carriesEncryptedReference(locator))
+    return {
+      ok: false,
+      why: "MALFORMED",
+      scheme,
+      rule: "encrypted-reference",
+      detail: ENCRYPTED_DETAIL,
+    };
   const p = planLocator(locator, ANY_READER);
-  if (p.ok) return { ok: true, scheme: p.scheme };
-  if (p.why === "POLICY_BLOCKED")
-    return p.rule === "credentials"
-      ? {
-          ok: false,
-          why: "MALFORMED",
-          scheme: p.scheme,
-          detail: "a URL carrying credentials is never fetched",
-        }
-      : { ok: true, scheme: p.scheme };
-  return {
-    ok: false,
-    why: p.why,
-    scheme: p.scheme,
-    ...(p.detail ? { detail: p.detail } : {}),
-    ...(p.locatorRule ? { rule: p.locatorRule } : {}),
-  };
+  if (!p.ok && p.why === "POLICY_BLOCKED" && p.rule === "credentials")
+    return {
+      ok: false,
+      why: "MALFORMED",
+      scheme: p.scheme,
+      detail: "a URL carrying credentials is never fetched",
+    };
+  if (!p.ok && p.why !== "POLICY_BLOCKED")
+    return {
+      ok: false,
+      why: p.why,
+      scheme: p.scheme,
+      ...(p.detail ? { detail: p.detail } : {}),
+      ...(p.locatorRule ? { rule: p.locatorRule } : {}),
+    };
+  // Readable by some reader; and a spelling a writer publishes? (A fragment, a web3:// with no chain id, too long.)
+  const c = canonicalOf(locator);
+  return c.ok
+    ? { ok: true, scheme: p.scheme }
+    : { ok: false, why: "MALFORMED", scheme: p.scheme, rule: "not-publishable", detail: c.detail };
 }

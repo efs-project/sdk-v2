@@ -40,7 +40,7 @@ async function uploaded(bee: ReturnType<typeof mockBee>, bytes = KITE) {
     postageBatchId: BATCH,
     fetch: bee.fetch,
   });
-  if (!up.ok) throw new Error(up.reason.code);
+  if (up.status !== "UPLOADED") throw new Error(up.status);
   return up;
 }
 
@@ -84,20 +84,29 @@ describe("uploadToSwarm", () => {
         text: async () => JSON.stringify({ reference: `${"ab".repeat(32)}${key}` }),
       }),
     });
-    expect(enc).toMatchObject({ ok: false, reason: { code: "UNSUPPORTED_PROFILE" } });
+    expect(enc).toMatchObject({ kind: "efs.swarmUpload", status: "BAD_ANSWER" });
     expect(JSON.stringify(enc)).not.toContain(key);
     const bee = mockBee();
     bee.mode = "unavailable";
     const down = await uploadToSwarm({ endpoint: bee.origin, bytes: KITE, fetch: bee.fetch });
     expect(down).toMatchObject({
-      ok: false,
+      status: "UNAVAILABLE",
+      httpStatus: 503,
       reason: { code: "GATEWAY_UNAVAILABLE", retry: "transient" },
+    });
+    bee.mode = "refuse-upload";
+    expect(
+      await uploadToSwarm({ endpoint: bee.origin, bytes: KITE, fetch: bee.fetch }),
+    ).toMatchObject({
+      status: "REFUSED",
+      httpStatus: 402,
+      reason: { retry: "never" },
     });
   });
 
   it("refuses a name with a control character or '/', and an empty one", async () => {
     const bee = mockBee();
-    for (const name of ["", "a\nb", "a/b", "tab\there", "del\u007f"])
+    for (const name of ["", "a\nb", "a/b", "tab\there", "del\u007f", "lone\ud800"])
       await expect(
         uploadToSwarm({ endpoint: bee.origin, bytes: KITE, name, fetch: bee.fetch }),
         JSON.stringify(name),
@@ -118,11 +127,55 @@ describe("uploadToSwarm", () => {
           fetch: bee.fetch,
           allowInsecureHttp: true,
         })
-      ).ok,
-    ).toBe(true);
+      ).status,
+    ).toBe("UPLOADED");
     await expect(
       uploadToSwarm({ endpoint: "https://u:SECRET@bee.example", bytes: KITE, fetch: bee.fetch }),
     ).rejects.toThrow(/credentials/);
+  });
+});
+
+describe("the mock Bee", () => {
+  it("answers CORS preflights, exposes Swarm-Feed-Index, and hands every other URL to its fallback", async () => {
+    const seen: string[] = [];
+    const bee = mockBee({
+      fallback: async (url) => {
+        seen.push(url);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          text: async () => "rpc",
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      },
+    });
+    const pre = await bee.handle({ method: "OPTIONS", url: "/bzz" });
+    expect(pre.status).toBe(204);
+    expect(pre.headers["access-control-allow-origin"]).toBe("*");
+    expect(pre.headers["access-control-allow-headers"]).toContain("swarm-postage-batch-id");
+    const up = await uploaded(bee);
+    bee.mode = "feed";
+    const read = await bee.handle({ method: "GET", url: `/bzz/${up.reference}/` });
+    expect(read.headers["access-control-expose-headers"]).toContain("swarm-feed-index");
+    expect(read.headers["swarm-feed-index"]).toBeDefined();
+    expect(await (await bee.fetch("http://127.0.0.1:8545", { method: "POST" })).text()).toBe("rpc");
+    expect(seen).toEqual(["http://127.0.0.1:8545"]);
+  });
+
+  it("serveMockBee answers as its own origin, over HTTP", async () => {
+    const { serveMockBee } = await import("../src/node/bee.ts");
+    const served = await serveMockBee();
+    try {
+      expect(served.bee.origin).toBe(served.url);
+      const up = await uploadToSwarm({ endpoint: served.url, bytes: KITE, name: "kite.txt" });
+      expect(up.status).toBe("UPLOADED");
+      const res = await fetch(`${served.url}/bzz/${up.status === "UPLOADED" ? up.reference : ""}/`);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(KITE);
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    } finally {
+      await served.close();
+    }
   });
 });
 
@@ -136,12 +189,16 @@ describe("swarmStamp", () => {
       usable: true,
       ttlSeconds: 86_400,
     });
+    // A batch the Bee doesn't know: trying again won't help.
     const other = await swarmStamp({
       endpoint: bee.origin,
       batchId: "cd".repeat(32),
       fetch: bee.fetch,
     });
-    expect(other).toMatchObject({ status: "UNKNOWN", reason: { code: "GATEWAY_UNAVAILABLE" } });
+    expect(other).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "GATEWAY_UNAVAILABLE", retry: "never" },
+    });
   });
 });
 
@@ -245,6 +302,92 @@ describe("checkRetrieval", () => {
         sha256: sha256(KITE),
       }),
     ).rejects.toMatchObject({ code: "MISUSE" });
+  });
+});
+
+describe("checkRetrieval, the review's cases", () => {
+  it("a compressed answer's Content-Length is not the file's: never a MISMATCH by itself", async () => {
+    const fetch = (async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (n: string) => (n === "content-length" ? "7" : null) }, // gzip's size, not the body's
+      text: async () => "",
+      arrayBuffer: async () => KITE.slice().buffer,
+    })) as unknown as FetchLike;
+    const efs = createEfs({
+      rpcs: ["http://127.0.0.1:1"],
+      deployment,
+      fetch,
+      gateways: { swarm: ["https://bee.example"] },
+    });
+    const claim = {
+      locator: `bzz://${"ab".repeat(32)}/`,
+      length: BigInt(KITE.length),
+      sha256: sha256(KITE),
+    };
+    expect((await checkRetrieval(efs, claim)).status).toBe("VERIFIED");
+  });
+
+  it("a feed seen at any gateway settles it: MUTABLE, whatever another gateway serves", async () => {
+    const feed = mockBee({ origin: "http://127.0.0.1:1633" });
+    const plain = mockBee({ origin: "http://127.0.0.1:1634" });
+    const up = await uploaded(feed);
+    await uploaded(plain);
+    feed.mode = "feed";
+    const efs = createEfs({
+      rpcs: ["http://127.0.0.1:1"],
+      deployment,
+      fetch: feed.fetch as unknown as FetchLike,
+      gateways: { swarm: [feed.origin, plain.origin] },
+    });
+    const c = await checkRetrieval(efs, up);
+    expect(c.status).toBe("MUTABLE");
+    expect(c.attempts).toHaveLength(1);
+  });
+
+  it("planning an https location under the default policy names the option, and allowOrigins on the planner lifts it", async () => {
+    const writer = { principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId };
+    const folder = { kind: "folder" as const, directory: deployment.root.directoryRecordId };
+    const fetch = (async (url: string) =>
+      url.startsWith("https://files.example/")
+        ? {
+            ok: true,
+            status: 200,
+            headers: { get: () => null },
+            text: async () => "",
+            arrayBuffer: async () => KITE.slice().buffer,
+          }
+        : {
+            ok: false,
+            status: 404,
+            headers: { get: () => null },
+            text: async () => "",
+            arrayBuffer: async () => new ArrayBuffer(0),
+          }) as unknown as FetchLike;
+    const efs = createEfs({ rpcs: ["http://127.0.0.1:1"], deployment, fetch });
+    const content = {
+      kind: "external" as const,
+      length: BigInt(KITE.length),
+      sha256: sha256(KITE),
+      locator: "https://files.example/kite.txt",
+    };
+    const blocked = await planCreateFile(efs, writer, { folder, name: "kite.txt", content });
+    expect(blocked).toMatchObject({
+      status: "LOCATION_UNVERIFIED",
+      check: { status: "POLICY_BLOCKED" },
+    });
+    if (blocked.status === "LOCATION_UNVERIFIED")
+      expect(blocked.check.reason?.detail).toContain('allowOrigins: ["https://files.example"]');
+    // With the origin allowed for this plan, the check passes and planning goes on (to a chain this test lacks).
+    const allowed = await planCreateFile(
+      efs,
+      writer,
+      { folder, name: "kite.txt", content },
+      {
+        allowOrigins: ["https://files.example"],
+      },
+    );
+    expect(allowed.status).toBe("UNKNOWN");
   });
 });
 

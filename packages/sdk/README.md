@@ -37,11 +37,14 @@ journal, a stream that cannot continue, or an internal invariant.
 A file stored outside the chain may list a publisher's `https://` location. That server is chosen by the file's
 author and sees the reader's IP address, so the SDK does not fetch it unless the app allows it. A blocked read is
 `POLICY_BLOCKED`. Its `blockedOrigins` names the origins, and its `reason` names the exact option that would
-allow each one. IPFS and Arweave locations go through the configured gateways and are allowed by default.
+allow each one. IPFS, Arweave and Swarm locations go through the gateways the app names (`gateways.ipfs`, `arweave`,
+`swarm`; none by default) and their schemes are allowed by default (`DEFAULT_ALLOW_SCHEMES`).
 
 ```ts
+import { createEfs, DEFAULT_ALLOW_SCHEMES } from "@efs/sdk";
+
 // Always (an app setting): allow https locations for this client.
-const efs = createEfs({ rpcs, deployment, gateways: { allowSchemes: ["https", "ipfs", "ar", "data"] } });
+const efs = createEfs({ rpcs, deployment, gateways: { allowSchemes: [...DEFAULT_ALLOW_SCHEMES, "https"] } });
 
 // Once ("Load from files.example.org"): allow one exact origin for one call. No redirect may leave that origin.
 await readBytes(efs, opened.file, { allowOrigins: ["https://files.example.org"] });

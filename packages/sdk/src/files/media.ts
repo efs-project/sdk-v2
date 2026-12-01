@@ -125,8 +125,9 @@ function canonicalParameters(rest: string): string | null {
 }
 
 /**
- * Normalize a caller's media type for planning, to the one spelling a writer stores (contracts LARGE-FILES.md "Media
- * types": `text/html; charset=utf-8`), so one location with one type is one record: the type and subtype lowercased
+ * Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. The spelling
+ * is the contracts' (LARGE-FILES.md "Media types": `text/html; charset=utf-8`), so one location with one type is one
+ * record: the type and subtype lowercased
  * (A–Z only), then each parameter as `; name=value` with the name lowercased and the value exactly as given (values
  * such as `codecs="avc1.42E01E"` keep their case), and empty parameters dropped. Parameters that are not
  * `name=value` are kept as given. Then the chain's grammar is checked: returns the exact string to store, or the
@@ -142,5 +143,7 @@ export function normalizeMediaType(input: string): MediaTypeCheck {
   const code = mediaTypeRefusal(mediaTypeBytes(asGiven));
   if (code !== 0) return { ok: false, code, reason: REFUSAL[code] as string };
   const params = tail === "" ? "" : canonicalParameters(tail.slice(1));
-  return { ok: true, mediaType: params === null ? asGiven : lowered + params };
+  const one = params === null ? asGiven : lowered + params;
+  // The one spelling adds a space after each ";": past 255 bytes, the spelling as given (already admitted) is kept.
+  return { ok: true, mediaType: mediaTypeRefusal(mediaTypeBytes(one)) === 0 ? one : asGiven };
 }

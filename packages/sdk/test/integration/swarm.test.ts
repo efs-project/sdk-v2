@@ -76,7 +76,7 @@ afterAll(async () => {
 /** Upload to a Bee, then create `name` at the root naming that location (read back first: verify is on). */
 async function createOnSwarm(account: typeof alice, name: string, bytes: Uint8Array) {
   const up = await uploadToSwarm({ endpoint: bee.url, bytes, name, contentType: "text/plain" });
-  if (!up.ok) throw new Error(up.reason.code);
+  if (up.status !== "UPLOADED") throw new Error(up.status);
   const efs = client();
   const w = await writerFor(account, efs);
   const r = await planCreateFile(efs, w, {
@@ -175,7 +175,7 @@ describe("Swarm (fixture chain, mock Bees)", () => {
     await add(alice, "https://alice.example/found.txt", false);
     await add(carol, "https://carol.example/found.txt", false);
     const up2 = await uploadToSwarm({ endpoint: bee2.url, bytes, name: "found.txt" });
-    if (!up2.ok) throw new Error(up2.reason.code);
+    if (up2.status !== "UPLOADED") throw new Error(up2.status);
     const carolsBzz = await add(carol, up2.locator, true); // read back through bee2 first
 
     bee.bee.mode = "unavailable";

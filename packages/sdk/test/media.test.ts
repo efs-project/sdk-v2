@@ -195,5 +195,9 @@ describe("media-type decoding and encoding refusals", () => {
       ["text/plain; a = b", "text/plain; a = b"],
     ] as const)
       expect(one(input), input).toBe(out);
+    // The one spelling adds a space after each ";": when that passes 255 bytes, the admitted spelling as given stays.
+    const tight = `a/b${";x=y".repeat(63)}`;
+    expect(tight.length).toBe(255);
+    expect(one(tight)).toBe(tight);
   });
 });

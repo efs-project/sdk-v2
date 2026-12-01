@@ -400,7 +400,7 @@ export function unverifiedChunks(
           }
           let whole: Uint8Array | "TOO_LARGE";
           try {
-            whole = await timed(boundedBody(res, file.size));
+            whole = await boundedBody(res, file.size, timed); // `timeoutMs` between chunks, as a stream
           } catch (e) {
             if (o.signal?.aborted)
               throw new EfsFault("ABORTED", "aborted by the caller", { cause: o.signal.reason });

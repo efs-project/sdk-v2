@@ -13,11 +13,19 @@ export type GatewayList = "ipfs" | "arweave" | "swarm";
 /**
  * Why checkLocator refused an ipfs://, ar:// or bzz:// locator, for an app to word (its `rule`). The rules:
  * - `"encrypted-reference"`: a 128-hex Swarm reference, which carries its decryption key. MALFORMED, and never echoed.
- * - `"name"`: an ENS or other name, which can be pointed elsewhere later. UNSUPPORTED_LOCATOR: name the root instead.
+ * - `"mutable-name"`: an ENS or other name, which can be pointed elsewhere later. UNSUPPORTED_LOCATOR: name the
+ *   root instead.
  * - `"bad-id"`: not an id of this carrier (wrong length, or characters it never uses).
  * - `"bad-path"`: the path after the id is not a plain encoded path (".", "..", "?", "#", "\\", bad escapes).
+ * - `"not-publishable"`: readable, but a spelling a writer never publishes (a fragment, a web3:// with no chain id,
+ *   longer than 2,048 bytes in its one spelling). MALFORMED for a writer.
  */
-export type LocatorRule = "encrypted-reference" | "name" | "bad-id" | "bad-path";
+export type LocatorRule =
+  | "encrypted-reference"
+  | "mutable-name"
+  | "bad-id"
+  | "bad-path"
+  | "not-publishable";
 
 export type CarrierParse =
   | { ok: true; id: string; path: string }
@@ -226,7 +234,7 @@ export const SWARM: Carrier = {
       return {
         ok: false,
         why: "UNSUPPORTED_LOCATOR",
-        rule: "name",
+        rule: "mutable-name",
         detail: "a name can be pointed at other content later: name the 64-hex root reference",
       };
     return { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a 64-hex Swarm reference" };

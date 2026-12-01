@@ -15,7 +15,7 @@ import {
 import type { ActionData } from "../actions/types.js";
 import type { Efs } from "../client.js";
 import { CARRIER, CHUNK_PAYLOAD, chunkTree, encode } from "../content/codec.js";
-import { canonicalLocator, canonicalOf, checkLocator } from "../content/locator.js";
+import { canonicalLocator, checkLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
 import { bytesToHex, type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
@@ -139,12 +139,21 @@ export function checkContent(content: Uint8Array | ExternalContent): void {
   if (content instanceof Uint8Array) return;
   if (!printableAscii(content.locator))
     throw new EfsFault("MISUSE", "an external locator must be printable ASCII");
-  // A location nobody could ever read would confirm on chain and never open: refuse it before anything is sent.
+  // A location nobody could ever read would confirm on chain and never open, and one a writer never publishes (an
+  // encrypted reference, a fragment, a web3:// with no chain id) must never land: refuse both before anything is sent.
   const loc = checkLocator(content.locator);
-  if (!loc.ok)
+  if (!loc.ok) {
+    const what =
+      loc.rule === "not-publishable"
+        ? "not publishable"
+        : loc.why === "MALFORMED"
+          ? "malformed"
+          : loc.rule
+            ? "not readable"
+            : "of a scheme no reader fetches";
     throw new EfsFault(
       "MISUSE",
-      `the external locator is ${loc.why === "MALFORMED" ? "malformed" : "of a scheme no reader fetches"}${loc.detail ? `: ${loc.detail}` : ""}`,
+      `the external locator is ${what}${loc.detail ? `: ${loc.detail}` : ""}`,
       {
         details: {
           why: loc.why,
@@ -154,12 +163,7 @@ export function checkContent(content: Uint8Array | ExternalContent): void {
         },
       },
     );
-  // Readable, but not in a spelling a writer publishes (a fragment, a web3:// with no chain id).
-  const canonical = canonicalOf(content.locator);
-  if (!canonical.ok)
-    throw new EfsFault("MISUSE", `the external locator is not publishable: ${canonical.detail}`, {
-      details: { why: "NOT_CANONICAL", scheme: loc.scheme, detail: canonical.detail },
-    });
+  }
   if (!/^0x[0-9a-fA-F]{64}$/.test(content.sha256))
     throw new EfsFault("MISUSE", "sha256 must be 32 bytes of hex");
   if (content.length < 0n || content.length >= 1n << 256n)
