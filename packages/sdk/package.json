@@ -53,6 +53,10 @@
         "default": "./dist/node/index.js"
       }
     },
+    "./swarm": {
+      "types": "./dist/swarm/index.d.ts",
+      "default": "./dist/swarm/index.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"

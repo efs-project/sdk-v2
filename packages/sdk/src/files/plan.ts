@@ -33,6 +33,13 @@ export interface ExternalContent {
    * locator is published in its canonical spelling (canonicalLocator), so one content is never two records.
    */
   locator: string;
+  /**
+   * Read the location before planning (default true; PM decision D1): through this client's gateway policy and
+   * gateways, it must serve exactly `length` bytes with this sha256 now, or the planner returns LOCATION_UNVERIFIED
+   * with the check (checkRetrieval) instead of a plan. `false`: publish without reading it (for example bytes you will
+   * upload after the record lands); the record may then name a location nobody can read.
+   */
+  verify?: boolean;
 }
 
 export const blank: ActionData = {

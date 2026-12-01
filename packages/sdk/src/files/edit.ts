@@ -62,6 +62,7 @@ import {
   readTerm,
   writtenTerm,
 } from "./guardheads.js";
+import { type RetrievalCheck, unverifiedLocation } from "./location.js";
 import {
   askedMediaType,
   blank,
@@ -182,6 +183,11 @@ export type EditPlanResult =
       basis: Basis;
     }
   | { kind: "efs.editPlan"; status: "TOO_LARGE"; reason: Reason }
+  /**
+   * External content only: the location did not read as these bytes now (see RetrievalCheck), so nothing was
+   * planned. Pass `verify: false` in the content to publish it anyway.
+   */
+  | { kind: "efs.editPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.editPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
@@ -224,6 +230,9 @@ export async function planEditFile(
   const maxParts = o.maxParts ?? 64;
   const huge = tooManyBytes(content, maxParts, d.limits.maxBodyBytesPerPublication);
   if (huge) return { kind: "efs.editPlan", status: "TOO_LARGE", reason: huge };
+  // External content is read before the chain is (D1), so the plan's basis is fresh when it is returned.
+  const unverified = await unverifiedLocation(efs, content, o);
+  if (unverified) return { kind: "efs.editPlan", status: "LOCATION_UNVERIFIED", check: unverified };
   // The caller's input is checked above; from here on the chain is asked (the fee schedule first).
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.editPlan", status: "UNKNOWN", reason: g.reason };

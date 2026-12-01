@@ -6,9 +6,12 @@
 // app names is trusted config and does not need them, so naming a local node never opens private hosts to strangers.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { sha256 } from "viem";
 import { describe, expect, it } from "vitest";
 import { createEfs, type GatewayConfig } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
+import type { Hex, RecordId, SubjectId } from "../src/core/hex.ts";
+import { readBytes } from "../src/files/bytes.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -46,6 +49,43 @@ describe("gateway lists at createEfs", () => {
     expect(() => make({ ipfs: ["https://10.0.0.5"] })).not.toThrow();
     expect(fault({ ipfs: ["http://gw.example"] }).message).toContain("allowInsecureHttp");
     expect(() => make({ ipfs: ["http://gw.example"], allowInsecureHttp: true })).not.toThrow();
+  });
+
+  it("a local gateway never opens private hosts or plain http to a record's own locations", async () => {
+    const seen: string[] = [];
+    const fetch = (async (url: string) => {
+      seen.push(url);
+      throw new Error("offline");
+    }) as never;
+    const efs = createEfs({
+      rpcs: ["http://127.0.0.1:1"],
+      deployment,
+      fetch,
+      gateways: { swarm: ["http://127.0.0.1:1633"], allowSchemes: ["https", "http", "bzz"] },
+    });
+    const text = new TextEncoder().encode("x");
+    const r = await readBytes(efs, {
+      file: `0x${"01".repeat(32)}` as SubjectId,
+      revision: `0x${"02".repeat(32)}` as RecordId,
+      author: null,
+      size: 1n,
+      sha256: sha256(text) as Hex,
+      layout: "external",
+      locations: [
+        { scheme: "https", uri: "https://10.0.0.7/probe" },
+        { scheme: "http", uri: "http://intranet.example/probe" },
+      ],
+    });
+    expect(r.grade).toBe("POLICY_BLOCKED");
+    expect(r.reason?.detail).toContain(
+      "https://10.0.0.7: a private or local host needs gateways.allowPrivateHosts",
+    );
+    expect(r.reason?.detail).toContain(
+      "http://intranet.example: plain http needs gateways.allowInsecureHttp",
+    );
+    expect(
+      seen.filter((u) => !u.startsWith("http://127.0.0.1:1/") && u !== "http://127.0.0.1:1"),
+    ).toEqual([]);
   });
 
   it("refuses a malformed entry, naming the list and index, never the entry", () => {

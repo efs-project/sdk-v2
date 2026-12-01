@@ -6,6 +6,9 @@ depend on anything in this repository yet.
 **Implemented:**
 - deployment pinning, and the read floor (a read is never served from a block older than one the client has read);
 - verified byte reads (inline, span trees, external locations) and streaming;
+- external carriers as one adapter each (IPFS, Arweave, Swarm), other locations of the same bytes through the digest
+  list, reading a location before it is published, `planAddLocation`, and uploads to the app's own Bee
+  (`@efs/sdk/swarm`);
 - names, path segments, links and protocol ids;
 - the write lifecycle (plan, review, send, reconcile, split saves), exactly once through durable journals (IndexedDB
   and Web Locks in browsers and workers, files in Node);
@@ -37,8 +40,20 @@ depend on anything in this repository yet.
 - **Big files beyond linking elsewhere.** The file planners stop at `maxParts` (default 64) publications of up to
   16 KiB of body each, about 1 MiB, with TOO_LARGE. Raising it costs one wallet prompt and about 13M gas per part: a
   5 MB file is about 324 parts today, and far more gas on Glamsterdam. A larger file is linked instead:
-  `files-external/1` is one publication for any size, with https, IPFS or Arweave locations verified against the
-  author's sha256. There is no upload pipeline, and no host for the external bytes (pending James).
+  `files-external/1` is one publication for any size, with https, IPFS, Arweave or Swarm locations verified against
+  the author's sha256. `uploadToSwarm` puts bytes on the app's own Bee; the SDK names no Bee, pays no postage and
+  hosts nothing (pending James).
+- **Swarm, known limits:**
+  - A feed's reference looks exactly like a root. Planning refuses a location Bee serves through a feed; a read
+    accepts it only while its bytes verify.
+  - A `/bytes` reference (no manifest) and an access-controlled reference look like a root too: they fail to read.
+  - Encrypted Swarm content is refused (its reference carries the key); private bytes are encrypted before upload.
+  - ENS contenthash (ENSIP-7) is not converted (decision D5): `bzz://name.eth` is refused as a name.
+  - `swarmStamp` is a hint about rent, never a retention promise; nothing renews a batch.
+  - Only the SDK that uploaded a file can promise the empty-path spelling (`bzz://<ref>/`); a locator with the index
+    document's own name is a second record for the same bytes.
+- **Other locations (the digest list):** at most 32 entries are read, from the list's start; the Lens tier is the
+  client's default Lens (byte reads take no Lens). A save of `planAddLocation` carries no named `SequenceEffect` yet.
 - **Authoring as a contract principal:** the writer is key-principal only.
 - **Edits of another author's revision:** guarded, the chain checks the base (your HEAD and every Lens author's up to
   the base's author: `review.chainChecked`); unguarded, only the planning-time base check covers it ("Writes" below).

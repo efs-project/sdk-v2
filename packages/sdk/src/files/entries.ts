@@ -71,6 +71,7 @@ import {
   SNAPSHOT_CHUNK,
   withGuard,
 } from "./guardheads.js";
+import { type RetrievalCheck, unverifiedLocation } from "./location.js";
 import {
   askedMediaType,
   buildContent,
@@ -144,6 +145,11 @@ export type FolderPlanResult<R> =
     }
   | { kind: "efs.folderPlan"; status: "REFUSED"; refused: readonly EntryRefusal[]; basis: Basis }
   | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
+  /**
+   * planCreateFile with external content only: the location did not read as these bytes now (see RetrievalCheck),
+   * so nothing was planned. Pass `verify: false` in the content to publish it anyway.
+   */
+  | { kind: "efs.folderPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
@@ -816,6 +822,10 @@ export async function planCreateFile(
   const nameId = nameRecord(types, place);
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
+  // External content is read before anything is planned (D1), so the plan's basis is fresh when it is returned.
+  const unverified = await unverifiedLocation(efs, input.content, o);
+  if (unverified)
+    return { kind: "efs.folderPlan", status: "LOCATION_UNVERIFIED", check: unverified };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
     const r = await readSeen(
       ctx,
