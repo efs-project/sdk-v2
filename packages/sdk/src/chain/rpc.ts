@@ -28,6 +28,8 @@ export type FetchLike = (
     body?: string;
     signal?: unknown;
     redirect?: "follow" | "error" | "manual";
+    /** External reads send "omit": a gateway or publisher never receives the page's cookies. */
+    credentials?: "omit" | "same-origin" | "include";
   },
 ) => Promise<{
   ok: boolean;

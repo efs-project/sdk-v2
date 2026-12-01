@@ -4,6 +4,7 @@
 // input (anyone can publish one), so the URLs are built strictly: only allowed schemes, strict ids, encoded path
 // segments, no credentials, and no private, loopback or link-local hosts unless the caller opts in.
 import { utf8Encode } from "../core/platform.js";
+import { type Carrier, carrierFor } from "./carriers.js";
 import { parseWeb3Url, type Web3Url } from "./web3.js";
 
 export interface GatewayPolicy {
@@ -68,7 +69,7 @@ export function blockAdvice(label: string, scheme: string, rule: BlockRule): str
         ? `${label}: allow once with { allowOrigins: ["${label}"] }, or always with gateways.allowSchemes including "${scheme}"`
         : `${label}: allow with gateways.allowSchemes including "${scheme}"`;
     case "no-gateway":
-      return `${label}: name a gateway with gateways.${scheme === "ar" ? "arweave" : "ipfs"} (the SDK has none of its own)`;
+      return `${label}: name a gateway with gateways.${carrierFor(scheme)?.gateways ?? scheme} (the SDK has none of its own)`;
     case "insecure-http":
       return `${label}: plain http needs gateways.allowInsecureHttp`;
     case "private-host":
@@ -79,9 +80,6 @@ export function blockAdvice(label: string, scheme: string, rule: BlockRule): str
 }
 
 const trim = (gw: string): string => gw.replace(/\/+$/, "");
-/** CIDv0 (base58btc "Qm…", 46 chars) or CIDv1 in base32 lowercase ("b…"). */
-const CID = /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,})$/;
-const AR_ID = /^[A-Za-z0-9_-]{43}$/;
 
 /** Encode the path after an id: each segment percent-encoded; ".", ".." and empty middle segments refused. */
 function encodePath(rest: string): string | null {
@@ -116,6 +114,7 @@ type ParsedUrl = {
   hostname: string;
   /** hostname plus a non-default port */
   host: string;
+  pathname: string;
   href: string;
 };
 /** The platform's WHATWG URL parser: the same parser fetch() uses, so validation and fetching never disagree. */
@@ -155,6 +154,31 @@ export function normalizeOrigin(
   if (!policy.allowPrivateHosts && isPrivateHost(u.hostname))
     return { refused: "a private host needs gateways.allowPrivateHosts" };
   return `${u.protocol}//${u.host}`.toLowerCase();
+}
+
+/**
+ * Normalize one entry of a `GatewayConfig` list (ipfs, arweave, swarm), or say why it is refused without repeating
+ * it (an entry may carry a token). An entry is an http(s) origin with an optional path prefix, and no credentials,
+ * query or fragment. Plain http needs `allowInsecureHttp` unless the host is private or loopback (a node on the app's
+ * own machine or network). A gateway is the app's own configuration, so a private host is allowed here without
+ * `allowPrivateHosts`: that option governs the locations strangers publish, and naming a local node must not open
+ * private hosts to them.
+ */
+export function normalizeGateway(
+  entry: unknown,
+  allowInsecureHttp: boolean,
+): string | { refused: string } {
+  if (typeof entry !== "string") return { refused: "is not a string" };
+  if (/\\/.test(entry)) return { refused: "contains a backslash" };
+  if (/\s/.test(entry)) return { refused: "contains whitespace" };
+  const u = parseUrl(entry);
+  if (!u || (u.protocol !== "https:" && u.protocol !== "http:"))
+    return { refused: "is not an http(s) URL" };
+  if (u.username !== "" || u.password !== "") return { refused: "contains credentials" };
+  if (/[?#]/.test(entry)) return { refused: "has a query or fragment" };
+  if (u.protocol === "http:" && !allowInsecureHttp && !isPrivateHost(u.hostname))
+    return { refused: "is plain http to a public host, which needs gateways.allowInsecureHttp" };
+  return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, "")}`;
 }
 
 function privateV4(a: number, b: number): boolean {
@@ -243,13 +267,43 @@ export function checkHttpUrl(
   return "ok";
 }
 
-export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan {
-  if (locator.length > 2048 || /[^\x21-\x7e]/.test(locator))
-    return { ok: false, scheme: "", why: "MALFORMED" };
+/** A carrier locator's id and encoded path, after `<scheme>:` (an optional "//", the id, then the path). */
+function parseCarrier(carrier: Carrier, rest: string): ReturnType<Carrier["idOf"]> {
+  const body = rest.replace(/^\/\//, "");
+  const slash = body.indexOf("/");
+  const path = encodePath(slash < 0 ? "" : body.slice(slash));
+  const id = carrier.idOf(slash < 0 ? body : body.slice(0, slash));
+  if (!id.ok) return id;
+  if (path === null)
+    return { ok: false, why: "MALFORMED", rule: "bad-path", detail: "not a plain encoded path" };
+  return { ok: true, id: id.id, path };
+}
+
+/** The first checks every locator gets: bounded, printable ASCII, a scheme. */
+function schemeOf(locator: string): { scheme: string; rest: string } | null {
+  if (locator.length > 2048 || /[^\x21-\x7e]/.test(locator)) return null;
   const m = /^([A-Za-z][A-Za-z0-9+.-]*):(.*)$/s.exec(locator);
-  if (!m) return { ok: false, scheme: "", why: "MALFORMED" };
-  const scheme = (m[1] as string).toLowerCase();
-  const rest = m[2] as string;
+  return m ? { scheme: (m[1] as string).toLowerCase(), rest: m[2] as string } : null;
+}
+
+/**
+ * The one spelling a writer publishes for a content-addressed locator, so the same content is never two records:
+ * the scheme lowercased, the id normalized (an ipfs:// CIDv0 as its base32 CIDv1), the path encoded once, and a bare
+ * trailing "/" dropped. Other schemes (https, web3, data) are returned unchanged. Null when the locator is malformed.
+ */
+export function canonicalLocator(locator: string): string | null {
+  const s = schemeOf(locator);
+  if (!s) return null;
+  const carrier = carrierFor(s.scheme);
+  if (!carrier) return locator;
+  const parsed = parseCarrier(carrier, s.rest);
+  return parsed.ok ? carrier.canonical(parsed.id, parsed.path) : null;
+}
+
+export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan {
+  const s = schemeOf(locator);
+  if (!s) return { ok: false, scheme: "", why: "MALFORMED" };
+  const { scheme, rest } = s;
   if (scheme === "https" || scheme === "http") {
     const verdict = checkHttpUrl(locator, policy);
     if (verdict === "MALFORMED") return { ok: false, scheme, why: "MALFORMED" };
@@ -292,24 +346,21 @@ export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan
       };
     return { ok: true, scheme: "web3", web3: p.url };
   }
+  const carrier = carrierFor(scheme);
   if (!policy.allowSchemes.includes(scheme)) {
-    const known = ["ipfs", "ar", "data"].includes(scheme);
+    const known = carrier !== undefined || scheme === "data";
     return known
       ? { ok: false, scheme, why: "POLICY_BLOCKED", rule: "scheme" }
       : { ok: false, scheme, why: "UNSUPPORTED_LOCATOR" };
   }
-  if (scheme === "ipfs" || scheme === "ar") {
-    const body = rest.replace(/^\/\//, "");
-    const slash = body.indexOf("/");
-    const id = slash < 0 ? body : body.slice(0, slash);
-    const path = encodePath(slash < 0 ? "" : body.slice(slash));
-    if (path === null || !(scheme === "ipfs" ? CID : AR_ID).test(id))
-      return { ok: false, scheme, why: "MALFORMED" };
-    const gateways = scheme === "ipfs" ? policy.ipfs : policy.arweave;
+  if (carrier) {
+    const parsed = parseCarrier(carrier, rest);
+    if (!parsed.ok) return { ok: false, scheme, why: parsed.why };
+    const gateways = policy[carrier.gateways];
     // No gateway named: a policy choice the app can change, never "unavailable".
     if (gateways.length === 0)
       return { ok: false, scheme, why: "POLICY_BLOCKED", rule: "no-gateway" };
-    const urls = gateways.map((g) => `${trim(g)}${scheme === "ipfs" ? "/ipfs" : ""}/${id}${path}`);
+    const urls = gateways.map((g) => carrier.url(trim(g), parsed.id, parsed.path));
     return { ok: true, scheme, urls };
   }
   if (scheme === "data") {
@@ -334,7 +385,6 @@ export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan
       return { ok: false, scheme, why: "MALFORMED" };
     }
   }
-  // web3:// is read through the EfsWeb3Gateway once contracts ship it (C10); bzz:// and others are not fetched yet.
   return { ok: false, scheme, why: "UNSUPPORTED_LOCATOR" };
 }
 

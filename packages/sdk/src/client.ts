@@ -7,6 +7,8 @@ import { type ByteStore, memoryByteStore } from "./cache/stores.js";
 import { type CaughtUp, ReadFloor, type ReadFloors } from "./chain/floor.js";
 import { type Basis, type BasisPolicy, createPool, type Pool } from "./chain/pool.js";
 import { type FetchLike, type RequestEvent, type RpcEndpoint, toPort } from "./chain/rpc.js";
+import { CARRIERS } from "./content/carriers.js";
+import { normalizeGateway } from "./content/locator.js";
 import { type CallOpts, EfsFault } from "./core/errors.js";
 import { type Address, type Hex, isAddress, isWord, lower, type PrincipalId } from "./core/hex.js";
 import {
@@ -22,6 +24,12 @@ export interface GatewayConfig {
    * Ordered IPFS gateway origins, tried in order (the first whose bytes match the descriptor's length and sha256
    * wins). None by default: the SDK names no third party, so ipfs:// reads are POLICY_BLOCKED (rule "no-gateway")
    * until the app names its gateways.
+   *
+   * Every gateway list is checked at createEfs (MISUSE, naming the list and index, never the entry): each entry is an
+   * http(s) origin, optionally with a path prefix, and no credentials, query or fragment. Plain http needs
+   * `allowInsecureHttp` unless the host is private or loopback (a node on the app's own machine or network). A named
+   * gateway is the app's own choice, so it needs neither `allowInsecureHttp` for a local node nor `allowPrivateHosts`:
+   * those govern the locations strangers publish.
    */
   ipfs?: readonly string[];
   /** Ordered Arweave gateway origins, as `ipfs` (none by default). */
@@ -175,6 +183,29 @@ function lensTools(defaultLens: readonly PrincipalId[], max: number, realmOrigin
   };
 }
 
+/** The app's gateway configuration with every gateway list checked and normalized (frozen), or MISUSE. */
+function checkGateways(config: GatewayConfig | undefined): GatewayConfig {
+  if (config === undefined) return Object.freeze({});
+  const out: Record<string, unknown> = { ...config };
+  for (const list of new Set(Object.values(CARRIERS).map((c) => c.gateways))) {
+    const entries: unknown = config[list];
+    if (entries === undefined) continue;
+    if (!Array.isArray(entries))
+      throw new EfsFault("MISUSE", `gateways.${list} must be an array of gateway URLs`);
+    out[list] = Object.freeze(
+      entries.map((entry: unknown, i: number) => {
+        const n = normalizeGateway(entry, config.allowInsecureHttp === true);
+        if (typeof n !== "string")
+          throw new EfsFault("MISUSE", `gateways.${list}[${i}] ${n.refused}`, {
+            details: { list, index: i },
+          });
+        return n;
+      }),
+    );
+  }
+  return Object.freeze(out) as GatewayConfig;
+}
+
 /**
  * Create a client for one EFS deployment. It checks the deployment document (MISUSE when it is invalid) and does no
  * I/O: every read pins its own basis (`efs.at`), and nothing is fetched until a read or write asks.
@@ -231,7 +262,7 @@ export function createEfs(config: EfsConfig): Efs {
       deployment.limits.maxLensPrincipals,
       deployment.realmOrigin,
     ),
-    gateways: config.gateways ?? {},
+    gateways: checkGateways(config.gateways),
     pin,
     // Every logical read takes a pin at its own basis. A VERIFIED pin is remembered for that endpoint and block
     // hash only, so a new block (or another endpoint) is verified again in full.

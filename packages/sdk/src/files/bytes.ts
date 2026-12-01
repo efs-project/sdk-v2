@@ -8,6 +8,7 @@ import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Attempt, type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
 import type { Efs, Lens } from "../client.js";
+import { carrierFor } from "../content/carriers.js";
 import {
   CARRIER,
   decodeChunk,
@@ -781,9 +782,10 @@ export class Blocked {
 export type FetchResponse = Awaited<ReturnType<FetchLike>>;
 
 /**
- * @internal GET one candidate URL. Outside browsers, follow at most 5 redirects, checking every target against the
- * policy. A gateway the user configured (even a local, plain-http one) keeps that trust for hops on its own scheme
- * and port and its host or a subdomain (a subdomain gateway); every other target is checked as untrusted.
+ * @internal GET one candidate URL, with no cookies. Outside browsers, follow at most 5 redirects, checking every
+ * target against the policy. A gateway the user configured (even a local, plain-http one) keeps that trust for hops
+ * on its own scheme and port and its host or a subdomain (a subdomain gateway); every other target is checked as
+ * untrusted. A carrier whose redirect rule is "none" follows no redirect at all: a 3xx is a failed attempt.
  */
 export async function getChecked(
   fetchImpl: FetchLike,
@@ -794,10 +796,13 @@ export async function getChecked(
   timeout: Promise<never>,
   sameOriginOnly = false,
 ): Promise<FetchResponse> {
+  const carrier = carrierFor(scheme);
+  const noRedirects = carrier?.redirects === "none";
   const follow = inBrowser();
   // Allowed only through allowOrigins: no other origin may ever see the request. A browser cannot be told "same
-  // origin only", so it refuses every redirect; elsewhere each hop must keep the exact origin.
-  const mode = follow ? (sameOriginOnly ? "error" : "follow") : "manual";
+  // origin only", so it refuses every redirect; elsewhere each hop must keep the exact origin. A carrier with no
+  // redirects: a browser errors on a 3xx, elsewhere it comes back as a failed response.
+  const mode = follow ? (sameOriginOnly || noRedirects ? "error" : "follow") : "manual";
   const start = sameOriginOnly ? originOfUrl(url) : null;
   const get = (u: string) =>
     Promise.race([
@@ -805,12 +810,14 @@ export async function getChecked(
         method: "GET",
         headers: {},
         redirect: mode,
+        credentials: "omit",
         ...(signal ? { signal } : {}),
       }),
       timeout,
     ]);
   let res = await get(url);
-  const gateway = scheme === "ipfs" || scheme === "ar" ? originOf(url) : null;
+  if (noRedirects) return res;
+  const gateway = carrier?.redirects === "within-gateway" ? originOf(url) : null;
   const gatewayPolicy: GatewayPolicy = {
     ...policy,
     allowInsecureHttp: true,
