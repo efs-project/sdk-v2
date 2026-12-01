@@ -224,26 +224,57 @@ const SWARM_KEY_HEX_DIGITS = 128;
 /**
  * Whether a locator may carry a Swarm decryption key: any one token of it, after percent-decoding (a host label, a
  * path segment, a query value, a Swarm reference), holds 128 or more hex digits. Counted per token, not as one run, so
- * `<64 hex>-<64 hex>` and `0x<128 hex>` count too. The same rule as the v1 SDK (ADR-0021) and the v1 Explorer, so the
- * ecosystem has one: deliberately broad, since a key leaks through an https gateway link (`https://gw/bzz/<128 hex>/`),
- * a subdomain gateway, a query parameter or `bzz://` alike, and a published key can never be withdrawn, so an
- * unrelated 128-hex token (a SHA-512 file name) is refused too. `data:` is exempt: its payload is the file itself, not
- * a locator. Not detected: a key re-encoded as a base32 CID. Such a locator is never published, fetched, followed or
- * shown. Each `%XX` is decoded on its own (an ASCII byte as itself, any other byte as a mark that is no hex digit and
- * no separator). On a locator decodeURIComponent accepts this counts exactly as v1 does. v1 decodes the whole locator
- * and scans the raw text when that throws: an escaped key is still refused there (every `%XX` is two hex digits), but
- * an escaped non-ASCII name beside one malformed escape reads as a key. Here it doesn't: this refuses strictly less.
+ * `<64 hex>-<64 hex>` and `0x<128 hex>` count too. The same rule as the v1 SDK (ADR-0021, `containsSwarmKey`) and the
+ * v1 Explorer, so the ecosystem has one: deliberately broad, since a key leaks through an https gateway link
+ * (`https://gw/bzz/<128 hex>/`), a subdomain gateway, a query parameter or `bzz://` alike, and a published key can
+ * never be withdrawn, so an unrelated 128-hex token (a SHA-512 file name) is refused too. `data:` is exempt: its
+ * payload is the file itself, not a locator. Not detected: a key re-encoded as a base32 CID. Such a locator is never
+ * published, fetched, followed or shown.
+ * - Tab, LF and CR are deleted first: URL parsers delete them, so `…/bzz/<64 hex>\n<64 hex>/` is fetched as the key.
+ * - The parsed form (`new URL(x).href`) is scanned too: host mapping (IDNA) turns full-width digits into hex.
+ * - Each run of `%XX` escapes is decoded as UTF-8: text decodes exactly as decodeURIComponent would, and bytes that
+ *   are not text stay counted as the two hex digits each escape writes (a key escaped byte by byte is caught). One
+ *   malformed escape elsewhere changes nothing.
  */
 export function carriesEncryptedReference(locator: string): boolean {
   const trimmed = locator.trim();
   if (/^data:/i.test(trimmed)) return false;
-  const decoded = trimmed.replace(/%([0-9a-fA-F]{2})/g, (_, h: string) => {
-    const c = Number.parseInt(h, 16);
-    return c < 0x80 ? String.fromCharCode(c) : "~";
+  const joined = trimmed.replace(/[\t\n\r]/g, "");
+  const forms = [joined];
+  const U = (globalThis as unknown as { URL?: new (u: string) => { href: string } }).URL;
+  if (U) {
+    try {
+      forms.push(new U(joined).href);
+    } catch {
+      // Not a parseable URL: the raw form alone.
+    }
+  }
+  return forms.some((form) =>
+    decodeEscapeRuns(form)
+      .split(/[/?#&=.@:;,+\s]+/)
+      .some((token) => (token.match(/[0-9a-f]/gi) ?? []).length >= SWARM_KEY_HEX_DIGITS),
+  );
+}
+
+/**
+ * Decode each run of `%XX` escapes as UTF-8 (v1's `decodeEscapeRuns`): valid text as decodeURIComponent would decode
+ * it, anything else as the hex digits it was written with. It can't fail.
+ */
+function decodeEscapeRuns(text: string): string {
+  const Decoder = (
+    globalThis as unknown as {
+      TextDecoder?: new (label: string, o: { fatal: boolean }) => { decode(b: Uint8Array): string };
+    }
+  ).TextDecoder;
+  return text.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+    const bytes = Uint8Array.from(run.slice(1).split("%"), (hex) => Number.parseInt(hex, 16));
+    try {
+      if (!Decoder) throw new Error("no TextDecoder");
+      return new Decoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    }
   });
-  return decoded
-    .split(/[/?#&=.@:;,+\s]+/)
-    .some((token) => (token.match(/[0-9a-f]/gi) ?? []).length >= SWARM_KEY_HEX_DIGITS);
 }
 
 const ENCRYPTED_DETAIL =

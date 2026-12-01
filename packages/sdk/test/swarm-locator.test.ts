@@ -79,9 +79,9 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     // the file itself, not a locator.
     expect(checkLocator(`bzz://${REF}/${KEY}`)).toEqual({ ok: true, scheme: "bzz" });
     expect(checkLocator(`data:text/plain,${ref128}`)).toEqual({ ok: true, scheme: "data" });
-    // Each escape decoded on its own: a fully escaped key is refused with or without a malformed escape beside it, and
-    // an escaped non-ASCII name is no key, with or without one. The last case tells this rule from v1's (whole decode,
-    // raw scan on a throw), which reads escaped CJK beside a malformed escape as 128+ hex digits.
+    // Each run of escapes decoded as UTF-8: a fully escaped key is refused with or without a malformed escape beside it,
+    // and an escaped non-ASCII name is no key, with or without one (a whole-URI decode with a raw fallback reads
+    // escaped CJK beside a malformed escape as 128+ hex digits).
     const escaped = [...ref128].map((c) => `%${c.charCodeAt(0).toString(16)}`).join("");
     for (const key of [
       `https://gateway.example/bzz/${escaped}/`,
@@ -92,6 +92,45 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     expect(checkLocator(`bzz://${REF}/${cjk}`)).toEqual({ ok: true, scheme: "bzz" });
     expect(carriesEncryptedReference(`https://files.example/${cjk}`)).toBe(false);
     expect(carriesEncryptedReference(`https://files.example/a%zz/${cjk}`)).toBe(false);
+  });
+
+  it("the shared key vectors (v1 sdk #12 and locators.json): every way a key hides, and what is not a key", () => {
+    const key = (x: string) => expect(carriesEncryptedReference(x), JSON.stringify(x)).toBe(true);
+    const notKey = (x: string) =>
+      expect(carriesEncryptedReference(x), JSON.stringify(x)).toBe(false);
+    // URL parsers delete tab, LF and CR, so they never split a key.
+    for (const brk of ["\n", "\t", "\r\n", "\r"]) key(`https://gw.example/bzz/${REF}${brk}${KEY}/`);
+    // The key's 64 bytes escaped as bytes (not text): each escape is still two hex digits.
+    const raw = `${REF}${KEY}`
+      .match(/../g)
+      ?.map((b) => `%${b}`)
+      .join("") as string;
+    key(`https://gw.example/bzz/${raw}/`);
+    // A non-ASCII character between the halves joins them (it is no separator).
+    key(`https://gw.example/bzz/${REF}%C3%A9${KEY}/`);
+    // Escaped, then escaped again.
+    key(
+      `https://gw.example/bzz/${[...`${REF}${KEY}`].map((c) => `%25${c.charCodeAt(0).toString(16)}`).join("")}/`,
+    );
+    // Full-width hex in a host label: host mapping turns it into hex.
+    const wide = [...`${REF}${KEY}`]
+      .map((c) =>
+        String.fromCodePoint((/[0-9]/.test(c) ? 0xff10 - 0x30 : 0xff41 - 0x61) + c.charCodeAt(0)),
+      )
+      .join("");
+    key(`https://${wide}.gw.example/`);
+    // Not keys: escaped CJK beside a malformed escape; a no-break space (whitespace, as decodeURIComponent reads it).
+    notKey(`https://gw.example/a%zz/${encodeURIComponent("中".repeat(60))}`);
+    notKey(`https://gw.example/bzz/${REF}%C2%A0${KEY}/`);
+    notKey(`https://gw.example/bzz/${REF}/${KEY}`);
+    // A locator with an embedded tab or line break is never written: the stored string is not the URL readers fetch.
+    for (const brk of ["\t", "\n", "\r"])
+      expect(checkLocator(`https://files.example/a${brk}b.bin`), JSON.stringify(brk)).toMatchObject(
+        {
+          ok: false,
+          why: "MALFORMED",
+        },
+      );
   });
 
   it("a redirect to an encrypted reference is never followed or repeated", () => {
