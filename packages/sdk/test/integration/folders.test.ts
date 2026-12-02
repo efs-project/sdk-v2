@@ -53,7 +53,12 @@ describe("folder reads (fixture)", () => {
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.coverage).toEqual({ state: "COMPLETE" });
     expect(page.skipped).toEqual({ hidden: 0, filtered: 0 });
-    expect(page.rows.map((r) => r.name).sort()).toEqual(["big.bin", "readme.txt", "remote.txt"]);
+    expect(page.rows.map((r) => r.name).sort()).toEqual([
+      "big.bin",
+      "kite.txt", // efs-fixture-seed/5: an external file at a bzz:// root
+      "readme.txt",
+      "remote.txt",
+    ]);
     for (const r of page.rows) {
       const f = seeded(r.name);
       expect(r).toMatchObject({
@@ -70,7 +75,12 @@ describe("folder reads (fixture)", () => {
     const page = await listFolder(efs, docs, { withSize: true });
     if (page.status !== "PRESENT") throw new Error(page.status);
     const size = Object.fromEntries(page.rows.map((r) => [r.name, r.size]));
-    expect(size).toEqual({ "readme.txt": 18n, "big.bin": 20_000n, "remote.txt": 51n });
+    expect(size).toEqual({
+      "readme.txt": 18n,
+      "big.bin": 20_000n,
+      "remote.txt": 51n,
+      "kite.txt": 73n,
+    });
     const plain = await listFolder(efs, docs);
     expect(plain.status === "PRESENT" && plain.rows.every((r) => r.size === undefined)).toBe(true);
   });
@@ -79,10 +89,10 @@ describe("folder reads (fixture)", () => {
     const folders = await listFolder(efs, docs, { kinds: ["folder"] });
     if (folders.status !== "PRESENT") throw new Error(folders.status);
     expect(folders.rows).toEqual([]);
-    expect(folders.skipped).toEqual({ hidden: 0, filtered: 3 });
+    expect(folders.skipped).toEqual({ hidden: 0, filtered: 4 });
     expect(folders.coverage).toEqual({ state: "COMPLETE" }); // the whole listing was scanned: truly no folders
     const files = await listFolder(efs, docs, { kinds: ["file"] });
-    expect(files.status === "PRESENT" && files.rows.length).toBe(3);
+    expect(files.status === "PRESENT" && files.rows.length).toBe(4);
   });
 
   it("kinds are one vocabulary across views: a kind a folder can't hold matches nothing; a string that is no kind is MISUSE", async () => {
@@ -90,7 +100,7 @@ describe("folder reads (fixture)", () => {
     const none = await listFolder(efs, docs, { kinds: ["revision", "topic"] });
     if (none.status !== "PRESENT") throw new Error(none.status);
     expect(none.rows).toEqual([]);
-    expect(none.skipped.filtered).toBe(3);
+    expect(none.skipped.filtered).toBe(4);
     // A typo is never a filter that matches nothing (a scan from the start would read COMPLETE and empty: a false
     // "none of that kind").
     await expect(listFolder(efs, docs, { kinds: ["files" as never] })).rejects.toMatchObject({
@@ -120,7 +130,7 @@ describe("folder reads (fixture)", () => {
       state: "PARTIAL",
       why: "RESUMED",
     });
-    expect(names.sort()).toEqual(["big.bin", "readme.txt", "remote.txt"]);
+    expect(names.sort()).toEqual(["big.bin", "kite.txt", "readme.txt", "remote.txt"]);
 
     const first = await listFolder(efs, docs, { limit: 1 });
     if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
