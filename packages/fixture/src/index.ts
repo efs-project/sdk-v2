@@ -60,7 +60,10 @@ export interface FixtureSeedFile {
 export interface FixtureSeed {
   root: { directoryRecordId: Hex; subjectId: Hex; principalId: Hex };
   folder: { name: string; directoryRecordId: Hex; subjectId: Hex };
-  /** readme.txt (inline), big.bin (a span tree) and remote.txt (an external locator), owned by the fixture principal. */
+  /**
+   * readme.txt (inline), big.bin (a span tree), remote.txt (an external web3:// locator) and kite.txt (an external
+   * bzz:// root), owned by the fixture principal.
+   */
   files: readonly FixtureSeedFile[];
   [key: string]: unknown;
 }
