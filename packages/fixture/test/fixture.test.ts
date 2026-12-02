@@ -40,7 +40,12 @@ describe("startFixtureChain", () => {
     expect(chain.accounts.fixture.address.toLowerCase()).toBe(
       (chain.accounts.unlocked[0] as Hex).toLowerCase(),
     );
-    expect(chain.seed.files.map((f) => f.name)).toEqual(["readme.txt", "big.bin", "remote.txt"]);
+    expect(chain.seed.files.map((f) => f.name)).toEqual([
+      "readme.txt",
+      "big.bin",
+      "remote.txt",
+      "kite.txt",
+    ]);
     expect(chain.contracts.commit).toMatch(/^[0-9a-f]{40}$/);
     const efs = createEfs({ rpcs: [chain.rpcUrl], deployment: chain.deployment });
     expect((await efs.at("latest")).status).toBe("VERIFIED");

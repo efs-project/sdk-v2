@@ -73,7 +73,7 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
       status: "PRESENT",
       coverage: { state: "PARTIAL", why: "INDEX_PARTIAL" },
     });
-    expect(page.status === "PRESENT" && page.rows.length).toBe(3);
+    expect(page.status === "PRESENT" && page.rows.length).toBe(4); // the seed's four files
     expect(page.status === "PRESENT" && page.next).toBeUndefined();
   });
 

@@ -99,8 +99,8 @@
     "topicEveryoneReader": "0x7d97EA09063231DE65FC6375A0DE76A4d375Cd98",
     "topicLookupReader": "0x06d4E948c027Df63c93A6C8e534897b09a77aE20",
     "keysView": "0x50dE57E374C6a44B18b28Cdc5092EeC45e74757F",
-    "web3Gateway": "0x3B1Bf7B99B23FA1e1D772C10ceE4FEDca16744cc",
-    "web3Content": "0xdC98b2896553038E79D78195Dc7Dc2253bdF167C"
+    "web3Gateway": "0x012d9f8301561D51fD513077A1B8b8ab7F62181E",
+    "web3Content": "0x185F202Da31CFc4194aa159de4646D5Df06881F1"
   },
   "readers": {
     "lens": {
@@ -135,16 +135,16 @@
     }
   },
   "gateway": {
-    "address": "0x3B1Bf7B99B23FA1e1D772C10ceE4FEDca16744cc",
-    "runtimeCodehash": "0x381688011e18f43deb88c4f303e26f19b11617c1a1a7919242ce7bb7cde8820d",
+    "address": "0x012d9f8301561D51fD513077A1B8b8ab7F62181E",
+    "runtimeCodehash": "0x3a949bc084fbb0803329d6463c79d7a6af914a40124dde6e2595467380c15354",
     "resolveMode": "5219",
     "rootDirectory": "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
     "pager": "0x16Fb0a61A74f6C1D6b6a79d220AE2a7a07BE2dEf",
     "content": {
-      "address": "0xdC98b2896553038E79D78195Dc7Dc2253bdF167C",
-      "runtimeCodehash": "0x15cb80fecd6f9d8cf46bc4cf7ea88774fd054ebe985bd657fa8a74b562c3ca5b"
+      "address": "0x185F202Da31CFc4194aa159de4646D5Df06881F1",
+      "runtimeCodehash": "0x4fa72b62fd3b0d3272297b475de0a636d2ec5099959aaa26f2e8d938055619ea"
     },
-    "urlBase": "web3://0x3B1Bf7B99B23FA1e1D772C10ceE4FEDca16744cc:31337/"
+    "urlBase": "web3://0x012d9f8301561D51fD513077A1B8b8ab7F62181E:31337/"
   },
   "hotAbiIdString": "efs/ledger-hot/2",
   "realm": {
@@ -729,7 +729,7 @@
     }
   ],
   "seed": {
-    "version": "efs-fixture-seed/4",
+    "version": "efs-fixture-seed/5",
     "principalId": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
     "root": {
       "directoryRecordId": "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
@@ -801,13 +801,30 @@
         "length": 51,
         "sha256": "0xf380db5ea46344a51cadc1c4a23bf27333ce2f315061ed1bcbf2db9d0fe2a9cc",
         "text": "This file lives at its locator, not on the ledger.\n"
+      },
+      {
+        "name": "kite.txt",
+        "subjectId": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+        "headRecordId": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+        "headRevision": 1,
+        "form": 1,
+        "nameRecordId": "0x9ec952160c9478bbd20df436c86c30af846cff9c5689ae40240df4b3ff331347",
+        "headKey": "0xfc96d16852cd9468dd29651fba11be26bc3d15e92c418525c55704e3d062e54b",
+        "bindingKey": "0xedb81a3aab1dd4a1d1e9418d525c55a59194d37a9b3eb318c122d11306f59a4c",
+        "externalRecordId": "0x02f86b9cb69629877c1fe38471f5314e4610894149802efcc731f777c3773acf",
+        "sentinelRecordId": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
+        "locator": "bzz://b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a/",
+        "media": "text/plain; charset=utf-8",
+        "length": 73,
+        "sha256": "0x1bdd22dd7688533e8d72d1634e70c3540273cb84ffc7c61c12620e59fd7f944c",
+        "text": "A paper kite crosses a blue sky. Swarm public retrieval test, 2026-12-01."
       }
     ],
     "counts": {
-      "admissions": 27,
-      "records": 17,
-      "bindings": 7,
-      "publications": 6
+      "admissions": 33,
+      "records": 20,
+      "bindings": 9,
+      "publications": 7
     }
   },
   "steps": [
@@ -2089,10 +2106,10 @@
       "kind": "CREATE2",
       "contract": "EfsWeb3Content",
       "source": "src/periphery/EfsWeb3Content.sol",
-      "address": "0xdC98b2896553038E79D78195Dc7Dc2253bdF167C",
+      "address": "0x185F202Da31CFc4194aa159de4646D5Df06881F1",
       "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
-      "initcodeHash": "0x2c3b59be1f3d16925caa19a32fbd32469bd38276276e344f7e2d09645667db0d",
-      "initcodeBytes": 9927,
+      "initcodeHash": "0xf9395cac0cc547f806ae589c63fee24b699f28131977e1d79a1427f336cc0547",
+      "initcodeBytes": 10337,
       "args": [
         "0xBfe0D63fe8bEe7e225ed521756f9AA15f68e03C5",
         "0x76E3Fb2DF9cbce48C4819b2C51c17216668E9366",
@@ -2105,33 +2122,33 @@
           "span": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd"
         }
       ],
-      "runtimeCodehash": "0x15cb80fecd6f9d8cf46bc4cf7ea88774fd054ebe985bd657fa8a74b562c3ca5b",
-      "runtimeBytes": 8961,
+      "runtimeCodehash": "0x4fa72b62fd3b0d3272297b475de0a636d2ec5099959aaa26f2e8d938055619ea",
+      "runtimeBytes": 9371,
       "postCheck": "extcodehash(address) == runtimeCodehash",
-      "calldataHash": "0x9d11e82e5ab41d0e7e2ed23b25114d33ac32ff11d6b24058a2e89cd222092739"
+      "calldataHash": "0xdcd3d7b6b8caad80767c747f0fa7a0231030244a5e4c0738744f7d0b5bd0d096"
     },
     {
       "id": "R5",
       "kind": "CREATE2",
       "contract": "EfsWeb3Gateway",
       "source": "src/periphery/EfsWeb3Gateway.sol",
-      "address": "0x3B1Bf7B99B23FA1e1D772C10ceE4FEDca16744cc",
+      "address": "0x012d9f8301561D51fD513077A1B8b8ab7F62181E",
       "salt": "0x0000000000000000000000000000000000000000000000000000000000000000",
-      "initcodeHash": "0xd015bf6c7b2129fe986256e41ddbda6d17791a8c773c3090350f1e30d1da25db",
+      "initcodeHash": "0x67a2c97cdaa009f46c525728132a7b1d53e8432c54a44ccfbe8ea16631dd556f",
       "initcodeBytes": 16725,
       "args": [
         "0xBfe0D63fe8bEe7e225ed521756f9AA15f68e03C5",
         "0x76E3Fb2DF9cbce48C4819b2C51c17216668E9366",
         "0x54d177c72277283a97f5c7A11ceD8b948B30D4cB",
         "0x16Fb0a61A74f6C1D6b6a79d220AE2a7a07BE2dEf",
-        "0xdC98b2896553038E79D78195Dc7Dc2253bdF167C",
+        "0x185F202Da31CFc4194aa159de4646D5Df06881F1",
         "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
         "0xc1416234ef270e67d4ea6797f53f8f4e221bf6da1adb57f192220ae108dabcba"
       ],
-      "runtimeCodehash": "0x381688011e18f43deb88c4f303e26f19b11617c1a1a7919242ce7bb7cde8820d",
+      "runtimeCodehash": "0x3a949bc084fbb0803329d6463c79d7a6af914a40124dde6e2595467380c15354",
       "runtimeBytes": 15565,
       "postCheck": "extcodehash(address) == runtimeCodehash",
-      "calldataHash": "0xdfe9447c8f73e0e6c34e6f32817f6cb7664a5af7c1d002130c2910260616271f"
+      "calldataHash": "0x9f442aafbdde32f67f84289ae49f1b23900297e4dbbc6deb386e2b1784d25acd"
     },
     {
       "id": "R6",
@@ -2656,7 +2673,95 @@
         "subject": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385"
       },
       "postCheck": "head(HEAD remote.txt) → form-1 root naming the files-external/1 record"
+    },
+    {
+      "id": "G22.swarm",
+      "kind": "EXECUTE",
+      "contract": "LedgerCore",
+      "to": "0xBfe0D63fe8bEe7e225ed521756f9AA15f68e03C5",
+      "from": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "label": "seed docs/kite.txt (PUBLISH files-external/1 with a bzz:// locator, CREATE, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)",
+      "actions": [
+        {
+          "kind": 1,
+          "typeId": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386",
+          "bodyHashOrRecordId": "0x61b88d20f7622ddff4a84cc27865695e4476b0b87ac26ecdace598d8568e1834",
+          "purpose": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "subject": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "role": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "target": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": 5,
+          "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "purpose": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "subject": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "role": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "target": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x9a7aeffb0443db9175518be6a6269feaceea3949b50d1da54d1c8e496cfda7bd"
+        },
+        {
+          "kind": 1,
+          "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c",
+          "bodyHashOrRecordId": "0x24f14c1e4869c6f37baca60b4b630ec2312eedc46f506314e91ea58b55458a13",
+          "purpose": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "subject": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "role": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "target": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": 1,
+          "typeId": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d",
+          "bodyHashOrRecordId": "0x9a7aeffb0443db9175518be6a6269feaceea3949b50d1da54d1c8e496cfda7bd",
+          "purpose": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "subject": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "role": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "target": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": 3,
+          "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "purpose": "0x2aff50c30ebccff5d8992943840917312d756200f3a504ececd8a3265ed547ee",
+          "subject": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+          "role": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "target": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "kind": 3,
+          "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "purpose": "0x8316732a0c2362b6d10c2442783a1b6b974d8647b23379f9dee65b576fa4afcf",
+          "subject": "0xbc585abf66f2338a3ff8654e00874fac3ff3903adfdf0d9c198de470d8da0443",
+          "role": "0x9a7aeffb0443db9175518be6a6269feaceea3949b50d1da54d1c8e496cfda7bd",
+          "target": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "bodies": [
+        "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb5200000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000491bdd22dd7688533e8d72d1634e70c3540273cb84ffc7c61c12620e59fd7f944c0000000000000000000000000000000000000000000000000000000000000047627a7a3a2f2f623039333630663932653638303437313734356437653339396635313463353930623037363039643734313230336637386163303231663033623463646339612f746578742f706c61696e3b20636861727365743d7574662d38",
+        "0x",
+        "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f000000000000000000000000000000000000000000000000000000000000000102f86b9cb69629877c1fe38471f5314e4610894149802efcc731f777c3773acf",
+        "0x6b6974652e747874",
+        "0x",
+        "0x"
+      ],
+      "marker": {
+        "subject": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f"
+      },
+      "postCheck": "head(HEAD kite.txt) → form-1 root naming the files-external/1 record with the bzz:// locator"
     }
   ],
-  "planHash": "0xec19c449dad7977ff221a770e397ce03c579360a02279d40e026788554511db2"
+  "planHash": "0x01266b4074e820cbd8822d50ac3d8b9fad74a72cead76bc94473e8920836981c"
 }

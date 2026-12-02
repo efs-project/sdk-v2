@@ -1,6 +1,6 @@
 {
   "schema": "efs-fixture-expected/1",
-  "seedVersion": "efs-fixture-seed/4",
+  "seedVersion": "efs-fixture-seed/5",
   "chainId": 31337,
   "ledger": "0xBfe0D63fe8bEe7e225ed521756f9AA15f68e03C5",
   "executionSet": "0xbc587f0e8bdade1b5516745f0f8239dd4d03d5de6c91834adbf0239c3c5c3b75",
@@ -75,13 +75,30 @@
       "length": 51,
       "sha256": "0xf380db5ea46344a51cadc1c4a23bf27333ce2f315061ed1bcbf2db9d0fe2a9cc",
       "text": "This file lives at its locator, not on the ledger.\n"
+    },
+    {
+      "name": "kite.txt",
+      "subjectId": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+      "headRecordId": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+      "headRevision": 1,
+      "form": 1,
+      "nameRecordId": "0x9ec952160c9478bbd20df436c86c30af846cff9c5689ae40240df4b3ff331347",
+      "headKey": "0xfc96d16852cd9468dd29651fba11be26bc3d15e92c418525c55704e3d062e54b",
+      "bindingKey": "0xedb81a3aab1dd4a1d1e9418d525c55a59194d37a9b3eb318c122d11306f59a4c",
+      "externalRecordId": "0x02f86b9cb69629877c1fe38471f5314e4610894149802efcc731f777c3773acf",
+      "sentinelRecordId": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
+      "locator": "bzz://b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a/",
+      "media": "text/plain; charset=utf-8",
+      "length": 73,
+      "sha256": "0x1bdd22dd7688533e8d72d1634e70c3540273cb84ffc7c61c12620e59fd7f944c",
+      "text": "A paper kite crosses a blue sky. Swarm public retrieval test, 2026-12-01."
     }
   ],
   "counts": {
-    "admissions": 27,
-    "records": 17,
-    "bindings": 7,
-    "publications": 6
+    "admissions": 33,
+    "records": 20,
+    "bindings": 9,
+    "publications": 7
   },
   "typeIds": {
     "files-root/1": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c",
@@ -148,6 +165,20 @@
       "revision": 1,
       "target": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
       "what": "FOLDER docs/remote.txt → file subject"
+    },
+    {
+      "key": "0xfc96d16852cd9468dd29651fba11be26bc3d15e92c418525c55704e3d062e54b",
+      "state": 1,
+      "revision": 1,
+      "target": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+      "what": "HEAD kite.txt → files-root/1 record (form 1)"
+    },
+    {
+      "key": "0xedb81a3aab1dd4a1d1e9418d525c55a59194d37a9b3eb318c122d11306f59a4c",
+      "state": 1,
+      "revision": 1,
+      "target": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+      "what": "FOLDER docs/kite.txt → file subject"
     }
   ],
   "records": [
@@ -202,6 +233,18 @@
     {
       "id": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
       "typeId": "0x9e6efb2374eb521d6f32e828be5cfc1b801c3d139bd0d65fe20c03123bb938f0"
+    },
+    {
+      "id": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+      "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
+    },
+    {
+      "id": "0x9ec952160c9478bbd20df436c86c30af846cff9c5689ae40240df4b3ff331347",
+      "typeId": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d"
+    },
+    {
+      "id": "0x02f86b9cb69629877c1fe38471f5314e4610894149802efcc731f777c3773acf",
+      "typeId": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386"
     }
   ]
 }

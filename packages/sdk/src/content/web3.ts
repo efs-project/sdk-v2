@@ -22,7 +22,8 @@ export interface Web3Url {
 }
 export type Web3Parse =
   | { ok: true; url: Web3Url }
-  | { ok: false; why: "MALFORMED" | "UNSUPPORTED"; detail: string };
+  /** `name`: the host is a name (ENS), which can be pointed elsewhere later. */
+  | { ok: false; why: "MALFORMED" | "UNSUPPORTED"; detail: string; name?: true };
 
 const decode = (s: string): string | null => {
   try {
@@ -81,6 +82,7 @@ export function parseWeb3Url(locator: string): Web3Parse {
           ok: false,
           why: "UNSUPPORTED",
           detail: `web3:// names (${name}) are not resolved in 0.1; use an address`,
+          name: true,
         };
   }
   const chainId = am[2] === undefined ? 1 : Number(am[2]);

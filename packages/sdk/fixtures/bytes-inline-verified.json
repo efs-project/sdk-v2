@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "19891feb6284b754e46e738203d4730698381fa1",
+  "contractsCommit": "b2b7e2135c9903c7ac96feb776e124ab01b41c08",
   "case": "bytes-inline-verified",
   "note": "readBytes on the inline file",
   "result": {

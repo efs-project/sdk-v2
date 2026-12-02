@@ -88,6 +88,19 @@ describe("gateway lists at createEfs", () => {
     ).toEqual([]);
   });
 
+  it("isPrivateHost is exported for a link step: judged on the parsed hostname", async () => {
+    const { isPrivateHost } = await import("../src/index.ts");
+    for (const raw of [
+      "https://127.1/x",
+      "https://0x7f.0.0.1/",
+      "https://[::ffff:7f00:1]/",
+      "https://10.0.0.7/",
+      "https://printer.local/",
+    ])
+      expect(isPrivateHost(new URL(raw).hostname), raw).toBe(true);
+    expect(isPrivateHost(new URL("https://files.example.org/a").hostname)).toBe(false);
+  });
+
   it("refuses a malformed entry, naming the list and index, never the entry", () => {
     const cases: [unknown, string][] = [
       [["https://user:SECRET@gw.example"], "credentials"],

@@ -19,11 +19,13 @@ interface IWeb3Content {
     ///        `files-child/1` record whose file word is `file`; a breach is a 500), or 0 for a revision link (any
     ///        revision record of this profile; another existing record or a created subject is 501, an id that
     ///        names nothing 404)
-    /// @param name the final path name whose extension gives `Content-Type` when no descriptor declares a media
-    ///        type; empty when there is none (`application/octet-stream`)
+    /// @param name the final path name whose extension gives a 200's `Content-Type` when no descriptor declares a
+    ///        media type; empty when there is none (`application/octet-stream`)
     /// @return status 200 or 307
     /// @return body the bytes served (one chunk of a large file), empty for a 307
-    /// @return headers `Content-Type` first, then the record and descriptor headers
+    /// @return headers a 200: `Content-Type` first, then the record and descriptor headers; a 307: the record,
+    ///         descriptor, digest and length headers, `Location`, and no `Content-Type` (the order and the full
+    ///         sets are `EfsWeb3Content`'s)
     /// @return next the offset of the next chunk when the response does not reach the end of the file, else 0
     function serveRevision(bytes32 revision, bytes32 file, bytes calldata name, uint256 offset)
         external

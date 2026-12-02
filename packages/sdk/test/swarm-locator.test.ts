@@ -164,6 +164,49 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     });
   });
 
+  it("mutable-name: an IPNS key in CID form (codec libp2p-key) is a pointer, in any base", () => {
+    // Computed independently: CIDv1, codec 0x72, identity multihash of an ed25519 key.
+    for (const key of [
+      "ipfs://k51qzi5uqu5dg6lcd99r9gmb963kgugjinxxggwy7o93oagk3f2eg3qcjh7127",
+      "ipfs://bafzaajaiaejcaaabaibqibiga4eascqlbqgq4dyqcejbgfavcylrqgi2dmob2hq7",
+      "ipfs://f0172002408011220000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    ])
+      expect(checkLocator(key), key).toMatchObject({
+        ok: false,
+        why: "UNSUPPORTED_LOCATOR",
+        rule: "mutable-name",
+      });
+    // Content codecs are unchanged (raw, dag-pb).
+    expect(
+      checkLocator("ipfs://bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy"),
+    ).toEqual({
+      ok: true,
+      scheme: "ipfs",
+    });
+  });
+
+  it("mutable-name for every pointer an owner moves: an ipns:// name, a web3:// name", () => {
+    expect(checkLocator("ipns://docs.ipfs.tech/concepts/")).toMatchObject({
+      why: "UNSUPPORTED_LOCATOR",
+      rule: "mutable-name",
+    });
+    expect(checkLocator("web3://efs.eth:1/docs/kite.txt")).toMatchObject({
+      why: "UNSUPPORTED_LOCATOR",
+      rule: "mutable-name",
+    });
+  });
+
+  it("canonicalLocator is null for anything checkLocator refuses (never a repaired spelling)", () => {
+    for (const refused of [
+      "https://kite:secret@example.com/files/kite.txt",
+      "https://example.com/files\\kite.txt",
+      "data:text/plain",
+      "web3://0x4e59b44847b379578588920ca78fbf26c0b4956c:1:2/docs/kite.txt",
+      "magnet:?xt=urn:btih:abc",
+    ])
+      expect(canonicalLocator(refused), refused).toBeNull();
+  });
+
   it("mutable-name: an ENS or other name is UNSUPPORTED_LOCATOR (it can be pointed elsewhere later)", () => {
     for (const name of ["bzz://efs.eth", "bzz://efs.eth/index.html", "bzz://swarm.example.org/"])
       expect(checkLocator(name), name).toMatchObject({
@@ -257,6 +300,20 @@ describe("writers publish one spelling", () => {
     );
     expect(published("https://Example.com/A/").locator).toBe("https://example.com/A/");
   });
+  it("one https location, one spelling: the host as fetch uses it, the rest as given", () => {
+    for (const spelling of [
+      "https://example.com/A?x=Y",
+      "https://@example.com/A?x=Y",
+      "https://:@example.com/A?x=Y",
+      "https://example.com:443/A?x=Y",
+      "https://ex%41mple.com/A?x=Y",
+      "HTTPS://@Example.COM:443/A?x=Y",
+    ])
+      expect(published(spelling).locator, spelling).toBe("https://example.com/A?x=Y");
+    expect(published("http://example.com:80/a").locator).toBe("http://example.com/a");
+    expect(published("https://example.com:8443/a").locator).toBe("https://example.com:8443/a");
+  });
+
   it("https keeps all but its host's case; web3 writes a lowercase address and its chain id", () => {
     expect(published("HTTPS://Files.Example.COM/A/b?c=D").locator).toBe(
       "https://files.example.com/A/b?c=D",

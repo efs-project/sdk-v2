@@ -4,8 +4,9 @@ A local EFS chain for live-chain tests. `startFixtureChain()` runs the contracts
 this package was built with:
 - anvil on a free loopback port;
 - the genesis deployment and the ten Files Types;
-- the seed: the root, `docs/`, and three files (`readme.txt` inline, `big.bin` as a span tree, `remote.txt` at an
-  external locator), all owned by the fixture principal (anvil account #0).
+- the seed: the root, `docs/`, and four files (`readme.txt` inline, `big.bin` as a span tree, `remote.txt` at an
+  external web3:// locator, `kite.txt` at an external bzz:// root), all owned by the fixture principal (anvil account
+  #0).
 
 anvil's ten default accounts stay unlocked, so a test wallet can forward `eth_sendTransaction` to anvil. That is the
 same path a real wallet takes through `createWriter({ authorizer: { kind: "eip1193", profile: "direct", … } })`.

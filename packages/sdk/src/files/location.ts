@@ -62,7 +62,10 @@ export interface RetrievalOpts extends CallOpts {
  * - UNAVAILABLE: nothing answered with the bytes (GATEWAY_UNAVAILABLE, transient: try again later).
  * - POLICY_BLOCKED: this client may not read it (no gateway named, https off, ...): `reason.detail` names the option.
  * - UNSUPPORTED_LOCATOR: no reader of this SDK fetches its scheme.
- * - MUTABLE: it answered through a Swarm feed, which its owner can point at other bytes later: never published.
+ * - MUTABLE: it answered through a Swarm feed, which its owner can point at other bytes later: never published. Best
+ *   effort: seen only when the Bee sends `Swarm-Feed-Index` and (in a browser) exposes it to the page through CORS. A
+ *   feed that goes unseen reads as content and is checked against the sha256 like any other, so a feed moved later
+ *   reads as other bytes, never as this file.
  */
 export interface RetrievalCheck {
   kind: "efs.retrievalCheck";

@@ -309,9 +309,10 @@ function v6Groups(h: string): number[] | null {
 }
 
 /**
- * True for a canonical hostname (as the WHATWG parser serializes it) that a locator must not reach unless
- * allowPrivateHosts: loopback, private, link-local, CGNAT, benchmarking, multicast/reserved, unique-local IPv6,
- * IPv4-mapped/NAT64 forms of those, and local names. DNS rebinding is out of reach here: servers that fetch
+ * Whether a hostname is one a record's location may not reach unless allowPrivateHosts: pass `new URL(x).hostname`,
+ * the canonical form the WHATWG parser (and so fetch) serializes, never raw text (`127.1`, `0x7f.0.0.1` and
+ * `[::ffff:7f00:1]` are loopback only once parsed). Covers loopback, private, link-local, CGNAT, benchmarking,
+ * multicast/reserved, unique-local IPv6, IPv4-mapped/NAT64 forms of those, and local names. DNS rebinding is out of reach here: servers that fetch
  * untrusted locations should also restrict egress at the network layer.
  */
 export function isPrivateHost(hostname: string): boolean {
@@ -394,6 +395,7 @@ function schemeOf(locator: string): { scheme: string; rest: string } | null {
  * a web3:// with no chain id): checkContent refuses those with the reason.
  */
 export function canonicalLocator(locator: string): string | null {
+  if (!checkLocator(locator).ok) return null;
   const c = canonicalOf(locator);
   return c.ok ? c.locator : null;
 }
@@ -429,9 +431,12 @@ function canonicalSpelling(
   }
   if (s.rest.includes("#")) return { ok: false, detail: "a locator never carries a fragment" };
   if (s.scheme === "https" || s.scheme === "http") {
+    // The host as fetch will use it (the WHATWG parser: lowercase, the default port and an empty userinfo dropped,
+    // escapes in the host decoded), so one location is one record; the rest exactly as given.
     const m = /^\/\/([^/?#]+)(.*)$/s.exec(s.rest);
-    return m
-      ? { ok: true, locator: `${s.scheme}://${(m[1] as string).toLowerCase()}${m[2] as string}` }
+    const u = parseUrl(locator);
+    return m && u && (u.protocol === "https:" || u.protocol === "http:")
+      ? { ok: true, locator: `${s.scheme}://${u.host.toLowerCase()}${m[2] as string}` }
       : { ok: false, detail: "not an http(s) URL" };
   }
   if (s.scheme === "web3") {
@@ -486,6 +491,7 @@ export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan
         scheme,
         why: p.why === "MALFORMED" ? "MALFORMED" : "UNSUPPORTED_LOCATOR",
         detail: p.detail,
+        ...(p.name ? { locatorRule: "mutable-name" as const } : {}),
       };
     if (policy.web3ChainId !== undefined && p.url.chainId !== policy.web3ChainId)
       return {
@@ -601,7 +607,12 @@ export function checkLocator(locator: string): LocatorCheck {
       why: p.why,
       scheme: p.scheme,
       ...(p.detail ? { detail: p.detail } : {}),
-      ...(p.locatorRule ? { rule: p.locatorRule } : {}),
+      // ipns:// names a record its owner moves: a pointer, like a Swarm feed or an ENS name.
+      ...(p.locatorRule
+        ? { rule: p.locatorRule }
+        : p.scheme === "ipns"
+          ? { rule: "mutable-name" as const }
+          : {}),
     };
   // Readable by some reader; and a spelling a writer publishes? (A fragment, a web3:// with no chain id, too long.)
   const c = canonicalOf(locator);

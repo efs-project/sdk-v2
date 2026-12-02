@@ -1862,6 +1862,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `foldWord` | const | Fold one typed word (see the header). |
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `fromJson` | function | Parse JSON text produced by `toJson`. |
+| `isPrivateHost` | function | Whether a hostname is one a record's location may not reach unless allowPrivateHosts: pass `new URL(x).hostname`, the canonical form the WHATWG parser (and so fetch) serializes, never raw text (`127.1`, `0x7f.0.0.1` and `[::ffff:7f00:1]` are loopback only once parsed). |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
