@@ -125,15 +125,18 @@ function varint(b: Uint8Array, at: number): { value: number; next: number } | nu
   return null;
 }
 
-/** Whether bytes are a whole CIDv1: version 1, a codec, then one multihash (code, length, digest) and nothing after. */
-function isCidV1(b: Uint8Array): boolean {
+/** The codec of whole CIDv1 bytes (version 1, a codec, then one multihash and nothing after), or null. */
+function cidV1Codec(b: Uint8Array): number | null {
   const version = varint(b, 0);
-  if (version?.value !== 1) return false;
+  if (version?.value !== 1) return null;
   const codec = varint(b, version.next);
   const code = codec && varint(b, codec.next);
   const len = code && varint(b, code.next);
-  return !!len && len.next + len.value === b.length;
+  return codec && len && len.next + len.value === b.length ? codec.value : null;
 }
+
+/** The libp2p-key codec: a CID naming an IPNS key, a record its owner can move (not content). */
+const LIBP2P_KEY = 0x72;
 
 /**
  * A CIDv0 ("Qm…", base58btc of a sha2-256 multihash, implicitly dag-pb) as the CIDv1 that names the same content:
@@ -156,7 +159,15 @@ export function cidV0ToV1(cid: string): string | null {
  * kept. Null when it is not a well-formed CID.
  */
 export function canonicalCid(cid: string): string | null {
-  if (cid.startsWith("Qm")) return cidV0ToV1(cid);
+  return parseCid(cid)?.v1 ?? null;
+}
+
+/** A CID's canonical CIDv1 (lowercase base32) and its codec, or null when it is not a well-formed CID. */
+function parseCid(cid: string): { v1: string; codec: number } | null {
+  if (cid.startsWith("Qm")) {
+    const v1 = cidV0ToV1(cid);
+    return v1 ? { v1, codec: 0x70 } : null; // a CIDv0 is dag-pb
+  }
   const base = cid[0];
   const digits = cid.slice(1);
   const bytes =
@@ -174,7 +185,8 @@ export function canonicalCid(cid: string): string | null {
     return null;
   if ((base === "B" || base === "K" || base === "F") && digits !== digits.toUpperCase())
     return null;
-  return bytes && digits.length > 0 && isCidV1(bytes) ? `b${base32(bytes)}` : null;
+  const codec = bytes && digits.length > 0 ? cidV1Codec(bytes) : null;
+  return bytes && codec !== null ? { v1: `b${base32(bytes)}`, codec } : null;
 }
 
 const AR_ID = /^[A-Za-z0-9_-]{43}$/;
@@ -189,10 +201,19 @@ export const IPFS: Carrier = {
   gateways: "ipfs",
   // A CIDv0 is asked for as given (every gateway serves it); any CIDv1 base is asked for in lowercase base32.
   idOf: (id) => {
-    const v1 = canonicalCid(id);
-    return v1 === null
-      ? { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a well-formed CID" }
-      : { ok: true, id: id.startsWith("Qm") ? id : v1, path: "" };
+    const cid = parseCid(id);
+    if (cid === null)
+      return { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a well-formed CID" };
+    // An IPNS key in CID form (`k51…`, libp2p-key) names a record its owner moves: a pointer, not content.
+    if (cid.codec === LIBP2P_KEY)
+      return {
+        ok: false,
+        why: "UNSUPPORTED_LOCATOR",
+        rule: "mutable-name",
+        detail:
+          "an IPNS key names a record its owner can point elsewhere later: name the content's CID",
+      };
+    return { ok: true, id: id.startsWith("Qm") ? id : cid.v1, path: "" };
   },
   canonical: (id, path) => `ipfs://${canonicalCid(id) ?? id}${tail(path)}`,
   url: (origin, id, path) => `${origin}/ipfs/${id}${path}`,

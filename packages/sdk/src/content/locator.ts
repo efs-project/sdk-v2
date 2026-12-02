@@ -430,9 +430,12 @@ function canonicalSpelling(
   }
   if (s.rest.includes("#")) return { ok: false, detail: "a locator never carries a fragment" };
   if (s.scheme === "https" || s.scheme === "http") {
+    // The host as fetch will use it (the WHATWG parser: lowercase, the default port and an empty userinfo dropped,
+    // escapes in the host decoded), so one location is one record; the rest exactly as given.
     const m = /^\/\/([^/?#]+)(.*)$/s.exec(s.rest);
-    return m
-      ? { ok: true, locator: `${s.scheme}://${(m[1] as string).toLowerCase()}${m[2] as string}` }
+    const u = parseUrl(locator);
+    return m && u && (u.protocol === "https:" || u.protocol === "http:")
+      ? { ok: true, locator: `${s.scheme}://${u.host.toLowerCase()}${m[2] as string}` }
       : { ok: false, detail: "not an http(s) URL" };
   }
   if (s.scheme === "web3") {
