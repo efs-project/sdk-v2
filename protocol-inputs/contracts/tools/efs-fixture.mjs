@@ -2,8 +2,8 @@
 // The local fixture of design §13 / §12.3 row "deploy locally": named anvil instances, any number at once, each with
 // its own lease in the machine-wide registry (tools/fixture-registry.mjs), its own port and its own state directory.
 // `up` executes the genesis plan of §8.2 step by step (tools/deploy-plan.mjs computes every address and hash
-// offline first), registers the ten Files Types and writes the seed (the root, docs/, and three files: inline,
-// chunked into a span tree, and at an external locator) as the fixture
+// offline first), registers the ten Files Types and writes the seed (the root, docs/, and four files: inline,
+// chunked into a span tree, at a web3:// locator and at a Swarm bzz:// locator) as the fixture
 // principal, every transaction signed locally (eth_sendRawTransaction). `verify` recomputes everything from the
 // artifacts and compares it with the chain; `down` stops only the anvil its lease records, after checking that the
 // process is still that anvil. Nothing an instance writes is a tracked file.
@@ -640,7 +640,11 @@ function expectedDocument(plan, deployment) {
   for (const f of s.files) {
     records.push({ id: f.headRecordId, typeId: t["files-root/1"] }, { id: f.nameRecordId, typeId: t["files-name/3"] });
     if (f.contentRecordId) records.push({ id: f.contentRecordId, typeId: t["files-content/1"] }, { id: f.spanRootId, typeId: f.spanCount ? t["files-span/1"] : t["files-bytes/1"] });
-    if (f.externalRecordId) records.push({ id: f.externalRecordId, typeId: t["files-external/1"] }, { id: f.sentinelRecordId, typeId: t["files-bytes/1"] });
+    if (f.externalRecordId) {
+      records.push({ id: f.externalRecordId, typeId: t["files-external/1"] });
+      // every location references the one empty-bytes sentinel: listed once
+      if (!records.some((r) => r.id === f.sentinelRecordId)) records.push({ id: f.sentinelRecordId, typeId: t["files-bytes/1"] });
+    }
     heads.push(
       { key: f.headKey, state: 1, revision: f.headRevision, target: f.headRecordId, what: `HEAD ${f.name} → files-root/1 record (form ${f.form})` },
       { key: f.bindingKey, state: 1, revision: 1, target: f.subjectId, what: `FOLDER docs/${f.name} → file subject` },
@@ -1017,9 +1021,9 @@ export async function verify(o = {}) {
     const params = [...u.searchParams].map(([key, value]) => ({ key, value }));
     const { data } = await pub.call({ to: gw, data: encodeFunctionData({ abi: abiOf("EfsWeb3Gateway"), functionName: "request", args: [resource, params] }) });
     const [status, body, headers] = decodeAbiParameters([{ type: "uint16" }, { type: "bytes" }, { type: "tuple[]", components: [{ name: "key", type: "string" }, { name: "value", type: "string" }] }], data);
-    return { status, body, headers: Object.fromEntries(headers.map((h) => [h.key.toLowerCase(), h.value])) };
+    return { status, body, keys: headers.map((h) => h.key), headers: Object.fromEntries(headers.map((h) => [h.key.toLowerCase(), h.value])) };
   };
-  const [gwReadme, gwBig, gwRemote] = exp.files;
+  const [gwReadme, gwBig, gwRemote, gwKite] = exp.files;
   // the seed's root by its folder id; its default lens is its creator, the fixture principal
   const base = `/~efs/o/${exp.root.directoryRecordId}/docs`;
   const one = await web3Get(`${base}/${gwReadme.name}`);
@@ -1030,14 +1034,23 @@ export async function verify(o = {}) {
   for (let url = `${base}/${gwBig.name}`; url; ) {
     const r = await web3Get(url);
     // big.bin declares its media type: served as Content-Type with nosniff on every chunk
-    eq(`gateway big chunk ${parts.length}`, [r.status, r.headers["content-length"], r.headers["x-efs-sha256"], r.headers["content-type"], r.headers["x-content-type-options"] ?? null], [200, String(gwBig.length), gwBig.sha256, gwBig.media, "nosniff"]);
+    eq(`gateway big chunk ${parts.length}`, [r.status, r.headers["content-length"], r.headers["x-efs-sha256"], r.headers["content-type"], r.headers["x-content-type-options"] ?? null, r.headers["x-efs-descriptor"]], [200, String(gwBig.length), gwBig.sha256, gwBig.media, "nosniff", gwBig.contentRecordId]);
     parts.push(r.body);
     url = r.status === 200 && parts.length <= gwBig.chunkCount ? r.headers["web3-next-chunk"] : undefined;
   }
   const whole = concatHex(parts);
   eq("gateway big", [parts.length, size(whole), sha256(whole)], [gwBig.chunkCount, gwBig.length, gwBig.sha256]);
-  const moved = await web3Get(`${base}/${gwRemote.name}`);
-  eq("gateway remote", [moved.status, moved.headers.location, moved.headers["x-efs-sha256"], moved.headers["x-efs-media-type"] ?? null], [307, gwRemote.locator, gwRemote.sha256, gwRemote.media]);
+  // an external location is a 307 with exactly these headers, in this order, and no Content-Type (a redirect has no
+  // body): the revision, the location record, the digest, the length, the locator byte for byte, the declared media
+  // type. Neither seed location is withdrawn. The Swarm file's is checked the same way as the web3:// one's.
+  for (const [label, f] of [["remote", gwRemote], ["swarm", gwKite]]) {
+    const moved = await web3Get(`${base}/${f.name}`);
+    eq(`gateway ${label}`, [moved.status, size(moved.body), moved.keys.join(", ")], [307, 0, "x-efs-record, x-efs-descriptor, x-efs-sha256, x-efs-length, Location, x-efs-media-type"]);
+    eq(`gateway ${label} headers`, [moved.headers["x-efs-record"], moved.headers["x-efs-descriptor"], moved.headers["x-efs-sha256"], moved.headers["x-efs-length"], moved.headers.location, moved.headers["x-efs-media-type"] ?? null, moved.headers["content-type"] ?? null, moved.headers["x-efs-withdrawn"] ?? null],
+      [f.headRecordId, f.externalRecordId, f.sha256, String(f.length), f.locator, f.media, null, null]);
+  }
+  // the Swarm file is the 73 bytes its record claims (the fixture never fetches the locator)
+  eq("gateway swarm file", [gwKite.locator.startsWith("bzz://"), gwKite.length, size(toHex(gwKite.text)), sha256(toHex(gwKite.text))], [true, 73, 73, gwKite.sha256]);
   const listed = await web3Get(base);
   eq("gateway listing", [listed.status, listed.headers["x-efs-listing"], JSON.parse(hexToString(listed.body))], [200, "complete", { entries: exp.files.map((f) => ({ name: f.name, kind: "file" })), complete: true }]);
   eq("gateway statuses", [(await web3Get(`${base}/missing.txt`)).status, (await web3Get(`${base}/${gwReadme.name}?offset=${gwReadme.length}`)).status], [404, 416]);

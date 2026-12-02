@@ -237,7 +237,7 @@ library EfsFiles {
 
     /// `files-external/1`: `[emptyBytesRef, 2, 2, 1, length, sha256, locatorLength] ‖ locator ‖ media`;
     /// `locator` is any URI (1..2,048 printable ASCII bytes with an RFC 3986 scheme: `ar://…`, `ipfs://…`,
-    /// `web3://…`, `https://…`); `media` is the media type as in `Content` (empty for unknown).
+    /// `bzz://…`, `web3://…`, `https://…`); `media` is the media type as in `Content` (empty for unknown).
     function externalBody(
         bytes32 emptyBytesRef,
         uint256 length,

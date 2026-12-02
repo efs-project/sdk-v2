@@ -802,12 +802,35 @@ export function filesContentBody({ bytesRef: ref, carrier, length, sha256: diges
   assert.equal(mediaTypeRefusal(m), 0, `invalid media type ${JSON.stringify(media)}`);
   return concat([enc(["bytes32", "uint256", "uint256", "uint256", "uint256", "bytes32", "uint256", "bytes32", "uint256", "bytes32"], [ref, 1n, BigInt(carrier), 1n, BigInt(length), digest, 0n, ZERO, BigInt(length), digest]), m]);
 }
-/** `files-external/1` (EfsFiles.externalBody): seven words, then the locator, then the media bytes (the rest). */
+/** `files-external/1` (EfsFiles.externalBody): seven words, then the locator, then the media bytes (the rest).
+ *  `locator` is a string the locator law admits (`locatorRefusal` is 0), `media` one the media law admits. */
 export function filesExternalBody({ sentinel, length, sha256: digest, locator, media = "" }) {
   const l = stringToHex(locator);
   const m = stringToHex(media);
+  assert.equal(locatorRefusal(l), 0, `the locator law refuses ${JSON.stringify(locator)} (code ${locatorRefusal(l)})`);
   assert.equal(mediaTypeRefusal(m), 0, `invalid media type ${JSON.stringify(media)}`);
   return concat([enc(["bytes32", "uint256", "uint256", "uint256", "uint256", "bytes32", "uint256"], [sentinel, 2n, 2n, 1n, BigInt(length), digest, BigInt(size(l))]), l, m]);
+}
+/** The longest locator `files-external/1` admits, in bytes (FilesExternalContentRule's private LOCATOR_MAX). The one
+ *  place the tools take the bound from: `locatorRefusal`, release.json `constants.files.locator.maxLength` and
+ *  test/vectors/locators.json; test/profiles/FilesLocatorVectors.t.sol asserts the rule admits this many bytes and
+ *  refuses one more. */
+export const LOCATOR_MAX = 2048;
+/** The locator law of `FilesExternalContentRule` (hex in), with the rule's own `E_FILES_REFUSED` codes: 0 admitted;
+ *  5 the length is outside 1..LOCATOR_MAX; 6 the grammar: a byte outside 0x21..0x7e, no RFC 3986 scheme
+ *  (`ALPHA *(ALPHA / DIGIT / "+" / "-" / ".")`) before the first colon, or nothing after that colon. Written from the
+ *  rule's NatSpec, a byte at a time; the rule works a word at a time. The length is judged first, as the rule does. */
+export function locatorRefusal(hex) {
+  const b = Buffer.from(hex.slice(2), "hex");
+  if (b.length === 0 || b.length > LOCATOR_MAX) return 5;
+  for (const c of b) if (c < 0x21 || c > 0x7e) return 6;
+  const alpha = (c) => (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a);
+  const scheme = (c) => alpha(c) || (c >= 0x30 && c <= 0x39) || c === 0x2b || c === 0x2d || c === 0x2e;
+  if (!alpha(b[0])) return 6;
+  let i = 1;
+  while (i < b.length && scheme(b[i])) i++;
+  // the first byte that is not a scheme byte must be a colon, and not the last byte
+  return i < b.length - 1 && b[i] === 0x3a ? 0 : 6;
 }
 /** The media-type grammar of `FilesProfile.mediaTypeRefusal` (hex in): 0 valid (empty is valid: unknown), else the
  *  first refusal: 1 longer than 255 bytes, 2 a bad type name, 3 no "/" after the type, 4 a bad subtype name, 5 the
@@ -830,6 +853,55 @@ export function mediaTypeRefusal(hex) {
   for (let i = s + 1; i < b.length; i++) if (b[i] < 0x20 || b[i] > 0x7e) return 6;
   return 0;
 }
+/** The one spelling of a media type an SDK writes (docs/LARGE-FILES.md "Media types"; a convention, never enforced:
+ *  the chain compares bytes and normalizes nothing, so two spellings are two records). The twin of the v2 SDK's
+ *  `normalizeMediaType` (sdk-v2 main 69fd1f6, packages/sdk/src/files/media.ts), which is what writes. A string in;
+ *  the string an SDK stores out, or null when the SDK refuses it (the chain's grammar refuses it even with its type
+ *  and subtype lowercased). The rule, in order:
+ *    1. the type and subtype (everything before the first `;`) with A-Z lowercased, nothing else changed;
+ *    2. if the grammar refuses that string, there is no spelling: null;
+ *    3. the parameters are split at each `;` outside a quoted string. When EVERY non-empty parameter is `name=value`
+ *       with `name` an RFC 9110 token and `value` a token or a quoted string (no space around the `=`), each is
+ *       written `; name=value`, its NAME lowercased and its VALUE exactly as given (a quoted string keeps its quotes,
+ *       its case and its spaces), spaces and tabs around a parameter trimmed, an empty parameter dropped;
+ *    4. when any parameter is anything else (`flowed`, `a = b`, an unterminated quote), the WHOLE parameter list is
+ *       kept exactly as given: the writer guesses nothing;
+ *    5. when the one spelling would pass 255 bytes (it adds a space after each `;`), the spelling of step 1 is kept. */
+const MEDIA_TOKEN = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+const MEDIA_PARAM = new RegExp(`^(${MEDIA_TOKEN})=(${MEDIA_TOKEN}|"(?:[^"\\\\]|\\\\.)*")$`);
+function mediaParametersCanonical(rest) {
+  const parts = [];
+  let cur = "";
+  let quoted = false;
+  for (let i = 0; i < rest.length; i++) {
+    const c = rest[i];
+    if (quoted && c === "\\" && i + 1 < rest.length) { cur += c + rest[++i]; continue; }
+    if (c === '"') quoted = !quoted;
+    if (c === ";" && !quoted) { parts.push(cur); cur = ""; } else cur += c;
+  }
+  if (quoted) return null;
+  parts.push(cur);
+  let out = "";
+  for (const p of parts) {
+    const t = p.replace(/^[ \t]+|[ \t]+$/g, "");
+    if (t === "") continue;
+    const m = MEDIA_PARAM.exec(t);
+    if (!m) return null;
+    out += `; ${m[1].toLowerCase()}=${m[2]}`;
+  }
+  return out;
+}
+export function mediaTypeCanonical(media) {
+  const semi = media.indexOf(";");
+  const head = semi === -1 ? media : media.slice(0, semi);
+  const tail = media.slice(head.length);
+  const lowered = head.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  const asGiven = lowered + tail;
+  if (mediaTypeRefusal(stringToHex(asGiven)) !== 0) return null;
+  const params = tail === "" ? "" : mediaParametersCanonical(tail.slice(1));
+  const one = params === null ? asGiven : lowered + params;
+  return mediaTypeRefusal(stringToHex(one)) === 0 ? one : asGiven;
+}
 /** `files-directory/1` (EfsFiles.directoryBody): abi.encode(creatorPrincipal, salt), 64 bytes; FilesDirectoryRule
  *  admits it only from the creator principal and with a nonzero salt. */
 export function filesDirectoryBody(creatorPrincipal, salt) {
@@ -838,17 +910,26 @@ export function filesDirectoryBody(creatorPrincipal, salt) {
 }
 /** The canonical chunk payload of efs/chunking/1 (EfsFiles.CHUNK_PAYLOAD). */
 export const CHUNK_PAYLOAD = 8160;
-export const SEED_VERSION = "efs-fixture-seed/4";
+export const SEED_VERSION = "efs-fixture-seed/5";
 /** The seed's big file: about 20 KB of deterministic bytes (three chunks, two span nodes). */
 export const BIG_FILE = { name: "big.bin", length: 20_000, seed: h("efs-fixture/big.bin"), media: "application/octet-stream" };
 /** The seed's remote file: a files-external/1 record naming a web3:// locator for a short known text. */
 export const REMOTE_FILE = { name: "remote.txt", text: "This file lives at its locator, not on the ledger.\n", locator: "web3://0x0000000000000000000000000000000000000000:31337/remote.txt", media: "text/plain; charset=utf-8" };
+/** The seed's Swarm file: a files-external/1 record naming a `bzz://` locator, in the one spelling of efs/locators/1.
+ *  The reference is a real public upload of exactly these 73 bytes (no trailing newline); the fixture never fetches
+ *  it. `sha256` is stated here and asserted against the text when the seed is built. */
+export const SWARM_FILE = {
+  name: "kite.txt", text: "A paper kite crosses a blue sky. Swarm public retrieval test, 2026-12-01.", length: 73,
+  sha256: "0x1bdd22dd7688533e8d72d1634e70c3540273cb84ffc7c61c12620e59fd7f944c",
+  locator: "bzz://b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a/", media: "text/plain; charset=utf-8",
+};
 
 /**
  * The seed of design §12.2 (G22) and docs/LARGE-FILES.md, as the fixture principal: the root; the folder docs/;
  * docs/readme.txt (form 0, inline bytes); docs/big.bin (form 1 naming a files-content/1 carrier-2 descriptor over
  * an efs/chunking/1 span tree, split into publications under the Realm limits); docs/remote.txt (form 1 naming a
- * files-external/1 record with a web3:// locator and the empty files-bytes/1 sentinel).
+ * files-external/1 record with a web3:// locator and the empty files-bytes/1 sentinel); docs/kite.txt (form 1 naming
+ * a files-external/1 record with a bzz:// locator, which references the sentinel remote.txt's step published).
  */
 export function seedPlan({ ids, principalId, limits = LIMITS }) {
   const action = (o) => ({ kind: 0, typeId: ZERO, bodyHashOrRecordId: ZERO, purpose: ZERO, subject: ZERO, role: ZERO, target: ZERO, expectedRevision: 0n, saltOrStrength: ZERO, ...o });
@@ -918,6 +999,16 @@ export function seedPlan({ ids, principalId, limits = LIMITS }) {
   const remote = fileIn("remote.txt", REMOTE_FILE.name, 1, enc(["bytes32"], [externalId]));
   steps.push(step("G22.remote", "seed docs/remote.txt (PUBLISH sentinel bytes, PUBLISH files-external/1, CREATE, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)", [publish(ids[T.BYTES], sentinelBody), publish(ids[T.EXTERNAL], externalBody), ...remote.actions], { subject: remote.file }, "head(HEAD remote.txt) → form-1 root naming the files-external/1 record"));
 
+  // docs/kite.txt: a second location record, on Swarm. It references the sentinel G22.remote published (an existing
+  // record needs no second PUBLISH), so the step is the location, then the file
+  const kiteText = stringToHex(SWARM_FILE.text);
+  assert.equal(size(kiteText), SWARM_FILE.length, "the Swarm seed file's length");
+  assert.equal(sha256(kiteText), SWARM_FILE.sha256, "the Swarm seed file's sha256");
+  const swarmBody = filesExternalBody({ sentinel: sentinelId, length: SWARM_FILE.length, sha256: SWARM_FILE.sha256, locator: SWARM_FILE.locator, media: SWARM_FILE.media });
+  const swarmId = keys.record(ids[T.EXTERNAL], swarmBody);
+  const kite = fileIn("kite.txt", SWARM_FILE.name, 1, enc(["bytes32"], [swarmId]));
+  steps.push(step("G22.swarm", "seed docs/kite.txt (PUBLISH files-external/1 with a bzz:// locator, CREATE, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)", [publish(ids[T.EXTERNAL], swarmBody), ...kite.actions], { subject: kite.file }, "head(HEAD kite.txt) → form-1 root naming the files-external/1 record with the bzz:// locator"));
+
   // counts the ledger must report: every action is one admission; records and binding cells are distinct ids
   const records = new Set();
   const bindings = new Set();
@@ -942,6 +1033,7 @@ export function seedPlan({ ids, principalId, limits = LIMITS }) {
         { ...readme.ids, length: size(readmeText), sha256: sha256(readmeText) },
         { ...big.ids, contentRecordId: contentId, media: BIG_FILE.media, spanRootId: tree.root, length: BIG_FILE.length, sha256: bigSha, chunkCount: tree.chunks.length, spanCount: tree.spans.length, chunkPayload: CHUNK_PAYLOAD, payloadSeed: BIG_FILE.seed, publications: ends.length },
         { ...remote.ids, externalRecordId: externalId, sentinelRecordId: sentinelId, locator: REMOTE_FILE.locator, media: REMOTE_FILE.media, length: size(text), sha256: sha256(text), text: REMOTE_FILE.text },
+        { ...kite.ids, externalRecordId: swarmId, sentinelRecordId: sentinelId, locator: SWARM_FILE.locator, media: SWARM_FILE.media, length: SWARM_FILE.length, sha256: SWARM_FILE.sha256, text: SWARM_FILE.text },
       ],
       counts: { admissions, records: records.size, bindings: bindings.size, publications: steps.length },
     },
