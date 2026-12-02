@@ -185,6 +185,28 @@ describe("checkLocator names why a bzz:// locator is refused", () => {
     });
   });
 
+  it("mutable-name for every pointer an owner moves: an ipns:// name, a web3:// name", () => {
+    expect(checkLocator("ipns://docs.ipfs.tech/concepts/")).toMatchObject({
+      why: "UNSUPPORTED_LOCATOR",
+      rule: "mutable-name",
+    });
+    expect(checkLocator("web3://efs.eth:1/docs/kite.txt")).toMatchObject({
+      why: "UNSUPPORTED_LOCATOR",
+      rule: "mutable-name",
+    });
+  });
+
+  it("canonicalLocator is null for anything checkLocator refuses (never a repaired spelling)", () => {
+    for (const refused of [
+      "https://kite:secret@example.com/files/kite.txt",
+      "https://example.com/files\\kite.txt",
+      "data:text/plain",
+      "web3://0x4e59b44847b379578588920ca78fbf26c0b4956c:1:2/docs/kite.txt",
+      "magnet:?xt=urn:btih:abc",
+    ])
+      expect(canonicalLocator(refused), refused).toBeNull();
+  });
+
   it("mutable-name: an ENS or other name is UNSUPPORTED_LOCATOR (it can be pointed elsewhere later)", () => {
     for (const name of ["bzz://efs.eth", "bzz://efs.eth/index.html", "bzz://swarm.example.org/"])
       expect(checkLocator(name), name).toMatchObject({

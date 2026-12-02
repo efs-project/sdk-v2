@@ -395,6 +395,7 @@ function schemeOf(locator: string): { scheme: string; rest: string } | null {
  * a web3:// with no chain id): checkContent refuses those with the reason.
  */
 export function canonicalLocator(locator: string): string | null {
+  if (!checkLocator(locator).ok) return null;
   const c = canonicalOf(locator);
   return c.ok ? c.locator : null;
 }
@@ -490,6 +491,7 @@ export function planLocator(locator: string, policy: GatewayPolicy): LocatorPlan
         scheme,
         why: p.why === "MALFORMED" ? "MALFORMED" : "UNSUPPORTED_LOCATOR",
         detail: p.detail,
+        ...(p.name ? { locatorRule: "mutable-name" as const } : {}),
       };
     if (policy.web3ChainId !== undefined && p.url.chainId !== policy.web3ChainId)
       return {
@@ -605,7 +607,12 @@ export function checkLocator(locator: string): LocatorCheck {
       why: p.why,
       scheme: p.scheme,
       ...(p.detail ? { detail: p.detail } : {}),
-      ...(p.locatorRule ? { rule: p.locatorRule } : {}),
+      // ipns:// names a record its owner moves: a pointer, like a Swarm feed or an ENS name.
+      ...(p.locatorRule
+        ? { rule: p.locatorRule }
+        : p.scheme === "ipns"
+          ? { rule: "mutable-name" as const }
+          : {}),
     };
   // Readable by some reader; and a spelling a writer publishes? (A fragment, a web3:// with no chain id, too long.)
   const c = canonicalOf(locator);
