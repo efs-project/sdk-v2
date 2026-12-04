@@ -48,8 +48,8 @@ export type TagAt =
     }
   | {
       kind: "efs.tagAt";
-      /** UNKNOWN: the deployment isn't verified, or no endpoint gave a reply that keeps the Lens law. */
-      status: "UNKNOWN" | "INVALID";
+      /** The deployment isn't verified, or no endpoint gave a reply that keeps the Lens law. */
+      status: "UNKNOWN";
       reason: Reason;
       basis?: Basis;
       evidence: Evidence;
@@ -69,9 +69,12 @@ type RawHead = { state: number; strength: number; target: Hex };
  * The Lens: with no `lens`, the client's default Lens, as every other tag read; an empty Lens is MISUSE, as there.
  * tagAt has no default of its own, so an Everyone Lens, when ruled, lands where the other tag reads' does.
  *
- * Every reply is checked: one head per Lens author, a selection that keeps the Lens law, and a deciding yes that
- * names this thing as its target. One that does not is the endpoint's fault: the read moves to the next endpoint, and
- * is UNKNOWN when none gives one.
+ * Every reply is checked: one head per Lens author, a selection that keeps the Lens law, a head state the ledger
+ * writes, and a yes that names this thing as its target. One that does not is the endpoint's fault: the read moves
+ * to the next endpoint, and is UNKNOWN when none gives one.
+ *
+ * MISUSE (thrown, never a status): a thing that is not 32 bytes of hex, an empty Lens, or a Lens of more than 64
+ * authors, as in the other tag reads.
  */
 export async function tagAt(
   efs: Efs,

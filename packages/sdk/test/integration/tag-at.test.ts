@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { beforeAll, describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, expectTypeOf, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId } from "../../src/core/hex.ts";
@@ -120,38 +120,91 @@ describe("tagAt", () => {
     expect(c).toMatchObject({ status: "PRESENT", yes: 1n });
   });
 
-  it("a head that names another thing as a yes is the endpoint's fault: UNKNOWN, never a decision", async () => {
-    const HEADS = sel(ledgerViewsAbi, "headsAt");
-    const liar = createEfs({
-      rpcs: [fixture.rpcUrl],
-      deployment,
-      fetch: tamperedCalls((data, result) => {
-        if (!data.startsWith(HEADS)) return null;
-        decodeFunctionData({ abi: ledgerViewsAbi, data });
-        const out = [
-          ...(decodeFunctionResult({
-            abi: ledgerViewsAbi,
-            functionName: "headsAt",
-            data: result,
-          }) as unknown as readonly unknown[]),
-        ];
-        // Every head now names another thing as its target.
-        out[3] = (out[3] as readonly { target: Hex }[]).map((h) => ({ ...h, target: thing(9) }));
-        return encodeFunctionResult({
-          abi: ledgerViewsAbi,
-          functionName: "headsAt",
-          result: out as never,
-        });
-      }),
+  it("a yes numbered 0 decides like any yes: applies, with number 0", async () => {
+    const r = await tagAt(efs, topic, thing(2), lens(A, B));
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      applies: true,
+      decider: { author: B, number: 0 },
+      authors: [
+        { author: A, number: null },
+        { author: B, number: 0 },
+      ],
     });
-    const r = await tagAt(liar, topic, thing(1), lens(A, B));
-    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
   });
 
-  it("an empty Lens, or a thing that is not 32 bytes, is MISUSE, as in the other tag reads", async () => {
+  describe("a reply that breaks the Lens law is the endpoint's fault: UNKNOWN, never a decision", () => {
+    const HEADS = sel(ledgerViewsAbi, "headsAt");
+    type Head = { state: number; target: Hex };
+    /** A client whose headsAt replies pass through `edit` ([status, basis, selectedIndex, heads]). */
+    const lying = (edit: (out: unknown[]) => void) =>
+      createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment,
+        fetch: tamperedCalls((data, result) => {
+          if (!data.startsWith(HEADS)) return null;
+          decodeFunctionData({ abi: ledgerViewsAbi, data });
+          const out = [
+            ...(decodeFunctionResult({
+              abi: ledgerViewsAbi,
+              functionName: "headsAt",
+              data: result,
+            }) as unknown as readonly unknown[]),
+          ];
+          edit(out);
+          return encodeFunctionResult({
+            abi: ledgerViewsAbi,
+            functionName: "headsAt",
+            result: out as never,
+          });
+        }),
+      });
+    const refused = async (edit: (out: unknown[]) => void) => {
+      const r = await tagAt(lying(edit), topic, thing(1), lens(A, B));
+      expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+    };
+
+    it("a yes that names another thing", async () => {
+      await refused((out) => {
+        out[3] = (out[3] as readonly Head[]).map((h) => ({ ...h, target: thing(9) }));
+      });
+    });
+
+    it("one head fewer than the Lens has authors", async () => {
+      await refused((out) => {
+        out[3] = (out[3] as readonly Head[]).slice(0, 1);
+      });
+    });
+
+    it("a selection that is not the first author with a stance", async () => {
+      await refused((out) => {
+        out[2] = 1; // Alice (index 0) has the first stance
+      });
+    });
+
+    it("a head state the ledger never writes", async () => {
+      await refused((out) => {
+        out[3] = (out[3] as readonly Head[]).map((h, i) => (i === 1 ? { ...h, state: 9 } : h));
+      });
+    });
+  });
+
+  it("an empty Lens, a Lens over 64 authors, or a thing that is not 32 bytes, is MISUSE, as in the other tag reads", async () => {
     await expect(tagAt(efs, topic, thing(1), { lens: { principals: [] } })).rejects.toMatchObject({
       code: "MISUSE",
     });
+    const many = Array.from(
+      { length: 65 },
+      (_, i) => `0x${(i + 1).toString(16).padStart(64, "0")}` as PrincipalId,
+    );
+    await expect(tagAt(efs, topic, thing(1), { lens: { principals: many } })).rejects.toMatchObject(
+      { code: "MISUSE" },
+    );
     await expect(tagAt(efs, topic, "0x1234" as Hex)).rejects.toMatchObject({ code: "MISUSE" });
+  });
+
+  it("not PRESENT is only ever UNKNOWN", async () => {
+    const r = await tagAt(efs, topic, thing(1), lens(A, B));
+    if (r.status !== "PRESENT") expectTypeOf(r.status).toEqualTypeOf<"UNKNOWN">();
   });
 });
