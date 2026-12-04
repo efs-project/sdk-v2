@@ -5,22 +5,31 @@
 // (Humanode's predicts 625,000 gwei against a fixed 715,000). Where the deployment document states
 // chain.baseFee.fixed, the save goes part by part, each through eth_sendTransaction with the latest block's base fee
 // plus the node's tip (send.ts walletFees). On any other chain the same wallet still gets one batch. Sent for real on
-// the fixture: the wallet passes each request on as the impersonated account. Account 114 of anvil's public
-// development mnemonic.
+// the fixture: the wallet passes each request on as the impersonated account. A review counts approvals the same way
+// (prompts.atomicBatch, split.ts atomicApprovals), and sendPlansAsBatch refuses a fixed-fee document outright, in case
+// a caller ever gets past mayBatch. Account 114 of anvil's public development mnemonic.
 import { readFileSync } from "node:fs";
 import { keccak256 } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
+import { sendPlansAsBatch } from "../../src/actions/batch.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import type { Plan } from "../../src/actions/types.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
+import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
+import { planCreateFile } from "../../src/files/entries.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   chain: Record<string, unknown>;
+  limits: Record<string, unknown>;
+  seed: { folder: { directoryRecordId: Hex } };
 };
+/** The document with a fixed base fee far from the fixture's own (the block's is asked for; a notice says so). */
+const fixedFee = { ...deployment, chain: { ...deployment.chain, baseFee: { fixed: "7" } } };
 const MNEMONIC = "test test test test test test test test test test test junk";
 const ME = mnemonicToAccount(MNEMONIC, { addressIndex: 114 }).address.toLowerCase() as Hex;
 
@@ -123,11 +132,7 @@ async function save(efs: Efs, parts: number) {
 
 describe("an atomic wallet", () => {
   it("on a fixed-fee chain: no wallet_sendCalls; every part goes alone, with the block's fee", async () => {
-    // The document's figure is far from the fixture's own base fee: the block's is asked for (a notice says so).
-    const efs = createEfs({
-      rpcs: [fixture.rpcUrl],
-      deployment: { ...deployment, chain: { ...deployment.chain, baseFee: { fixed: "7" } } },
-    });
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment: fixedFee });
     const { done, wallet } = await save(efs, 3);
     expect(done).toMatchObject({ state: "COMPLETE", committed: 3 });
     expect(wallet.batches).toBe(0);
@@ -148,5 +153,64 @@ describe("an atomic wallet", () => {
     expect(done).toMatchObject({ state: "COMPLETE", committed: 3 });
     expect(wallet.batches).toBe(1);
     expect(wallet.sent).toHaveLength(0);
+  });
+});
+
+// A review counts the approvals a save takes: one per part, or with a wallet that runs calls atomically the batches the
+// parts pack into. With one chunk per publication (limits.maxBodyBytesPerPublication 8192), a 9 KiB file is two small
+// parts, which pack into one batch on any chain but a fixed-fee one.
+describe("a review's approvals with an atomic wallet (prompts.atomicBatch)", () => {
+  const prompts = async (doc: typeof deployment) => {
+    const efs = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: { ...doc, limits: { ...doc.limits, maxBodyBytesPerPublication: 8192 } },
+    });
+    const writer = await createWriter(efs, {
+      authorizer: {
+        kind: "eip1193",
+        profile: "direct",
+        provider: atomicWallet().provider,
+        account: ME,
+      },
+      journal: memoryJournal(),
+    });
+    const p = await planCreateFile(efs, writer, {
+      folder: { kind: "folder", directory: deployment.seed.folder.directoryRecordId },
+      name: "fixed-fee-prompts.bin",
+      content: new Uint8Array(9 * 1024 + 100).map((_, i) => (i * 7919) % 251),
+    });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    return p.review.prompts;
+  };
+
+  it("on a fixed-fee chain: one per part, the same as sequential", async () => {
+    expect(await prompts(fixedFee)).toEqual({ sequential: 2, atomicBatch: 2 });
+  });
+
+  it("on any other chain: the same file's two parts pack into one batch", async () => {
+    expect(await prompts(deployment)).toEqual({ sequential: 2, atomicBatch: 1 });
+  });
+});
+
+describe("sendPlansAsBatch", () => {
+  it("on a fixed-fee chain: refused as misuse; nothing asked of the wallet, the journal untouched", async () => {
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment: fixedFee });
+    const wallet = atomicWallet();
+    const journal = memoryJournal();
+    const writer = await createWriter(efs, {
+      authorizer: { kind: "eip1193", profile: "direct", provider: wallet.provider, account: ME },
+      journal,
+    });
+    const plans: Plan[] = [];
+    for (let i = 0; i < 2; i++) {
+      const p = await writer.planActions(chunkPart(efs));
+      if (p.status !== "PLANNED") throw new Error(p.status);
+      plans.push(p.plan);
+    }
+    const thrown = await sendPlansAsBatch(efs, journal, wallet.provider, plans).catch((e) => e);
+    expect(thrown).toBeInstanceOf(EfsFault);
+    expect(thrown).toMatchObject({ code: "MISUSE" });
+    expect([wallet.capabilities, wallet.batches, wallet.sent.length]).toEqual([0, 0, 0]);
+    for (const p of plans) expect(await journal.get(p.id)).toBeUndefined();
   });
 });

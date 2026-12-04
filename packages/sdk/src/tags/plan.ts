@@ -16,9 +16,9 @@ import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
+  atomicApprovals,
   batchGasOf,
   type PlannedAction,
-  packBatches,
   priceAsNew,
   splitPublications,
 } from "../actions/split.js";
@@ -730,7 +730,7 @@ async function plan(
     records: registration.length,
     statements: reviews,
     parts: total,
-    prompts: { sequential: total, atomicBatch: packBatches(parts, gas).length },
+    prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
   return { kind: "efs.tagPlan", status: "PLANNED", parts, review, basis };

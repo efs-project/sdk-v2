@@ -12,10 +12,10 @@
 import type { GuardMode } from "../actions/guard.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
+  atomicApprovals,
   type BindRow,
   batchGasOf,
   type PlannedAction,
-  packBatches,
   splitPublications,
 } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -530,7 +530,7 @@ async function plan(
     newTopics,
     records,
     parts: total,
-    prompts: { sequential: total, atomicBatch: packBatches(parts, gas).length },
+    prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
   return { kind: "efs.topicStatementPlan", status: "PLANNED", parts, review, basis };

@@ -1058,6 +1058,26 @@ export function packBatches(
   return out;
 }
 
+/**
+ * @internal Whether this deployment's chain takes atomic EIP-5792 batches at all: not where the document states a
+ * fixed base fee. wallet_sendCalls carries no fee fields, so the wallet prices each call itself, from eth_feeHistory,
+ * which underprices a fixed-fee chain. There every part goes alone (batch.ts mayBatch and sendPlansAsBatch).
+ */
+export const batchesOn = (d: DeploymentInfo): boolean => d.chain?.fixedBaseFee === undefined;
+
+/**
+ * @internal The wallet approvals a save's parts take with a wallet that runs calls atomically, as a review counts them
+ * (`prompts.atomicBatch`): the batches the parts pack into (packBatches), or one per part where the chain takes no
+ * batch (batchesOn).
+ */
+export function atomicApprovals(
+  d: DeploymentInfo,
+  parts: readonly PartBody[],
+  g: Parameters<typeof packBatches>[1],
+): number {
+  return batchesOn(d) ? packBatches(parts, g).length : parts.length;
+}
+
 /** EIP-7825's per-transaction gas cap (2^24): the default when the deployment document states none. */
 export const TX_GAS_CAP: bigint = BigInt(GAS_PLANNING.txGasCap);
 /** The cap of this deployment's chain (efs-deployment.chain.txGasCap). Always enforced. */

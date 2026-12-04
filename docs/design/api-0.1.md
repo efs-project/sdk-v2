@@ -1014,7 +1014,7 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     other chain the request carries no fee fields and the wallet picks its own. EIP-5792 calls carry no fee fields,
     so a save on a fixed-fee chain never batches: even with an atomic wallet each part goes through
     eth_sendTransaction with these fees, one approval each, and the wallet is never asked for its capabilities (a
-    review's `prompts.atomicBatch` does not apply there: count `prompts.sequential`).
+    review counts it so: there `prompts.atomicBatch` equals `prompts.sequential`).
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the
@@ -1467,7 +1467,8 @@ type EditPlanResult =
   UNKNOWN). `opts.maxParts` (default 64) bounds the save.
 - **`review`:** `file`, `base`, the new `revision` id, `author` (the writer's principal), `size`, `sha256`,
   `layout` (`inline` | `chunk` | `span` | `external`), `mediaType` (`""`: none), `parts`, `prompts { sequential, atomicBatch }` (approvals part by part, and with an
-  atomic EIP-5792 wallet: the number of gas-packed batches, often equal to `sequential` for content),
+  atomic EIP-5792 wallet: the number of gas-packed batches, often equal to `sequential` for content, always on a
+  fixed-fee chain),
   `gas { perPart, schedule }`, `records`, `expectedRevision`, `guard` and `visibleInLens`. `visibleInLens` is false
   when the edited Lens leaves the author out, or puts an earlier author of this HEAD first: the save still lands,
   but that view keeps showing the other revision (`efs.lens.mineFirst(account)` puts the author first).

@@ -24,6 +24,7 @@ import {
   txGasCapOf,
   walletMismatch,
 } from "./send.js";
+import { batchesOn } from "./split.js";
 import type { Plan } from "./types.js";
 
 export type BatchSendResult =
@@ -73,7 +74,7 @@ export async function atomicBatchSupport(
  * plus the node's tip (send.ts), and the wallet is never asked for its capabilities.
  */
 export async function mayBatch(efs: Efs, provider: Eip1193Like, account: Hex): Promise<boolean> {
-  if (efs.deployment.chain?.fixedBaseFee !== undefined) return false;
+  if (!batchesOn(efs.deployment)) return false;
   return atomicBatchSupport(provider, account, efs.deployment.chainId);
 }
 
@@ -88,6 +89,12 @@ export async function sendPlansAsBatch(
   if (!first) throw new EfsFault("MISUSE", "sendPlansAsBatch needs at least one plan");
   if (plans.some((p) => lockKey(p) !== lockKey(first)))
     throw new EfsFault("MISUSE", "a batch holds plans of one account on one deployment");
+  // A save never batches here (mayBatch); a caller that gets past it is refused before anything is read or sent.
+  if (!batchesOn(efs.deployment))
+    throw new EfsFault(
+      "MISUSE",
+      "a fixed-fee chain takes no EIP-5792 batch: its calls carry no fee fields, so each part is sent alone",
+    );
   for (const p of plans) checkPlan(efs, p);
   let mayHaveBroadcast = false;
   try {

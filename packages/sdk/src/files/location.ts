@@ -9,7 +9,7 @@
 //     through the digest list, siblings.ts). One files-external/1 record, no bind.
 import { sha256 as sha256Hasher } from "@noble/hashes/sha2";
 import type { SequencePartInput } from "../actions/sequence.js";
-import { batchGasOf, packBatches, splitPublications } from "../actions/split.js";
+import { atomicApprovals, batchGasOf, splitPublications } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
 import type { FetchLike } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
@@ -445,14 +445,15 @@ export async function planAddLocation(
     parts: split.parts.length,
     prompts: {
       sequential: split.parts.length,
-      atomicBatch: packBatches(
+      atomicBatch: atomicApprovals(
+        d,
         split.parts.map((p) => ({
           actions: p.actions.map((a) => a.action),
           bodies: p.actions.map((a) => a.body),
           ...batchGasOf(p),
         })),
         gas,
-      ).length,
+      ),
     },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
     records: built.records.length + 1,

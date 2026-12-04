@@ -20,10 +20,10 @@ import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
+  atomicApprovals,
   type BindRow,
   batchGasOf,
   type PlannedAction,
-  packBatches,
   splitPublications,
 } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -178,7 +178,8 @@ export interface FolderReviewBase {
   /**
    * Wallet approvals: one per part, or `atomicBatch` with an atomic EIP-5792 wallet, which takes consecutive parts
    * in one request only while their summed gas fits one transaction (so content parts that each fill a
-   * transaction still need one approval each).
+   * transaction still need one approval each). Where the deployment document states a fixed base fee no batch goes
+   * (EIP-5792 calls carry no fee fields), so there `atomicBatch` equals `sequential`.
    */
   prompts: { sequential: number; atomicBatch: number };
   /** The model's estimate per part (planning only; eth_estimateGas decides before each send). */
@@ -718,7 +719,7 @@ async function toParts<R extends FolderReviewBase>(
     review: review({
       author: me,
       parts: n,
-      prompts: { sequential: n, atomicBatch: packBatches(parts, gas).length },
+      prompts: { sequential: n, atomicBatch: atomicApprovals(d, parts, gas) },
       gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
       records: recordsCount,
     }),

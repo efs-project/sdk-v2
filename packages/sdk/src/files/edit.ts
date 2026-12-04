@@ -19,10 +19,10 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { GuardHead, GuardMode } from "../actions/guard.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
+  atomicApprovals,
   batchGasOf,
   type GasModel,
   type PlannedAction,
-  packBatches,
   splitPublications,
 } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -140,7 +140,8 @@ export interface EditReview {
   /**
    * Wallet approvals: one per part, or `atomicBatch` with an atomic EIP-5792 wallet, which takes consecutive parts
    * in one request only while their summed gas fits one transaction (so content parts that each fill a
-   * transaction still need one approval each).
+   * transaction still need one approval each). Where the deployment document states a fixed base fee no batch goes
+   * (EIP-5792 calls carry no fee fields), so there `atomicBatch` equals `sequential`.
    */
   prompts: { sequential: number; atomicBatch: number };
   /** The model's estimate per part (planning only; eth_estimateGas decides before each send). */
@@ -556,14 +557,15 @@ export async function planEditFile(
     parts: split.parts.length,
     prompts: {
       sequential: split.parts.length,
-      atomicBatch: packBatches(
+      atomicBatch: atomicApprovals(
+        d,
         split.parts.map((p) => ({
           actions: p.actions.map((a) => a.action),
           bodies: p.actions.map((a) => a.body),
           ...batchGasOf(p),
         })),
         gas,
-      ).length,
+      ),
     },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: model.schedule },
     records: records.length + finish.length - 1,
