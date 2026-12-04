@@ -73,6 +73,12 @@ depend on anything in this repository yet.
   never the whole download. A gateway that sends a byte just inside every pause can hold one location for up to the
   file's size × `timeoutMs`. The follow-up is a size-scaled overall ceiling, applied to `readBytes` and
   `checkRetrieval` together, so the two readers keep agreeing on what verifies.
+- **A stream that fails after its first byte blames the file.** Once `streamUnverified` has emitted a byte, a body
+  that fails the sha256 or runs past the file's size ends the stream MISMATCH with `DIGEST_MISMATCH`, retry
+  "never", although only that gateway answered wrongly. The follow-up (PM ruling, 2026-12-04):
+  - the retry is "transient", and the reason names the gateway's origin as what failed, not the file;
+  - the client remembers that origin as a bad gateway: per client instance, in memory only, bounded and expiring;
+  - a retry starts at the next location, in the same order `readBytes` uses.
 - **The read floor guards against lag, not lies.** Endpoints are trusted for chain state. A chain shorter than the
   floor (a reset or rewound dev chain) stays BEHIND until `resetReadFloor()` or a reload.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
