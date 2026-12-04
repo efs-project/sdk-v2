@@ -3,7 +3,8 @@
 // name record when missing, then a FOLDER bind, with nothing released, so the file stays where it was and every entry
 // opens the same file. Covered here: the review (alsoPlaced, the Lens view) and the save's effect; a batch that shares
 // one new name record; another author's file; replacing your own removed entry; another author's entry at the name;
-// the refusals (all listed, by index); and the MISUSE cases. Two accounts of anvil's public development mnemonic
+// the refusals (all listed, by index): NOT_A_FILE for a created subject no author has a version of, NOT_IN_LENS for
+// a file the plan's Lens shows no version of; and the MISUSE cases. Two accounts of anvil's public development mnemonic
 // (indexes 118 and 119, used by no other test file), funded here.
 import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
@@ -16,6 +17,7 @@ import {
   planCreateFile,
   planCreateFolder,
   planLinkEntries,
+  planOtherEntry,
   planRemoveEntries,
 } from "../../src/files/entries.ts";
 import {
@@ -262,6 +264,50 @@ describe("planLinkEntries (fixture)", () => {
       ],
     });
     if (p.status === "REFUSED") expect(p.refused).toHaveLength(5);
+  });
+
+  it("refuses NOT_A_FILE before any send: a created subject no author has a version of, under any Lens", async () => {
+    // A created subject never given a file version: a listing shows its entry as kind "other".
+    const made = await run(
+      wa,
+      planOtherEntry(efs, wa, { folder: shelf, name: `other-${stamp}`, lens: both }),
+    );
+    const notFile: FileRef = { kind: "file", subject: made.review.subject };
+    const p = await planLinkEntries(efs, wa, {
+      entries: [
+        { folder: shelf, name: `ok-${stamp}`, target: file },
+        { folder: homeA, name: `junk-${stamp}`, target: notFile },
+      ],
+      lens: both,
+    });
+    expect(p).toMatchObject({
+      status: "REFUSED",
+      refused: [{ index: 1, code: "NOT_A_FILE", entry: { folder: homeA, name: `junk-${stamp}` } }],
+    });
+    // Refused as a whole: no parts, nothing to send.
+    expect(p).not.toHaveProperty("parts");
+    if (p.status === "REFUSED") expect(p.refused).toHaveLength(1);
+    expect(await shown(shelf, `ok-${stamp}`)).toBeNull();
+    // Not a file whatever the Lens: under B alone too.
+    expect(
+      await planLinkEntries(efs, wb, {
+        entries: [{ folder: homeB, name: `junk-${stamp}`, target: notFile }],
+        lens: { principals: [B] },
+      }),
+    ).toMatchObject({ status: "REFUSED", refused: [{ index: 0, code: "NOT_A_FILE" }] });
+  });
+
+  it("NOT_IN_LENS: A's file under a Lens of B alone, which shows no version of it; it links under [A, B]", async () => {
+    const entries = [{ folder: homeB, name: `lens-${stamp}`, target: file }];
+    const p = await planLinkEntries(efs, wb, { entries, lens: { principals: [B] } });
+    expect(p).toMatchObject({
+      status: "REFUSED",
+      refused: [{ index: 0, code: "NOT_IN_LENS", entry: { folder: homeB, name: `lens-${stamp}` } }],
+    });
+    expect(p).not.toHaveProperty("parts");
+    expect(await planLinkEntries(efs, wb, { entries, lens: both })).toMatchObject({
+      status: "PLANNED",
+    });
   });
 
   it("throws MISUSE for no entries, a folder target, a target that is not a file, or the same entry twice", async () => {

@@ -34,7 +34,7 @@ counted as v1 not having the feature.
 | Move, rename | none | `planMoveEntries` (RELEASE + BIND, one publication) | V2-ONLY | – |
 | Remove | `pins.unplace` | `planRemoveEntries` (RELEASE, or UNBIND with `hide`) | SAME | – |
 | Restore, hide, unhide | none | `planRestoreEntries`, `planHideEntries`, `planUnhideEntries`, `listRemoved` | V2-ONLY | – |
-| Hardlink (one content, a second name) | `pins.place(anchor, dataUID)` | `planLinkEntries` (files/entries.ts): the name record when missing, then a FOLDER bind to an existing file, no RELEASE; files only; `alsoPlaced` in the review | SAME | – |
+| Hardlink (one content, a second name) | `pins.place(anchor, dataUID)` | `planLinkEntries` (files/entries.ts): the name record when missing, then a FOLDER bind to an existing file, no RELEASE; files only (a subject the Lens shows no version of is `NOT_A_FILE` or `NOT_IN_LENS`); `alsoPlaced` in the review | SAME | – |
 | Folder overview (README) | `fs.setOverview`: a README.md tagged `system` | `planReadme` (files/readme.ts): README.md, no media type; a convention, not a ruling; no `system` tag (see Tags) | SAME (by convention) | – |
 | On-chain bytes | one SSTORE2 chunk, at most 24,575 B | inline, chunk or span-tree records, `maxParts` 64 × 16 KiB ≈ 1 MiB, raisable | DIFFERENT-BY-RULING (greenfield) | – |
 | EIP-5792 batching | detection only; `efs.batch()` not implemented | `wallet_sendCalls` for consecutive parts | V2-ONLY | – |

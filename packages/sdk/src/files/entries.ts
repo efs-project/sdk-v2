@@ -49,7 +49,7 @@ import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
 import { checkName, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, recordId, subjectId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, neverBoundHead } from "../protocol/status.js";
-import type { Ctx, FileRef } from "./bytes.js";
+import { type Ctx, decodeHead, type FileRef, headCall } from "./bytes.js";
 import {
   checkParent,
   decodeCreator,
@@ -120,7 +120,17 @@ export interface EntryRefusal {
     /** The destination path (`via`) no longer reaches the destination folder under this Lens: resolve it again. */
     | "PATH_CHANGED"
     /** Link: no such file on this chain (its subject was never created). */
-    | "TARGET_ABSENT";
+    | "TARGET_ABSENT"
+    /**
+     * Link: the subject exists, but no author has a version of it standing (never given one, or every one removed):
+     * it is no file, and a listing would show the link as kind "other".
+     */
+    | "NOT_A_FILE"
+    /**
+     * Link: your Lens shows no version of this file (none of its authors is in the Lens, or the Lens hides theirs), so
+     * a link to it wouldn't open for you. Another author may have one: add them to the Lens to link it.
+     */
+    | "NOT_IN_LENS";
   entry: EntryRef;
   /** NOT_YOURS: whose entry the Lens shows, and the admission that last set it (compare with Basis.admissions). */
   author?: PrincipalId;
@@ -1384,16 +1394,40 @@ export async function planMoveEntries(
  * index generation the ledger names now. Null for a target whose count the index can't vouch for (coverage not
  * COMPLETE), or when the deployment names no backlink family.
  */
-async function placements(
+const placements = (ctx: Ctx, s: Session, basis: Basis, targets: readonly Hex[]) =>
+  liveCounts(
+    ctx,
+    s,
+    basis,
+    ctx.efs.deployment.index.backlinkFamily,
+    // The FOLDER backlink list (Keys.backlinkList(FOLDER, target)): tags and other purposes never count.
+    targets.map((t) => [PURPOSES.folder, t] as const),
+  );
+
+/**
+ * How many authors have a standing version of each subject (the head-authors list's `live` count: HEAD BOUND now) at
+ * the basis. Null where the index can't vouch for it, as for placements.
+ */
+const standingVersions = (ctx: Ctx, s: Session, basis: Basis, subjects: readonly Hex[]) =>
+  liveCounts(
+    ctx,
+    s,
+    basis,
+    ctx.efs.deployment.index.headAuthorsFamily,
+    subjects.map((x) => [ZERO_WORD, positionKey(PURPOSES.head, x, ZERO_WORD)] as const),
+  );
+
+/** Each index list's `live` count at the basis, from the generation the ledger names now; null where it can't vouch. */
+async function liveCounts(
   ctx: Ctx,
   s: Session,
   basis: Basis,
-  targets: readonly Hex[],
+  family: Hex | null | undefined,
+  lists: readonly (readonly [Hex, Hex])[],
 ): Promise<Step<(number | null)[]>> {
   const d = ctx.efs.deployment;
-  const family = d.index.backlinkFamily;
-  const nulls = targets.map(() => null);
-  if (!family || !d.index.address || targets.length === 0) return { ok: true, value: nulls };
+  const nulls = lists.map(() => null);
+  if (!family || !d.index.address || lists.length === 0) return { ok: true, value: nulls };
   ctx.requests += 1;
   const [ix] = await callsAt(s, basis.blockHash, [
     { to: d.ledger, data: encodeFunctionData({ abi: ledgerAbi, functionName: "index" }) },
@@ -1412,17 +1446,16 @@ async function placements(
   // Only the generation the deployment document names (its family ids are that generation's): another one, or an
   // endpoint that names another, can't vouch for the count.
   if (lower(index) !== d.index.address) return { ok: true, value: nulls };
-  ctx.requests += targets.length;
+  ctx.requests += lists.length;
   const outs = await callsAt(
     s,
     basis.blockHash,
-    targets.map((t) => ({
+    lists.map(([a, key]) => ({
       to: index,
       data: encodeFunctionData({
         abi: indexAbi,
         functionName: "postingHeadOf",
-        // The FOLDER backlink list (Keys.backlinkList(FOLDER, target)): tags and other purposes never count.
-        args: [family, PURPOSES.folder, 0, t],
+        args: [family, a, 0, key],
       }),
     })),
   );
@@ -2472,10 +2505,12 @@ export interface LinkReview extends FolderReviewBase {
  * it is (the name record when missing, then the FOLDER bind; nothing is released). It is the same file in every
  * place: a version saved through any of them shows in all, and removing one entry removes only that one. Your own
  * removed or hidden entry at the name is replaced, as planCreateFile does. Refused: FOLDER_ABSENT, NAME_TAKEN_MINE
- * (your own entry holds the name) and TARGET_ABSENT (the subject was never created on this chain); the plan refuses
- * as a whole and lists every refusal by `index`. Existing is all the chain checks: a subject that no author in a Lens
- * has a version of links too, and that Lens lists it as kind "other". MISUSE: no entries, a target that is not
- * `{ kind: "file", subject }`, or the same entry listed twice. Effect `files.link`.
+ * (your own entry holds the name), TARGET_ABSENT (the subject was never created on this chain), and, when the plan's
+ * Lens shows no version of it (a link would list under that Lens as kind "other", which can't be opened): NOT_A_FILE
+ * when the index proves no author has a version standing, else NOT_IN_LENS. The plan refuses as a whole and lists
+ * every refusal by `index`, before anything is sent. The chain checks only that the subject exists; the file check is
+ * the SDK's, by the Lens, as a listing's kind "file" is. MISUSE: no entries, a
+ * target that is not `{ kind: "file", subject }`, or the same entry listed twice. Effect `files.link`.
  */
 export async function planLinkEntries(
   efs: Efs,
@@ -2518,6 +2553,42 @@ export async function planLinkEntries(
     });
     if (!r.ok) return r;
     const seen = r.value;
+    // Each created target is a file only if this Lens shows a version of it (a listing's kind "file"): its HEAD under
+    // the Lens, one LensReader read per subject, in one batch at the basis. MASKED shows no version, as in an edit.
+    const lens: Lens = { principals };
+    const createdSubjects = subjects.filter((x) => seen.created.get(x));
+    const isFile = new Map<Hex, boolean>();
+    if (createdSubjects.length) {
+      ctx.requests += createdSubjects.length;
+      const outs = await callsAt(
+        s,
+        basis.blockHash,
+        createdSubjects.map((x) => headCall(efs, lens, x)),
+      );
+      for (const [k, x] of createdSubjects.entries()) {
+        const h = decodeHead(outs[k], lens);
+        if (!h.ok) return h;
+        const v = h.value;
+        if (v.status === "UNKNOWN" || v.status === "INVALID")
+          return {
+            ok: false,
+            retryElsewhere: false,
+            reason:
+              v.reason ??
+              reason(
+                "NOT_YET_DECIDABLE",
+                "transient",
+                "a link target's HEAD is UNKNOWN under this Lens",
+              ),
+          };
+        isFile.set(x, v.status === "PRESENT");
+      }
+    }
+    // A target the Lens shows no version of: NOT_A_FILE only where the index proves no author has one standing.
+    const unshown = createdSubjects.filter((x) => !isFile.get(x));
+    const standing = await standingVersions(ctx, s, basis, unshown);
+    if (!standing.ok) return standing;
+    const noVersion = new Set(unshown.filter((_, k) => standing.value[k] === 0));
     const refused: EntryRefusal[] = [];
     const items: LinkReviewItem[] = [];
     const units: Unit[] = [];
@@ -2532,6 +2603,12 @@ export async function planLinkEntries(
         refused.push({ index: i, code: "NAME_TAKEN_MINE", entry: entryOf(p) });
       if (!seen.created.get(subject))
         refused.push({ index: i, code: "TARGET_ABSENT", entry: entryOf(p) });
+      else if (!isFile.get(subject))
+        refused.push({
+          index: i,
+          code: noVersion.has(subject) ? "NOT_A_FILE" : "NOT_IN_LENS",
+          entry: entryOf(p),
+        });
       if (refused.some((x) => x.index === i)) continue;
       const nameId = nameRecord(types, p);
       const needName =

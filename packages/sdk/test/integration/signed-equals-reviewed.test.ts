@@ -1000,6 +1000,7 @@ describe("folders and files: every planner, signed as reviewed", () => {
             { folder: home, name, target: { kind: "file", subject: hello } },
             { folder, name, target: { kind: "file", subject: hello } },
           ],
+          lens: { principals: [ME] }, // a Lens that shows the file (the default Lens doesn't: NOT_IN_LENS)
         },
       ),
     );

@@ -1681,8 +1681,13 @@ is never a filter that matches nothing, which a scan from the start would report
   version saved through any entry shows in all, and removing one entry removes only that one. Files only: a
   `FolderRef` target is MISUSE (a folder in two places could end up below itself; move it instead), and there is no
   `via`. Your own removed or hidden entry at the name is replaced, as `planCreateFile` does. Refused:
-  `FOLDER_ABSENT`, `NAME_TAKEN_MINE`, `TARGET_ABSENT` (the subject was never created on this chain; existing is all
-  the chain checks, so a subject no author in a Lens has a version of links too and lists as kind `other`). Review
+  `FOLDER_ABSENT`, `NAME_TAKEN_MINE`, `TARGET_ABSENT` (the subject was never created on this chain), and two for a
+  subject the plan's Lens shows no version of (its HEAD under the Lens is not PRESENT), so a link would list under
+  that Lens as kind `other`, which can't be opened: `NOT_A_FILE` when the index's head-authors list proves no author
+  has a version standing (never given one, or every one removed), else `NOT_IN_LENS` ("your Lens shows no version of
+  this, so a link to it wouldn't open for you"; another author may have one, and adding them to the Lens links it).
+  The chain checks only that the subject exists; the file check is the SDK's, by the Lens, as a listing's kind
+  `file` is (PM ruling, 2026-12-04). The head-authors read is made only for such a subject. Review
   kind `"efs.linkReview"`: per entry `target`, the Lens view, and `alsoPlaced` (the live placements that already point
   at the file, by anyone, from the index's backlink count; null when the index can't vouch). A batch publishes a new
   name record once, however many folders share it. Effect `files.link`.
@@ -1709,7 +1714,7 @@ is never a filter that matches nothing, which a scan from the start would report
   entry), each with a compare-and-swap on its revision. Refusal codes:
   `NAME_TAKEN_MINE` (your own entry holds the name), `NOT_YOURS` (with `author` and `admission`), `FOLDER_ABSENT`,
   `ENTRY_ABSENT`, `NOT_REMOVED`, `NEVER_BOUND`, `HISTORY_UNKNOWN`, `NOT_HIDDEN`, `ALREADY_HIDDEN`, `PATH_CHANGED`,
-  `TARGET_ABSENT`. A batch refuses as a whole and lists every refusal by `index`
+  `TARGET_ABSENT`, `NOT_A_FILE`, `NOT_IN_LENS`. A batch refuses as a whole and lists every refusal by `index`
   (a move's source and destination refusals both). A `salt` the writer already used is MISUSE. Another author's
   entry at the name is not a refusal: the review says what this Lens will show (`visibleInLens`, `shownInstead`,
   `hiddenBy`, and `shownAfter` for the place an entry leaves). Invalid names (checkName) and media types throw MISUSE
