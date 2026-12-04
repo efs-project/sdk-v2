@@ -5,6 +5,10 @@ repository (main 8a7bf76), capability by capability, and checked every row in co
 and `git grep`). Each slice was audited separately: writes and carriers; reads and Lenses; tags, names and links.
 Their tables are merged here. Paths are under `packages/sdk/src/` unless another repository is named.
 
+**Update, 2026-12-04 (branch feat/2026-12-04-parity):** gaps 1, 2, 3, 4, 7, 12 and 14 are built, and so is a read of
+a file's other locations (`otherLocations`, which v1 had as `mirrors.list`). Their rows below say what shipped; the
+gap list marks them **Built**.
+
 **How to read a row.**
 - **SAME:** v0.1 does what v1 did, perhaps in another shape.
 - **DIFFERENT-BY-RULING:** v0.1 does it differently because an owner ruling says so.
@@ -31,7 +35,7 @@ counted as v1 not having the feature.
 | Remove | `pins.unplace` | `planRemoveEntries` (RELEASE, or UNBIND with `hide`) | SAME | – |
 | Restore, hide, unhide | none | `planRestoreEntries`, `planHideEntries`, `planUnhideEntries`, `listRemoved` | V2-ONLY | – |
 | Hardlink (one content, a second name) | `pins.place(anchor, dataUID)` | none | MISSING | M |
-| Folder overview (README) | `fs.setOverview`: a README.md tagged `system` | a plain file only | PARTIAL | L |
+| Folder overview (README) | `fs.setOverview`: a README.md tagged `system` | `planReadme` (files/readme.ts): README.md, no media type; a convention, not a ruling; no `system` tag (see Tags) | SAME (by convention) | – |
 | On-chain bytes | one SSTORE2 chunk, at most 24,575 B | inline, chunk or span-tree records, `maxParts` 64 × 16 KiB ≈ 1 MiB, raisable | DIFFERENT-BY-RULING (greenfield) | – |
 | EIP-5792 batching | detection only; `efs.batch()` not implemented | `wallet_sendCalls` for consecutive parts | V2-ONLY | – |
 | Journal, resume, reconcile | `resume` refused; errors carry `landed` | journals, `resume`, `reconcileSequence`, `pendingSequences`, `abandon` | V2-ONLY | – |
@@ -52,6 +56,7 @@ counted as v1 not having the feature.
 |---|---|---|---|---|
 | External content | `mirrors: string[]` with the bytes; the SDK hashed them | `ExternalContent {locator, length, sha256}`, one locator per revision | PARTIAL | S |
 | Add a location later | `mirrors.add` | `planAddLocation` (files/location.ts) | SAME | – |
+| List a file's locations | `mirrors.list(dataUID, { lens })` | `otherLocations` (files/siblings.ts): the digest list in the order a read tries it, each with its publisher, with coverage | SAME | – |
 | Remove a location | `mirrors.remove` (revoke) | none; `ACTION.WITHDRAW` exists and is priced, but no planner uses it | MISSING | M |
 | Check a location before publishing | parsed only | fetched and checked (length, sha256); LOCATION_UNVERIFIED; `checkRetrieval` | V2-ONLY | – |
 | Schemes | ipfs, ar, bzz, https, http, data, web3, magnet, and any custom scheme (ADR-0056); 8,192 B | https, http, ipfs, ar, bzz, data, web3; canonical spelling; 2,048 B | PARTIAL (no ruling found) | L |
@@ -65,10 +70,10 @@ counted as v1 not having the feature.
 
 | Capability | v1 | v0.1 | Status | Size |
 |---|---|---|---|---|
-| Read a file by path | `fs.readText('/a/b')`, `readJson`, `readBytes` | `resolvePath` → `openFile` → `readBytes`, from an explicit parent | PARTIAL | S |
+| Read a file by path | `fs.readText('/a/b')`, `readJson`, `readBytes` | `readPath`, `readText`, `readJson` (files/read.ts), from the Realm root or `from`; results with a `stage`, never thrown | SAME | – |
 | Open an exact version | `fs.read(DataRef)` | `openFile(RevisionRef)`, `openObject` | SAME | – |
 | Metadata without bytes | `locate`, `info`, `exists` | `openFile`, `lookupEntry` | SAME | – |
-| Folder listing | `fs.list` → iterator, `byPage`, `toArray` | `listFolder`, one page (≤ 64) per call, with coverage | PARTIAL | S |
+| Folder listing | `fs.list` → iterator, `byPage`, `toArray` | `listFolder` (one page, ≤ 64); `walkFolder` (every page) and `listFolderAll` (bounded) in files/walk.ts | SAME | – |
 | Look up one name | `exists`, `locate` | `lookupEntry` (the Lens's choice, every candidate, `conflict`) | SAME | – |
 | Path resolution | from the root, opt-in symlinks | `resolvePath` (each segment's author), `openPath`, `openHome`, `folderNames` | PARTIAL (no default root) | S |
 | Default Lens | `opts.lens` → config → the wallet → the system account | `o.lens ?? efs.lens.default` (the document's `defaultLensPrincipals`) | SAME | – |
@@ -80,7 +85,7 @@ counted as v1 not having the feature.
 | Freshness | always `current` | `Basis` on every result; the read floor (BEHIND); `onCaughtUp` | V2-ONLY | – |
 | Offline reads | stubs that threw | none | MISSING (v1 never worked) | L |
 | Results | thrown errors; absence as `null` | status unions; proven absence kept apart from UNKNOWN | DIFFERENT-BY-RULING | – |
-| Folder overview | `fs.overview(path)` | none | MISSING | M |
+| Folder overview | `fs.overview(path)` | `findReadme(rows)` over a listing (files/readme.ts), a convention, not a ruling | SAME (by convention) | – |
 | Fixtures, replay | none | `@efs/sdk/fixtures`, `createRpcReplay`, `mockBee` | V2-ONLY | – |
 
 ## Tags, filters and sorts
@@ -90,7 +95,7 @@ counted as v1 not having the feature.
 | Tag a thing | `tags.add(target, def, {weight})`, int256, a definition first | `planTag({topic, targets, number})`, 0..65,535, batched, paths registered | DIFFERENT-BY-RULING (T-2, T-4) | – |
 | Take a tag back | `tags.remove` | `planUntag` | SAME | – |
 | Deny ("not this") | a negative weight | `planDeny`, −1..−65,536 | DIFFERENT-BY-RULING (D-C, T-4) | – |
-| One stance at (tag, thing) | `tags.active`, `tags.list(target, def, {lens})` | no point read; `authorCount` counts, `lensTagsOf` pages | PARTIAL | S |
+| One stance at (tag, thing) | `tags.active`, `tags.list(target, def, {lens})` | `tagAt` (tags/at.ts): the deciding Lens author and each Lens author's number, in one call | SAME | – |
 | A thing's tags | none | `tagsOf`, `lensTagsOf` | V2-ONLY | – |
 | Everything at a topic | none | `topicItems` (mine, everyone, raw, `below`), `placeCount` | V2-ONLY | – |
 | Topic tree, word pages | flat `/tags/<name>` | `topicChildren`, `wordPage`, `topicPath`, `registerPathActions` | DIFFERENT-BY-RULING | – |
@@ -119,29 +124,29 @@ counted as v1 not having the feature.
 | EFS links | none for EFS objects | `link`, `parseLink` (object, path, revision, home, topic, `?lens=`), `@efs/sdk/links` | V2-ONLY | – |
 | web3:// gateway | `efs.raw.router`; no URL builder | reads web3:// locations; no gateway address in efs-deployment/1, no formatter | MISSING | M + a document field |
 | Homes (an address as a place) | none | `homeId`, `openHome`, tags and labels at homes | V2-ONLY | – |
-| Schemas and Types | `EFS_SCHEMA_FIELDS`, `efs.decode(uid)` | `typeIds`, `topicTypesOf`; `recordId`/`typeId`/`positionKey` not exported; no generic decode | PARTIAL | S / M / L |
+| Schemas and Types | `EFS_SCHEMA_FIELDS`, `efs.decode(uid)` | `typeIds`, `topicTypesOf`; `recordId`, `typeId`, `positionKey` and `PURPOSES` exported from the root; no generic decode | PARTIAL | M / L |
 
 ## Versions, redirects and whiteouts
 
 | Capability | v1 | v0.1 | Status | Size |
 |---|---|---|---|---|
-| Revision history | `redirects.history` (a supersededBy walk) | none: `OpenedFile` doesn't expose the parent revision | MISSING | M |
+| Revision history | `redirects.history` (a supersededBy walk) | `OpenedFile.parent`, `revisionHistory` (files/history.ts), newest first, a bound per call | SAME | – |
 | Redirects, aliases | `followRedirects`, `redirects.*` | none: contracts-v2 generation 1 admits no alias rows | MISSING | L |
 | Whiteouts (removed and hidden entries) | none (revoked reads as absent) | MASKED in open, lookup and resolve; `skipped.hidden`; `listRemoved` | V2-ONLY | – |
 
 ## The gaps, most useful first
 
 **S, SDK only:**
-1. **Read by path in one call:** `readText` / `readJson` / `readPath` from `efs.deployment.root`, returning results, not throwing.
-2. **Walk a folder:** an async iterator and a bounded `toArray` over `listFolder`, paging on while coverage is PARTIAL.
-3. **One stance at (topic, thing):** `tagAt(place, thing, {lens})`, the deciding author and each Lens author's number.
+1. **Built.** **Read by path in one call:** `readText` / `readJson` / `readPath` from `efs.deployment.root`, returning results, not throwing.
+2. **Built.** **Walk a folder:** an async iterator and a bounded `toArray` over `listFolder`, paging on while coverage is PARTIAL.
+3. **Built.** **One stance at (topic, thing):** `tagAt(place, thing, {lens})`, the deciding author and each Lens author's number.
    This is what an "is this nsfw under my Lens?" check needs.
-4. **`efs.capabilities` says false for features that ship:** `tags` and `homes` are hard-coded false (client.ts).
+4. **Built.** **`efs.capabilities` says false for features that ship:** `tags` and `homes` are hard-coded false (client.ts).
    Nothing reads them today (client-v2 doesn't); they should be derived from the document or removed.
 5. **Several locations in one save, and external content from bytes:** `locators: string[]`, and a form that computes
    length and sha256 itself.
 6. **Account capabilities:** EOA, smart or 7702 by `getCode`, with the EIP-5792 capabilities.
-7. **Export `recordId`, `typeId`, `positionKey`** from the root entry point.
+7. **Built.** **Export `recordId`, `typeId`, `positionKey`** from the root entry point.
 8. **Per-call transport order** (low value).
 
 **M, SDK only (some need one convention):**
@@ -149,9 +154,9 @@ counted as v1 not having the feature.
 10. **Remove a location:** `planWithdrawLocation` on WITHDRAW, which the planner already prices.
 11. **Properties on files:** `planProperty(subject, key, text | remove)` and a property read (generalise `labelsAt`).
     Needs a key convention.
-12. **Revision history:** the parent on `OpenedFile`, and a bounded walk.
+12. **Built.** **Revision history:** the parent on `OpenedFile`, and a bounded walk.
 13. **Hardlinks:** `planLinkEntries`, a BIND with no RELEASE.
-14. **Folder overview:** read README.md; whose README, and hiding it, need a convention.
+14. **Built.** **Folder overview:** read README.md; whose README, and hiding it, need a convention.
 15. **Hide tagged items in a listing, SDK-side:** built on 3. A default safety list needs a ruling.
 16. **web3:// gateway URLs:** a gateway address in the document (contracts) and a formatter in names/links.ts.
 17. **ENS for a Lens or home input:** needs an L1 endpoint setting and a ruling (outside calls only on a click).
