@@ -238,9 +238,12 @@ describe("a fixed-fee chain: the wallet is asked for the block's base fee plus t
   });
 });
 
+/** 2^256: 65 hex digits, wider than any EVM word. */
+const OVER_A_WORD = `0x1${"0".repeat(64)}`;
+
 describe("the fee answers' shapes: only hex quantities count", () => {
   it("a base fee that isn't a hex quantity is no base fee: NOT_SENT, the wallet never asked", async () => {
-    for (const raw of ["", "0x", "0xzz", null, 715]) {
+    for (const raw of ["", "0x", "0xzz", null, 715, OVER_A_WORD]) {
       const { efs } = client({ fixed: HUMANODE, base: { raw }, tip: 7n });
       const { sent, asked, journal, planId } = await sendThroughWallet(efs);
       expect(sent, JSON.stringify(raw)).toMatchObject({
@@ -254,7 +257,7 @@ describe("the fee answers' shapes: only hex quantities count", () => {
   });
 
   it("a tip that isn't a hex quantity is no answer: the 1 gwei default", async () => {
-    for (const raw of ["0x", null, "", "7"]) {
+    for (const raw of ["0x", null, "", "7", OVER_A_WORD]) {
       const { efs } = client({ fixed: HUMANODE, base: HUMANODE, tip: { raw } });
       const { sent, asked } = await sendThroughWallet(efs);
       expect(sent, JSON.stringify(raw)).toMatchObject({ status: "SUBMITTED" });
@@ -263,6 +266,19 @@ describe("the fee answers' shapes: only hex quantities count", () => {
         maxPriorityFeePerGas: toHex(ONE_GWEI),
       });
     }
+  });
+
+  it("a quantity is at most 64 hex digits, leading zeros included", async () => {
+    const { efs } = client({
+      fixed: HUMANODE,
+      base: HUMANODE,
+      tip: { raw: `0x${"0".repeat(63)}7` },
+    });
+    const { asked } = await sendThroughWallet(efs);
+    expect(asked[0]).toMatchObject({
+      maxFeePerGas: toHex(HUMANODE + 7n),
+      maxPriorityFeePerGas: "0x7",
+    });
   });
 
   it("the fee read fails in transport: NOT_SENT, the wallet never asked, the journal untouched", async () => {

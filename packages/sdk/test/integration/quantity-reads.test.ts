@@ -24,8 +24,8 @@ const MNEMONIC = "test test test test test test test test test test test junk";
 const ME = mnemonicToAccount(MNEMONIC, { addressIndex: 115 }).address.toLowerCase() as Hex;
 const NONCE = 5n; // set on the fixture, so a misread 0 is never right by chance
 
-/** Answers that aren't JSON-RPC quantities: empty, no digits, null, not hex, decimal. */
-const MALFORMED: unknown[] = ["", "0x", null, "0xzz", "12"];
+/** Answers that aren't JSON-RPC quantities: empty, no digits, null, not hex, decimal, wider than a word (2^256). */
+const MALFORMED: unknown[] = ["", "0x", null, "0xzz", "12", `0x1${"0".repeat(64)}`];
 
 async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
   const res = await fetch(fixture.rpcUrl, {
