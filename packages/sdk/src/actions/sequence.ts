@@ -37,6 +37,7 @@ import {
   type Journal,
   lockKey,
   type PartUnit,
+  plausibleBlock,
   type SequenceEffect,
   type SequencePart,
   type SequenceRecord,
@@ -472,18 +473,6 @@ function sequenceFault(e: unknown, at: SequenceFault): EfsFault {
   const message = e instanceof Error ? e.message : String(e);
   return new EfsFault("INVARIANT", `unexpected error: ${message}`, { cause: e, sequence: at });
 }
-
-/** A stored block that can be a floor: a 32-byte hash and a block number from 0 to 2^53 - 1 (anything else is damage). */
-const MAX_BLOCK = BigInt(Number.MAX_SAFE_INTEGER);
-const plausibleBlock = (b: unknown): b is { blockNumber: bigint; blockHash: Hex } => {
-  const x = b as { blockNumber?: unknown; blockHash?: unknown } | null | undefined;
-  return (
-    typeof x?.blockNumber === "bigint" &&
-    x.blockNumber >= 0n &&
-    x.blockNumber <= MAX_BLOCK &&
-    isWord(x.blockHash)
-  );
-};
 
 /** The highest well-formed block a committed part of `r` was seen committed at, or undefined. */
 function lastCommittedAt(r: SequenceRecord): { blockNumber: bigint; blockHash: Hex } | undefined {

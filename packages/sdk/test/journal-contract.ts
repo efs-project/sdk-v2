@@ -43,6 +43,30 @@ export function journalContract(
       expect(await j.get(`0x${"ab".repeat(32)}`)).toBeUndefined();
     });
 
+    it("keeps a COMMITTED attempt's committedAt, a bigint height and its hash, through a rewrite that never names it", async () => {
+      const j = await make();
+      const committedAt = {
+        blockNumber: 2n ** 53n + 7n, // past a JSON number's exact range: only the tagged form keeps it
+        blockHash: `0x${"c0".repeat(32)}` as AttemptRecord["planId"],
+      };
+      const rec = variant(SAMPLE, 31, {
+        stage: "COMMITTED",
+        final: false,
+        publication: 5n,
+        committedAt,
+      });
+      await j.put(rec);
+      const back = (await j.get(rec.planId)) as AttemptRecord;
+      expect(back.committedAt).toEqual(committedAt);
+      expect(typeof back.committedAt?.blockNumber).toBe("bigint");
+      // A stage change written by code that knows nothing of the field (as an SDK from before it does: every
+      // rewrite spreads the record) keeps it.
+      const { final: _f, ...rest } = back;
+      void _f;
+      await j.put({ ...rest, history: [...back.history, { stage: "COMMITTED", at: 1 }] });
+      expect((await j.get(rec.planId))?.committedAt).toEqual(committedAt);
+    });
+
     it("returns copies: mutating a result never changes the store", async () => {
       const j = await make();
       await j.put(SAMPLE);
@@ -202,10 +226,19 @@ export function journalContract(
       it("is durable: a fresh instance over the same store sees every record", async () => {
         const j = await make();
         expect(j.durable).toBe(true);
-        const rec = variant(SAMPLE, 9);
+        const rec = variant(SAMPLE, 9, {
+          stage: "COMMITTED",
+          final: false,
+          publication: 9n,
+          committedAt: {
+            blockNumber: 2n ** 60n,
+            blockHash: `0x${"d1".repeat(32)}` as AttemptRecord["planId"],
+          },
+        });
         await j.put(rec);
         const again = await reopen();
         expect(toJson(await again.get(rec.planId))).toBe(toJson(rec));
+        expect(typeof (await again.get(rec.planId))?.committedAt?.blockNumber).toBe("bigint");
         expect(
           (await again.unresolved(lockKey(rec.plan))).some((r) => r.planId === rec.planId),
         ).toBe(true);

@@ -14,7 +14,7 @@ import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
-import type { Journal } from "./journal.js";
+import { type BlockRef, type Journal, plausibleBlock } from "./journal.js";
 import type { Plan, ReconcileResult } from "./types.js";
 
 export type ReconcileOpts = CallOpts;
@@ -111,7 +111,15 @@ export async function reconcileAttempt(
       reason: reason("NOT_IN_JOURNAL", "never", "no attempt with this plan id"),
     };
   const plan = record.plan;
-  const pin = await efs.at("latest", o);
+  // A COMMITTED record is read at or after the block it was seen committed at: an endpoint behind it is UNKNOWN
+  // BEHIND (the record untouched), never a reorg; one at or past it whose block at that height has another hash says
+  // so in basis.reorgedSince. Only while COMMITTED: an older SDK that moved the record back may have kept the field.
+  // A damaged one (a hand-edited or foreign record) is ignored, as if absent: never a read's floor.
+  const seenAt =
+    record.stage === "COMMITTED" && plausibleBlock(record.committedAt)
+      ? record.committedAt
+      : undefined;
+  const pin = await efs.at("latest", seenAt ? { ...o, atLeast: seenAt } : o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.reconcile",
@@ -125,6 +133,8 @@ export async function reconcileAttempt(
     latest: { publication: bigint; digest: Hex };
     final: Admitted;
     finalTimestamp: bigint;
+    /** The finalized block read, when it was. */
+    finalBlock?: BlockRef;
   };
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
@@ -169,39 +179,58 @@ export async function reconcileAttempt(
       }
       return {
         ok: true,
-        value: { latest: latest.value, final: atFinal.value, finalTimestamp: fin.value.timestamp },
+        value: {
+          latest: latest.value,
+          final: atFinal.value,
+          finalTimestamp: fin.value.timestamp,
+          finalBlock: { blockNumber: fin.value.number, blockHash: fin.value.hash },
+        },
       };
     },
     o,
   );
   if (!r.ok) return { kind: "efs.reconcile", planId, outcome: "UNKNOWN", reason: r.reason, basis };
-  const { latest, final, finalTimestamp } = r.value;
+  const { latest, final, finalTimestamp, finalBlock } = r.value;
   let outcome: ReconcileResult["outcome"] = "UNKNOWN";
   let why = "not admitted, and no finalized block is past the deadline yet";
   // The pin's block can be older than the finalized one (a pin taken on a lagging endpoint, then a read that failed
   // over to a healthy one), so "not admitted at the pin" never proves anything on its own: the finalized read decides.
   const finalHasThis = final.present && final.publication !== 0n && final.digest === plan.digest;
-  if (latest.publication !== 0n && latest.digest === plan.digest) outcome = "COMMITTED";
-  else if (finalHasThis) outcome = "COMMITTED"; // admitted at a finalized block newer than the pin
+  const atLatest = latest.publication !== 0n && latest.digest === plan.digest;
+  if (atLatest) outcome = "COMMITTED";
+  else if (finalHasThis)
+    outcome = "COMMITTED"; // admitted at a finalized block newer than the pin
   else if (final.present && final.publication !== 0n)
     outcome = "NOT_COMMITTED_PROVEN"; // nonce finalized for another plan
   else if (final.present && final.publication === 0n && finalTimestamp > plan.deadline)
     outcome = "NOT_COMMITTED_PROVEN"; // a finalized block past the deadline holds no admission
   else if (latest.publication !== 0n)
     why = "the nonce was admitted for a different plan, but that is not final yet";
-  const publication =
-    latest.publication !== 0n && latest.digest === plan.digest
-      ? latest.publication
-      : final.present
-        ? final.publication
-        : 0n;
+  const publication = atLatest ? latest.publication : final.present ? final.publication : 0n;
+  // Where the admission is seen: kept while its block is still canonical (no reorgedSince), else this read's block.
+  const committedAt: BlockRef | undefined =
+    seenAt && !basis.reorgedSince
+      ? seenAt
+      : atLatest
+        ? { blockNumber: basis.blockNumber, blockHash: basis.blockHash }
+        : finalBlock;
   const isFinal = outcome === "COMMITTED" ? finalHasThis : outcome === "NOT_COMMITTED_PROVEN";
   // Reorged out: this attempt was COMMITTED (not final) and the latest block no longer shows its admission. It goes
   // back to SUBMISSION_POSSIBLE, never left as a stale COMMITTED. Sending it again is the user's choice (the same
   // plan is safe to send: AlreadyAdmitted if the original is re-included); reconcile keeps watching meanwhile.
-  if (record.stage === "COMMITTED" && outcome === "UNKNOWN") {
+  // Never moved back: a final admission (a finalized block is not reorged out; a record without `final` is from an
+  // SDK before it, and is final by the journal's rule), nor one whose block is still
+  // canonical (committedAt with no reorgedSince: the admission is in this basis's history, whatever a read said).
+  if (
+    record.stage === "COMMITTED" &&
+    record.final === false &&
+    outcome === "UNKNOWN" &&
+    (!seenAt || basis.reorgedSince !== undefined)
+  ) {
+    const { committedAt: _gone, ...was } = record;
+    void _gone;
     await journal.put({
-      ...record,
+      ...was,
       stage: "SUBMISSION_POSSIBLE",
       final: false,
       history: [
@@ -227,12 +256,15 @@ export async function reconcileAttempt(
     };
   }
   if (outcome !== "UNKNOWN") {
-    const { final: _drop, ...rest } = record;
+    const { final: _drop, committedAt: _at, ...rest } = record;
     void _drop;
+    void _at;
     await journal.put({
       ...rest,
       stage: outcome,
-      ...(outcome === "COMMITTED" ? { publication, final: isFinal } : {}),
+      ...(outcome === "COMMITTED"
+        ? { publication, final: isFinal, ...(committedAt ? { committedAt } : {}) }
+        : {}),
       history: [
         ...record.history,
         {

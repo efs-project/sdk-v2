@@ -10,6 +10,7 @@ export { headSnapshotHash } from "./guard.js";
 export type {
   AttemptRecord,
   AttemptStage,
+  BlockRef,
   Journal,
   PartUnit,
   SequenceEffect,

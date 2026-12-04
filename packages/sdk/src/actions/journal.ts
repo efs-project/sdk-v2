@@ -2,7 +2,7 @@
 // The attempt journal: durable before its promise resolves. Every write records SUBMISSION_POSSIBLE before the wallet
 // call that might broadcast, so a crash or a lost response can never leave an attempt that looks safe to re-send.
 import { misuse } from "../core/errors.js";
-import type { Address, Hex } from "../core/hex.js";
+import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
 import type { PartGuardHead } from "./guard.js";
@@ -16,6 +16,26 @@ export type AttemptStage =
   | "COMMITTED"
   | "NOT_COMMITTED_PROVEN";
 
+/** A block by height and hash: where something was seen, so a read at or after it (on the same chain) sees it too. */
+export interface BlockRef {
+  blockNumber: bigint;
+  blockHash: Hex;
+}
+
+/**
+ * @internal A stored block that can be a read floor: a 32-byte hash and a block number from 0 to 2^53 - 1. Anything
+ * else is damage (a hand-edited or foreign record), never passed to a read as `atLeast`.
+ */
+export const plausibleBlock = (b: unknown): b is BlockRef => {
+  const x = b as { blockNumber?: unknown; blockHash?: unknown } | null | undefined;
+  return (
+    typeof x?.blockNumber === "bigint" &&
+    x.blockNumber >= 0n &&
+    x.blockNumber <= BigInt(Number.MAX_SAFE_INTEGER) &&
+    isWord(x.blockHash)
+  );
+};
+
 export interface AttemptRecord {
   schema: "efs-sdk-attempt/1";
   planId: Hex;
@@ -28,6 +48,13 @@ export interface AttemptRecord {
    * true once it is. Absent on records from older SDKs, which are treated as final.
    */
   final?: boolean;
+  /**
+   * On COMMITTED: the block reconcile first saw the admission at (at or after its inclusion). Reconcile reads at or
+   * after it, so an endpoint behind it is UNKNOWN BEHIND, never "reorged out"; a canonical block at that height with
+   * another hash is a reorg. Replaced when a reorg moves the admission, dropped when it undoes it. Absent on records
+   * from SDKs before it, which reconcile as before. The same shape as a sequence part's.
+   */
+  committedAt?: BlockRef;
   /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).
@@ -94,7 +121,7 @@ export interface SequencePart {
    * The block reconcile first saw this part committed at (its basis: at or after the inclusion block). Cleared when a
    * reorg undoes the admission. A read at or after it sees this part.
    */
-  committedAt?: { blockNumber: bigint; blockHash: Hex };
+  committedAt?: BlockRef;
   /** True once that admission is at a finalized block. */
   final?: boolean;
   publication?: bigint;

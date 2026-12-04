@@ -35,6 +35,7 @@ interface AttemptRecord {
   txHash?: Hex;
   publication?: bigint;       // set at COMMITTED
   final?: boolean;            // on COMMITTED: false until the admission is at a finalized block (absent: final)
+  committedAt?: { blockNumber: bigint; blockHash: Hex }; // on COMMITTED: the block reconcile first saw it at (BlockRef)
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite
 }
@@ -43,6 +44,9 @@ interface AttemptRecord {
 An attempt is settled when it is `NOT_SENT`, `NOT_COMMITTED_PROVEN`, or `COMMITTED` at a finalized block
 (`isSettled`); every other attempt is pending, a `COMMITTED` with `final: false` included, so reconcile keeps
 re-checking it. If a reorg drops it, it goes back to `SUBMISSION_POSSIBLE` with "reorged out" in its history.
+Reconcile reads a `COMMITTED` attempt at or after its `committedAt`: an endpoint behind that block is UNKNOWN
+`BEHIND` and the record is left alone, and only another hash at that height (a reorg) or no `committedAt` (a record
+from before 0.1 had it) can move it back. A `final` attempt is never moved back.
 `SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is never sent again,
 only reconciled.
 

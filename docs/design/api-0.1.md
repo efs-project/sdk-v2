@@ -1457,8 +1457,10 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   block, the attempt stays in `pending()`, and reconcile keeps re-checking it. Sequences carry the same `final`, and
   a COMPLETE sequence stays in `pendingSequences` until it is final. Client vocabulary: "Saved · confirming" for
   COMPLETE with `final: false`, then "Saved".
-- **Reorgs:** if a re-check no longer finds the admission at the latest block, reconcile answers UNKNOWN with
-  reason REORGED. The attempt goes back to SUBMISSION_POSSIBLE, and a COMPLETE sequence becomes IN_FLIGHT. The
+- **Reorgs:** if a re-check no longer finds the admission at the latest block, and the block the attempt was seen
+  committed at (its `committedAt`) is no longer canonical there, reconcile answers UNKNOWN with reason REORGED. An
+  endpoint behind that block is UNKNOWN `BEHIND`, the attempt untouched; a final admission is never moved back; and
+  this plan's digest at the finalized block is COMMITTED (final) whatever an older pin said. The attempt goes back to SUBMISSION_POSSIBLE, and a COMPLETE sequence becomes IN_FLIGHT. The
   part remembers the reorg, so every later progress for that save (`reconcileSequence`, `pendingSequences`,
   `resume`) carries the reason:
   - **REORGED** (`retry: "after-reconcile"`): the part is in flight again and may be re-included. Wait: "This save
@@ -2157,6 +2159,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BatchLimits` | interface |  |
 | `BatchSendResult` | type |  |
 | `BindRow` | type | The gas-model row a BIND, UNBIND or RELEASE is priced at. |
+| `BlockRef` | interface | A block by height and hash: where something was seen, so a read at or after it (on the same chain) sees it too. |
 | `EffectView` | interface | Stable codes for the client's message catalog. |
 | `EfsWriter` | interface |  |
 | `FloorModel` | interface | The kernel's floor, per schedule (gas/model.json profiles.<schedule>.floor). |

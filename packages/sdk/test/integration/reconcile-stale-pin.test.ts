@@ -6,8 +6,9 @@
 // fresh finalized block, and a plan committed and finalized before its deadline was settled as NOT_COMMITTED_PROVEN,
 // final: the journal never checked it again, and a sequence offered "Send again" (REORGED_DROPPED). The finalized
 // read decides now: this plan's digest there is COMMITTED (final), and "not committed by the deadline" is proven only
-// when the finalized block itself, past the deadline, holds no admission. Accounts 70 and 71 of anvil's public
-// development mnemonic.
+// when the finalized block itself, past the deadline, holds no admission. And a reload whose only endpoint is behind
+// the block a COMMITTED attempt was seen at (its committedAt) is UNKNOWN BEHIND with the record untouched, never
+// "reorged out". Accounts 70, 71 and 73 of anvil's public development mnemonic.
 import { readFileSync } from "node:fs";
 import { decodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -133,19 +134,98 @@ describe("reconcile on a pin older than the finalized block", () => {
     await rpc("anvil_mine", ["0x50"]);
     // The fixture itself: committed, final.
     expect(await w.reconcile(planId)).toMatchObject({ outcome: "COMMITTED", final: true });
-    // Undo the settle so the next client re-checks it (as a reload before the first final check would have it).
-    await journal.put({ ...(attempt as NonNullable<typeof attempt>), stage: "COMMITTED", final: false });
+    // Undo the settle so the next client re-checks it (as a reload before the first final check would have it),
+    // as a record without committedAt (from before it): nothing then keeps the pin off the lagging endpoint.
+    if (!attempt) throw new Error("no attempt");
+    const { committedAt: seenAt, ...bare } = attempt;
+    expect(seenAt).toBeDefined();
+    const reload = async () => {
+      const w2 = await createWriter(lagThenGood(basisBlock), {
+        authorizer: { kind: "local", profile: "direct", account: me },
+        journal,
+      });
+      return w2.reconcile(planId);
+    };
+    await journal.put({ ...bare, stage: "COMMITTED", final: false });
+    const r = await reload();
+    // What the ledger says at the finalized block: this plan's digest, admitted. Expected COMMITTED.
+    expect({ outcome: r.outcome, final: r.final }).toEqual({ outcome: "COMMITTED", final: true });
+    expect(r.publication).toBe(attempt.publication);
+    expect(r.publication).toBeGreaterThan(0n);
+    // With committedAt, the lagging endpoint is turned away (BEHIND) and the healthy one answers: the same.
+    await journal.put({ ...attempt, stage: "COMMITTED", final: false });
+    expect(await reload()).toMatchObject({ outcome: "COMMITTED", final: true });
+  });
 
-    // A reload whose first endpoint lags at the plan's basis block.
-    const efs2 = lagThenGood(basisBlock);
-    const w2 = await createWriter(efs2, {
+  it("a reload whose only endpoint is behind the committed block is UNKNOWN BEHIND, the record untouched", async () => {
+    const me = acct(73);
+    await rpc("anvil_setBalance", [me.address, toHex(10n ** 20n)]);
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
       authorizer: { kind: "local", profile: "direct", account: me },
       journal,
     });
-    const r = await w2.reconcile(planId);
-    // What the ledger says at the finalized block: this plan's digest, admitted. Expected COMMITTED.
-    expect({ outcome: r.outcome, final: r.final }).toEqual({ outcome: "COMMITTED", final: true });
-  });
+    const p = await w.planActions(
+      putInline(
+        efs,
+        w.principal,
+        docs,
+        "lag-only.txt",
+        new Uint8Array([9]),
+        keccak256(toHex("lag-only")),
+      ),
+    );
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect((await w.run(p.plan)).reconcile).toMatchObject({ outcome: "COMMITTED", final: false });
+    const before = await journal.get(p.plan.id);
+    expect(before?.committedAt?.blockNumber).toBeGreaterThan(p.plan.basis.blockNumber);
+    // Its only endpoint is stuck at the plan's basis, before the admission (its own view is consistent).
+    type Req = { id: number; method: string; params: unknown[] };
+    const lagOnly = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: async (url, init) => {
+        const body = JSON.parse(init.body ?? "null") as Req | Req[];
+        const list = (Array.isArray(body) ? body : [body]).map((r) =>
+          r.method === "eth_getBlockByNumber" && r.params[0] === "latest"
+            ? { ...r, params: [`0x${p.plan.basis.blockNumber.toString(16)}`, ...r.params.slice(1)] }
+            : r.method === "eth_getBlockByNumber" && r.params[0] === "finalized"
+              ? { ...r, params: ["earliest", ...r.params.slice(1)] }
+              : r,
+        );
+        const res = await fetch(url, {
+          ...init,
+          body: JSON.stringify(Array.isArray(body) ? list : list[0]),
+        } as RequestInit);
+        const text = await res.text();
+        return {
+          ok: res.ok,
+          status: res.status,
+          headers: res.headers,
+          text: async () => text,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      },
+    });
+    const w2 = await createWriter(lagOnly, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const r = await w2.reconcile(p.plan.id);
+    expect({ outcome: r.outcome, code: r.reason?.code }).toEqual({
+      outcome: "UNKNOWN",
+      code: "BEHIND",
+    });
+    expect(await journal.get(p.plan.id)).toEqual(before);
+    // A damaged committedAt (a hand-edited or foreign record) is ignored, never a read's floor, never a throw.
+    if (!before) throw new Error("no record");
+    await journal.put({
+      ...before,
+      committedAt: { blockNumber: "12", blockHash: "0xnope" },
+    } as unknown as typeof before);
+    expect(await w.reconcile(p.plan.id)).toMatchObject({ outcome: "COMMITTED" });
+  }, 30_000);
 
   it("the sequence view on such a client shows the save COMPLETE, never 'Send again'", async () => {
     const me = acct(71);
@@ -170,6 +250,18 @@ describe("reconcile on a pin older than the finalized block", () => {
     const basisBlock = (await journal.get(planId))?.plan.basis.blockNumber as bigint;
     await rpc("evm_increaseTime", [120]);
     await rpc("anvil_mine", ["0x50"]);
+    // Records without the blocks they were seen at (from before them): nothing keeps the pin off the lagging endpoint.
+    const attempt = await journal.get(planId);
+    if (!attempt) throw new Error("no attempt");
+    const { committedAt: _a, ...bare } = attempt;
+    void _a;
+    await journal.put(bare);
+    const seq = await journal.getSequence(done.sequenceId);
+    if (!seq) throw new Error("no sequence");
+    await journal.putSequence({
+      ...seq,
+      parts: seq.parts.map(({ committedAt: _p, ...part }) => part),
+    });
     // A wallet-free view on a client whose first endpoint lags: what the app shows on start.
     const view = openJournal(lagThenGood(basisBlock), { journal });
     const p = await view.reconcileSequence(done.sequenceId);

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { decodeFunctionData, encodeFunctionResult, keccak256, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, inject, it } from "vitest";
-import { createWriter, memoryJournal, openJournal } from "../../src/actions/index.ts";
+import { createWriter, type Journal, memoryJournal, openJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs } from "../../src/client.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
@@ -37,12 +37,22 @@ async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
 }
 
 /**
- * An endpoint whose view can be steered: no finality yet, publications forgotten (a reorg), or no ledger at the
+ * An endpoint whose view can be steered: no finality yet, publications forgotten (a reorg), no ledger at the
  * finalized block (`finalUnknown`: publicationAt there answers UNKNOWN, as the readers do where the ledger has no
- * code).
+ * code), or other blocks from a height on (`rehashFrom`: the blocks a reorg replaced, as eth_getBlockByNumber reports
+ * them by height).
  */
 function steered() {
-  const knobs = { noFinality: true, forget: false, finalUnknown: false };
+  const knobs: {
+    noFinality: boolean;
+    forget: boolean;
+    finalUnknown: boolean;
+    rehashFrom?: bigint | undefined;
+  } = {
+    noFinality: true,
+    forget: false,
+    finalUnknown: false,
+  };
   let finalHash: string | undefined;
   const fetchImpl: FetchLike = async (url, init) => {
     type Req = { id: number; method: string; params: unknown[] };
@@ -132,6 +142,23 @@ function steered() {
         if (ids.has(item.id)) item.result = absent;
       text = JSON.stringify(parsed);
     }
+    if (knobs.rehashFrom !== undefined) {
+      const from = knobs.rehashFrom;
+      const { parsed, list } = items(text);
+      for (const item of list) {
+        const req = reqs.find((r) => r.id === item.id);
+        const at = req?.params[0];
+        if (
+          req?.method === "eth_getBlockByNumber" &&
+          typeof at === "string" &&
+          at.startsWith("0x") &&
+          BigInt(at) >= from &&
+          typeof item.result === "object"
+        )
+          item.result = { ...item.result, hash: keccak256(item.result.hash as Hex) };
+      }
+      text = JSON.stringify(parsed);
+    }
     return {
       ok: res.ok,
       status: res.status,
@@ -144,6 +171,27 @@ function steered() {
 }
 
 const salt = (s: string) => keccak256(toHex(s));
+
+/**
+ * A reorg under these attempts: every block from the first one any of them was seen committed at has another hash
+ * now, and the head moves on (a reorg always moves it). With `forget`, the new blocks hold no admission.
+ */
+async function reorgUnder(
+  knobs: { rehashFrom?: bigint | undefined },
+  journal: Journal,
+  planIds: readonly (Hex | undefined)[],
+): Promise<void> {
+  const seen: bigint[] = [];
+  for (const id of planIds) {
+    const at = id ? (await journal.get(id))?.committedAt?.blockNumber : undefined;
+    if (at === undefined) throw new Error(`no committedAt for ${id}`);
+    seen.push(at);
+  }
+  knobs.rehashFrom = seen.reduce((a, b) => (b < a ? b : a));
+  await rpc("anvil_mine", ["0x1"]);
+}
+const partsOf = async (journal: Journal, sequenceId: Hex) =>
+  ((await journal.getSequence(sequenceId))?.parts ?? []).map((p) => p.planId);
 
 describe("finality (fixture)", () => {
   it("a COMMITTED that is not final stays pending until it is; then it is settled", async () => {
@@ -166,24 +214,73 @@ describe("finality (fixture)", () => {
 
   it("a reorg that drops a COMMITTED moves it back; re-sending is never automatic", async () => {
     const { knobs, efs } = steered();
+    const journal = memoryJournal();
     const w = await createWriter(efs, {
       authorizer: { kind: "local", profile: "direct", account: heidi },
-      journal: memoryJournal(),
+      journal,
     });
     const p = await w.planActions(
       putInline(efs, w.principal, docs, "reorg.txt", new Uint8Array([2]), salt("reorg")),
     );
     if (p.status !== "PLANNED") throw new Error(p.status);
     expect((await w.run(p.plan)).reconcile?.outcome).toBe("COMMITTED");
-    knobs.forget = true; // the latest block no longer shows the admission
+    const seen = (await w.pending())[0]?.committedAt;
+    expect(seen?.blockNumber).toBeTypeOf("bigint");
+    // Still canonical (the same hash at that height): a read that misses the admission never moves it back.
+    await rpc("anvil_mine", ["0x1"]); // the endpoint is past the committed block
+    knobs.forget = true;
+    expect(await w.reconcile(p.plan.id)).toMatchObject({
+      outcome: "UNKNOWN",
+      reason: { code: "NOT_YET_DECIDABLE" },
+    });
+    expect((await w.pending())[0]).toMatchObject({ stage: "COMMITTED", committedAt: seen });
+    // Reorged: other blocks from that height on, and the latest block no longer shows the admission.
+    await reorgUnder(knobs, journal, [p.plan.id]);
     const r = await w.reconcile(p.plan.id);
     expect(r).toMatchObject({ outcome: "UNKNOWN", reason: { code: "REORGED" } });
     const [a] = await w.pending();
     expect(a?.stage).toBe("SUBMISSION_POSSIBLE");
+    expect(a?.committedAt).toBeUndefined();
     expect(a?.history.at(-1)?.detail).toMatch(/reorged out/);
     expect((await w.send(p.plan)).status).toBe("AMBIGUOUS"); // never re-sent on its own
     knobs.forget = false; // the publication is back (re-included)
     expect((await w.reconcile(p.plan.id)).outcome).toBe("COMMITTED");
+    expect((await w.pending())[0]?.committedAt).toBeDefined(); // where it is seen now
+  });
+
+  it("a final admission is never moved back, whatever a later read says", async () => {
+    const { knobs, efs } = steered();
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: heidi },
+      journal,
+    });
+    const p = await w.planActions(
+      putInline(
+        efs,
+        w.principal,
+        docs,
+        "final-stays.txt",
+        new Uint8Array([4]),
+        salt("final-stays"),
+      ),
+    );
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect((await w.run(p.plan)).reconcile?.outcome).toBe("COMMITTED");
+    knobs.noFinality = false;
+    await rpc("anvil_mine", ["0x50"]);
+    expect(await w.reconcile(p.plan.id)).toMatchObject({ outcome: "COMMITTED", final: true });
+    // A record from before committedAt (or one an older SDK wrote), re-checked by an endpoint that forgets it.
+    const rec = await journal.get(p.plan.id);
+    if (!rec) throw new Error("no record");
+    const { committedAt: _old, ...bare } = rec;
+    void _old;
+    await journal.put(bare);
+    knobs.forget = true;
+    knobs.noFinality = true;
+    await w.reconcile(p.plan.id);
+    expect(await journal.get(p.plan.id)).toMatchObject({ stage: "COMMITTED", final: true });
+    knobs.forget = false;
   });
 
   it("sequences: COMPLETE but not final stays pending ('Saved · confirming'); a wallet-free view settles it", async () => {
@@ -237,6 +334,7 @@ describe("finality (fixture)", () => {
     const done = await w.runSequence(parts);
     expect(done.state).toBe("COMPLETE");
     knobs.forget = true;
+    await reorgUnder(knobs, journal, await partsOf(journal, done.sequenceId));
     // "This save was undone by the network": the progress says REORGED (wait: it may be re-included), on every read.
     const reorged = {
       state: "IN_FLIGHT",
@@ -280,6 +378,7 @@ describe("finality (fixture)", () => {
     const done = await w.runSequence([{ ...recipe, deadlineSeconds: 5 }]);
     expect(done.state).toBe("COMPLETE");
     knobs.forget = true;
+    await reorgUnder(knobs, journal, await partsOf(journal, done.sequenceId));
     const view = openJournal(efs, { journal });
     expect(await view.reconcileSequence(done.sequenceId)).toMatchObject({
       state: "IN_FLIGHT",
