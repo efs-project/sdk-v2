@@ -96,6 +96,11 @@ depend on anything in this repository yet.
   `maxReadSetPrincipals` alone; and the document accepts 0 for `maxReadSetPositions` and `maxReadCount`. All match the
   current reader. A Realm whose document states other numbers needs these read from it first (v1 SDK dev review of
   the read-bound audit, 2026-12-04).
+- **Two spellings of one fetch.** `https://h` and `https://h/`, and `web3://a:1` and `web3://a:1/`, fetch the same
+  thing but are two canonical locators, so two records (contracts gateway hunt S-3, 2026-12-04). A candidate rule for
+  the pre-freeze list: write an empty path as "/" (or refuse one form), in the SDK and in the on-chain locator rule
+  together. An Arweave id's free tail bits (S-1) are already folded: the SDK writes one spelling and lists the four
+  as one location; the on-chain rule still takes all four, which is the contracts' pre-freeze item.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 

@@ -134,6 +134,24 @@ describe("orderSiblings", () => {
     expect(where(got)).toEqual([`bzz://${REF}/`]);
     expect(got[0]?.stranger).toBeUndefined(); // the author's copy of it won
   });
+
+  it("a location is its one spelling: four spellings of one Arweave id are one location (S-1)", () => {
+    // 43 base64url characters carry 258 bits, so the last character's two low bits are free: U, V, W and X decode
+    // to the same 32 bytes. The chain accepts each; the list shows the location once, at its best place.
+    const id = (last: string) => `ar://${"Q".repeat(39)}Dt_${last}`;
+    const got = order(
+      [
+        ext(0, STRANGER, id("V")),
+        ext(1, LENS[1] as PrincipalId, id("W")),
+        ext(2, LENS[0] as PrincipalId, id("X")),
+        ext(3, LENS[0] as PrincipalId, `ipfs://${CID.toUpperCase()}`),
+      ],
+      [`ipfs://${CID}`],
+    );
+    expect(where(got)).toEqual([id("X")]);
+    // One the revision already names, in another spelling, is left out too.
+    expect(where(order([ext(0, LENS[0] as PrincipalId, id("V"))], [id("U")]))).toEqual([]);
+  });
 });
 
 describe("siblingCoverage", () => {

@@ -22,9 +22,11 @@ describe("locator planning", () => {
   it("builds gateway URLs for strict ids with encoded paths", () => {
     const r = planLocator(`ipfs://${CID}/a%20b/c.txt`, P);
     expect(r.ok && "urls" in r && r.urls[0]).toBe(`https://ipfs.io/ipfs/${CID}/a%20b/c.txt`);
+    // An Arweave id's last character has two free bits ("u" and "s" spell the same 32 bytes): it is asked for in its
+    // one spelling.
     const ar = planLocator("ar://Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1u", P);
     expect(ar.ok && "urls" in ar && ar.urls[0]).toBe(
-      "https://arweave.net/Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1u",
+      "https://arweave.net/Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1s",
     );
   });
   it("refuses traversal, query injection and bad ids", () => {

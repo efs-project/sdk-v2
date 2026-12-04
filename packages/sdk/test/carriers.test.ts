@@ -39,7 +39,8 @@ interface Row {
 
 const CID1 = "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
 const CID0 = "QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG";
-const AR = "Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1u";
+/** Canonical: the last character's two free bits are 0 ("s" is 44). */
+const AR = "Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1s";
 /** The trial's live public root (planning Reviews/2026-12-01-swarm-as-an-efs-carrier.md). */
 const REF = "b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a";
 
@@ -89,6 +90,13 @@ const ROWS: Row[] = [
       [`ar://${AR}`, `ar://${AR}`],
       [`ar://${AR}/`, `ar://${AR}`],
       [`AR://${AR}/x`, `ar://${AR}/x`],
+      // 258 bits in 43 characters: the last one's two low bits are free, so t, u and v name the same 32 bytes as s
+      // (S-1). The one spelling clears them, as the encoder does.
+      [`ar://${AR.slice(0, 42)}t`, `ar://${AR}`],
+      [`ar://${AR.slice(0, 42)}u/x`, `ar://${AR}/x`],
+      [`ar://${AR.slice(0, 42)}v`, `ar://${AR}`],
+      [`ar://${"Q".repeat(39)}Dt_X`, `ar://${"Q".repeat(39)}Dt_U`],
+      [`ar://${"Q".repeat(42)}_`, `ar://${"Q".repeat(42)}8`],
     ],
     malformed: ["ar://short", `ar://${AR}/../x`, `ar://${AR}?x`],
     urlPath: `/${AR}/a%20b/c.txt`,

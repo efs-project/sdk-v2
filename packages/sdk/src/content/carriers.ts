@@ -190,6 +190,13 @@ function parseCid(cid: string): { v1: string; codec: number } | null {
 }
 
 const AR_ID = /^[A-Za-z0-9_-]{43}$/;
+const BASE64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/**
+ * An Arweave id is 32 bytes in 43 base64url characters: 258 bits, so the last character's two low bits are free, and
+ * four spellings decode to one id (…U, …V, …W and …X). The one spelling has them 0, as the encoder writes it.
+ */
+const canonicalArId = (id: string): string =>
+  `${id.slice(0, 42)}${BASE64URL[BASE64URL.indexOf(id[42] as string) & ~3]}`;
 const HEX = /^[0-9a-fA-F]+$/;
 const DNS_NAME = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 
@@ -224,11 +231,12 @@ export const IPFS: Carrier = {
 export const ARWEAVE: Carrier = {
   scheme: "ar",
   gateways: "arweave",
+  // Any of an id's four spellings is asked for, and written, as its one spelling.
   idOf: (id) =>
     AR_ID.test(id)
-      ? { ok: true, id, path: "" }
+      ? { ok: true, id: canonicalArId(id), path: "" }
       : { ok: false, why: "MALFORMED", rule: "bad-id", detail: "not a 43-character Arweave id" },
-  canonical: (id, path) => `ar://${id}${tail(path)}`,
+  canonical: (id, path) => `ar://${AR_ID.test(id) ? canonicalArId(id) : id}${tail(path)}`,
   url: (origin, id, path) => `${origin}/${id}${path}`,
   redirects: "within-gateway",
   immutable: true,

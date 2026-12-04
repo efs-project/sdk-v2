@@ -24,7 +24,7 @@ import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs, Lens } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import { CARRIER, decodeContent, decodeExternal } from "../content/codec.js";
-import { checkLocator } from "../content/locator.js";
+import { canonicalOf, checkLocator } from "../content/locator.js";
 import { readRecords } from "../content/records.js";
 import { type CallOpts, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, type RecordId, ZERO_WORD } from "../core/hex.js";
@@ -65,20 +65,22 @@ export interface SiblingCandidate {
  * @internal The order a whole-file read tries other locations in (see the module comment), as a pure function:
  * on-chain copies, then the file's author, then the Lens (in Lens order), then anyone else, each oldest first, and
  * anything withdrawn last. A stranger's location is kept only when it is resolved through the app's own gateways
- * (ipfs://, ar://, bzz://). A location appears once, at its best place, and never one in `ownUris`.
+ * (ipfs://, ar://, bzz://). A location appears once, at its best place, and never one in `ownUris`: both by its one
+ * spelling (canonicalLocator), so two records that spell one location differently (the chain takes each) are one.
  */
 export function orderSiblings(
   candidates: readonly SiblingCandidate[],
   who: { author: PrincipalId | null; lens: readonly PrincipalId[]; ownUris: ReadonlySet<string> },
 ): Sibling[] {
   const ranked: { c: SiblingCandidate; tier: number; at: number; stranger: boolean }[] = [];
+  const own = new Set([...who.ownUris].map(spelling));
   for (const c of candidates) {
     const lensAt = who.lens.indexOf(c.publisher);
     const trusted = c.publisher === who.author || lensAt >= 0;
     let tier = 0;
     let at = c.at;
     if (!c.ledger) {
-      if (!c.loc.uri || who.ownUris.has(c.loc.uri)) continue;
+      if (!c.loc.uri || own.has(spelling(c.loc.uri))) continue;
       if (!trusted && !carrierFor(c.loc.scheme)) continue;
       tier = c.publisher === who.author ? 1 : lensAt >= 0 ? 2 : 3;
       if (tier === 2) at = lensAt * 1_000_000 + c.at;
@@ -90,7 +92,7 @@ export function orderSiblings(
   const seen = new Set<string>();
   const out: Sibling[] = [];
   for (const r of ranked) {
-    const key = r.c.ledger ? `ledger:${r.c.loc.descriptor ?? ""}` : (r.c.loc.uri as string);
+    const key = r.c.ledger ? `ledger:${r.c.loc.descriptor ?? ""}` : spelling(r.c.loc.uri as string);
     if (seen.has(key)) continue;
     seen.add(key);
     out.push({
@@ -102,6 +104,12 @@ export function orderSiblings(
   }
   return out;
 }
+
+/** A location's one spelling, or the locator as given when a writer could not publish it. */
+const spelling = (uri: string): string => {
+  const c = canonicalOf(uri);
+  return c.ok ? c.locator : uri;
+};
 
 export type SiblingsResult =
   | {

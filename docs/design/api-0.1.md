@@ -625,6 +625,10 @@ does not exist yet is one more adapter and one more `GatewayConfig` list.
 - **The file's identity is the record's length and sha256**, never a carrier's id. A Swarm reference is a manifest's
   address (it changes with the file's name and media type), a CID changes with the chunker, an Arweave id is the hash
   of a signature. Every external read is checked against the length and sha256 before a byte is returned.
+- **An Arweave id has four spellings**: 32 bytes in 43 base64url characters is 258 bits, so the last character's two
+  low bits are free (`…U`, `…V`, `…W` and `…X` decode to the same id). The chain takes each as its own record; the SDK
+  writes and fetches the one with those bits 0, as the encoder writes it, so it never publishes a second record for
+  one location, and a read lists records that spell one location differently once.
 - **Swarm reads:** `GET <bee>/bzz/<64-hex root>/<path>` from `gateways.swarm`, in order. No redirect is followed (Bee
   answers the slash form; a 3xx is a failed attempt and the next Bee is tried). Until the app names a Bee, a bzz://
   read is POLICY_BLOCKED, rule "no-gateway", advice naming `gateways.swarm`.
@@ -669,6 +673,9 @@ against the file's length and sha256:
    each oldest first; a location whose every publication was withdrawn (occurrences 0) last;
 3. from an author outside the Lens, only a location resolved through the app's own gateways (ipfs://, ar://, bzz://),
    never an https, http, data or web3 one: following a stranger's server tells it who is reading;
+   A location is listed once, at its best place, by its one spelling (`canonicalLocator`): records that spell one
+   location differently (an Arweave id's free bits, a CID's base) are one, and one the revision already names in
+   another spelling is left out;
 4. at most 32 list entries, the oldest 16 and the newest 16 when there are more (anyone can append entries for a
    public sha256); a list the index does not vouch for, or one that cannot be read, means "nothing more to try",
    never "no other location" (a failed list read is an attempt named `digest-list`; a partial one is noted in the
