@@ -6,7 +6,8 @@
 //   - Planning an external file reads its location first (ExternalContent.verify, default true): a record nobody can
 //     read now is refused as LOCATION_UNVERIFIED with this check, never planned silently.
 //   - planAddLocation: publish another location for bytes already described on EFS (anyone may; readers find it
-//     through the digest list, siblings.ts). One files-external/1 record, no bind.
+//     through the digest list, siblings.ts). One files-external/1 record, no bind. Adding one you withdrew is planned,
+//     with a notice: the new publication can't be withdrawn.
 //   - planWithdrawLocation: withdraw a location you published first (one WITHDRAW of that admission). The record
 //     stays; otherLocations lists it last, `withdrawn`, unless other publications of it keep it live.
 import { sha256 as sha256Hasher } from "@noble/hashes/sha2";
@@ -16,7 +17,7 @@ import { atomicApprovals, batchGasOf, splitPublications } from "../actions/split
 import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
+import type { FetchLike } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { decodeExternal, type ExternalDescriptor } from "../content/codec.js";
 import { canonicalLocator, planLocator } from "../content/locator.js";
@@ -373,6 +374,11 @@ export interface AddLocationReview {
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
   records: number;
+  /**
+   * Present when you published this location first and withdrew that publication (WITHDRAWN_BEFORE): adding it again
+   * is a later publication of the record, which planWithdrawLocation can't withdraw. Show `text` before signing.
+   */
+  notice?: { code: "WITHDRAWN_BEFORE"; text: string };
 }
 
 export type AddLocationPlanResult =
@@ -381,19 +387,28 @@ export type AddLocationPlanResult =
       status: "PLANNED";
       parts: SequencePartInput[];
       review: AddLocationReview;
+      /** The block the record was read at (the review's notice). */
+      basis: Basis;
     }
   /** The location did not read as these bytes now (see RetrievalCheck); pass `verify: false` to publish it anyway. */
   | { kind: "efs.addLocationPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck }
   | { kind: "efs.addLocationPlan"; status: "TOO_LARGE"; reason: Reason }
-  /** The chain could not be read for the fee schedule: nothing was decided. */
-  | { kind: "efs.addLocationPlan"; status: "UNKNOWN"; reason: Reason };
+  /** The chain could not be read (the record, or the fee schedule): nothing was decided. */
+  | { kind: "efs.addLocationPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
+
+const WITHDRAWN_BEFORE_TEXT =
+  "You withdrew this location before. Adding it again can't be withdrawn later.";
 
 /**
  * Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty
  * chunk every external descriptor references), no bind, no name. Any file whose revision has this length and sha256
  * can then be read from it when the revision's own location fails. A reader whose Lens leaves you out (and who is
  * not reading your own file) follows only an ipfs://, ar:// or bzz:// location of yours, through its own gateways.
- * Publishing the same location again adds nothing new.
+ * Publishing a location already on chain adds no new location: it is a later publication of the same record (a
+ * PUBLISH again; no planner makes a REUSE), which planWithdrawLocation can't withdraw. When it is one you published
+ * first and withdrew, the review says so (`notice`, WITHDRAWN_BEFORE), read at one basis; nothing is refused. A lone
+ * endpoint that says the record is absent, or its first publication live, leaves the notice out: that can't be caught
+ * over eth_call.
  */
 export async function planAddLocation(
   efs: Efs,
@@ -431,8 +446,25 @@ export async function planAddLocation(
   const unverified = await unverifiedLocation(efs, input.content, o);
   if (unverified)
     return { kind: "efs.addLocationPlan", status: "LOCATION_UNVERIFIED", check: unverified };
+  const id = lower(descriptor.id);
+  const pin = await efs.at("latest", o);
+  if (pin.status !== "VERIFIED")
+    return {
+      kind: "efs.addLocationPlan",
+      status: "UNKNOWN",
+      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    };
+  const basis = pin.basis;
+  // Did you publish this location first and withdraw it? Then adding it again can't be withdrawn: the review says so.
+  const before = await onEndpoint(
+    efs._internal.pool,
+    (s) => readWithdrawnBefore({ efs, s, at: basis.blockHash }, id, me),
+    o,
+  );
+  if (!before.ok)
+    return { kind: "efs.addLocationPlan", status: "UNKNOWN", reason: before.reason, basis };
   const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return { kind: "efs.addLocationPlan", status: "UNKNOWN", reason: g.reason };
+  if (!g.ok) return { kind: "efs.addLocationPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
   // The empty chunk every external descriptor references, then the descriptor itself.
   const split = splitPublications(
@@ -450,7 +482,7 @@ export async function planAddLocation(
   if (!split.ok) return { kind: "efs.addLocationPlan", status: "TOO_LARGE", reason: split.reason };
   const review: AddLocationReview = {
     kind: "efs.addLocationReview",
-    descriptor: lower(descriptor.id) as RecordId,
+    descriptor: id as RecordId,
     locator: canonicalLocator(input.content.locator) as string,
     size: built.size,
     sha256: built.sha256,
@@ -471,6 +503,7 @@ export async function planAddLocation(
     },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
     records: built.records.length + 1,
+    ...(before.value ? { notice: { code: "WITHDRAWN_BEFORE", text: WITHDRAWN_BEFORE_TEXT } } : {}),
   };
   // What the person signs: this record, at this locator, for these bytes (SequenceEffect "files.addLocation").
   const effect = (i: number, n: number): EffectView => ({
@@ -497,14 +530,20 @@ export async function planAddLocation(
       ...batchGasOf(p),
     }),
   );
-  return { kind: "efs.addLocationPlan", status: "PLANNED", parts, review };
+  return { kind: "efs.addLocationPlan", status: "PLANNED", parts, review, basis };
 }
 
 // ---- withdraw a location you published
 
-/** NOT_FIRST_PUBLISHER's detail, as ruled (PM, 2026-12-04). */
+/** NOT_FIRST_PUBLISHER's detail, as ruled (PM, 2026-12-04), when someone else published the location first. */
 const NOT_FIRST_DETAIL =
   "you didn't publish this location first; if you reused it, removing a reuse isn't supported yet";
+/** NOT_FIRST_PUBLISHER's detail for a later publication of yours, your first one (admission n) live (PM, 2026-12-04). */
+const laterOfYours = (n: bigint): string =>
+  `That's a later publication of yours; withdraw your first one (admission ${n}).`;
+/** NOT_FIRST_PUBLISHER's detail for a later publication of yours, your first one (admission n) withdrawn already. */
+const laterOfYoursFirstWithdrawn = (n: bigint): string =>
+  `That's a later publication of yours; your first one (admission ${n}) is already withdrawn, and withdrawing a later one isn't supported yet.`;
 
 /**
  * Which location to withdraw: its files-external/1 record id (`descriptor`, the id planAddLocation's review names), or
@@ -551,9 +590,15 @@ export interface WithdrawLocationReview {
  *   exist or is not a PUBLISH or REUSE of one.
  * - NOT_YOURS: the admission was published by someone else (`publisher`): only its publisher can withdraw it.
  * - NOT_FIRST_PUBLISHER: the record's first admission (`admission`) is not yours, or the admission asked for is not the
- *   record's first (a REUSE, or a PUBLISH of it again). Its detail is always "you didn't publish this location first;
- *   if you reused it, removing a reuse isn't supported yet".
+ *   record's first (a REUSE, or a PUBLISH of it again: a later publication). Its detail is true for you: "you didn't
+ *   publish this location first; if you reused it, removing a reuse isn't supported yet" when someone else published
+ *   it first; "That's a later publication of yours; withdraw your first one (admission N)." when your first is live;
+ *   "That's a later publication of yours; your first one (admission N) is already withdrawn, and withdrawing a later
+ *   one isn't supported yet." when it is not. N is `admission`.
  * - ALREADY_WITHDRAWN: your first publication of it (`admission`) was withdrawn already.
+ *
+ * No planner makes a REUSE: planAddLocation of a location already on chain is another PUBLISH of the same record, a
+ * later publication. A REUSE comes only from raw actions (writer.planActions).
  */
 export type WithdrawLocationRefusal =
   | "NOT_A_LOCATION"
@@ -573,7 +618,7 @@ export type WithdrawLocationPlanResult =
       kind: "efs.withdrawLocationPlan";
       status: "REFUSED";
       code: WithdrawLocationRefusal;
-      /** The refusal in words (NOT_FIRST_PUBLISHER's is always the same sentence: see WithdrawLocationRefusal). */
+      /** The refusal in words (NOT_FIRST_PUBLISHER's three sentences: see WithdrawLocationRefusal). */
       detail: string;
       /** The record, when one was read. */
       descriptor?: RecordId;
@@ -620,6 +665,147 @@ type RecordRead = {
   occurrences: bigint;
   body: Uint8Array;
 };
+
+// ---- ledger reads at one basis (planWithdrawLocation, and planAddLocation's notice). A reply that contradicts
+// another, or the chain's rules, moves the read to the next endpoint (wrongReply).
+
+/** One endpoint at one block: where a plan's reads go. */
+type Reads = { efs: Efs; s: Session; at: Hex };
+
+/** admission(ordinal): its status and row. */
+async function readRowAt(
+  r: Reads,
+  ordinal: bigint,
+): Promise<Step<{ status: string; row: RowRead }>> {
+  const d = r.efs.deployment;
+  const [out] = await callsAt(r.s, r.at, [
+    callOf(d.readers.ledgerReads, ledgerReadsAbi, "admission", [d.ledger, ordinal]),
+  ]);
+  const x = decoded<[number, RowRead]>(ledgerReadsAbi, "admission", out);
+  if (!x.ok) return x;
+  const [st, row] = x.value;
+  return {
+    ok: true,
+    value: {
+      status: chainStatus(st),
+      row: {
+        kind: Number(row.kind),
+        leaf: Number(row.leaf),
+        publication: BigInt(row.publication),
+        withdrawn: row.withdrawn,
+        a: lower(row.a),
+      },
+    },
+  };
+}
+
+/** record(id): its status, header and body. */
+async function readRecordAt(r: Reads, id: Hex): Promise<Step<RecordRead>> {
+  const [out] = await callsAt(r.s, r.at, [recordCall(r.efs.deployment, id)]);
+  const x = decoded<
+    [number, { typeId: Hex; firstAdmission: bigint; occurrences: bigint }, Hex, unknown]
+  >(ledgerReadsAbi, "record", out);
+  if (!x.ok) return x;
+  const [st, h, body] = x.value;
+  const bytes = hexToBytes(body);
+  const status = chainStatus(st);
+  // A PRESENT record's body must hash, with its own Type, to its id: then both are verified.
+  if (status === "PRESENT" && recordId(h.typeId, bytes) !== id)
+    return wrongReply(`record: a body that does not hash to record ${id}`);
+  return {
+    ok: true,
+    value: {
+      status,
+      typeId: lower(h.typeId),
+      firstAdmission: BigInt(h.firstAdmission),
+      occurrences: BigInt(h.occurrences),
+      body: bytes,
+    },
+  };
+}
+
+/** A present record's first admission: the PUBLISH that stored it (a REUSE needs the record to exist already). */
+async function readFirstRowAt(r: Reads, id: Hex, rec: RecordRead): Promise<Step<RowRead>> {
+  if (rec.firstAdmission === 0n)
+    return wrongReply("record: a present record with no first admission");
+  const got = await readRowAt(r, rec.firstAdmission);
+  if (!got.ok) return got;
+  const { status, row } = got.value;
+  if (status !== "PRESENT" || row.kind !== ACTION.PUBLISH || row.a !== id)
+    return wrongReply("admission: a record's first admission that is not the PUBLISH of it");
+  return { ok: true, value: row };
+}
+
+/**
+ * Who published admission `ordinal` (its `row`): its publication's evidence, which must hold the admission at the
+ * row's leaf, named back by the ledger's own index of publications by (principal, nonce).
+ */
+async function readPublisherAt(
+  r: Reads,
+  ordinal: bigint,
+  row: RowRead,
+): Promise<Step<PrincipalId>> {
+  const d = r.efs.deployment;
+  const reads = d.readers.ledgerReads;
+  const [evOut] = await callsAt(r.s, r.at, [
+    callOf(reads, ledgerReadsAbi, "evidence", [d.ledger, row.publication]),
+  ]);
+  const ev = decoded<
+    [
+      number,
+      {
+        principalId: Hex;
+        leafCount: number;
+        firstAdmission: bigint;
+        nonce: bigint;
+        intentDigest: Hex;
+      },
+    ]
+  >(ledgerReadsAbi, "evidence", evOut);
+  if (!ev.ok) return ev;
+  const [evSt, e] = ev.value;
+  const from = BigInt(e.firstAdmission);
+  if (
+    chainStatus(evSt) !== "PRESENT" ||
+    ordinal < from ||
+    ordinal >= from + BigInt(e.leafCount) ||
+    ordinal - from !== BigInt(row.leaf)
+  )
+    return wrongReply("evidence: a publication that does not hold this admission");
+  const publisher = lower(e.principalId) as PrincipalId;
+  const [pubOut] = await callsAt(r.s, r.at, [
+    callOf(reads, ledgerReadsAbi, "publicationAt", [d.ledger, publisher, BigInt(e.nonce)]),
+  ]);
+  const pub = decoded<[number, bigint, Hex]>(ledgerReadsAbi, "publicationAt", pubOut);
+  if (!pub.ok) return pub;
+  const [pubSt, named, intent] = pub.value;
+  if (
+    chainStatus(pubSt) !== "PRESENT" ||
+    BigInt(named) !== row.publication ||
+    lower(intent) !== lower(e.intentDigest)
+  )
+    return wrongReply("evidence: a publisher the ledger's publication index does not name back");
+  return { ok: true, value: publisher };
+}
+
+/**
+ * Whether `me` published record `id` first and withdrew that publication (planAddLocation's WITHDRAWN_BEFORE notice).
+ * A record not on chain is a fresh add: false.
+ */
+async function readWithdrawnBefore(r: Reads, id: Hex, me: PrincipalId): Promise<Step<boolean>> {
+  const got = await readRecordAt(r, id);
+  if (!got.ok) return got;
+  const rec = got.value;
+  if (rec.status === "ABSENT_PROVEN") return { ok: true, value: false };
+  if (rec.status !== "PRESENT") return wrongReply(`record() answered ${rec.status}`);
+  // Its Type needs no check: the id is the hash of the Type and the body, which readRecordAt verified.
+  const first = await readFirstRowAt(r, id, rec);
+  if (!first.ok) return first;
+  if (!first.value.withdrawn) return { ok: true, value: false };
+  const by = await readPublisherAt(r, rec.firstAdmission, first.value);
+  if (!by.ok) return by;
+  return { ok: true, value: by.value === me };
+}
 /** What the reads decided: a refusal, or the location and your first publication of it. */
 type Decided =
   | {
@@ -641,9 +827,10 @@ type Decided =
  * files-external/1 record (by its id, or by that admission). Nothing is erased: the record stays on chain, and a
  * location nobody else publishes too is listed last by otherLocations, marked `withdrawn`; one that others publish
  * too stays listed (the review's `keptListedBy`). Only the record's first publisher can withdraw this way: a reuse,
- * or a later publication of the same record, is refused NOT_FIRST_PUBLISHER. Every read is at one basis; who
- * published is checked against the ledger's own publication index, so an endpoint that lies about it, or answers
- * something the chain's rules forbid, is skipped for the next (with none left, UNKNOWN), never a plan or a refusal.
+ * or a later publication of the same record (adding a location already on chain), is refused NOT_FIRST_PUBLISHER,
+ * with a sentence that is true for you (WithdrawLocationRefusal). Every read is at one basis; who published is
+ * checked against the ledger's own publication index, so an endpoint that lies about it, or answers something the
+ * chain's rules forbid, is skipped for the next (with none left, UNKNOWN), never a plan or a refusal.
  * A lie that contradicts nothing it also served (a record or admission said to be absent, a row said to be withdrawn)
  * can't be caught over eth_call: it gives a wrong refusal (NOT_A_LOCATION or ALREADY_WITHDRAWN).
  */
@@ -668,7 +855,7 @@ export async function planWithdrawLocation(
   const basis = pin.basis;
   const r = await onEndpoint(
     efs._internal.pool,
-    (s) => readWithdrawal(efs, s, basis.blockHash, ask, me, lower(externalType)),
+    (s) => readWithdrawal({ efs, s, at: basis.blockHash }, ask, me, lower(externalType)),
     o,
   );
   if (!r.ok)
@@ -757,62 +944,15 @@ export async function planWithdrawLocation(
 
 /**
  * The reads behind planWithdrawLocation, on one endpoint at one block: the record and its first admission (or the
- * admission asked for and its record), that admission's publication, and the ledger's own index of that publication
- * by (principal, nonce), which must name it back. A reply that contradicts another, or the chain's rules, moves the
- * read to the next endpoint.
+ * admission asked for and its record), and who published that admission (readPublisherAt). For a later publication
+ * of yours, also who published the first, so the refusal says what is true for you.
  */
 async function readWithdrawal(
-  efs: Efs,
-  s: Session,
-  at: Hex,
+  r: Reads,
   ask: { descriptor: Hex; admission?: undefined } | { admission: bigint; descriptor?: undefined },
   me: PrincipalId,
   externalType: Hex,
 ): Promise<Step<Decided>> {
-  const d = efs.deployment;
-  const reads = d.readers.ledgerReads;
-  const rowCall = (ordinal: bigint) =>
-    callOf(reads, ledgerReadsAbi, "admission", [d.ledger, ordinal]);
-  const rowOf = (out: RpcOutcome | undefined): Step<{ status: string; row: RowRead }> => {
-    const x = decoded<[number, RowRead]>(ledgerReadsAbi, "admission", out);
-    if (!x.ok) return x;
-    const [st, row] = x.value;
-    return {
-      ok: true,
-      value: {
-        status: chainStatus(st),
-        row: {
-          kind: Number(row.kind),
-          leaf: Number(row.leaf),
-          publication: BigInt(row.publication),
-          withdrawn: row.withdrawn,
-          a: lower(row.a),
-        },
-      },
-    };
-  };
-  const recordOf = (id: Hex, out: RpcOutcome | undefined): Step<RecordRead> => {
-    const x = decoded<
-      [number, { typeId: Hex; firstAdmission: bigint; occurrences: bigint }, Hex, unknown]
-    >(ledgerReadsAbi, "record", out);
-    if (!x.ok) return x;
-    const [st, h, body] = x.value;
-    const bytes = hexToBytes(body);
-    const status = chainStatus(st);
-    // A PRESENT record's body must hash, with its own Type, to its id: then both are verified.
-    if (status === "PRESENT" && recordId(h.typeId, bytes) !== id)
-      return wrongReply(`record: a body that does not hash to record ${id}`);
-    return {
-      ok: true,
-      value: {
-        status,
-        typeId: lower(h.typeId),
-        firstAdmission: BigInt(h.firstAdmission),
-        occurrences: BigInt(h.occurrences),
-        body: bytes,
-      },
-    };
-  };
   const notALocation = (detail: string, extra: { descriptor?: Hex; admission?: bigint } = {}) => ({
     ok: true as const,
     value: {
@@ -832,8 +972,7 @@ async function readWithdrawal(
   let rec: RecordRead;
   if (ask.descriptor !== undefined) {
     id = ask.descriptor;
-    const [recOut] = await callsAt(s, at, [recordCall(d, id)]);
-    const got = recordOf(id, recOut);
+    const got = await readRecordAt(r, id);
     if (!got.ok) return got;
     rec = got.value;
     if (rec.status === "ABSENT_PROVEN") return notALocation("no record has this id");
@@ -843,33 +982,27 @@ async function readWithdrawal(
         `this record is not a location (files-external/1): its Type is ${rec.typeId}`,
         { descriptor: id },
       );
+    const first = await readFirstRowAt(r, id, rec);
+    if (!first.ok) return first;
     ordinal = rec.firstAdmission;
-    if (ordinal === 0n) return wrongReply("record: a present record with no first admission");
-    const [rowOut] = await callsAt(s, at, [rowCall(ordinal)]);
-    const r = rowOf(rowOut);
-    if (!r.ok) return r;
-    // A record's first admission is the PUBLISH that stored it (a REUSE needs the record to exist already).
-    if (r.value.status !== "PRESENT" || r.value.row.kind !== ACTION.PUBLISH || r.value.row.a !== id)
-      return wrongReply("admission: a record's first admission that is not the PUBLISH of it");
-    row = r.value.row;
+    row = first.value;
   } else {
     ordinal = ask.admission;
-    const [rowOut] = await callsAt(s, at, [rowCall(ordinal)]);
-    const r = rowOf(rowOut);
-    if (!r.ok) return r;
-    if (r.value.status === "ABSENT_PROVEN")
+    const got = await readRowAt(r, ordinal);
+    if (!got.ok) return got;
+    if (got.value.status === "ABSENT_PROVEN")
       return notALocation(`admission ${ordinal} does not exist`, { admission: ordinal });
-    if (r.value.status !== "PRESENT") return wrongReply(`admission() answered ${r.value.status}`);
-    row = r.value.row;
+    if (got.value.status !== "PRESENT")
+      return wrongReply(`admission() answered ${got.value.status}`);
+    row = got.value.row;
     if (row.kind !== ACTION.PUBLISH && row.kind !== ACTION.REUSE)
       return notALocation(`admission ${ordinal} is not a publication of a record`, {
         admission: ordinal,
       });
     id = row.a;
-    const [recOut] = await callsAt(s, at, [recordCall(d, id)]);
-    const got = recordOf(id, recOut);
-    if (!got.ok) return got;
-    rec = got.value;
+    const g = await readRecordAt(r, id);
+    if (!g.ok) return g;
+    rec = g.value;
     // An admitted record is always there to read: an endpoint that says otherwise is wrong.
     if (rec.status !== "PRESENT")
       return wrongReply("record: an admitted record the endpoint calls absent");
@@ -886,45 +1019,10 @@ async function readWithdrawal(
       return wrongReply("record: a first admission the admission contradicts");
   }
 
-  // 2. Who published that admission: its publication's evidence, named back by the ledger's (principal, nonce) index.
-  const [evOut] = await callsAt(s, at, [
-    callOf(reads, ledgerReadsAbi, "evidence", [d.ledger, row.publication]),
-  ]);
-  const ev = decoded<
-    [
-      number,
-      {
-        principalId: Hex;
-        leafCount: number;
-        firstAdmission: bigint;
-        nonce: bigint;
-        intentDigest: Hex;
-      },
-    ]
-  >(ledgerReadsAbi, "evidence", evOut);
-  if (!ev.ok) return ev;
-  const [evSt, e] = ev.value;
-  const from = BigInt(e.firstAdmission);
-  if (
-    chainStatus(evSt) !== "PRESENT" ||
-    ordinal < from ||
-    ordinal >= from + BigInt(e.leafCount) ||
-    ordinal - from !== BigInt(row.leaf)
-  )
-    return wrongReply("evidence: a publication that does not hold this admission");
-  const publisher = lower(e.principalId) as PrincipalId;
-  const [pubOut] = await callsAt(s, at, [
-    callOf(reads, ledgerReadsAbi, "publicationAt", [d.ledger, publisher, BigInt(e.nonce)]),
-  ]);
-  const pub = decoded<[number, bigint, Hex]>(ledgerReadsAbi, "publicationAt", pubOut);
-  if (!pub.ok) return pub;
-  const [pubSt, named, intent] = pub.value;
-  if (
-    chainStatus(pubSt) !== "PRESENT" ||
-    BigInt(named) !== row.publication ||
-    lower(intent) !== lower(e.intentDigest)
-  )
-    return wrongReply("evidence: a publisher the ledger's publication index does not name back");
+  // 2. Who published that admission.
+  const by = await readPublisherAt(r, ordinal, row);
+  if (!by.ok) return by;
+  const publisher = by.value;
 
   // 3. Whose, which, and whether it is still live.
   const descriptor = id as RecordId;
@@ -946,8 +1044,21 @@ async function readWithdrawal(
         `admission ${ordinal} was published by someone else: only its publisher can withdraw it`,
         { admission: ordinal, publisher },
       );
-    if (ordinal !== rec.firstAdmission)
-      return refuse("NOT_FIRST_PUBLISHER", NOT_FIRST_DETAIL, { admission: rec.firstAdmission });
+    if (ordinal !== rec.firstAdmission) {
+      // A later publication of yours: whose the first one is, and whether it is live, says which sentence is true.
+      const n = rec.firstAdmission;
+      const first = await readFirstRowAt(r, id, rec);
+      if (!first.ok) return first;
+      const firstBy = await readPublisherAt(r, n, first.value);
+      if (!firstBy.ok) return firstBy;
+      const detail =
+        firstBy.value !== me
+          ? NOT_FIRST_DETAIL
+          : first.value.withdrawn
+            ? laterOfYoursFirstWithdrawn(n)
+            : laterOfYours(n);
+      return refuse("NOT_FIRST_PUBLISHER", detail, { admission: n });
+    }
   }
   if (row.withdrawn)
     return refuse("ALREADY_WITHDRAWN", "your publication of this location was already withdrawn", {

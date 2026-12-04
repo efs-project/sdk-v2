@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 // planWithdrawLocation (v1 parity gap 10, "Remove a location"): a writer withdraws the files-external/1 record they
 // published first, by its id or by the admission that published it, in one WITHDRAW. Refused, never planned: someone
-// else's publication (NOT_YOURS), a location you didn't publish first, a reuse included (NOT_FIRST_PUBLISHER), one
-// already withdrawn (ALREADY_WITHDRAWN), anything that is not a location (NOT_A_LOCATION). The review says how many
-// other publications keep it listed, which is the rule otherLocations marks `withdrawn` by. An endpoint that lies
-// about who published, or contradicts itself, is skipped for the next, and alone gives UNKNOWN: never a plan on its
-// word, never a wrong refusal. Accounts 120 to 123 of anvil's public development mnemonic (used by no other test file).
+// else's publication (NOT_YOURS), a location you didn't publish first, a reuse included (NOT_FIRST_PUBLISHER, with a
+// sentence that is true for whoever reads it), one already withdrawn (ALREADY_WITHDRAWN), anything that is not a
+// location (NOT_A_LOCATION). The review says how many other publications keep it listed, which is the rule
+// otherLocations marks `withdrawn` by. Adding a location you withdrew is planned, but its review warns that the new
+// publication can't be withdrawn (PM ruling, 2026-12-04). An endpoint that lies about who published, or contradicts
+// itself, is skipped for the next, and alone gives UNKNOWN: never a plan on its word, never a wrong refusal. Accounts
+// 120 to 123 of anvil's public development mnemonic (used by no other test file).
 import { readFileSync } from "node:fs";
 import {
   decodeFunctionData,
@@ -46,6 +48,17 @@ const dave = mnemonicToAccount(MN, { addressIndex: 123 });
 const run = `${Date.now()} ${Math.random()}`;
 const NOT_FIRST =
   "you didn't publish this location first; if you reused it, removing a reuse isn't supported yet";
+/** NOT_FIRST_PUBLISHER for a later publication of your own, your first one (admission n) still live. */
+const laterOfYours = (n: bigint) =>
+  `That's a later publication of yours; withdraw your first one (admission ${n}).`;
+/** NOT_FIRST_PUBLISHER for a later publication of your own, your first one (admission n) withdrawn already. */
+const laterOfYoursFirstWithdrawn = (n: bigint) =>
+  `That's a later publication of yours; your first one (admission ${n}) is already withdrawn, and withdrawing a later one isn't supported yet.`;
+/** planAddLocation's review notice for a location you published first and withdrew. */
+const WITHDRAWN_BEFORE = {
+  code: "WITHDRAWN_BEFORE",
+  text: "You withdrew this location before. Adding it again can't be withdrawn later.",
+};
 
 async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
   const res = await fetch(fixture.rpcUrl, {
@@ -71,17 +84,31 @@ const writer = async (a: typeof alice) => {
   });
 };
 type At = { blockNumber: bigint; blockHash: Hex };
+/** planAddLocation of `locator` for `bytes`, without reading the location. */
+const planAdd = (
+  w: { readonly principal: PrincipalId },
+  bytes: Uint8Array,
+  locator: string,
+  o: { atLeast?: At } = {},
+  e: Efs = efs,
+) =>
+  planAddLocation(
+    e,
+    w,
+    {
+      content: {
+        kind: "external",
+        length: BigInt(bytes.length),
+        sha256: sha256(bytes),
+        locator,
+        verify: false,
+      },
+    },
+    o,
+  );
 /** Publish `locator` for `bytes` (planAddLocation); the block the save is visible at. */
 const add = async (w: W, bytes: Uint8Array, locator: string): Promise<At> => {
-  const p = await planAddLocation(efs, w, {
-    content: {
-      kind: "external",
-      length: BigInt(bytes.length),
-      sha256: sha256(bytes),
-      locator,
-      verify: false,
-    },
-  });
+  const p = await planAdd(w, bytes, locator);
   if (p.status !== "PLANNED") throw new Error(p.status);
   const done = await w.runSequence(p.parts);
   expect(done.state).toBe("COMPLETE");
@@ -118,6 +145,16 @@ const rowsFrom = async (from: bigint): Promise<{ ordinal: bigint; row: Row }[]> 
     if (rows.length === 0 || next <= at) return out;
     at = next;
   }
+};
+/** The publication that admission `ordinal` belongs to (the honest node). */
+const publicationOf = async (ordinal: bigint): Promise<bigint> => {
+  const [, row] = await call<[number, Row]>(
+    d.readers.ledgerReads as Hex,
+    ledgerReadsAbi,
+    "admission",
+    [d.ledger, ordinal],
+  );
+  return BigInt(row.publication);
 };
 /** The admissions (PUBLISH or REUSE) of record `id`, oldest first. */
 const admissionsOf = async (id: Hex): Promise<{ ordinal: bigint; kind: number }[]> => {
@@ -171,6 +208,11 @@ const refused = (r: WithdrawLocationPlanResult) => {
 };
 
 let wa: W;
+/**
+ * Alice on another device (its own journal): a writer holds back the same publication from one journal until the
+ * first is final (ALREADY_ATTEMPTED, LIMITATIONS.md "Plan-time reuse"), so her repeat publications go from here.
+ */
+let wa2: W;
 let wb: W;
 let wc: W;
 let wd: W;
@@ -179,6 +221,7 @@ let B: PrincipalId;
 
 beforeAll(async () => {
   [wa, wb, wc, wd] = await Promise.all([writer(alice), writer(bob), writer(carol), writer(dave)]);
+  wa2 = await writer(alice);
   A = wa.principal;
   B = wb.principal;
 }, 120_000);
@@ -355,6 +398,101 @@ describe("planWithdrawLocation", () => {
     }, 90_000);
   });
 
+  describe("a later publication of your own", () => {
+    it("while your first is live: NOT_FIRST_PUBLISHER, saying it is a later one of yours, naming your first; by the id, your first is withdrawn and the later one keeps it listed", async () => {
+      const bytes = newBytes();
+      const twice = "https://alice.example/twice.txt";
+      await add(wa, bytes, twice);
+      const at = await add(wa2, bytes, twice); // a PUBLISH of the record again: a later publication
+      const id = externalId(bytes, twice);
+      const all = await admissionsOf(id);
+      expect(all.map((x) => x.kind)).toEqual([ACTION.PUBLISH, ACTION.PUBLISH]);
+      const [first, later] = all.map((x) => x.ordinal) as [bigint, bigint];
+      expect(
+        refused(await planWithdrawLocation(efs, wa, { admission: later }, { atLeast: at })),
+      ).toEqual({
+        kind: "efs.withdrawLocationPlan",
+        status: "REFUSED",
+        code: "NOT_FIRST_PUBLISHER",
+        detail: laterOfYours(first),
+        descriptor: id,
+        admission: first,
+        basis: expect.objectContaining({ blockNumber: expect.any(BigInt) }),
+      });
+      expect(
+        await planWithdrawLocation(efs, wa, { descriptor: id }, { atLeast: at }),
+      ).toMatchObject({
+        status: "PLANNED",
+        review: { admission: first, keptListedBy: 1 },
+      });
+    }, 90_000);
+
+    it("adding a location you withdrew: planned, and the review warns it can't be withdrawn again; no notice on a fresh add, while your first is live, or for anyone else; the re-add is refused with the sentence that says why", async () => {
+      const bytes = newBytes();
+      const again = "https://alice.example/again.txt";
+      const id = externalId(bytes, again);
+      const fresh = await planAdd(wa, bytes, again);
+      if (fresh.status !== "PLANNED") throw new Error(fresh.status);
+      expect(fresh.review.descriptor).toBe(id);
+      expect(fresh.review).not.toHaveProperty("notice");
+      expect(fresh.basis).toMatchObject({ blockNumber: expect.any(BigInt) });
+      const sent = await wa.runSequence(fresh.parts);
+      expect(sent.state).toBe("COMPLETE");
+      const first = (await headerOf(id)).firstAdmission;
+      // Your first publication still live: adding it again warns nothing (withdraw that one).
+      const live = await planAdd(wa, bytes, again, { atLeast: sent.visibleAt as At });
+      if (live.status !== "PLANNED") throw new Error(live.status);
+      expect(live.review).not.toHaveProperty("notice");
+
+      const w = await planWithdrawLocation(
+        efs,
+        wa,
+        { descriptor: id },
+        { atLeast: sent.visibleAt as At },
+      );
+      if (w.status !== "PLANNED") throw new Error(w.status);
+      const gone = await wa.runSequence(w.parts);
+      expect(gone.state).toBe("COMPLETE");
+      const after = { atLeast: gone.visibleAt as At };
+
+      const readd = await planAdd(wa, bytes, again, after);
+      if (readd.status !== "PLANNED") throw new Error(readd.status);
+      expect(readd.review.notice).toEqual(WITHDRAWN_BEFORE);
+      // The notice is all that differs from the fresh plan.
+      const { notice: _, ...rest } = readd.review;
+      expect(rest).toEqual(fresh.review);
+      expect(readd.parts).toEqual(fresh.parts);
+      // Someone else adding it: not their withdrawal, no notice.
+      const bobs = await planAdd(wb, bytes, again, after);
+      if (bobs.status !== "PLANNED") throw new Error(bobs.status);
+      expect(bobs.review).not.toHaveProperty("notice");
+
+      // Signed anyway: a later publication of the record, which no plan withdraws.
+      const back = await wa2.runSequence(readd.parts);
+      expect(back.state).toBe("COMPLETE");
+      const at = { atLeast: back.visibleAt as At };
+      const [, later] = (await admissionsOf(id)).map((x) => x.ordinal) as [bigint, bigint];
+      expect(refused(await planWithdrawLocation(efs, wa, { descriptor: id }, at))).toMatchObject({
+        code: "ALREADY_WITHDRAWN",
+        admission: first,
+      });
+      expect(refused(await planWithdrawLocation(efs, wa, { admission: later }, at))).toEqual({
+        kind: "efs.withdrawLocationPlan",
+        status: "REFUSED",
+        code: "NOT_FIRST_PUBLISHER",
+        detail: laterOfYoursFirstWithdrawn(first),
+        descriptor: id,
+        admission: first,
+        basis: expect.objectContaining({ blockNumber: expect.any(BigInt) }),
+      });
+      // A third add still warns: the first is still yours and withdrawn.
+      expect(await planAdd(wa, bytes, again, at)).toMatchObject({
+        status: "PLANNED",
+        review: { notice: WITHDRAWN_BEFORE },
+      });
+    }, 120_000);
+  });
+
   it("not a location: another Type's record, a revision, a BIND or CREATE admission, an unknown id, an admission past the end", async () => {
     const bytes = newBytes();
     const p = await planCreateFile(efs, wd, {
@@ -431,13 +569,7 @@ describe("planWithdrawLocation", () => {
       await add(wa, bytes, mine);
       id = externalId(bytes, mine);
       first = (await headerOf(id)).firstAdmission;
-      const [, row] = await call<[number, Row]>(
-        d.readers.ledgerReads as Hex,
-        ledgerReadsAbi,
-        "admission",
-        [d.ledger, first],
-      );
-      publication = BigInt(row.publication);
+      publication = await publicationOf(first);
     }, 60_000);
 
     /** Two endpoints, A through `liar` and B honest; and the liar alone. */
@@ -460,7 +592,7 @@ describe("planWithdrawLocation", () => {
     /** The honest endpoint's answer after the liar; UNKNOWN with the liar alone. */
     const failsOver = async (
       liar: FetchLike,
-      plan: (e: Efs) => Promise<WithdrawLocationPlanResult>,
+      plan: (e: Efs) => Promise<{ status: string }>,
       honest: Record<string, unknown>,
     ) => {
       const e = twoEndpoints(liar);
@@ -471,8 +603,8 @@ describe("planWithdrawLocation", () => {
         reason: { code: "RPC_ERROR", retry: "transient" },
       });
     };
-    /** Every evidence() reply for Alice's publication names `who` as its principal. */
-    const publishedBy = (who: () => Hex) => {
+    /** Every evidence() reply for publication `of` (Alice's, unless named) names `who` as its principal. */
+    const publishedBy = (who: () => Hex, of: () => bigint = () => publication) => {
       const EVIDENCE = sel(ledgerReadsAbi, "evidence");
       return tamperedCalls((data, result) => {
         if (!data.startsWith(EVIDENCE)) return null;
@@ -480,7 +612,7 @@ describe("planWithdrawLocation", () => {
           Hex,
           bigint,
         ];
-        if (BigInt(asked) !== publication) return null;
+        if (BigInt(asked) !== of()) return null;
         const [st, e] = decodeFunctionResult({
           abi: ledgerReadsAbi,
           functionName: "evidence",
@@ -509,6 +641,26 @@ describe("planWithdrawLocation", () => {
         { status: "PLANNED", review: { admission: first, keptListedBy: 0 } },
       );
     }, 60_000);
+
+    it("says the withdrawn first publication of a location Alice adds again is a stranger's: the honest notice; alone, UNKNOWN, never a plan without it", async () => {
+      const bytes = newBytes();
+      const again = "https://alice.example/liar-again.txt";
+      const at = await add(wa, bytes, again);
+      const lid = externalId(bytes, again);
+      const w = await planWithdrawLocation(efs, wa, { descriptor: lid }, { atLeast: at });
+      if (w.status !== "PLANNED") throw new Error(w.status);
+      const gone = await wa.runSequence(w.parts);
+      expect(gone.state).toBe("COMPLETE");
+      const pub = await publicationOf(w.review.admission);
+      await failsOver(
+        publishedBy(
+          () => wc.principal,
+          () => pub,
+        ),
+        (e) => planAdd(wa, bytes, again, { atLeast: gone.visibleAt as At }, e),
+        { status: "PLANNED", review: { notice: WITHDRAWN_BEFORE } },
+      );
+    }, 90_000);
 
     it("a first admission that names another record: the honest plan; alone, UNKNOWN", async () => {
       const ADMISSION = sel(ledgerReadsAbi, "admission");
@@ -552,13 +704,14 @@ describe("planWithdrawLocation", () => {
       );
     }, 60_000);
 
-    /** Every record() reply for the location's id, through `edit` (status, header, body). */
+    /** Every record() reply for record `of` (the location's, unless named), through `edit` (status, header, body). */
     const recordSaying = (
       edit: (
         st: number,
         h: Record<string, unknown>,
         body: Hex,
       ) => [number, Record<string, unknown>, Hex],
+      of: () => Hex = () => id,
     ) => {
       const RECORD = sel(ledgerReadsAbi, "record");
       return tamperedCalls((data, result) => {
@@ -567,7 +720,7 @@ describe("planWithdrawLocation", () => {
           Hex,
           Hex,
         ];
-        if (asked.toLowerCase() !== id) return null;
+        if (asked.toLowerCase() !== of()) return null;
         const [st, h, body, basis] = decodeFunctionResult({
           abi: ledgerReadsAbi,
           functionName: "record",
@@ -597,6 +750,38 @@ describe("planWithdrawLocation", () => {
           review: { admission: first },
         });
     }, 60_000);
+
+    it("a record whose first admission is said to be a later PUBLISH of it, or a REUSE of it: the honest plan, the honest refusal; alone, UNKNOWN, never a wrong refusal or a withdrawn reuse", async () => {
+      const bytes = newBytes();
+      const thrice = "https://alice.example/liar-thrice.txt";
+      await add(wa, bytes, thrice);
+      await add(wa2, bytes, thrice); // a later PUBLISH of the record
+      const tid = externalId(bytes, thrice);
+      const reused = await reuse(wa, tid);
+      const [first, later] = (await admissionsOf(tid)).map((x) => x.ordinal) as [bigint, bigint];
+      const firstSaidToBe = (n: bigint) =>
+        recordSaying(
+          (st, h, body) => [st, { ...h, firstAdmission: n }, body],
+          () => tid,
+        );
+      // Believed, the later PUBLISH would be "the first", and Alice's real first "a later publication of yours".
+      await failsOver(
+        firstSaidToBe(later),
+        (e) => planWithdrawLocation(e, wa, { admission: first }),
+        { status: "PLANNED", review: { admission: first, keptListedBy: 2 } },
+      );
+      // Believed, her REUSE would be the record's first admission, and withdrawing it would be planned.
+      await failsOver(
+        firstSaidToBe(reused),
+        (e) => planWithdrawLocation(e, wa, { admission: reused }),
+        {
+          status: "REFUSED",
+          code: "NOT_FIRST_PUBLISHER",
+          detail: laterOfYours(first),
+          admission: first,
+        },
+      );
+    }, 90_000);
 
     it("a publication that does not hold the admission: the honest plan; alone, UNKNOWN", async () => {
       const EVIDENCE = sel(ledgerReadsAbi, "evidence");

@@ -718,7 +718,13 @@ Every location still goes through the gateway policy. A file whose descriptor is
 - **`planAddLocation(efs, writer, { content, mediaType? })`** plans one `files-external/1` record (and the empty chunk
   every external descriptor references), no bind: another location for bytes any file may already name. Anyone may
   publish one; readers order it by who published it (above). The same location with another media type is another
-  record. Its save's effect is `files.addLocation` (SequenceEffect `{ kind: "files.addLocation", descriptor,
+  record. A location already on chain is not refused: publishing it again is a later publication of its record (a
+  PUBLISH again; no planner makes a REUSE), which `planWithdrawLocation` can't withdraw. So the record is read first,
+  at one basis (`basis` on PLANNED): when its first publication is yours and withdrawn, the review carries `notice:
+  { code: "WITHDRAWN_BEFORE", text: "You withdrew this location before. Adding it again can't be withdrawn later." }`,
+  for the app to show before signing; otherwise there is no `notice`. A lone endpoint that says the record is absent,
+  or its first publication live, leaves the notice out: that can't be caught over eth_call. A read that fails is
+  UNKNOWN. Its save's effect is `files.addLocation` (SequenceEffect `{ kind: "files.addLocation", descriptor,
   locator, sha256, size }`): what the person signs, checked by the signed-equals-reviewed suite.
 - **`planWithdrawLocation(efs, writer, { descriptor } | { admission })`** plans one WITHDRAW of your first
   publication of a location: the `files-external/1` record by its id (`descriptor`, as planAddLocation's review names
@@ -731,17 +737,23 @@ Every location still goes through the gateway policy. A file whose descriptor is
   `code`, a `detail` in words, and the `descriptor`, `admission` and (NOT_YOURS) `publisher` it is about:
   NOT_A_LOCATION (no such record or admission, another Type's record, or an admission that is not a PUBLISH or REUSE
   of a location), NOT_YOURS (someone else published that admission), NOT_FIRST_PUBLISHER (the record's first
-  admission isn't yours, or the admission asked for isn't the record's first: a REUSE, or a PUBLISH of it again; the
-  detail is "you didn't publish this location first; if you reused it, removing a reuse isn't supported yet", and
-  `admission` is the record's first) or ALREADY_WITHDRAWN. Every read is at one basis, and who published is checked
-  against the ledger's own publication index (`publicationAt` must name the publication back), so an endpoint that
-  lies about it, or contradicts the chain's rules, is skipped for the next; with none left the result is UNKNOWN,
-  never a plan or a refusal. A lie that contradicts nothing it also served (a record or admission said to be absent,
-  or a row said to be withdrawn) can't be caught over eth_call: it gives a wrong refusal (NOT_A_LOCATION or
-  ALREADY_WITHDRAWN), and planning again may reach an honest endpoint. Pass `atLeast` (the add's `visibleAt`) to withdraw a location you just published. Once
-  withdrawn, publishing the same location again is a later publication of the record, which this planner can't take
-  back yet. Its save's effect is `files.withdrawLocation` (SequenceEffect `{ kind: "files.withdrawLocation",
-  descriptor, admission, sha256, size, locator? }`, `admission` a decimal string).
+  admission isn't yours, or the admission asked for isn't the record's first: a REUSE, or a PUBLISH of it again;
+  `admission` is the record's first, N) or ALREADY_WITHDRAWN. NOT_FIRST_PUBLISHER's detail is the sentence that is
+  true for the writer: "you didn't publish this location first; if you reused it, removing a reuse isn't supported
+  yet" when someone else published it first; "That's a later publication of yours; withdraw your first one
+  (admission N)." when the first is the writer's and live; "That's a later publication of yours; your first one
+  (admission N) is already withdrawn, and withdrawing a later one isn't supported yet." when it is the writer's and
+  withdrawn. No planner makes a REUSE: `planAddLocation` of a location already on chain is another PUBLISH of its
+  record, and a REUSE comes only from raw actions (`writer.planActions`). Every read is at one basis, and who
+  published is checked against the ledger's own publication index (`publicationAt` must name the publication back),
+  so an endpoint that lies about it, or contradicts the chain's rules, is skipped for the next; with none left the
+  result is UNKNOWN, never a plan or a refusal. A lie that contradicts nothing it also served (a record or admission
+  said to be absent, or a row said to be withdrawn) can't be caught over eth_call: it gives a wrong refusal
+  (NOT_A_LOCATION or ALREADY_WITHDRAWN), and planning again may reach an honest endpoint. Pass `atLeast` (the add's
+  `visibleAt`) to withdraw a location you just published. Once withdrawn, publishing the same location again is a
+  later publication of the record, which this planner can't take back yet (`planAddLocation`'s review says so first:
+  WITHDRAWN_BEFORE). Its save's effect is `files.withdrawLocation` (SequenceEffect `{ kind:
+  "files.withdrawLocation", descriptor, admission, sha256, size, locator? }`, `admission` a decimal string).
 - **`uploadToSwarm({ endpoint, bytes, name?, contentType?, postageBatchId? })`** (`@efs/sdk/swarm`) sends `POST
   <endpoint>/bzz?name=…` to the app's own Bee. Its result is `{ kind: "efs.swarmUpload", status }`: UPLOADED
   (`reference`, `locator` in its canonical spelling, and `length` and `sha256` computed from the bytes), REFUSED (a
@@ -2181,7 +2193,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `WithdrawLocationInput` | type | Which location to withdraw: its files-external/1 record id (`descriptor`, the id planAddLocation's review names), or the admission that published it (`admission`, an ordinal). |
 | `WithdrawLocationOpts` | interface |  |
 | `WithdrawLocationPlanResult` | type |  |
-| `WithdrawLocationRefusal` | type | Why planWithdrawLocation planned nothing, one code per result. - NOT_A_LOCATION: no record has this id, the record is not a files-external/1 record, or the admission does not exist or is not a PUBLISH or REUSE of one. - NOT_YOURS: the admission was published by someone else (`publisher`): only its publisher can withdraw it. - NOT_FIRST_PUBLISHER: the record's first admission (`admission`) is not yours, or the admission asked for is not the record's first (a REUSE, or a PUBLISH of it again). |
+| `WithdrawLocationRefusal` | type | Why planWithdrawLocation planned nothing, one code per result. - NOT_A_LOCATION: no record has this id, the record is not a files-external/1 record, or the admission does not exist or is not a PUBLISH or REUSE of one. - NOT_YOURS: the admission was published by someone else (`publisher`): only its publisher can withdraw it. - NOT_FIRST_PUBLISHER: the record's first admission (`admission`) is not yours, or the admission asked for is not the record's first (a REUSE, or a PUBLISH of it again: a later publication). |
 | `WithdrawLocationReview` | interface |  |
 
 #### `@efs/sdk/actions`
