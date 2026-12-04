@@ -710,14 +710,15 @@ export async function planWithdrawLocation(
     parts: split.parts.length,
     prompts: {
       sequential: split.parts.length,
-      atomicBatch: packBatches(
+      atomicBatch: atomicApprovals(
+        d,
         split.parts.map((p) => ({
           actions: p.actions.map((a) => a.action),
           bodies: p.actions.map((a) => a.body),
           ...batchGasOf(p),
         })),
         gas,
-      ).length,
+      ),
     },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
