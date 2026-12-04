@@ -288,13 +288,33 @@ describe("planLinkEntries (fixture)", () => {
     expect(p).not.toHaveProperty("parts");
     if (p.status === "REFUSED") expect(p.refused).toHaveLength(1);
     expect(await shown(shelf, `ok-${stamp}`)).toBeNull();
-    // Not a file whatever the Lens: under B alone too.
+    // Not a file whatever the Lens: under B alone too, in one plan with A's file, which B's Lens doesn't show.
     expect(
       await planLinkEntries(efs, wb, {
+        entries: [
+          { folder: homeB, name: `junk-${stamp}`, target: notFile },
+          { folder: homeB, name: `a-${stamp}`, target: file },
+        ],
+        lens: { principals: [B] },
+      }),
+    ).toMatchObject({
+      status: "REFUSED",
+      refused: [
+        { index: 0, code: "NOT_A_FILE" },
+        { index: 1, code: "NOT_IN_LENS" },
+      ],
+    });
+    // A deployment that names no head-authors list can't prove "no version": the true, weaker NOT_IN_LENS.
+    const doc = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+    doc.index.families = doc.index.families.filter((f: { kind: number }) => f.kind !== 22);
+    const blind = createEfs({ rpcs: [fixture.rpcUrl], deployment: doc });
+    expect(blind.deployment.index.headAuthorsFamily).toBeNull();
+    expect(
+      await planLinkEntries(blind, wb, {
         entries: [{ folder: homeB, name: `junk-${stamp}`, target: notFile }],
         lens: { principals: [B] },
       }),
-    ).toMatchObject({ status: "REFUSED", refused: [{ index: 0, code: "NOT_A_FILE" }] });
+    ).toMatchObject({ status: "REFUSED", refused: [{ index: 0, code: "NOT_IN_LENS" }] });
   });
 
   it("NOT_IN_LENS: A's file under a Lens of B alone, which shows no version of it; it links under [A, B]", async () => {
