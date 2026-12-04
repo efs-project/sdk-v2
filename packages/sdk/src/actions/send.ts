@@ -124,7 +124,6 @@ async function resendWindow(efs: Efs, plan: Plan, o: CallOpts): Promise<boolean>
   return r.ok && plan.deadline - r.value >= BigInt(RESEND_MARGIN_SECONDS);
 }
 
-/** Decode a revert into the contracts' error name, if it is one of theirs. */
 /**
  * Decode revert data as far as the vendored contracts tables allow: the selector always, the error's name only when
  * the vendored errors table has it, its arguments only when they decode cleanly as that error. Never guesses.
