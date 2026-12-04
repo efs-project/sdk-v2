@@ -6,7 +6,7 @@ and `git grep`). Each slice was audited separately: writes and carriers; reads a
 Their tables are merged here. Paths are under `packages/sdk/src/` unless another repository is named.
 
 **Update, 2026-12-04 (branch feat/2026-12-04-parity):** gaps 1, 2, 3, 4, 7, 12 and 14 are built, and so is a read of
-a file's other locations (`otherLocations`, which v1 had as `mirrors.list`). Gap 10 followed (branch
+a file's other locations (`otherLocations`, which v1 had as `mirrors.list`). Gap 10 followed, in part (branch
 feat/2026-12-04-withdraw-location). Their rows below say what shipped; the gap list marks them **Built**.
 
 **How to read a row.**
@@ -57,7 +57,7 @@ counted as v1 not having the feature.
 | External content | `mirrors: string[]` with the bytes; the SDK hashed them | `ExternalContent {locator, length, sha256}`, one locator per revision | PARTIAL | S |
 | Add a location later | `mirrors.add` | `planAddLocation` (files/location.ts) | SAME | – |
 | List a file's locations | `mirrors.list(dataUID, { lens })` | `otherLocations` (files/siblings.ts): the digest list in the order a read tries it under a Lens, each with its publisher (`stranger` outside the Lens, `withdrawn` last), with coverage; at most the oldest and newest 16 of a longer list (LIMIT) | SAME | – |
-| Remove a location | `mirrors.remove` (revoke) | `planWithdrawLocation` (files/location.ts): one WITHDRAW of your first publication of the location's record, by its id or that admission; the review says how many other publications keep it listed (`keptListedBy`); a location you didn't publish first, a reuse included, is refused NOT_FIRST_PUBLISHER | SAME | – |
+| Remove a location | `mirrors.remove` (revoke) | `planWithdrawLocation` (files/location.ts): one WITHDRAW of your first publication of the location's record, by its id or that admission; the review says how many other publications keep it listed (`keptListedBy`); a location you didn't publish first, a reuse or a later publication of your own included, is refused NOT_FIRST_PUBLISHER; adding a location you withdrew is planned with a notice that it can't be withdrawn again (WITHDRAWN_BEFORE) | PARTIAL (v1 removes any mirror of your own; v2 withdraws only the first publisher's publication) | M |
 | Check a location before publishing | parsed only | fetched and checked (length, sha256); LOCATION_UNVERIFIED; `checkRetrieval` | V2-ONLY | – |
 | Schemes | ipfs, ar, bzz, https, http, data, web3, magnet, and any custom scheme (ADR-0056); 8,192 B | https, http, ipfs, ar, bzz, data, web3; canonical spelling; 2,048 B | PARTIAL (no ruling found) | L |
 | Upload | none | `uploadToSwarm`, `swarmStamp` (the app's own Bee) | V2-ONLY | – |
@@ -152,8 +152,10 @@ counted as v1 not having the feature.
 
 **M, SDK only (some need one convention):**
 9. **`mkdir -p`:** create missing parent folders in the same publication (folder ids are deterministic).
-10. **Built.** **Remove a location:** `planWithdrawLocation` on WITHDRAW, which the planner already prices. Only the
-    location's first publisher, for now: removing a reuse isn't supported yet (NOT_FIRST_PUBLISHER).
+10. **Built, in part.** **Remove a location:** `planWithdrawLocation` on WITHDRAW, which the planner already prices.
+    v1 removes any mirror of your own; v2 withdraws only the first publisher's publication. A reuse, or a later
+    publication of your own, is refused NOT_FIRST_PUBLISHER, and `planAddLocation` warns before you re-add a location
+    you withdrew (WITHDRAWN_BEFORE), since the re-add can't be withdrawn.
 11. **Properties on files:** `planProperty(subject, key, text | remove)` and a property read (generalise `labelsAt`).
     Needs a key convention.
 12. **Built.** **Revision history:** the parent on `OpenedFile`, and a bounded walk.
