@@ -8,8 +8,17 @@
 // eth_call with gas 2,000,000 against the keyless publicnode endpoint, read 110,028 on both backends serving it
 // (Geth 1.17.9 and reth 2.11.0): a fresh slot's 110,020 plus the probe's 8, so a deployless creation context prices
 // the slot exactly as the contracts' state-override probe did. On the fixture (prague) it reads 22,108.
+
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifySchedule, SCHEDULE_PROBE, scheduleBands } from "../src/actions/schedule.ts";
+import {
+  checkFeeSchedule,
+  classifySchedule,
+  matchingSchedules,
+  SCHEDULE_PROBE,
+  scheduleBands,
+} from "../src/actions/schedule.ts";
 import { FRESH_SLOT_GAS } from "../src/generated/gas.ts";
 
 describe("classifying a measured fresh-slot price", () => {
@@ -25,6 +34,40 @@ describe("classifying a measured fresh-slot price", () => {
   it("outside every band is no schedule (UNKNOWN), never the nearest", () => {
     for (const m of [0n, 2_108n, 12_108n, 60_000n, 200_000n])
       expect(classifySchedule(m)).toBeNull();
+  });
+
+  it("a reading in two bands matches both; the document names which (Humanode: Shanghai and Prague price a slot alike)", () => {
+    const bands = [
+      { schedule: "prague", low: 21_000n, high: 23_000n },
+      { schedule: "shanghai", low: 21_000n, high: 23_000n },
+      { schedule: "amsterdam", low: 104_000n, high: 116_000n },
+    ];
+    expect(matchingSchedules(22_108n, bands)).toEqual(["prague", "shanghai"]);
+    expect(matchingSchedules(110_028n, bands)).toEqual(["amsterdam"]);
+    expect(matchingSchedules(60_000n, bands)).toEqual([]);
+  });
+
+  it("the check passes when the document's schedule is among the chain's matching bands", async () => {
+    const d = JSON.parse(
+      readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
+    ) as unknown;
+    const deployment = (await import("../src/deployment/manifest.ts")).validateDeploymentManifest(
+      d,
+    );
+    if (!deployment.ok) throw new Error("fixture document");
+    const at = Date.now();
+    const pool = {} as never; // never asked: the cache holds a fresh measurement
+    const both = {
+      last: { at, measured: 22_108n, schedule: null, schedules: ["prague", "shanghai"] },
+    };
+    expect(await checkFeeSchedule(pool, deployment.deployment, both, {}, () => at)).toEqual({
+      ok: true,
+    });
+    const other = {
+      last: { at, measured: 110_028n, schedule: "amsterdam", schedules: ["amsterdam"] },
+    };
+    const r = await checkFeeSchedule(pool, deployment.deployment, other, {}, () => at);
+    expect(r).toMatchObject({ ok: false, reason: { code: "UNSUPPORTED_PROFILE" } });
   });
 
   it("the bands never overlap", () => {

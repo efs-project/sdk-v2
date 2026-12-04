@@ -56,10 +56,22 @@ export function scheduleBands(): { schedule: string; low: bigint; high: bigint }
   );
 }
 
-/** The schedule a measured fresh-slot reading belongs to, or null when it is in no band. */
+/**
+ * Every schedule whose band holds a measured fresh-slot reading. Two schedules can price a fresh slot alike (Shanghai
+ * and Prague both charge 22,100: Humanode's Frontier EVM reads 22,108 here), so a reading can match more than one;
+ * the deployment document then says which.
+ */
+export function matchingSchedules(
+  measured: bigint,
+  bands: readonly { schedule: string; low: bigint; high: bigint }[] = scheduleBands(),
+): string[] {
+  return bands.filter((b) => measured >= b.low && measured <= b.high).map((b) => b.schedule);
+}
+
+/** The one schedule a measured fresh-slot reading belongs to, or null when it is in no band or in more than one. */
 export function classifySchedule(measured: bigint): string | null {
-  const hit = scheduleBands().filter((b) => measured >= b.low && measured <= b.high);
-  return hit.length === 1 ? (hit[0] as { schedule: string }).schedule : null;
+  const hit = matchingSchedules(measured);
+  return hit.length === 1 ? (hit[0] as string) : null;
 }
 
 /** A measurement as a client keeps it. */
@@ -67,6 +79,8 @@ interface Measured {
   at: number;
   measured: bigint;
   schedule: string | null;
+  /** Every schedule whose band holds the reading (see matchingSchedules). */
+  schedules: readonly string[];
 }
 /** Per client: the last measurement (a failed probe is never kept). */
 export interface ScheduleCache {
@@ -129,11 +143,17 @@ export async function checkFeeSchedule(
           detail: `could not check this chain's fee schedule: ${r.reason.detail ?? r.reason.code}`,
         },
       };
-    m = { at: now(), measured: r.value, schedule: classifySchedule(r.value) };
+    m = {
+      at: now(),
+      measured: r.value,
+      schedule: classifySchedule(r.value),
+      schedules: matchingSchedules(r.value),
+    };
     cache.last = m;
   }
-  if (m.schedule === named) return { ok: true };
-  const chain = m.schedule ?? "no known schedule";
+  // The document's schedule is one the chain's price fits (it may fit more than one: the document decides which).
+  if (m.schedules.includes(named)) return { ok: true };
+  const chain = m.schedules.length ? m.schedules.join(" or ") : "no known schedule";
   return {
     ok: false,
     reason: {
