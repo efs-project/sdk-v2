@@ -98,6 +98,31 @@ describe("links", () => {
     expect(parseLink("~root/photos")).toEqual({ status: "INVALID", rule: "reserved-name" });
   });
 
+  it("an id-shaped name is a name: only its position makes a segment an id, as on the gateway", () => {
+    // EfsWeb3Gateway classifies the first segment only: `~efs` is the system, `0x` + 40 hex a home, anything else a
+    // topic word. Ids appear only right after `~efs/o` or `~efs/v`, so a name spelled like an id stays a name.
+    const D = `0x${"cd".repeat(32)}` as RecordId;
+    expect(checkName(S).status).toBe("VALID");
+    expect(parseLink(`~efs/o/${D}/${S}`)).toEqual({
+      status: "OK",
+      target: { kind: "path", folder: D, names: [S] },
+      canonical: `~efs/o/${D}/${S}`,
+    });
+    expect(parseLink(`${A}/${S}`)).toMatchObject({
+      status: "OK",
+      target: { kind: "home", address: A, names: [S] },
+    });
+    expect(parseLink(`${A}/docs/${S}`)).toMatchObject({
+      target: { kind: "home", address: A, names: ["docs", S] },
+    });
+    // First, with no `~efs/o` before it, it is a topic word, never an object.
+    expect(parseLink(S)).toMatchObject({ status: "OK", target: { kind: "topic", segments: [S] } });
+    expect(parseLink(`~efs/o/${S}`)).toMatchObject({
+      status: "OK",
+      target: { kind: "object", subject: S },
+    });
+  });
+
   it("refuses malformed links with a rule", () => {
     const rule = (s: string) => {
       const p = parseLink(s);
