@@ -1308,9 +1308,22 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   WALLET_DISCONNECTED or 4901 WALLET_CHAIN_DISCONNECTED, can be raised after the wallet relayed, so it is AMBIGUOUS
   with that named reason (`retry: "after-reconcile"`: "Your wallet lost its connection; checking whether the save
   went out"), as is any other wallet error or a lost response: the part stays in flight until reconcile decides.
+  - **A node saw it, whatever the code:** an error that says "already known", "known transaction", "nonce too low"
+    or "replacement transaction underpriced" (whole words, any case), in its message or anything nested in it (the
+    same search as insufficient funds), is AMBIGUOUS RESPONSE_LOST (`retry: "after-reconcile"`; the detail names
+    the node's words), even under one of the NOT_SENT codes above: a node can't see an unsigned request, so it was
+    never refused before signing. MetaMask wraps the node's answer in -32603 "Internal JSON-RPC error" (in `data`,
+    `data.cause` or `data.originalError`), Rabby passes it through as -32000, and viem carries it in `details` down
+    its `cause` chain. A v1 SDK read MetaMask's "already known" as a revert, which risks sending one save twice.
+    These words come before insufficient funds (below): an error that says both (a wallet reporting two endpoints'
+    answers) is RESPONSE_LOST, never a funds refusal the same plan may be sent again for. A local account's
+    broadcast the node refuses in these words is AMBIGUOUS too, as is every refusal of eth_sendRawTransaction other
+    than insufficient funds. The match can't come from the request echoed into an error: every phrase has a space,
+    and the request is hex and addresses (no free text).
 - **Insufficient funds:** a wallet or node that refuses the transaction because the account can't cover its gas
   limit at the current fees (the words "insufficient funds" in the error or one nested in it, whatever its code, on
-  eth_sendTransaction, wallet_sendCalls or a local account's eth_sendRawTransaction) is AMBIGUOUS
+  eth_sendTransaction, wallet_sendCalls or a local account's eth_sendRawTransaction, unless it also says a node saw
+  the transaction, above) is AMBIGUOUS
   `INSUFFICIENT_FUNDS` (`retry: "after-reconcile"`): the refusal comes after signing, and a wallet that queued the
   signed transaction could still send it. A single send carries `reason.funds.gasLimit`, the limit it asked for; a
   batch carries none (the wallet sets each call's gas) and keeps its batch size. The detail says "the wallet needs

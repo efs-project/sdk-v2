@@ -145,11 +145,21 @@ export function decodeRevert(data: unknown): RevertInfo | null {
 
 const revertName = (r: RevertInfo): string => r.error ?? `unknown error ${r.selector}`;
 
-/** The wallet codes classifyWalletError names on their own; their words never change the reason. */
+/**
+ * The wallet codes classifyWalletError names on their own; their words never make them INSUFFICIENT_FUNDS. A node's
+ * words that it saw the transaction (NODE_SAW_WORDS) still make any of them AMBIGUOUS.
+ */
 const NAMED_WALLET_CODES: ReadonlySet<unknown> = new Set([
   4001, 4100, 4200, -32602, 5700, 5710, 5740, 5750, 5760, 4900, 4901,
 ]);
 const FUNDS_WORDS = /insufficient funds/i;
+/**
+ * A node's words that it has seen this transaction, or one from the same account at its nonce (geth, reth, anvil and
+ * Besu answer eth_sendRawTransaction so): a node can't see an unsigned request, so whatever wraps them, the request
+ * was never refused before signing. Whole words: "unknown transaction" is not "known transaction".
+ */
+const NODE_SAW_WORDS =
+  /\b(?:already known|known transaction|nonce too low|replacement transaction underpriced)\b/i;
 /** Where wallets and nodes put the reason (EIP-1193 data, MetaMask's data.originalError, viem's cause and details). */
 const NESTED_KEYS = [
   "message",
@@ -160,21 +170,39 @@ const NESTED_KEYS = [
   "cause",
   "error",
 ];
-const FUNDS_SEARCH_DEPTH = 6;
+const NESTED_SEARCH_DEPTH = 6;
 
-/** Whether an error, or one nested in it within a few levels, says "insufficient funds". Cycles end. */
-function saysInsufficientFunds(e: unknown): boolean {
+/**
+ * The first match of `words` in an error, or in one nested in it within a few levels (NESTED_KEYS), or undefined.
+ * Cycles end.
+ */
+function saysNested(e: unknown, words: RegExp): string | undefined {
   const seen = new Set<unknown>();
-  const look = (x: unknown, depth: number): boolean => {
-    if (typeof x === "string") return FUNDS_WORDS.test(x);
-    if (x === null || typeof x !== "object" || depth > FUNDS_SEARCH_DEPTH || seen.has(x))
-      return false;
+  const look = (x: unknown, depth: number): string | undefined => {
+    if (typeof x === "string") return words.exec(x)?.[0];
+    if (x === null || typeof x !== "object" || depth > NESTED_SEARCH_DEPTH || seen.has(x))
+      return undefined;
     seen.add(x);
     const o = x as Record<string, unknown>;
-    return NESTED_KEYS.some((k) => look(o[k], depth + 1));
+    for (const k of NESTED_KEYS) {
+      const found = look(o[k], depth + 1);
+      if (found !== undefined) return found;
+    }
+    return undefined;
   };
   return look(e, 0);
 }
+
+/** Whether an error, or one nested in it within a few levels, says "insufficient funds". */
+const saysInsufficientFunds = (e: unknown): boolean => saysNested(e, FUNDS_WORDS) !== undefined;
+
+/** A node said it saw the transaction (NODE_SAW_WORDS): AMBIGUOUS, after-reconcile, naming the node's words. */
+const nodeSawIt = (words: string): Reason =>
+  reason(
+    "RESPONSE_LOST",
+    "after-reconcile",
+    `a node answered "${words.toLowerCase()}": the transaction may already be out; checking whether the save went out`,
+  );
 
 /**
  * INSUFFICIENT_FUNDS: the account can't cover the gas limit at the wallet's fees. AMBIGUOUS, after-reconcile: the
@@ -194,9 +222,13 @@ export function insufficientFunds(gasLimit?: bigint): Reason {
 
 /**
  * How a wallet error leaves a request. NOT_SENT only for errors that mean the request was refused before signing
- * (EIP-1193 4001 / 4100 / 4200, JSON-RPC -32602): the attempt is stamped NOT_SENT. A disconnect (4900 / 4901) can be
- * raised after the wallet relayed, so it is AMBIGUOUS with a named reason, as is every other error: the request may
- * have gone out, and reconcile decides.
+ * (EIP-1193 4001 / 4100 / 4200, JSON-RPC -32602, EIP-5792 5700 / 5710 / 5740 / 5750 / 5760): the attempt is stamped
+ * NOT_SENT. A disconnect (4900 / 4901) can be raised after the wallet relayed, so it is AMBIGUOUS with a named reason,
+ * as is every other error: the request may have gone out, and reconcile decides. A node's words that it saw the
+ * transaction ("already known", "known transaction", "nonce too low", "replacement transaction underpriced"), in the
+ * error or anything nested in it, make it AMBIGUOUS RESPONSE_LOST whatever the code: a node can't see an unsigned
+ * request (a v1 SDK called MetaMask's -32603 around "already known" a revert, which risks sending one save twice).
+ * Otherwise insufficient funds (outside those codes) is AMBIGUOUS INSUFFICIENT_FUNDS.
  */
 export function classifyWalletError(
   e: unknown,
@@ -204,6 +236,11 @@ export function classifyWalletError(
   gasLimit?: bigint,
 ): { notSent: Reason } | { ambiguous: Reason } {
   const code = (e as { code?: unknown } | null)?.code;
+  // A node saw it, under any code (a NOT_SENT one included): it may have gone out, so never "safe to send again".
+  // First, before insufficient funds: an error that says both (a wallet reporting two endpoints' answers) is never a
+  // funds refusal the same plan may be sent again for.
+  const saw = saysNested(e, NODE_SAW_WORDS);
+  if (saw !== undefined) return { ambiguous: nodeSawIt(saw) };
   // Refused for insufficient funds, whatever the code: still after signing (see insufficientFunds), so AMBIGUOUS.
   if (!NAMED_WALLET_CODES.has(code) && saysInsufficientFunds(e))
     return { ambiguous: insufficientFunds(gasLimit) };
@@ -652,7 +689,9 @@ export async function sendPlan(
         // The node refused it for funds (the limit at these fees is more than the balance): named, still AMBIGUOUS,
         // and recorded so the same plan may go again, but only when that answer came from the first endpoint that
         // took the send. After a transport failure the original may be out: a lost response, waiting for reconcile.
-        if (FUNDS_WORDS.test(sent.reason.detail ?? "") && !lostAnEndpoint) {
+        // So is an answer that also says a node saw it (NODE_SAW_WORDS): never a funds refusal to send again for.
+        const said = sent.reason.detail ?? "";
+        if (FUNDS_WORDS.test(said) && !NODE_SAW_WORDS.test(said) && !lostAnEndpoint) {
           const why = insufficientFunds(gas);
           await bestEffort(journal.put(fundsRefusal(record, why.detail ?? "insufficient funds")));
           return { kind: "efs.send", status: "AMBIGUOUS", planId: plan.id, reason: why };
