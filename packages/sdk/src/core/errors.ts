@@ -97,6 +97,12 @@ export type ReasonCode =
   /** An admission was undone by a reorg; in a save, the part is in flight again and may be re-included. Wait. */
   | "REORGED"
   | "LIMIT_EXCEEDED"
+  /**
+   * Every endpoint refused, for its size, a read the deployment document's limits allow: the document's limits don't
+   * match this chain. Sending less won't help; the document needs fixing. (One endpoint alone refusing such a read is
+   * that endpoint's fault: the read moves to the next.)
+   */
+  | "LIMITS_MISMATCH"
   | "NOT_VERIFIED_DEPLOYMENT"
   | "UNSUPPORTED_PROFILE"
   | "GATEWAY_UNAVAILABLE"

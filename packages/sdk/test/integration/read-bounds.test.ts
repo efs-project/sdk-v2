@@ -8,23 +8,35 @@
 // - topicBroader and topicSynonyms read their other ends' kinds in calls of at most limits.maxReadIds (64): 65
 //   statements at one topic (four Lens authors with 16 each, one naming it from below) read PRESENT (synonyms then
 //   keep their 16-topic bound);
-// - a document that states larger bounds than the reader has gets LIMIT_EXCEEDED (retry never, no failover), never a
-//   bad-node verdict;
-// - a hand-built Lens over 64 principals is MISUSE in fileVersions, topicSynonyms, topicBroader, openFile, planEditFile,
-//   folderNames and fileNames, as everywhere else.
+// - a size refusal of a call within the document's limits is one endpoint's fault (the read moves on: a lying first
+//   endpoint), and LIMITS_MISMATCH (retry never) only when every endpoint refuses (a document that overstates the
+//   chain's limits);
+// - a hand-built Lens over 64 principals (a call over the bound the SDK would send) is MISUSE in fileVersions,
+//   topicSynonyms, topicBroader, openObject, openFile, planEditFile, folderNames and fileNames, as everywhere else.
 // Accounts 602 to 605 of anvil's public development mnemonic (used by no other test file), funded here.
 import { readFileSync } from "node:fs";
+import {
+  type AbiFunction,
+  decodeFunctionResult,
+  encodeErrorResult,
+  encodeFunctionResult,
+  getAbiItem,
+  toFunctionSelector,
+} from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs } from "../../src/client.ts";
-import type { Address, PrincipalId, RecordId, SubjectId } from "../../src/core/hex.ts";
+import type { Address, Hex, PrincipalId, RecordId, SubjectId } from "../../src/core/hex.ts";
 import { openFile } from "../../src/files/bytes.ts";
 import { planEditFile } from "../../src/files/edit.ts";
 import { planHideEntries, planMoveEntries } from "../../src/files/entries.ts";
 import { folderNames } from "../../src/files/foldernames.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
+import { openObject } from "../../src/files/folders.ts";
 import { fileVersions } from "../../src/files/versions.ts";
+import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { fileNames } from "../../src/tags/filenames.ts";
 import { planTag } from "../../src/tags/plan.ts";
 import { planBroader, planSame } from "../../src/tags/statements.ts";
@@ -43,7 +55,68 @@ const [first] = AUTHORS as [(typeof AUTHORS)[number]];
 const stamp = Date.now().toString(36);
 const lens = () => efs.lens.from(AUTHORS.map((a) => a.address));
 const big = (_k: string, x: unknown) => (typeof x === "bigint" ? `${x}` : x);
-const failed = (r: { evidence?: { attempts: readonly { outcome: string }[] } }) =>
+/**
+ * A fetch whose first endpoint (127.0.0.1) lies about one LedgerViews read, as a wrong node could: headSnapshots
+ * reverts E_READSET_SHAPE(2), and records answers LIMIT_EXCEEDED (status 12) on every row. Other calls pass through.
+ */
+const lying = (what: "headSnapshots" | "records") => {
+  let lies = 0;
+  let honest = 0; // the same read, answered by another endpoint
+  const sel = toFunctionSelector(getAbiItem({ abi: ledgerViewsAbi, name: what }) as AbiFunction);
+  const fetch: FetchLike = async (url, init) => {
+    const res = await globalThis.fetch(url, init as RequestInit);
+    let text = await res.text();
+    if (!url.includes("127.0.0.1") && init.body?.includes(sel.slice(2))) honest++;
+    if (url.includes("127.0.0.1") && init.body) {
+      const asked = JSON.parse(init.body) as unknown;
+      const reqs = [asked].flat() as { id: number; method: string; params?: { data?: string }[] }[];
+      const answers = [JSON.parse(text)].flat() as { id: number; result?: Hex; error?: unknown }[];
+      const out = answers.map((a) => {
+        const q = reqs.find((x) => x.id === a.id);
+        if (q?.method !== "eth_call" || !q.params?.[0]?.data?.startsWith(sel) || !a.result)
+          return a;
+        lies++;
+        if (what === "headSnapshots")
+          return {
+            jsonrpc: "2.0",
+            id: a.id,
+            error: {
+              code: 3,
+              message: "execution reverted",
+              data: encodeErrorResult({
+                abi: ledgerViewsAbi,
+                errorName: "E_READSET_SHAPE",
+                args: [2],
+              }),
+            },
+          };
+        const [st, ...rest] = decodeFunctionResult({
+          abi: ledgerViewsAbi,
+          functionName: "records",
+          data: a.result,
+        }) as unknown as [readonly number[], ...unknown[]];
+        return {
+          ...a,
+          result: encodeFunctionResult({
+            abi: ledgerViewsAbi,
+            functionName: "records",
+            result: [st.map(() => 12), ...rest] as never,
+          }),
+        };
+      });
+      text = JSON.stringify(Array.isArray(asked) ? out : out[0]);
+    }
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers: res.headers,
+      text: async () => text,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+  };
+  return { fetch, lies: () => lies, honest: () => honest };
+};
+const failed = (r: { evidence?: { attempts: readonly { outcome: string; endpoint: string }[] } }) =>
   (r.evidence?.attempts ?? []).filter((a) => a.outcome === "FAILED");
 
 type Writer = Awaited<ReturnType<typeof createWriter>>;
@@ -136,37 +209,86 @@ describe("topic statements' other ends are read in calls of at most maxReadIds",
   });
 });
 
-describe("a document that states larger bounds than the reader has", () => {
-  // The SDK then sends a call over the reader's bound: the refusal is a limit, never a bad node.
-  const overstated = (limits: Record<string, number>) =>
-    createEfs({
-      rpcs: [fixture.rpcUrl, fixture.rpcUrl.replace("127.0.0.1", "localhost")],
-      deployment: { ...deployment, limits: { ...deployment.limits, ...limits } },
-    });
-
-  it("a head-snapshot read over the positions is LIMIT_EXCEEDED, never retried", async () => {
-    const o = overstated({ maxReadSetPositions: 256 });
-    const targets = Array.from({ length: 129 }, (_, i) => ({
+describe("a size refusal of a call within the document's limits (PM ruling, 2026-12-04)", () => {
+  const LOCAL = fixture.rpcUrl.replace("127.0.0.1", "localhost");
+  const targets = (from: number) =>
+    Array.from({ length: 129 }, (_, i) => ({
       kind: "address" as const,
-      address: `0x${(0x5eae00 + i).toString(16).padStart(40, "0")}` as Address,
+      address: `0x${(from + i).toString(16).padStart(40, "0")}` as Address,
     }));
-    const r = await planTag(o, writers[0] as Writer, { topic: [`ru${stamp}`], targets });
-    expect(r, JSON.stringify(r, big)).toMatchObject({
-      status: "UNKNOWN",
-      reason: { code: "LIMIT_EXCEEDED", retry: "never", revert: { error: "E_READSET_SHAPE" } },
+
+  it("one endpoint that refuses is its fault: the read moves on (head snapshots)", async () => {
+    const liar = lying("headSnapshots");
+    const o = createEfs({ rpcs: [fixture.rpcUrl, LOCAL], deployment, fetch: liar.fetch });
+    const r = await planTag(o, writers[0] as Writer, {
+      topic: [`rl${stamp}`],
+      targets: targets(0x5eaf00),
     });
+    expect(r.status, JSON.stringify(r, big)).toBe("PLANNED");
+    // The plan keeps its basis (the block the first endpoint served); the snapshots were read at it elsewhere.
+    expect(liar.lies()).toBeGreaterThan(0);
+    expect(liar.honest()).toBeGreaterThan(0);
   });
 
-  it("a records read over maxReadIds is LIMIT_EXCEEDED, on one endpoint", async () => {
+  it("one endpoint that refuses is its fault: the read moves on (records)", async () => {
+    const liar = lying("records");
+    const o = createEfs({ rpcs: [fixture.rpcUrl, LOCAL], deployment, fetch: liar.fetch });
+    const r = await topicBroader(o, BROAD, { lens: o.lens.from(AUTHORS.map((a) => a.address)) });
+    if (r.status !== "PRESENT") throw new Error(JSON.stringify(r, big));
+    expect(r.broader).toHaveLength(64);
+    expect(liar.lies()).toBeGreaterThan(0);
+    expect(failed(r).map((a) => a.endpoint)).toEqual([new URL(fixture.rpcUrl).origin]);
+  });
+
+  // A document that states larger bounds than the chain has: every endpoint refuses, so the document is wrong.
+  const overstated = (limits: Record<string, number>, fetch?: FetchLike) =>
+    createEfs({
+      rpcs: [fixture.rpcUrl, LOCAL],
+      deployment: { ...deployment, limits: { ...deployment.limits, ...limits } },
+      ...(fetch ? { fetch } : {}),
+    });
+
+  it("every endpoint refusing is LIMITS_MISMATCH, never retried (head snapshots)", async () => {
+    // Which endpoint each headSnapshots call went to: the plan carries no attempts, so count them on the wire.
+    const sel = toFunctionSelector(
+      getAbiItem({ abi: ledgerViewsAbi, name: "headSnapshots" }) as AbiFunction,
+    ).slice(2);
+    const sent: string[] = [];
+    const o = overstated({ maxReadSetPositions: 256 }, async (url, init) => {
+      if (init.body?.includes(sel)) sent.push(new URL(url).hostname);
+      const res = await globalThis.fetch(url, init as RequestInit);
+      const text = await res.text();
+      return {
+        ok: res.ok,
+        status: res.status,
+        headers: res.headers,
+        text: async () => text,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    });
+    const r = await planTag(o, writers[0] as Writer, {
+      topic: [`ru${stamp}`],
+      targets: targets(0x5eae00),
+    });
+    expect(r, JSON.stringify(r, big)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "LIMITS_MISMATCH", retry: "never", revert: { error: "E_READSET_SHAPE" } },
+    });
+    expect(sent.sort()).toEqual(["127.0.0.1", "localhost"]); // once each, then it stops
+  });
+
+  it("every endpoint refusing is LIMITS_MISMATCH, each endpoint tried once (records)", async () => {
     const o = overstated({ maxReadIds: 150 });
     const r = await topicBroader(o, BROAD, { lens: o.lens.from(AUTHORS.map((a) => a.address)) });
     expect(r, JSON.stringify(r, big)).toMatchObject({
       status: "UNKNOWN",
-      reason: { code: "LIMIT_EXCEEDED", retry: "never" },
+      reason: { code: "LIMITS_MISMATCH", retry: "never" },
     });
-    // The refused read is one failed attempt, and no other endpoint is tried.
-    expect(failed(r)).toMatchObject([{ reason: { code: "LIMIT_EXCEEDED" } }]);
-    expect(new Set(r.evidence.attempts.map((a) => a.endpoint)).size).toBe(1);
+    expect(failed(r)).toMatchObject([
+      { reason: { code: "LIMITS_MISMATCH" } },
+      { reason: { code: "LIMITS_MISMATCH" } },
+    ]);
+    expect(new Set(failed(r).map((a) => a.endpoint)).size).toBe(2);
   });
 });
 
@@ -182,6 +304,12 @@ describe("a Lens over 64 principals", () => {
     await expect(fileVersions(efs, file, { lens: many })).rejects.toThrow(/at most 64/);
     await expect(topicSynonyms(efs, SAME, { lens: many })).rejects.toThrow(/at most 64/);
     await expect(topicBroader(efs, BROAD, { lens: many })).rejects.toThrow(/at most 64/);
+  });
+
+  it("is MISUSE in openObject", async () => {
+    await expect(openObject(efs, `0x${"ab".repeat(32)}`, { lens: many })).rejects.toThrow(
+      /at most 64/,
+    );
   });
 
   it("is MISUSE in openFile, planEditFile, folderNames and fileNames", async () => {

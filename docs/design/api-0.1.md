@@ -307,6 +307,7 @@ export interface WalletMismatch {
 }
 export type ReasonCode =
   | "RPC_UNAVAILABLE" | "RPC_ERROR" | "BASIS_STALE" | "REORGED" | "LIMIT_EXCEEDED"
+  | "LIMITS_MISMATCH"           // every endpoint refused, for its size, a read within the document's limits: retry never
   | "NOT_VERIFIED_DEPLOYMENT" | "UNSUPPORTED_PROFILE" | "GATEWAY_UNAVAILABLE" | "DIGEST_MISMATCH"
   | "POLICY_BLOCKED" | "INVALID_RESUME_TOKEN" | "TOO_LARGE" | "CHAIN_MISMATCH"
   | "JOURNAL_UNAVAILABLE" | "OVER_TX_GAS_CAP" | "STALE" | "WALLET_MISMATCH" | "USER_REJECTED" | "BUSY"
@@ -502,9 +503,9 @@ tier. The result has four parts:
     missing `next` is the end. The scan ends early once every standing public version has been returned, unless
     `includeRemoved` is set (removed versions can lie further back) or the list moved since the first page.
   - A page reads its entries' heads in calls of at most `limits.maxReadIds` (64) entries, in one batch at the one
-    block. A call the reader refuses as too large is the reader's bound, never a bad node: the public tier is
-    `UNKNOWN` with `LIMIT_EXCEEDED` (`retry: "never"`), the decision and the Lens tier stay exact, and no other
-    endpoint is tried (it would answer the same).
+    block. Those calls are within the deployment document's limits, so an endpoint that refuses one for its size is
+    at fault and the read moves to the next endpoint. If every endpoint refuses, the document's limits don't match
+    the chain: the read is `UNKNOWN` with `LIMITS_MISMATCH` (`retry: "never"`), after one attempt per endpoint.
   - `changed`: the list's `count` or `live` differs from the first page's (the cursor carries them): the scan
     carries on, and the view can offer a refresh. A remove and a restore that cancel out are not seen.
   - The cursor also carries the lowest entry the pages so far returned (`lowest`): a later page's entries must all
@@ -988,8 +989,10 @@ target too, so an endpoint's false head report reverts instead of turning a revi
   bound target, from `LedgerViews.headSnapshots` `targets`, read in the same batch at the same basis. The same call's
   `snapshots` are a **consistency check**: each is compared with the computed hash and a difference fails over to the
   next endpoint before any review is shown. A snapshot is never an expected value. The snapshots are read in calls of
-  at most `limits.maxReadSetPositions` (128) positions; a call the reader refuses for its shape (`E_READSET_SHAPE`) is
-  `UNKNOWN` with `LIMIT_EXCEEDED` (`retry: "never"`), never a bad node.
+  at most `limits.maxReadSetPositions` (128) positions, and at most `limits.maxReadCount` (256) principal-positions.
+  An endpoint that refuses such a call for its shape (`E_READSET_SHAPE`) is at fault and the plan moves to the next
+  endpoint; when every endpoint refuses, the plan is `UNKNOWN` with `LIMITS_MISMATCH` (`retry: "never"`, the revert
+  attached): the document's limits don't match the chain.
 - **A restore** binds the target it hashed: the head's stored last bound target (no depth limit), its kind the head's
   own `targetKind`. Unguarded, the binding's history (`historyAt`, as `listRemoved` shows it) must name the same
   target too, else the plan fails over; a history past the walk's bound refuses HISTORY_UNKNOWN as before.
@@ -1548,7 +1551,7 @@ explicitly: there is no default root, and no link format names one. A path link 
 folder. `openObject(efs, id, { lens? })` says what an
 object link's id is, in one batched read: a folder record is `FOLDER { folder, owner }`, a created subject is
 `FILE { file, creator, open }` (opened under the Lens), anything else `ABSENT_PROVEN`; a record of another Type is
-INVALID. The kind is fixed by the id, so the answer never changes. The kind read carries the file's HEAD read in the
+INVALID. A Lens over 64 principals is MISUSE, thrown before any read. The kind is fixed by the id, so the answer never changes. The kind read carries the file's HEAD read in the
 same batch (discarded unless the id is a file), and `open` is read at that basis on that endpoint with every openFile
 check, so a file link costs the round trips of openFile alone. The kind decides routing, so once an endpoint has read
 it and its HEAD or revision read then failed the way a healthy endpoint can (unreachable, a JSON-RPC error, or a

@@ -14,7 +14,7 @@
 // or taken back is listed only with `includeRemoved`, and without a revision (its head shows target 0).
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
-import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs, Lens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -473,17 +473,11 @@ export async function fileVersions(
             outs[k],
           );
           if (!got.ok) return got;
-          // A refusal of the call's size is the reader's bound, not a bad node: no other endpoint answers otherwise,
-          // so the public tier is UNKNOWN here and the read never fails over.
+          // The chunk is within the document's limits: a refusal of its size is this endpoint's fault, or, from every
+          // endpoint, a document that doesn't match the chain (LIMITS_MISMATCH).
           if (got.value[0].some((x) => chainStatus(x) === "LIMIT_EXCEEDED"))
-            return done(
-              unknown(
-                reason(
-                  "LIMIT_EXCEEDED",
-                  "never",
-                  `authorHeads refused ${part.length} entries in one call (the deployment document's limits.maxReadIds is ${bound})`,
-                ),
-              ),
+            return limitsRefused(
+              `authorHeads refused ${part.length} entries in one call, within the deployment document's limits.maxReadIds (${bound})`,
             );
           st.push(...got.value[0]);
           authors.push(...got.value[1]);

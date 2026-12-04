@@ -26,7 +26,7 @@ import {
 import { decodeRevert } from "../actions/send.js";
 import type { PlannedAction } from "../actions/split.js";
 import type { CallRequest } from "../chain/basis.js";
-import type { Step } from "../chain/pool.js";
+import { limitsRefused, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { EfsFault, reason } from "../core/errors.js";
@@ -110,27 +110,22 @@ export function headSnapshotsCall(
 const revertDataOf = (d: unknown): unknown =>
   typeof d === "string" ? d : (d as { data?: unknown } | undefined)?.data;
 
-/** A headSnapshots reply of `count` heads, or the endpoint's fault (fail over), or the reader's bound (no failover). */
+/**
+ * A headSnapshots reply of `count` heads, or the endpoint's fault (fail over). The SDK asks within the document's
+ * limits (snapshotChunk), so a refusal of the read-set's shape (E_READSET_SHAPE) is limitsRefused: this endpoint's
+ * fault, or, from every endpoint, a document that doesn't match the chain.
+ */
 export function decodeHeadSnapshots(
   out: RpcOutcome | undefined,
   count: number,
 ): Step<{ snapshots: readonly Hex[]; targets: readonly Hex[] }> {
   if (!out?.ok) {
-    // The reader refusing the read-set's shape is its bound, not a bad node: every endpoint answers the same.
     const rev = out?.kind === "rpc" ? decodeRevert(revertDataOf(out.data)) : null;
     if (rev?.error === "E_READSET_SHAPE")
-      return {
-        ok: false,
-        retryElsewhere: false,
-        reason: {
-          ...reason(
-            "LIMIT_EXCEEDED",
-            "never",
-            `headSnapshots refused ${count} heads in one call (E_READSET_SHAPE ${String(rev.args?.[0] ?? "?")})`,
-          ),
-          revert: rev,
-        },
-      };
+      return limitsRefused(
+        `headSnapshots refused ${count} heads in one call (E_READSET_SHAPE ${String(rev.args?.[0] ?? "?")}), within the deployment document's limits`,
+        { revert: rev },
+      );
     return {
       ok: false,
       retryElsewhere: true,

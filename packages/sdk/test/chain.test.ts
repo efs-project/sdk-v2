@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it, vi } from "vitest";
-import { createPool, onEndpoint } from "../src/chain/pool.ts";
+import { createPool, limitsRefused, onEndpoint } from "../src/chain/pool.ts";
 import {
   endpointOrigin,
   type FetchLike,
@@ -67,6 +67,42 @@ describe("endpoint pool", () => {
     }));
     expect(r.ok).toBe(false);
     expect(r.attempts).toHaveLength(1);
+  });
+  // A size refusal of a call within the document's limits (PM ruling, 2026-12-04): one endpoint's is its fault and
+  // the read moves on; LIMITS_MISMATCH (the document doesn't match the chain) only when every endpoint says so.
+  const refuses = (who: readonly string[]) => async (s: { port: { label: string } }) =>
+    who.includes(s.port.label)
+      ? limitsRefused("refused within the document's limits")
+      : { ok: true as const, value: s.port.label };
+  it("a size refusal within the document's limits fails over", async () => {
+    const pool = createPool(1, [fakePort("a", 1), fakePort("b", 1)]);
+    const r = await onEndpoint(pool, refuses(["a"]));
+    expect(r.ok && r.value).toBe("b");
+    expect(r.attempts[0]?.reason?.code).toBe("LIMITS_MISMATCH");
+  });
+  it("ends LIMITS_MISMATCH, never retried, only when every endpoint refuses", async () => {
+    const pool = createPool(1, [fakePort("a", 1), fakePort("b", 1)]);
+    const r = await onEndpoint(pool, refuses(["a", "b"]));
+    expect(r).toMatchObject({ ok: false, reason: { code: "LIMITS_MISMATCH", retry: "never" } });
+    expect(r.attempts).toHaveLength(2);
+  });
+  it("one endpoint's refusal and another's failure end as an endpoint fault, not LIMITS_MISMATCH", async () => {
+    for (const ports of [
+      [fakePort("a", 1, true), fakePort("b", 1)],
+      [fakePort("b", 1), fakePort("a", 1, true)],
+      [fakePort("w", 5), fakePort("b", 1)],
+    ]) {
+      const pool = createPool(1, ports);
+      const r = await onEndpoint(pool, async (s) => {
+        if (s.port.label === "b") return limitsRefused("refused within the document's limits");
+        const out = await s.request("eth_blockNumber", []);
+        return out.ok
+          ? { ok: true, value: "x" }
+          : { ok: false, retryElsewhere: true, reason: out.reason };
+      });
+      expect(r.ok).toBe(false);
+      expect(!r.ok && r.reason.code, ports.map((p) => p.label).join()).not.toBe("LIMITS_MISMATCH");
+    }
   });
 });
 

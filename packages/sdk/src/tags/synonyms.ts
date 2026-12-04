@@ -9,7 +9,7 @@
 // from the SAME statements that name it (Keys.backlinkList(SAME, topic)). Whether it holds is the Lens law at its
 // position: the first Lens author with a stance there decides (BOUND: the same, MASKED: not), whoever filed the entry.
 // At most 4 hops, cycle-safe, at most 16 topics, at most 16 newest entries per list; a view that hit a bound says so.
-import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs, Lens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, hexToBytes, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
@@ -108,8 +108,9 @@ type Edge = {
 /**
  * @internal Each id's topic kind (word page or path record), from LedgerViews.records in calls of at most
  * limits.maxReadIds ids, all in one batch at the basis. The validator admits a first SAME or BROADER only between
- * topics, so a record that is not one is the endpoint's fault (fail over). A call the reader refuses as too large is
- * its bound, not a bad node: LIMIT_EXCEEDED, never, with no failover.
+ * topics, so a record that is not one is the endpoint's fault (fail over). The calls are within the document's limits,
+ * so one the reader refuses for its size is limitsRefused: this endpoint's fault, or, from every endpoint, a document
+ * that doesn't match the chain (LIMITS_MISMATCH).
  */
 async function topicKinds(
   ctx: Ctx,
@@ -139,15 +140,9 @@ async function topicKinds(
     );
     if (!rec.ok) return rec;
     if (rec.value[0].some((x) => chainStatus(x) === "LIMIT_EXCEEDED"))
-      return {
-        ok: false,
-        retryElsewhere: false,
-        reason: reason(
-          "LIMIT_EXCEEDED",
-          "never",
-          `records refused ${part.length} ids in one call (the deployment document's limits.maxReadIds is ${bound})`,
-        ),
-      };
+      return limitsRefused(
+        `records refused ${part.length} ids in one call, within the deployment document's limits.maxReadIds (${bound})`,
+      );
     if (rec.value[0].length !== part.length || rec.value[1].length !== part.length)
       return badReply("records (one per id)");
     for (const [i, x] of part.entries()) {

@@ -90,6 +90,12 @@ depend on anything in this repository yet.
 - **A fixed-fee notice can be lost.** FIXED_FEE_CHANGED (the chain's base fee is not the document's) rides on a send's
   progress; when the wallet then rejects the request, the result carries the rejection and the notice is dropped. A
   follow-up (PM ruling, 2026-12-04).
+- **Some read bounds are the number 64, not the document's.** The Lens cap (MISUSE over 64 principals) is a constant,
+  not `limits.maxLensPrincipals`, and readers throw it in two spellings; the tag reads' `READ_IDS`, openFile's Lens
+  reader and planEditFile's key reads chunk at 64, not `limits.maxReadIds`; planEditFile's guard set is sized by
+  `maxReadSetPrincipals` alone; and the document accepts 0 for `maxReadSetPositions` and `maxReadCount`. All match the
+  current reader. A Realm whose document states other numbers needs these read from it first (v1 SDK dev review of
+  the read-bound audit, 2026-12-04).
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 

@@ -1728,6 +1728,8 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
       evidence: none,
     };
   const target = lower(id);
+  if (o.lens && uniquePrincipals(o.lens.principals).length > 64)
+    throw misuse("a Lens names at most 64 principals");
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED")

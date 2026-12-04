@@ -370,8 +370,9 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
 - At most 4 hops, cycle-safe, and at most 16 lists per view. A view that hits a limit says so.
 - Each synonym is one more list read, and the result reports which lists it merged.
 - `topicSynonyms` and `topicBroader` check each statement's other end is a topic (a word page or a path record) with
-  `LedgerViews.records`, in calls of at most `limits.maxReadIds` (64) ids at one block. A call the reader refuses as
-  too large is `UNKNOWN` with `LIMIT_EXCEEDED` (`retry: "never"`), and no other endpoint is tried.
+  `LedgerViews.records`, in calls of at most `limits.maxReadIds` (64) ids at one block. An endpoint that answers
+  such a call LIMIT_EXCEEDED is at fault and the read moves on; when every endpoint does, the view is `UNKNOWN` with
+  `LIMITS_MISMATCH` (`retry: "never"`): the deployment document's limits don't match the chain.
 
 `topicItemsMerged` builds it (rulings of 2026-11-26, planning spec 3.5):
 

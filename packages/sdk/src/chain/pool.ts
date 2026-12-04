@@ -50,6 +50,17 @@ export type Step<T> =
   | { ok: true; value: T }
   | { ok: false; retryElsewhere: boolean; reason: Reason };
 
+/**
+ * A reader refused, for its size, a call the SDK made within the deployment document's limits: a wrong endpoint, or a
+ * document whose limits don't match the chain. The read moves to the next endpoint; onEndpoint ends LIMITS_MISMATCH
+ * only when every endpoint said so.
+ */
+export const limitsRefused = (detail: string, extra: Partial<Reason> = {}): Step<never> => ({
+  ok: false,
+  retryElsewhere: true,
+  reason: { ...reason("LIMITS_MISMATCH", "never", detail), ...extra },
+});
+
 export interface Pool {
   readonly chainId: number;
   readonly ports: readonly RpcPort[];
@@ -163,5 +174,13 @@ export async function onEndpoint<T>(
     last = step.reason;
     if (!step.retryElsewhere) break;
   }
+  // The document's limits are wrong only if every endpoint refused within them; otherwise the refusal was one
+  // endpoint's fault, and the read is UNKNOWN as any read that no endpoint answered.
+  if (last.code === "LIMITS_MISMATCH" && attempts.some((a) => a.reason?.code !== "LIMITS_MISMATCH"))
+    last = reason(
+      "RPC_ERROR",
+      "transient",
+      `an endpoint refused a read within the deployment document's limits (${last.detail ?? ""})`,
+    );
   return { ok: false, reason: last, attempts };
 }
