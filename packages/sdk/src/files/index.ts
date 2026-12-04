@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /**
- * `@efs/sdk/files`: verified byte reads (open a file, read ranges or the whole file, or stream verified chunks), a
+ * `@efs/sdk/files`: verified byte reads (open a file, read ranges or the whole file, or stream verified chunks; or
+ * readPath, readText and readJson by path in one call), a
  * revision's history (revisionHistory: its parent chain, newest first), and
  * the edit planner (planEditFile: a new revision of an existing file, for writer.runSequence), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
@@ -122,6 +123,8 @@ export type {
 export { checkRetrieval, planAddLocation } from "./location.js";
 export type { MediaTypeCheck } from "./media.js";
 export { MAX_MEDIA_TYPE_BYTES, normalizeMediaType } from "./media.js";
+export type { JsonRead, PathInput, PathRead, ReadPathOpts, TextRead } from "./read.js";
+export { readJson, readPath, readText } from "./read.js";
 export type {
   LastBound,
   ListRemovedOpts,

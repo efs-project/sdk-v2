@@ -701,6 +701,27 @@ tier. The result has four parts:
 - `ABSENT_PROVEN`: the subject was never created. `UNKNOWN`: the deployment isn't verified, every endpoint is behind
   (`BEHIND`), or the reads failed. A cursor for another file, Lens or `includeRemoved` setting is MISUSE.
 
+### Reading by path (`readPath`, `readText`, `readJson`, 0.1)
+
+`readPath(efs, path, { from?, lens?, maxSegments?, maxBytes?, allowOrigins?, otherLocations? })` resolves the names
+(`resolvePath`), opens what they name (`openFile`, at a block no older than the path's) and reads its bytes
+(`readBytes`), in one call. `path` is `"/a/b.txt"`, `"a/b.txt"` or `["a", "b.txt"]`: names are split on "/" and taken
+as written, with no percent-decoding. An empty name (`"a//b"`, a trailing "/") or no names is MISUSE.
+
+- **It never throws for what it reads.** The answer is `VERIFIED { bytes, file, path, read }`, or the first step that
+  did not succeed, as `stage` with that step's own status and result: `stage: "path"` with resolvePath's status
+  (`ABSENT_PROVEN`, `MASKED`, `NOT_A_FOLDER`, `INVALID`, `UNKNOWN`) or `NOT_A_FILE` when the path ends at a folder;
+  `stage: "open"` with openFile's status and `open`; `stage: "bytes"` with readBytes' grade and `read`.
+- **`from`** defaults to the Realm's root folder (`deployment.root`).
+- **The Lens.** With no `lens`, the path is resolved and the file opened under the client's default Lens, exactly as
+  resolvePath and openFile do on their own. readPath has no default of its own, so when the default changes (an
+  Everyone Lens, for example), it changes there, in one place.
+- **`readText`** decodes the verified bytes as UTF-8 with a fatal decoder, after removing one leading byte order mark
+  (EF BB BF; a second stays in the text): `VERIFIED { text }`, or `NOT_TEXT` (`stage: "decode"`, with the bytes),
+  never replacement characters.
+- **`readJson`** parses that text (`JSON.parse`): `VERIFIED { text, value }`, `NOT_JSON` (`stage: "decode"`, with the
+  text) or `NOT_TEXT`.
+
 ### A revision's history (`revisionHistory`, 0.1)
 
 `OpenedFile.parent` is the revision an edit was made from (the parent word of a files-child/1 record); a file's first
@@ -2095,7 +2116,10 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planRestoreEntries` | function | Plan putting your removed entries back (released or hidden), each to the target it had before. |
 | `planUnhideEntries` | function | Plan removing your hides (RELEASE of your own MASKED entries): the Lens falls through to the next author's entry at each name again. |
 | `readBytes` | function | Read the whole file, verified, bounded by maxBytes. |
+| `readJson` | function | readText, then the text as JSON (JSON.parse, after the same removal of one leading byte order mark): VERIFIED with `value`, NOT_JSON (stage "decode", with the text) when it does not parse, or NOT_TEXT when it is not UTF-8. |
+| `readPath` | function | Read a file by path in one call: resolvePath from `o.from` (default: the Realm's root folder), openFile on what the path names, then readBytes. |
 | `readRange` | function | Read [offset, offset + length) of an opened file, verified. |
+| `readText` | function | readPath, then the bytes as UTF-8 text: VERIFIED with `text`, or NOT_TEXT (stage "decode", with the bytes) when they are not valid UTF-8 (never decoded with replacement characters). |
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
 | `revisionHistory` | function | A file's revision history from `from`: that revision, then the revision it was edited from (OpenedFile.parent), and so on to the file's first revision, newest first, every one read at one block (one pin, one endpoint), up to `max`. |
 | `unverifiedChunks` | function | Stream a whole file, emitting external bytes before they can be verified. |
@@ -2151,6 +2175,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `HistoryOpts` | interface | revisionHistory's options: `max`, and the call options every read takes. |
 | `HomeOpen` | type |  |
 | `HomeRef` | interface | A home: an address as a folder parent (design §12.5). |
+| `JsonRead` | type | What readJson read: VERIFIED with `value`, NOT_JSON or NOT_TEXT (stage "decode"), or readPath's answer. |
 | `LastBound` | type | What an entry pointed at before it was removed, read from its history: - KNOWN: the target of its last BIND, which Restore binds again; - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is nothing to restore, and Unhide (planUnhideEntries) removes the hide; - UNKNOWN: the history is deeper than the walk's bound, or the endpoint can't walk it (`reason`); never a guess. |
 | `LensVersion` | type | A Lens author's version, with their place in the Lens. |
 | `LensView` | interface | What a reader with this Lens sees at a name. |
@@ -2169,11 +2194,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OpenPathOpts` | interface |  |
 | `OpenResult` | type |  |
 | `ParentRef` | type | Where entries live: a folder (a files-directory/1 record) or a home (an address). |
+| `PathInput` | type | A path: "/a/b.txt" or "a/b.txt" (names split on "/", taken as written), or the names themselves. |
 | `PathOpen` | type |  |
+| `PathRead` | type | What readPath read: VERIFIED bytes, or the first step that did not succeed (`stage`) with that step's result. |
 | `PathResolution` | type |  |
 | `PathStep` | interface |  |
 | `PublicVersions` | type | The public tier: everyone else, newest first author first (by first HEAD statement, never by latest edit). |
 | `ReadOpts` | interface |  |
+| `ReadPathOpts` | interface | readPath's options: resolvePath's (the Lens, `maxSegments`), readBytes' byte options, and where the path starts. |
 | `RemovedCursor` | interface | Continues a removed-entries listing: an index into the author's scope list, for the same folder and author. |
 | `RemovedPage` | type |  |
 | `RemovedRow` | type |  |
@@ -2191,6 +2219,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RevisionRef` | interface |  |
 | `StreamFailure` | interface |  |
 | `StreamOpts` | interface |  |
+| `TextRead` | type | What readText read: VERIFIED with `text`, NOT_TEXT (stage "decode") with the bytes, or readPath's answer. |
 | `UnhideEntriesInput` | interface |  |
 | `UnhideReview` | interface |  |
 | `UnhideReviewItem` | interface |  |

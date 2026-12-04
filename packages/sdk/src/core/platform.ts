@@ -23,6 +23,17 @@ export function utf8Encode(text: string): Uint8Array {
 export function utf8DecodeLossy(bytes: Uint8Array): string {
   return new (g().TextDecoder)("utf-8", { ignoreBOM: true }).decode(bytes);
 }
+/**
+ * Strict UTF-8 decode: undefined when any byte sequence is malformed (never U+FFFD). One leading byte order mark is
+ * removed (ignoreBOM false); a second stays in the text.
+ */
+export function utf8DecodeStrict(bytes: Uint8Array): string | undefined {
+  try {
+    return new (g().TextDecoder)("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
 export function setTimer(fn: () => void, ms: number): unknown {
   return g().setTimeout(fn, ms);
 }
