@@ -335,6 +335,33 @@ describe("a read that proves nothing never moves a save (PM ruling, 2026-12-04)"
     });
   });
 
+  it("a part takes its attempt's block only when its save already knows its chain", async () => {
+    // A save whose record lacks the chain (genesisHash) and the part's block: as after a crash between the attempt's
+    // write and the save's. The attempt's block may belong to a chain since reset, so it is not copied: copying it
+    // would stamp it with the current chain's genesis and hold every later read on this chain BEHIND.
+    const s = await savedOnce("seq-no-chain.txt");
+    const seq = await s.journal.getSequence(s.sequenceId);
+    if (!seq) throw new Error("no sequence");
+    const { genesisHash: _g, ...bare } = seq;
+    void _g;
+    await s.journal.putSequence({
+      ...bare,
+      parts: seq.parts.map(({ committedAt: _p, ...part }) => part),
+    });
+    expect((await s.journal.get(s.planId))?.committedAt).toBeDefined();
+    const view = openJournal(stuckAt(s.basisBlock), { journal: s.journal });
+    const p = await view.reconcileSequence(s.sequenceId);
+    expect({ state: p.state, committed: p.committed, final: p.final }).toEqual({
+      state: "COMPLETE",
+      committed: 1,
+      final: false,
+    });
+    const after = await s.journal.getSequence(s.sequenceId);
+    expect(after?.parts[0]).toMatchObject({ committed: true });
+    expect(after?.parts[0]).not.toHaveProperty("committedAt");
+    expect(after).not.toHaveProperty("genesisHash");
+  });
+
   it("an endpoint that answers no ledger read leaves it as it was", async () => {
     const s = await savedOnce("seq-no-answer.txt");
     const head = BigInt((await rpc("eth_blockNumber")) as Hex);

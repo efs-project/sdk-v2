@@ -676,9 +676,14 @@ function sequenceCore(efs: Efs, journal: Journal) {
             // A read that proved nothing (it failed, or its endpoint was behind the block the admission was seen
             // at): reconcile left the attempt COMMITTED, and the part follows its attempt record. It stays
             // committed, not final, with the block it was seen at: "Saved · confirming", never back to "Saving".
+            // The attempt's block is copied only when this save already knows its chain: with no genesisHash yet, the
+            // stamp below would read the CURRENT chain's genesis, and a block from a chain since reset would then hold
+            // every read on this one BEHIND.
             p.committed = true;
-            p.final = false;
-            if (!p.committedAt && kept.committedAt) p.committedAt = kept.committedAt;
+            p.final = kept.final !== false;
+            if (kept.publication !== undefined) p.publication = kept.publication;
+            if (!p.committedAt && kept.committedAt && r.genesisHash)
+              p.committedAt = kept.committedAt;
             continue;
           }
           // Not decided, or reorged out after a COMMITTED: in flight again (sending it again is the user's
