@@ -15,9 +15,11 @@ proved it.
 
 ```js
 const efs = createEfs({ rpcs: [rpcUrl], deployment }); // the efs-deployment document you ship
-const pin = await efs.at("latest"); // VERIFIED | MISMATCH | UNKNOWN
+const pin = await efs.pin(); // VERIFIED | MISMATCH | UNKNOWN
 ```
-Show chain data as EFS data only after VERIFIED. UNKNOWN means "can't check right now", never "not EFS".
+Show chain data as EFS data only after VERIFIED. UNKNOWN means "can't check right now", never "not EFS". Every read
+pins for itself through `efs.at()`, the same check with a fresh basis per read, never older than a block this client
+has already read (the read floor) nor than `atLeast`; call it yourself only to pass `atLeast` or a policy.
 
 ## 2. Open and read a file
 
@@ -71,7 +73,9 @@ and the ledger decides.
 
 ```js
 const made = await planCreateFolder(efs, writer, { folder: parent, name: "notes", lens }); // parent: always yours to name
-const page = await listFolder(efs, made.review.created, { lens }); // COMPLETE, PARTIAL (keep reading) or UNKNOWN
+const page = await listFolder(efs, made.review.created, { lens }); // COMPLETE, PARTIAL or UNKNOWN; `next` means more
+// PARTIAL with `next`: keep reading (pass it as `cursor`). PARTIAL with no `next`: the listing ended (a page reached
+// from a cursor is never COMPLETE). listFolderAll reads every page for you.
 const object = await openObject(efs, idFromALink, { lens }); // FOLDER | FILE | ABSENT_PROVEN: route by the id itself
 ```
 Create, rename and move (`planMoveEntries`), remove (`planRemoveEntries`: it releases, so the next author's entry at

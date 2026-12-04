@@ -179,7 +179,7 @@ counted as v1 not having the feature.
 
 ## Docs out of step with the code
 
-- api-0.1 §5's `FilesReader` (`efs.files`, `history`, `placements`, `pathsOf`, `changedSince`, `listAll`,
-  `ResultStore`, …) and §7's `writer.plan.{mkdir,put,update,link,copy,batch}`, `Review.fee` and a bytes-in
+- api-0.1's original `FilesReader` sketch (`efs.files`, `history`, `placements`, `pathsOf`, `changedSince`,
+  `listAll`, `ResultStore`, …; moved out of §5 to an appendix on 2026-12-04) and §7's `writer.plan.{mkdir,put,update,link,copy,batch}`, `Review.fee` and a bytes-in
   `PutContent` describe APIs that were never built. The export index at the end of api-0.1 matches the code; cite it.
 - `maxParts` in files/edit.ts says "about 0.5 MB"; 64 parts of 16 KiB is about 1 MiB (LIMITATIONS.md is right).

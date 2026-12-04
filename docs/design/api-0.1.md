@@ -459,204 +459,11 @@ string that an app places in its route, for example after `#/files/`:
 
 ## 5. Files reader (`@efs/sdk/files`)
 
-**The interface below is the original sketch, and much of it was never built:** a `files` member on the client,
-`history` (it ships as `revisionHistory`, with another shape: below), `placements`, `pathsOf`, `changedSince`, `listAll`
-and `ResultStore`, among others. What ships is the free functions in the subsections that follow and in the export
-index at the end of this file. v1-parity.md lists the gaps.
-
-```ts
-export interface FilesReader {
-  resolve(path: string | readonly NameInput[], o?: ReadOpts): Promise<ResolveResult>;  // segments are already decoded
-  list(dir: FolderRef, o?: ListOpts): Promise<DirectoryPage>;
-  listAll(dir: FolderRef, o: ListAllOpts): Promise<DirectoryListing>;    // bounded by o.maxPages
-  lookup(dir: FolderRef, name: NameInput, o?: ReadOpts): Promise<EntryResult>;
-  open(target: FileRef | RevisionRef | DirectoryEntry, o?: ReadOpts): Promise<OpenResult>;
-  read(opened: OpenedFile, range: { offset: bigint; length: bigint }, o?: CallOpts): Promise<ByteRangeResult>;
-  /** Verified chunks only. Pull-based (respects backpressure); cancel() or the AbortSignal stops gateway fetches. */
-  stream(opened: OpenedFile, o?: StreamOpts): ReadableStream<Uint8Array>;
-  bytes(opened: OpenedFile, o?: BytesOpts): Promise<BytesResult>;          // one-shot, size-capped
-  history(file: FileRef, o?: HistoryOpts): Promise<HistoryPage>;
-  placements(object: FileRef | FolderRef, o?: ReadOpts): Promise<PlacementsResult>; // parents one level up
-  pathsOf(object: FileRef | FolderRef, o?: ReadOpts & { limit?: number }): Promise<PathsResult>; // up to N root chains
-  changedSince(dirs: readonly FolderRef[], basis: Basis, o?: ReadOpts): Promise<ChangeResult>; // one multicall
-  locations(revision: RevisionRef, o?: ReadOpts): Promise<LocationsResult>; // every carrier for the sha256
-}
-
-**Streaming (shipped in 0.1).** The portable core compiles without DOM types, so streaming ships in two layers:
-`fileChunks(efs, opened, o)` in `@efs/sdk/files` is an async iterator of verified chunks that works in every runtime,
-and `streamFile(efs, opened, o)` in `@efs/sdk/web` wraps it as a pull-based `ReadableStream<Uint8Array>` (one window
-per pull). `StreamOpts`: `offset`, `length`, `windowBytes` (rounded up to whole 8,160-byte chunks; default 16
-chunks), `maxBytes` (the buffering cap for external files) and `signal`.
-- Ledger layouts stream window by window, and each chunk record is verified before its bytes are emitted. A
-  whole-file stream also checks the author's sha256 claim at the end, so it can never disagree with `readBytes`.
-- External files have a single digest for the whole body, so they are fetched and verified first, then emitted.
-  Bytes that fail are never emitted.
-- A stream that cannot continue throws or errors with `EfsFault("STREAM_FAILED")`, with details
-  `{ grade, reason, emitted }`. Resume with `offset + emitted`. Cancel (`return()`, `cancel()` or the signal) aborts
-  the requests in flight.
-- **Opt-in unverified playback**: `streamUnverified(efs, opened, o)` in `@efs/sdk/web` returns `{ stream, result }`,
-  and `unverifiedChunks` in `@efs/sdk/files` is the iterator form. External bytes are emitted as they arrive, before
-  they can be verified, and `result` (which never rejects) settles to VERIFIED or MISMATCH once the whole body has
-  been read. A MISMATCH also errors the stream. Fail-over to the next location happens only before the first byte.
-  Whole files only. An https or content-addressed answer is streamed as it arrives, whatever the file's size, with
-  three exceptions, each read whole and verified before any byte is emitted, within `gateways.maxBytes`:
-  - an id that can serve other bytes later (bzz://);
-  - a web3:// location;
-  - an answer whose declared length differs from the file's (a compressed answer, say).
-
-  Over the cap, the first two are skipped (an over-cap web3 location is TOO_LARGE before any request, so it never
-  redirects). An answer whose length differs is tried last, after every other location, and then streamed.
-  `gateways.timeoutMs` bounds the time to the headers and the idle time between chunks. Ledger layouts are verified
-  per chunk and settle VERIFIED. Verified seeking into IPFS content will come from per-block CID verification, never
-  from unverified ranges.
-
-/** A name as text (encoded to UTF-8 as given; the SDK never re-normalizes it) or as exact bytes. */
-export type NameInput = string | Uint8Array;
-
-export interface ListOpts extends ReadOpts {
-  limit?: number;                         // ≤ 64 rows per page
-  resume?: ResumeToken;
-  // Filtering by kind (the MVP's "filter by schema") is built as `kinds`, one vocabulary for every view
-  // (VIEW_KINDS / ViewKind: file, folder, other, subject, revision, topic, address, invalid): see "Kinds, one
-  // vocabulary in every view" in section 7 and listFolder's `kinds` (ListFolderOpts).
-  kinds?: readonly ViewKind[];
-  include?: { header?: boolean };         // size, media type, admission (default true)
-}
-
-export interface ResolveResult {
-  kind: "efs.resolve";
-  status: "PRESENT" | "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID" | "NOT_A_FOLDER";
-  /** One link per segment, root first. Drives the breadcrumb. Stops at the first non-PRESENT segment. */
-  chain: readonly { name: string; entry: DirectoryEntry }[];
-  target?: FolderRef | FileRef;
-  failedAt?: number;                      // segment index
-  reason?: Reason;
-  basis: Basis; lens: Lens; evidence: Evidence;
-}
-
-/** Common to every entry. `name` is the decoded text; `nameBytes` are the exact on-chain bytes, which rename,
- *  lookup and remove reuse. Render `name` in a translate="no" element. */
-interface EntryBase { name: string; nameBytes: Hex; position: Hex }
-
-/** One winning author. */
-interface Winner {
-  author: PrincipalId; lensIndex: number;
-  binding: { revision: bigint; admission: bigint; block?: bigint };
-}
-
-export type DirectoryEntry =
-  | (EntryBase & Winner & { status: "PRESENT"; kind: "folder"; target: FolderRef;
-                            children?: { count: bigint } | { count: "UNKNOWN" } })
-  | (EntryBase & Winner & { status: "PRESENT"; kind: "file"; target: FileRef;
-                            head?: FileHead })                        // absent when include.header is false
-  /** The winner masked this position (a "whiteout"): it hides every lower author's entry. `target` is what the
-   *  winner had bound, if known. */
-  | (EntryBase & Winner & { status: "MASKED"; kind: "masked"; target?: FolderRef | FileRef })
-  /** No single winner: several Lens principals at equal priority disagree (resolveNoTiebreak). */
-  | (EntryBase & { status: "CONFLICT"; candidates: readonly Candidate[] })
-  /** The position could not be resolved at this basis (e.g. a reader returned UNKNOWN). Never "absent". */
-  | (EntryBase & { status: "UNKNOWN"; reason: Reason })
-  /** An on-chain row that fails Files rules (returned, never dropped). */
-  | (EntryBase & { status: "INVALID"; reason: Reason; raw?: Hex });
-
-export interface FileHead {
-  revision: RevisionRef; size: bigint; admission: bigint;
-  /** Syntax-validated `type/subtype` (≤ 127 bytes) or null. Untrusted: never use it for rendering decisions.
-   *  Until contracts ship properties (C4/C5), it is derived from the name's extension (`source: "extension"`). */
-  mediaType: string | null; mediaTypeSource: "extension" | "property" | null;
-}
-export interface Candidate { author: PrincipalId; lensIndex: number; target?: FolderRef | FileRef; revision: bigint }
-
-export interface DirectoryPage {
-  kind: "efs.directoryPage";
-  status: "PRESENT" | "UNKNOWN" | "BASIS_STALE" | "UNSUPPORTED" | "LIMIT_EXCEEDED" | "INVALID";
-  dir: FolderRef;
-  /** Order: within each Lens principal, the order positions were first bound (binding ordinal), principals in
-   *  Lens order, deduplicated by position. Stable across pages of one scan. Across bases it is stable for
-   *  unchanged positions; new ones append. Sorting by name, date or size is client-side over loaded entries. */
-  entries: readonly DirectoryEntry[];
-  /** COMPLETE only for a scan this SDK ran from the origin to the end at ONE basis. A page reached from a
-   *  resume token is at most PARTIAL. An empty page with PARTIAL coverage means "nothing on this page", not "empty". */
-  coverage: Coverage;
-  resume?: ResumeToken;
-  reason?: Reason;
-  basis: Basis; lens: Lens; evidence: Evidence;
-}
-export type Coverage =
-  | { state: "COMPLETE" }
-  | { state: "PARTIAL"; why: "MORE_PAGES" | "RESUMED" | "LIMIT" | "GAS" | "FILTERED" }
-  | { state: "UNKNOWN"; reason: Reason };
-
-/** Resumes a query. Plain, serializable data. It carries NO evidence about the rows before it. */
-export interface ResumeToken { v: 1; query: Hex; basis: Hex; position: Hex; scanned: number }
-
-export interface EntryResult {
-  kind: "efs.entry";
-  status: "PRESENT" | "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID";
-  entry?: DirectoryEntry;      // present for every status except ABSENT_PROVEN
-  reason?: Reason; basis: Basis; lens: Lens; evidence: Evidence;
-}
-
-export interface OpenedFile {
-  file: FileRef; revision: RevisionRef; author: PrincipalId;
-  size: bigint; sha256: Hex;
-  /** 0.1 (contracts C4): the media type the revision's descriptor declares, lowercase type/subtype as the chain
-   *  admits it. A hint about the bytes, never their identity. Absent when none is declared, and always for inline
-   *  revisions (no descriptor carries one): fall back to the name's extension. */
-  mediaType?: string;
-  layout: "inline" | "span" | "external";
-  locations: readonly Location[];          // the carriers to try, in policy order
-  span?: { root: RecordId; chunkSize: number };
-}
-export type OpenResult =
-  | { kind: "efs.open"; status: "PRESENT"; file: OpenedFile; basis: Basis; lens: Lens; evidence: Evidence }
-  | { kind: "efs.open"; status: "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID";
-      reason?: Reason; basis: Basis; lens: Lens; evidence: Evidence };
-// The HEAD law: the revision a file's HEAD names must carry that file in its own file word. A HEAD bound to another
-// file's revision (the ledger admits one until the tag release refuses it) is INVALID, never that file's bytes; the
-// same for a revision link whose `file` the revision does not name. planEditFile always reads its base at the basis
-// and answers UNKNOWN (with the INVALID reason) for such a base, whether or not a media type is named.
-
-export interface Location {
-  scheme: "inline" | "ledger" | "ipfs" | "ar" | "bzz" | "https" | "web3" | (string & Record<never, never>);
-  uri?: string; descriptor?: RecordId;
-  other?: { publisher: PrincipalId };   // the bytes came from another location of them (the digest list)
-}
-
-export type ByteGrade =
-  | "VERIFIED"            // checked against sha256 (whole file) or per span chunk
-  | "UNVERIFIED_RANGE"    // bytes returned but cannot be verified yet (whole-file digest, partial read); never show as content
-  | "MISMATCH"            // returned bytes failed the check; they are NOT handed back
-  | "UNAVAILABLE"         // every location failed
-  | "UNSUPPORTED_LOCATOR"
-  | "POLICY_BLOCKED"
-  | "UNKNOWN";
-
-export interface ByteRangeResult {
-  kind: "efs.bytes.range";
-  grade: ByteGrade;
-  offset: bigint; length: bigint;
-  bytes?: Uint8Array;                     // present only for VERIFIED, or for UNVERIFIED_RANGE when opted in
-  location?: Location;                    // where the bytes came from
-  attempts: readonly LocationAttempt[];
-  evidence: Evidence;
-}
-export interface BytesResult extends Omit<ByteRangeResult, "kind"> { kind: "efs.bytes" }
-
-export interface HistoryPage {
-  kind: "efs.history";
-  status: "PRESENT" | "UNKNOWN" | "ABSENT_PROVEN";
-  revisions: readonly { revision: RevisionRef; author: PrincipalId; admission: bigint; block?: bigint;
-                        size: bigint; mediaType: string | null; parent?: RecordId }[];
-  coverage: Coverage; resume?: ResumeToken; basis: Basis; lens: Lens; evidence: Evidence;
-}
-
-export interface ChangeResult {
-  kind: "efs.changed";
-  dirs: readonly { dir: FolderRef; status: "UNCHANGED" | "CHANGED" | "UNKNOWN"; reason?: Reason }[];
-  since: Basis; now: Basis; evidence: Evidence;
-}
-```
+What ships is the free functions in the subsections below, and every export is in the index at the end of this file.
+The original sketch of this section (a `FilesReader` member on the client, `history`, `placements`, `pathsOf`,
+`changedSince`, `listAll`, `ResultStore` and more) was never built as written; it is kept, for its history, in the
+appendix "[The original files-reader sketch](#appendix-the-original-files-reader-sketch-never-built-as-written)".
+v1-parity.md lists the gaps.
 
 ### Everyone's versions of a file (`fileVersions`, 0.1)
 
@@ -2558,3 +2365,206 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `WalletCall` | interface | One EIP-1193 request to the wallet and what the wallet answered (a result, or an error it threw). |
 
 <!-- export-index:end -->
+
+## Appendix: the original files-reader sketch (never built as written)
+
+Moved here from §5 on 2026-12-04: it was the section's opening, and readers took it for the shipped API. Much of it
+was never built: a `files` member on the client, `history` (it ships as `revisionHistory`, with another shape),
+`placements`, `pathsOf`, `changedSince`, `listAll` (it ships as `listFolderAll`, with another shape) and
+`ResultStore`, among others. Shapes that did ship differ too: `listFolder` returns `rows` with a `kind`, not
+`entries` with a `status`, and pages continue from a `cursor`, not a `resume` token. Check every shape against the
+export index above before building on it.
+
+```ts
+export interface FilesReader {
+  resolve(path: string | readonly NameInput[], o?: ReadOpts): Promise<ResolveResult>;  // segments are already decoded
+  list(dir: FolderRef, o?: ListOpts): Promise<DirectoryPage>;
+  listAll(dir: FolderRef, o: ListAllOpts): Promise<DirectoryListing>;    // bounded by o.maxPages
+  lookup(dir: FolderRef, name: NameInput, o?: ReadOpts): Promise<EntryResult>;
+  open(target: FileRef | RevisionRef | DirectoryEntry, o?: ReadOpts): Promise<OpenResult>;
+  read(opened: OpenedFile, range: { offset: bigint; length: bigint }, o?: CallOpts): Promise<ByteRangeResult>;
+  /** Verified chunks only. Pull-based (respects backpressure); cancel() or the AbortSignal stops gateway fetches. */
+  stream(opened: OpenedFile, o?: StreamOpts): ReadableStream<Uint8Array>;
+  bytes(opened: OpenedFile, o?: BytesOpts): Promise<BytesResult>;          // one-shot, size-capped
+  history(file: FileRef, o?: HistoryOpts): Promise<HistoryPage>;
+  placements(object: FileRef | FolderRef, o?: ReadOpts): Promise<PlacementsResult>; // parents one level up
+  pathsOf(object: FileRef | FolderRef, o?: ReadOpts & { limit?: number }): Promise<PathsResult>; // up to N root chains
+  changedSince(dirs: readonly FolderRef[], basis: Basis, o?: ReadOpts): Promise<ChangeResult>; // one multicall
+  locations(revision: RevisionRef, o?: ReadOpts): Promise<LocationsResult>; // every carrier for the sha256
+}
+
+**Streaming (shipped in 0.1).** The portable core compiles without DOM types, so streaming ships in two layers:
+`fileChunks(efs, opened, o)` in `@efs/sdk/files` is an async iterator of verified chunks that works in every runtime,
+and `streamFile(efs, opened, o)` in `@efs/sdk/web` wraps it as a pull-based `ReadableStream<Uint8Array>` (one window
+per pull). `StreamOpts`: `offset`, `length`, `windowBytes` (rounded up to whole 8,160-byte chunks; default 16
+chunks), `maxBytes` (the buffering cap for external files) and `signal`.
+- Ledger layouts stream window by window, and each chunk record is verified before its bytes are emitted. A
+  whole-file stream also checks the author's sha256 claim at the end, so it can never disagree with `readBytes`.
+- External files have a single digest for the whole body, so they are fetched and verified first, then emitted.
+  Bytes that fail are never emitted.
+- A stream that cannot continue throws or errors with `EfsFault("STREAM_FAILED")`, with details
+  `{ grade, reason, emitted }`. Resume with `offset + emitted`. Cancel (`return()`, `cancel()` or the signal) aborts
+  the requests in flight.
+- **Opt-in unverified playback**: `streamUnverified(efs, opened, o)` in `@efs/sdk/web` returns `{ stream, result }`,
+  and `unverifiedChunks` in `@efs/sdk/files` is the iterator form. External bytes are emitted as they arrive, before
+  they can be verified, and `result` (which never rejects) settles to VERIFIED or MISMATCH once the whole body has
+  been read. A MISMATCH also errors the stream. Fail-over to the next location happens only before the first byte.
+  Whole files only. An https or content-addressed answer is streamed as it arrives, whatever the file's size, with
+  three exceptions, each read whole and verified before any byte is emitted, within `gateways.maxBytes`:
+  - an id that can serve other bytes later (bzz://);
+  - a web3:// location;
+  - an answer whose declared length differs from the file's (a compressed answer, say).
+
+  Over the cap, the first two are skipped (an over-cap web3 location is TOO_LARGE before any request, so it never
+  redirects). An answer whose length differs is tried last, after every other location, and then streamed.
+  `gateways.timeoutMs` bounds the time to the headers and the idle time between chunks. Ledger layouts are verified
+  per chunk and settle VERIFIED. Verified seeking into IPFS content will come from per-block CID verification, never
+  from unverified ranges.
+
+/** A name as text (encoded to UTF-8 as given; the SDK never re-normalizes it) or as exact bytes. */
+export type NameInput = string | Uint8Array;
+
+export interface ListOpts extends ReadOpts {
+  limit?: number;                         // ≤ 64 rows per page
+  resume?: ResumeToken;
+  // Filtering by kind (the MVP's "filter by schema") is built as `kinds`, one vocabulary for every view
+  // (VIEW_KINDS / ViewKind: file, folder, other, subject, revision, topic, address, invalid): see "Kinds, one
+  // vocabulary in every view" in section 7 and listFolder's `kinds` (ListFolderOpts).
+  kinds?: readonly ViewKind[];
+  include?: { header?: boolean };         // size, media type, admission (default true)
+}
+
+export interface ResolveResult {
+  kind: "efs.resolve";
+  status: "PRESENT" | "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID" | "NOT_A_FOLDER";
+  /** One link per segment, root first. Drives the breadcrumb. Stops at the first non-PRESENT segment. */
+  chain: readonly { name: string; entry: DirectoryEntry }[];
+  target?: FolderRef | FileRef;
+  failedAt?: number;                      // segment index
+  reason?: Reason;
+  basis: Basis; lens: Lens; evidence: Evidence;
+}
+
+/** Common to every entry. `name` is the decoded text; `nameBytes` are the exact on-chain bytes, which rename,
+ *  lookup and remove reuse. Render `name` in a translate="no" element. */
+interface EntryBase { name: string; nameBytes: Hex; position: Hex }
+
+/** One winning author. */
+interface Winner {
+  author: PrincipalId; lensIndex: number;
+  binding: { revision: bigint; admission: bigint; block?: bigint };
+}
+
+export type DirectoryEntry =
+  | (EntryBase & Winner & { status: "PRESENT"; kind: "folder"; target: FolderRef;
+                            children?: { count: bigint } | { count: "UNKNOWN" } })
+  | (EntryBase & Winner & { status: "PRESENT"; kind: "file"; target: FileRef;
+                            head?: FileHead })                        // absent when include.header is false
+  /** The winner masked this position (a "whiteout"): it hides every lower author's entry. `target` is what the
+   *  winner had bound, if known. */
+  | (EntryBase & Winner & { status: "MASKED"; kind: "masked"; target?: FolderRef | FileRef })
+  /** No single winner: several Lens principals at equal priority disagree (resolveNoTiebreak). */
+  | (EntryBase & { status: "CONFLICT"; candidates: readonly Candidate[] })
+  /** The position could not be resolved at this basis (e.g. a reader returned UNKNOWN). Never "absent". */
+  | (EntryBase & { status: "UNKNOWN"; reason: Reason })
+  /** An on-chain row that fails Files rules (returned, never dropped). */
+  | (EntryBase & { status: "INVALID"; reason: Reason; raw?: Hex });
+
+export interface FileHead {
+  revision: RevisionRef; size: bigint; admission: bigint;
+  /** Syntax-validated `type/subtype` (≤ 127 bytes) or null. Untrusted: never use it for rendering decisions.
+   *  Until contracts ship properties (C4/C5), it is derived from the name's extension (`source: "extension"`). */
+  mediaType: string | null; mediaTypeSource: "extension" | "property" | null;
+}
+export interface Candidate { author: PrincipalId; lensIndex: number; target?: FolderRef | FileRef; revision: bigint }
+
+export interface DirectoryPage {
+  kind: "efs.directoryPage";
+  status: "PRESENT" | "UNKNOWN" | "BASIS_STALE" | "UNSUPPORTED" | "LIMIT_EXCEEDED" | "INVALID";
+  dir: FolderRef;
+  /** Order: within each Lens principal, the order positions were first bound (binding ordinal), principals in
+   *  Lens order, deduplicated by position. Stable across pages of one scan. Across bases it is stable for
+   *  unchanged positions; new ones append. Sorting by name, date or size is client-side over loaded entries. */
+  entries: readonly DirectoryEntry[];
+  /** COMPLETE only for a scan this SDK ran from the origin to the end at ONE basis. A page reached from a
+   *  resume token is at most PARTIAL. An empty page with PARTIAL coverage means "nothing on this page", not "empty". */
+  coverage: Coverage;
+  resume?: ResumeToken;
+  reason?: Reason;
+  basis: Basis; lens: Lens; evidence: Evidence;
+}
+export type Coverage =
+  | { state: "COMPLETE" }
+  | { state: "PARTIAL"; why: "MORE_PAGES" | "RESUMED" | "LIMIT" | "GAS" | "FILTERED" }
+  | { state: "UNKNOWN"; reason: Reason };
+
+/** Resumes a query. Plain, serializable data. It carries NO evidence about the rows before it. */
+export interface ResumeToken { v: 1; query: Hex; basis: Hex; position: Hex; scanned: number }
+
+export interface EntryResult {
+  kind: "efs.entry";
+  status: "PRESENT" | "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID";
+  entry?: DirectoryEntry;      // present for every status except ABSENT_PROVEN
+  reason?: Reason; basis: Basis; lens: Lens; evidence: Evidence;
+}
+
+export interface OpenedFile {
+  file: FileRef; revision: RevisionRef; author: PrincipalId;
+  size: bigint; sha256: Hex;
+  /** 0.1 (contracts C4): the media type the revision's descriptor declares, lowercase type/subtype as the chain
+   *  admits it. A hint about the bytes, never their identity. Absent when none is declared, and always for inline
+   *  revisions (no descriptor carries one): fall back to the name's extension. */
+  mediaType?: string;
+  layout: "inline" | "span" | "external";
+  locations: readonly Location[];          // the carriers to try, in policy order
+  span?: { root: RecordId; chunkSize: number };
+}
+export type OpenResult =
+  | { kind: "efs.open"; status: "PRESENT"; file: OpenedFile; basis: Basis; lens: Lens; evidence: Evidence }
+  | { kind: "efs.open"; status: "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID";
+      reason?: Reason; basis: Basis; lens: Lens; evidence: Evidence };
+// The HEAD law: the revision a file's HEAD names must carry that file in its own file word. A HEAD bound to another
+// file's revision (the ledger admits one until the tag release refuses it) is INVALID, never that file's bytes; the
+// same for a revision link whose `file` the revision does not name. planEditFile always reads its base at the basis
+// and answers UNKNOWN (with the INVALID reason) for such a base, whether or not a media type is named.
+
+export interface Location {
+  scheme: "inline" | "ledger" | "ipfs" | "ar" | "bzz" | "https" | "web3" | (string & Record<never, never>);
+  uri?: string; descriptor?: RecordId;
+  other?: { publisher: PrincipalId };   // the bytes came from another location of them (the digest list)
+}
+
+export type ByteGrade =
+  | "VERIFIED"            // checked against sha256 (whole file) or per span chunk
+  | "UNVERIFIED_RANGE"    // bytes returned but cannot be verified yet (whole-file digest, partial read); never show as content
+  | "MISMATCH"            // returned bytes failed the check; they are NOT handed back
+  | "UNAVAILABLE"         // every location failed
+  | "UNSUPPORTED_LOCATOR"
+  | "POLICY_BLOCKED"
+  | "UNKNOWN";
+
+export interface ByteRangeResult {
+  kind: "efs.bytes.range";
+  grade: ByteGrade;
+  offset: bigint; length: bigint;
+  bytes?: Uint8Array;                     // present only for VERIFIED, or for UNVERIFIED_RANGE when opted in
+  location?: Location;                    // where the bytes came from
+  attempts: readonly LocationAttempt[];
+  evidence: Evidence;
+}
+export interface BytesResult extends Omit<ByteRangeResult, "kind"> { kind: "efs.bytes" }
+
+export interface HistoryPage {
+  kind: "efs.history";
+  status: "PRESENT" | "UNKNOWN" | "ABSENT_PROVEN";
+  revisions: readonly { revision: RevisionRef; author: PrincipalId; admission: bigint; block?: bigint;
+                        size: bigint; mediaType: string | null; parent?: RecordId }[];
+  coverage: Coverage; resume?: ResumeToken; basis: Basis; lens: Lens; evidence: Evidence;
+}
+
+export interface ChangeResult {
+  kind: "efs.changed";
+  dirs: readonly { dir: FolderRef; status: "UNCHANGED" | "CHANGED" | "UNKNOWN"; reason?: Reason }[];
+  since: Basis; now: Basis; evidence: Evidence;
+}
+```

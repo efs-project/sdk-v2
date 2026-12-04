@@ -52,7 +52,7 @@ try {
 
   // 1. Pin: check that this RPC really serves the EFS deployment you ship, before showing anything from it.
   const efs = createEfs({ rpcs: [chain.rpcUrl], deployment: chain.deployment });
-  const pin = await efs.at("latest");
+  const pin = await efs.pin();
   say("pin", describePin(pin));
   assert.equal(pin.status, "VERIFIED");
 

@@ -1936,7 +1936,8 @@ export async function openHome(
  * that is not a folder, a file included, is INVALID: a file has no names below it, so the file itself is never what
  * the link opens. An id nothing has is openObject's ABSENT_PROVEN (`kind: "efs.object"`), never a missing name.
  * `evidence` covers both reads. Every answer for the names carries `lens`, the Lens they were resolved under, so the
- * entry opens the same way.
+ * entry opens the same way. ABSENT_PROVEN for a name is "not there under that Lens": an entry by an author outside it
+ * is not shown. A writer sharing a path into a folder it doesn't own puts a `lens` naming itself in the link (`link`).
  */
 export async function openPath(
   efs: Efs,

@@ -227,7 +227,13 @@ const lensEntry = (p: PrincipalId): string => {
   return x.startsWith(KEY_PREFIX) ? `0x${x.slice(KEY_PREFIX.length)}` : x;
 };
 
-/** The link string for an object or revision. Throws MISUSE for an id that is not 32-byte hex, or a bad Lens. */
+/**
+ * The link string for an object or revision. Throws MISUSE for an id that is not 32-byte hex, or a bad Lens.
+ *
+ * A path link with no `lens` opens under the reader's Lens, then the folder's creator (openPath). So a writer sharing
+ * a path into a folder it doesn't own passes a `lens` that names itself: without one, a visitor whose Lens leaves the
+ * writer out finds no entry there (ABSENT_PROVEN: not there under that Lens), though the file exists.
+ */
 export function link(target: LinkTarget): string {
   if (target.kind === "topic") {
     if (!target.words || target.words.length === 0)

@@ -764,7 +764,12 @@ export interface CreateFileInput {
   folder: ParentRef;
   name: string;
   content: Uint8Array | ExternalContent;
-  /** As in planEditFile; omitted or "" declares none (a new file has no base to keep one from). */
+  /**
+   * As in planEditFile; omitted or "" declares none (a new file has no base to keep one from). It has a cost: only a
+   * descriptor carries a media type, so a small file that would sit inline is stored as a chunk under a
+   * files-content/1 descriptor instead (about 14% more gas for a 4 KiB file). Without one, the type is only guessed
+   * from the name's extension.
+   */
   mediaType?: string;
   /** The Lens the person sees the folder through, for the review's LensView. Default: the client's default Lens. */
   lens?: Lens;

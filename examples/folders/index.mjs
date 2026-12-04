@@ -57,7 +57,7 @@ try {
     assert.equal(done.state, "COMPLETE");
     return plan.review;
   };
-  const root = { kind: "folder", directory: chain.deployment.root.directoryRecordId }; // a stand-in parent
+  const root = { kind: "folder", directory: efs.deployment.root.directoryRecordId }; // a stand-in parent (typed)
 
   // 1. A folder, then a file in it. The parent is always named: there is no default root.
   const made = await save(

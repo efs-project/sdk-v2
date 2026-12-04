@@ -28,6 +28,16 @@ if (opened.status === "PRESENT") {
 }
 ```
 
+Read a file by path in one call, from the Realm's root folder (or `from` a folder or home you name):
+
+```ts
+import { readText } from "@efs/sdk/files";
+
+const t = await readText(efs, "/docs/hello.txt"); // or readPath (bytes), readJson
+if (t.status === "VERIFIED") show(t.text);
+else explain(t.stage, t.status); // "path", "open", "bytes" or "decode", with that step's own status
+```
+
 Every result is plain data with a status. Bytes are handed back only after they are verified against their
 content-addressed id or the file's sha256. The SDK throws only for misuse, the caller's abort, an unavailable
 journal, a stream that cannot continue, or an internal invariant.
@@ -103,8 +113,10 @@ if (edit.status === "BASE_CHANGED") {
   file or folder name can't use `# ? % / \ < > " | : * ;` or end with `.` (`checkName`: `reserved-character`,
   `trailing-dot`): "A name can't use # ? % / \ < > " | : * ; or end with a dot." Inner spaces, `& ( ) ! @ ~` and
   the like are fine.
-- **UNKNOWN is never absence.** Only `ABSENT_PROVEN` means "not there"; a failed or unvouched read is UNKNOWN with a
-  reason and a `retry` class.
+- **UNKNOWN is never absence.** Only `ABSENT_PROVEN` means "not there under this Lens"; a failed or unvouched read is
+  UNKNOWN with a reason and a `retry` class. An entry by an author outside the Lens is not shown, so a writer sharing
+  a path link into a folder it doesn't own passes a `lens` naming itself to `link()`: without one, a visitor's Lens
+  may leave the writer out and see ABSENT_PROVEN for a file that exists.
 
 ## Entry points
 
@@ -112,9 +124,9 @@ if (edit.status === "BASE_CHANGED") {
 | --- | --- |
 | `@efs/sdk` | `createEfs`, pinning, names, links, ids, `principalDisplay` (and `efs.lens.displayOf`), the JSON codec, memory caches |
 | `@efs/sdk/links` | the route and link grammar alone, with no runtime dependencies (for startup routers) |
-| `@efs/sdk/files` | `openFile`, `readBytes`, `readRange`, `fileChunks`, `unverifiedChunks`, `planEditFile`, `fileVersions` (everyone's versions of a file), `checkRetrieval` and `planAddLocation` (external locations); folders and homes (an address as a parent): `listFolder`, `lookupEntry`, `resolvePath`, `openObject`, `openPath`, `openHome`, `listRemoved`, and the planners `planCreateFile`, `planCreateFolder`, `planMoveEntries`, `planRemoveEntries`, `planRestoreEntries`, `planHideEntries`, `planUnhideEntries` |
+| `@efs/sdk/files` | `openFile`, `readBytes`, `readRange`, `fileChunks`, `unverifiedChunks`, `readPath` / `readText` / `readJson` (a file by path in one call), `planEditFile`, `fileVersions` (everyone's versions of a file), `revisionHistory` (one file's revisions, newest first), `checkRetrieval`, `planAddLocation` and `otherLocations` (external locations); folders and homes (an address as a parent): `listFolder`, `walkFolder` / `listFolderAll` (every page), `lookupEntry`, `resolvePath`, `openObject`, `openPath`, `openHome`, `listRemoved`, `findReadme` / `planReadme` (a folder's README, by convention), and the planners `planCreateFile`, `planCreateFolder`, `planMoveEntries`, `planRemoveEntries`, `planRestoreEntries`, `planHideEntries`, `planUnhideEntries` |
 | `@efs/sdk/actions` | `createWriter`: plan, review, send and reconcile writes, exactly once |
-| `@efs/sdk/tags` | topics, tags and homes: `planTag`, `planDeny`, `planUntag`, `planLabel`, `planSame`, `planBroader`, `topicItems`, `tagsOf`, `topicChildren`, `wordPage`, `labelOf`, `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf` |
+| `@efs/sdk/tags` | topics, tags and homes: `planTag`, `planDeny`, `planUntag`, `planLabel`, `planSame`, `planBroader`, `topicItems`, `tagsOf`, `topicChildren`, `wordPage`, `labelOf`, `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt` (one stance at a place and thing) |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: bytes onto Swarm through the app's own Bee |
 | `@efs/sdk/web` | `streamFile` / `streamUnverified` (ReadableStream) |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, the durable write journal for pages and workers |

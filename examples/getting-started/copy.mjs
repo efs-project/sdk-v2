@@ -17,7 +17,7 @@ const NOTHING_SENT = new Set([
   "ALREADY_ATTEMPTED", // with `reason.twin`: the same save is already open, and this call sent nothing
 ]);
 
-/** efs.at(): may this page show chain data as EFS data? */
+/** efs.pin() (or efs.at()): may this page show chain data as EFS data? */
 export function describePin(pin) {
   if (pin.status === "VERIFIED") return "Connected";
   if (pin.status === "MISMATCH") return "This network is not the EFS deployment this app expects";
