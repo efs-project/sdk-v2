@@ -3,7 +3,8 @@
 // recording EIP-1193 wallet. The calldata the wallet is asked to sign (its own request, never the plan object) is
 // decoded with the ledger ABI, and what it does is recomputed from the decoded actions and bodies alone, with protocol
 // ids and decoders only, never planner code: a file created, a HEAD moved, a folder entry bound, released or masked,
-// a statement, and whose content each published record is. It must equal what the reviewed part's effects say, part
+// a statement, whose content each published record is, and which location a WITHDRAW takes back (the admission it
+// names, read from the node just before the request). It must equal what the reviewed part's effects say, part
 // by part, with the part numbering, and the review object must agree. Also on the paths where planning happens again
 // just in time: an atomic batch, a part refused by the wallet and sent on resume, and a part re-split for the cap.
 // Accounts 45 and 46 of anvil's public development mnemonic (used by no other test file), impersonated.
@@ -44,8 +45,8 @@ import {
   planUnhideEntries,
 } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
-import { planAddLocation } from "../../src/files/location.ts";
-import { ledgerAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
+import { planAddLocation, planWithdrawLocation } from "../../src/files/location.ts";
+import { ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import {
   bindingKey,
@@ -124,7 +125,19 @@ interface Asked {
   pre: Map<Hex, Head>;
   /** The node's own snapshot of the writer's head at each bind-kind action's position, read at the same moment. */
   snapshots: Map<Hex, Hex>;
+  /** Each WITHDRAW's target admission, read from the node at the same moment (by ordinal). */
+  withdraws: Map<bigint, Withdrawn>;
   refused: boolean;
+}
+/** A WITHDRAW's target as the node has it: the admission's row, its publisher, and its record. */
+interface Withdrawn {
+  kind: number;
+  withdrawn: boolean;
+  publisher: Hex;
+  record: Hex;
+  typeId: Hex;
+  firstAdmission: bigint;
+  body: Hex;
 }
 
 const execute = (data: Hex) => {
@@ -232,6 +245,49 @@ async function snapshotsBefore(data: Hex): Promise<Map<Hex, Hex>> {
   return out;
 }
 
+/** Each WITHDRAW's target admission as the node has it now: its row, its publication's principal, and its record. */
+async function withdrawsBefore(data: Hex): Promise<Map<bigint, Withdrawn>> {
+  const { actions } = execute(data);
+  const out = new Map<bigint, Withdrawn>();
+  const read = async <T>(functionName: string, args: unknown[]): Promise<T> =>
+    decodeFunctionResult({
+      abi: ledgerReadsAbi,
+      functionName,
+      data: (await rpc("eth_call", [
+        {
+          to: d.readers.ledgerReads,
+          data: encodeFunctionData({ abi: ledgerReadsAbi, functionName, args } as never),
+        },
+        "latest",
+      ])) as Hex,
+    } as never) as T;
+  for (const a of actions) {
+    if (a.kind !== ACTION.WITHDRAW) continue;
+    const ordinal = BigInt(a.target);
+    const [, row] = await read<
+      [number, { kind: number; publication: bigint; withdrawn: boolean; a: Hex }]
+    >("admission", [d.ledger, ordinal]);
+    const [, ev] = await read<[number, { principalId: Hex }]>("evidence", [
+      d.ledger,
+      row.publication,
+    ]);
+    const [, h, body] = await read<[number, { typeId: Hex; firstAdmission: bigint }, Hex]>(
+      "record",
+      [d.ledger, row.a],
+    );
+    out.set(ordinal, {
+      kind: Number(row.kind),
+      withdrawn: row.withdrawn,
+      publisher: lower(ev.principalId),
+      record: lower(row.a),
+      typeId: lower(h.typeId),
+      firstAdmission: BigInt(h.firstAdmission),
+      body: lower(body),
+    });
+  }
+  return out;
+}
+
 /** The impersonated account as an EIP-1193 wallet that records every request it is asked to sign. */
 function recorder(account: Address, k: { refuseSend?: number; atomic?: boolean } = {}) {
   const asked: Asked[] = [];
@@ -252,6 +308,7 @@ function recorder(account: Address, k: { refuseSend?: number; atomic?: boolean }
           from: lower(tx.from),
           pre: await headsBefore(tx.data),
           snapshots: await snapshotsBefore(tx.data),
+          withdraws: await withdrawsBefore(tx.data),
           refused,
         });
         if (refused) throw Object.assign(new Error("User rejected"), { code: 4001 });
@@ -275,6 +332,7 @@ function recorder(account: Address, k: { refuseSend?: number; atomic?: boolean }
             from: lower(req.from),
             pre: await headsBefore(c.data),
             snapshots: await snapshotsBefore(c.data),
+            withdraws: await withdrawsBefore(c.data),
             refused: false,
           });
           await mined(
@@ -319,6 +377,7 @@ interface Tx {
   actions: ReturnType<typeof execute>["actions"];
   bodies: Hex[];
   pre: Map<Hex, Head>;
+  withdraws: Map<bigint, Withdrawn>;
 }
 interface Revision {
   id: Hex;
@@ -519,6 +578,31 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
         code: "files.addLocation",
         args: {
           descriptor: lower(recordId(T.external, body)),
+          locator: e.locator,
+          sha256: lower(e.sha256),
+          size: String(e.length),
+          ...(e.mediaType ? { mediaType: e.mediaType } : {}),
+        },
+        stage: "finish",
+      });
+    });
+    // A location withdrawn: the WITHDRAW's target is the writer's own, live, first PUBLISH of a files-external/1
+    // record (as the node had it just before the request), and the location is that record's.
+    actions.forEach((a, i) => {
+      if (p.used.has(i) || a.kind !== ACTION.WITHDRAW) return;
+      const ordinal = BigInt(a.target);
+      const w = p.tx.withdraws.get(ordinal);
+      if (!w || w.kind !== ACTION.PUBLISH || w.withdrawn || w.publisher !== lower(ME)) return;
+      if (w.typeId !== T.external || w.firstAdmission !== ordinal) return;
+      expect(lower(recordId(w.typeId, w.body))).toBe(w.record);
+      const e = decodeExternal(hexToBytes(w.body));
+      if (!e) return;
+      use(i);
+      p.did.push({
+        code: "files.withdrawLocation",
+        args: {
+          descriptor: w.record,
+          admission: String(ordinal),
           locator: e.locator,
           sha256: lower(e.sha256),
           size: String(e.length),
@@ -755,7 +839,7 @@ function signedIsReviewed(
     expect(x.from).toBe(W);
     const e = execute(x.data);
     guardIsTheWrittenHeads(e, x, k.guard ?? "written");
-    return { ...e, pre: x.pre };
+    return { ...e, pre: x.pre, withdraws: x.withdraws };
   });
   // Which part each request is: the same actions and bodies, in order (a refused part is asked again on resume).
   let at = 0;
@@ -863,6 +947,7 @@ const bytesOf = (n: number, seed: number) => {
 
 let folder: ParentRef;
 let hello: Hex;
+let located: Hex;
 
 beforeAll(async () => {
   for (const a of [W, O]) {
@@ -935,6 +1020,28 @@ describe("folders and files: every planner, signed as reviewed", () => {
       descriptor: r.review.descriptor,
       locator,
       sha256: lower(sha256(bytes)),
+      size: "1000",
+    });
+    located = r.review.descriptor;
+  });
+
+  it("planWithdrawLocation: one WITHDRAW of the location's first publication, yours", async () => {
+    const r = planned(await planWithdrawLocation(efs, { principal: ME }, { descriptor: located }));
+    expect(r.review).toMatchObject({
+      descriptor: located,
+      locator: `bzz://${"c0".repeat(32)}/`,
+      mediaType: "application/octet-stream",
+      keptListedBy: 0,
+    });
+    const { progress, asked } = await run(r.parts);
+    signedIsReviewed(r.parts, asked, known());
+    expect(progress.state).toBe("COMPLETE");
+    expect(progress.effect).toEqual({
+      kind: "files.withdrawLocation",
+      descriptor: located,
+      admission: String(r.review.admission),
+      locator: `bzz://${"c0".repeat(32)}/`,
+      sha256: r.review.sha256,
       size: "1000",
     });
   });
