@@ -199,8 +199,9 @@ describe("the limit by fee profile, through the real send path", () => {
 
 describe("the fees a local account signs with, through the real send path", () => {
   // Humanode charges 715,000 gwei a gas whatever the load: its document states chain.baseFee.fixed, and the account
-  // signs that fee plus the node's tip, never doubled (the fixture's own base fee is far below it, so the stated fee
-  // is the higher). The fixture's document states none: twice the block's base fee plus the tip.
+  // signs the block's base fee plus the node's tip, never doubled and never the document's figure (here far above
+  // the fixture's own base fee, as a stale figure would be after an upgrade lowered the fee). The fixture's document
+  // states none: twice the block's base fee plus the tip.
   const FIXED = 715_000_000_000_000n;
   const fixedFee = createEfs({
     rpcs: [fixture.rpcUrl],
@@ -231,10 +232,20 @@ describe("the fees a local account signs with, through the real send path", () =
     return signed[0] as { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint };
   }
 
-  it("a fixed base fee: the stated fee plus the tip", async () => {
+  const baseFee = async () =>
+    BigInt(
+      ((await rpc("eth_getBlockByNumber", ["latest", false])) as { baseFeePerGas: Hex })
+        .baseFeePerGas,
+    );
+
+  it("a fixed base fee: the block's base fee plus the tip, not the document's figure", async () => {
     expect(fixedFee.deployment.chain?.fixedBaseFee).toBe(FIXED);
+    const before = await baseFee();
     const f = await signedFees(fixedFee);
-    expect(f.maxFeePerGas).toBe(FIXED + f.maxPriorityFeePerGas);
+    const after = await baseFee();
+    // The block may move between the reads: the fee signed is one of them, undoubled.
+    expect([before, after]).toContain(f.maxFeePerGas - f.maxPriorityFeePerGas);
+    expect(f.maxFeePerGas).toBeLessThan(FIXED);
   });
 
   it("a moving base fee (the fixture): twice the block's base fee plus the tip", async () => {

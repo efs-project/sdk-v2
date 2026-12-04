@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-// A chain whose base fee never moves (Humanode: 715,000 gwei a gas, whatever the load; measured on Testnet 5,
-// 2026-12-01) is stated in the deployment document as chain.baseFee.fixed, in wei (form agreed with the contracts dev,
-// 2026-12-04; the parsed facts carry it as chain.fixedBaseFee). A local account then signs with that
-// fee plus the tip, not twice the base fee: the wallet must hold gas × maxFee to be admitted, and on such a chain the
+// A chain whose base fee does not move with load (Humanode: 715,000 gwei a gas, whatever the load; measured on
+// Testnet 5, 2026-12-01) is stated in the deployment document as chain.baseFee.fixed, in wei (form agreed with the
+// contracts dev, 2026-12-04; the parsed facts carry it as chain.fixedBaseFee). A local account then signs the block's
+// base fee plus the tip, not twice it: the wallet must hold gas × maxFee to be admitted, and on such a chain the
 // doubled half is never charged, so it would only make a funded account look unfunded (at 30M gas, 21,450 HMND more).
+// The figure itself is never signed: it is a runtime constant an upgrade can move either way (Humanode's has been
+// 10,000, then 4,300,000, then 715,000 gwei; contracts dev's probe, 2026-12-04), and the block's is exact.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -53,9 +55,11 @@ describe("chain.baseFee.fixed in the deployment document", () => {
 describe("a Humanode document", () => {
   it("Testnet 5 (chain 14853, Shanghai, fixed fee, no EIP-7825 cap) is accepted as written", () => {
     // The contracts dev's network deployer writes this chain block (2026-12-04): the block 60M, and the cap the
-    // deployer's --tx-gas-cap. 30M is a GUESS, its default where no EIP-7825 cap exists: a Frontier chain may allow
-    // one extrinsic only part of the block, and the contracts dev's read-only Testnet 5 probe is measuring the real
-    // ceiling. The SDK enforces whatever the document states, so the measured figure belongs in the document.
+    // deployer's --tx-gas-cap, 30M by default. The hard limit is 52,000,000 a transaction on both chains, from the
+    // contracts dev's read-only probe (planning 4b0161a; Reviews/2026-12-01-humanode-deploy-assessment.md): a normal
+    // extrinsic may use 1,299,886,362,000 ref_time (System.BlockWeights, read from both runtimes), at 25,000 ref_time
+    // a gas less a 113,638,000 base. 30M leaves half the block to others. The node's simulation never refuses an
+    // over-size plan (eth_estimateGas answers above the block limit, up to ~10% high), so the SDK enforces the cap.
     const r = validateDeploymentManifest({
       ...fixture,
       chainId: 14853,
@@ -85,26 +89,24 @@ describe("feesOf: the fees a local account signs with", () => {
       maxFeePerGas: 23n,
       maxPriorityFeePerGas: 3n,
     });
+    expect(feesOf({ baseFee: 10n, priority: 3n, fixed: false }).maxFeePerGas).toBe(23n);
   });
 
-  it("a fixed base fee: that fee plus the tip, never doubled", () => {
-    expect(feesOf({ baseFee: HUMANODE, priority: 0n, fixedBaseFee: HUMANODE })).toEqual({
+  it("a fixed base fee: the block's own fee plus the tip, never doubled", () => {
+    expect(feesOf({ baseFee: HUMANODE, priority: 0n, fixed: true })).toEqual({
       maxFeePerGas: HUMANODE,
       maxPriorityFeePerGas: 0n,
     });
-    expect(feesOf({ baseFee: HUMANODE, priority: 7n, fixedBaseFee: HUMANODE })).toEqual({
+    expect(feesOf({ baseFee: HUMANODE, priority: 7n, fixed: true })).toEqual({
       maxFeePerGas: HUMANODE + 7n,
       maxPriorityFeePerGas: 7n,
     });
   });
 
-  it("a block whose base fee is not the stated one: the higher of the two, so the send is never under-priced", () => {
-    // A node that reports no base fee (0) still signs at the stated fee; a block above it is followed, undoubled.
-    expect(feesOf({ baseFee: 0n, priority: 0n, fixedBaseFee: HUMANODE }).maxFeePerGas).toBe(
-      HUMANODE,
-    );
-    expect(
-      feesOf({ baseFee: HUMANODE + 1n, priority: 0n, fixedBaseFee: HUMANODE }).maxFeePerGas,
-    ).toBe(HUMANODE + 1n);
+  it("after an upgrade moves the fee, the block's figure is signed, up or down", () => {
+    // 4,300,000 gwei before Humanode's 715,000; a figure the document still states never floors the fee.
+    const OLD = 4_300_000_000_000_000n;
+    expect(feesOf({ baseFee: OLD, priority: 0n, fixed: true }).maxFeePerGas).toBe(OLD);
+    expect(feesOf({ baseFee: HUMANODE, priority: 0n, fixed: true }).maxFeePerGas).toBe(HUMANODE);
   });
 });

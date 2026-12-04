@@ -353,20 +353,18 @@ export { TX_GAS_CAP, txGasCapOf } from "./split.js";
 
 /**
  * The fees a local account signs with. A moving (EIP-1559) base fee: twice the latest plus the tip, room for it to rise
- * for a few blocks. A fixed one (the deployment's chain.baseFee.fixed): that fee, or the block's if it is higher, plus
- * the tip, never doubled. An account must hold gas × maxFeePerGas to be admitted, and on a fixed-fee chain the doubled
- * half is never charged, so it would only make a funded account look unfunded.
+ * for a few blocks. A fixed one (the deployment states chain.baseFee.fixed): the latest block's base fee plus the tip,
+ * never doubled. An account must hold gas × maxFeePerGas to be admitted, and on a fixed-fee chain the doubled half is
+ * never charged, so it would only make a funded account look unfunded. The document's figure only marks the fee as
+ * fixed: the block's is exact there, and a runtime upgrade can move it either way (Humanode's went 10,000 → 4,300,000
+ * → 715,000 gwei in autumn 2026), so a stale figure is never signed, as a floor or otherwise.
  */
 export function feesOf(f: {
   baseFee: bigint;
   priority: bigint;
-  fixedBaseFee?: bigint | undefined;
+  fixed?: boolean | undefined;
 }): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } {
-  const fixed = f.fixedBaseFee;
-  const maxFeePerGas =
-    fixed === undefined
-      ? f.baseFee * 2n + f.priority
-      : (f.baseFee > fixed ? f.baseFee : fixed) + f.priority;
+  const maxFeePerGas = (f.fixed ? f.baseFee : f.baseFee * 2n) + f.priority;
   return { maxFeePerGas, maxPriorityFeePerGas: f.priority };
 }
 
@@ -590,7 +588,7 @@ export async function sendPlan(
               ...feesOf({
                 baseFee: base,
                 priority,
-                fixedBaseFee: efs.deployment.chain?.fixedBaseFee,
+                fixed: efs.deployment.chain?.fixedBaseFee !== undefined,
               }),
             },
           };
