@@ -134,6 +134,16 @@ describe("a blank Lens is everyone (prototype)", () => {
     expect(await text()).toBe("C's second version\n");
   });
 
+  it("everyone is for reading only: an edit planned under a blank Lens is refused, never based on a stranger's head", async () => {
+    const r = await planEditFile(efs, await writerOf(A), {
+      file: { kind: "file", subject: file },
+      base: { kind: "revision", recordId: revisions.get(B.address) as RecordId },
+      content: new TextEncoder().encode("never\n"),
+      lens: everyone,
+    });
+    expect(r.status).not.toBe("PLANNED");
+  });
+
   it("a head-authors list the index does not vouch for is UNKNOWN, never a guess", async () => {
     const lying = lyingEfs(fixture.rpcUrl, deployment, indexAbi, "postingHeadOf", (r) => [
       1,

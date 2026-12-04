@@ -228,9 +228,10 @@ const COVERAGE_COMPLETE = 3;
  * newest file wins). The head-authors list (kind 22) names every author who ever made a HEAD statement on the file;
  * each standing (BOUND) head is read through the LensReader as a one-author Lens, which gives its admission, and the
  * newest admission wins. Nobody's "not this" or hidden version hides anyone else's here: a blank Lens trusts no one.
- * ABSENT_PROVEN when no author says yes now. UNKNOWN when the deployment keeps no list, the index does not vouch for
- * it (coverage short of COMPLETE), or more authors ever stated a head than one read scans (reader gap: no view
- * returns a position's newest standing head).
+ * ABSENT_PROVEN when no author says yes now, read from the heads (or an empty list the index vouches for). Reads
+ * only: openFile routes a blank Lens here, planEditFile does not. UNKNOWN when the deployment keeps no list, the index
+ * does not vouch for it (coverage short of COMPLETE), or more authors ever stated a head than one read scans (reader
+ * gap: no view returns a position's newest standing head).
  */
 async function newestFromAnyone(
   ctx: Ctx,
@@ -296,7 +297,9 @@ async function newestFromAnyone(
     );
   const count = Number(countRaw);
   const live = Number(liveRaw);
-  if (live === 0) return { ok: true, value: { status: "ABSENT_PROVEN" } };
+  // Nobody ever stated a head, by the index's own COMPLETE word. With entries, "nobody says yes now" is read from the
+  // heads themselves below, never taken from the count alone.
+  if (count === 0) return { ok: true, value: { status: "ABSENT_PROVEN" } };
   if (count > EVERYONE_MAX_AUTHORS)
     return unknown(
       reason(
@@ -342,6 +345,7 @@ async function newestFromAnyone(
   // The list's yes-count and the heads read at the same block must agree, or the endpoint is not one chain.
   if (standing.length !== live)
     return fail("authorHeads (the standing heads are not the list's live count)");
+  if (standing.length === 0) return { ok: true, value: { status: "ABSENT_PROVEN" } };
   ctx.requests += standing.length;
   const outs = await callsAt(
     s,
@@ -458,7 +462,7 @@ export function decodeHead(out: RpcOutcome | undefined, lens: Lens): Step<HeadSe
   };
 }
 
-/** @internal A file's HEAD under a Lens at the basis block, in its own request. A blank Lens is everyone. */
+/** @internal A file's HEAD under a Lens at the basis block, in its own request. */
 export async function headUnderLens(
   ctx: Ctx,
   s: Session,
@@ -466,8 +470,6 @@ export async function headUnderLens(
   lens: Lens,
   subject: Hex,
 ): Promise<Step<HeadSelection>> {
-  if (uniquePrincipals(lens.principals).length === 0)
-    return newestFromAnyone(ctx, s, basis, subject);
   ctx.requests += 1;
   const [out] = await callsAt(s, basis.blockHash, [headCall(ctx.efs, lens, subject)]);
   return decodeHead(out, lens);
@@ -705,7 +707,12 @@ export async function openFile(
     efs._internal.pool,
     async (s) => {
       if (target.kind === "file") {
-        const head = await headUnderLens(ctx, s, basis, lens, target.subject);
+        // A blank Lens is everyone, for reading only: planEditFile keeps refusing it (its guard covers the Lens's
+        // heads, and everyone has none to guard), so an edit base is never chosen by a stranger's head.
+        const head =
+          uniquePrincipals(lens.principals).length === 0
+            ? await newestFromAnyone(ctx, s, basis, target.subject)
+            : await headUnderLens(ctx, s, basis, lens, target.subject);
         if (!head.ok) return head;
         return openSelected(ctx, s, basis, target.subject, head.value);
       }
