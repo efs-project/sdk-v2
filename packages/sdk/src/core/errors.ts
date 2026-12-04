@@ -148,6 +148,12 @@ export type ReasonCode =
   | "INVALID"
   /** reconcile: this journal holds no attempt with that plan id. */
   | "NOT_IN_JOURNAL"
+  /**
+   * A notice, never a failure (SendResult SUBMITTED `notice`, the "notice" SequenceEvent): the chain's base fee is not
+   * the one its deployment document states (chain.baseFee.fixed), above or below. The send went at the block's fee;
+   * the document needs updating. Wei figures in `detail` only.
+   */
+  | "FIXED_FEE_CHANGED"
   | (string & Record<never, never>);
 
 export function reason(code: ReasonCode, retry: Reason["retry"], detail?: string): Reason {

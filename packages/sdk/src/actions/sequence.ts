@@ -89,7 +89,14 @@ export type SequenceEvent =
    * INSUFFICIENT_FUNDS, so a page can say "Your wallet needs enough to cover the gas limit" while the save keeps
    * checking; also WALLET_DISCONNECTED, WALLET_CHAIN_DISCONNECTED and RESPONSE_LOST.
    */
-  | { kind: "wallet-answer"; parts: readonly number[]; reason: WalletAnswerReason };
+  | { kind: "wallet-answer"; parts: readonly number[]; reason: WalletAnswerReason }
+  /**
+   * Something the app should fix that did not stop the save (a send's SUBMITTED `notice`), once per save on this
+   * writer, on the first part (0-based) that met it. Today only FIXED_FEE_CHANGED: the chain's base fee is not the one
+   * its deployment document states (above or below); the save went on at the chain's. Say "This network's fee
+   * changed. Writes still work; the app's network settings need updating."; the figures are in `reason.detail`.
+   */
+  | { kind: "notice"; parts: readonly number[]; reason: Reason };
 
 /** The reasons a "wallet-answer" event carries: exactly these, the ones meaning the wallet or its node answered. */
 export const WALLET_ANSWER_CODES = [
@@ -724,14 +731,30 @@ export function sequenceOps(d: Deps) {
         }
       : o;
 
-  /** Report a send that came back AMBIGUOUS after the wallet or node answered (a "wallet-answer"), before the settle wait. */
+  /**
+   * Saves on this writer that have reported their notice to a listener (a "notice" event goes out once per save).
+   * Bounded: past NOTICED_MAX it starts over, so a long-lived writer may say it again for an old save.
+   */
+  const noticed = new Set<string>();
+  const NOTICED_MAX = 1024;
+
+  /**
+   * Report a send that came back AMBIGUOUS after the wallet or node answered (a "wallet-answer"), before the settle
+   * wait; and a SUBMITTED send's notice (a "notice"), the first time this save meets one.
+   */
   const answered = (
     o: SequenceOpts,
     r: SequenceRecord,
     parts: readonly number[],
     mode: "batch" | "sequential",
-    sent: { status: string; reason?: Reason },
+    sent: { status: string; reason?: Reason; notice?: Reason },
   ): void => {
+    const note = sent.status === "SUBMITTED" ? sent.notice : undefined;
+    if (note && o.onProgress && !noticed.has(r.sequenceId)) {
+      if (noticed.size >= NOTICED_MAX) noticed.clear();
+      noticed.add(r.sequenceId);
+      tell(o, () => snapshot(r, { mode }, "SUBMITTED"), { kind: "notice", parts, reason: note });
+    }
     const why = walletAnswer(sent);
     if (!o.onProgress || !why) return;
     tell(o, () => snapshot(r, { mode, reason: why }, "SUBMISSION_POSSIBLE"), {

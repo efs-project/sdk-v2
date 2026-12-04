@@ -359,13 +359,21 @@ export { TX_GAS_CAP, txGasCapOf } from "./split.js";
  * fixed: the block's is exact there, and a runtime upgrade can move it either way (Humanode's went 10,000 → 4,300,000
  * → 715,000 gwei in autumn 2026), so a stale figure is never signed, as a floor or otherwise.
  */
-export function feesOf(f: {
-  baseFee: bigint;
-  priority: bigint;
-  fixed?: boolean | undefined;
-}): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } {
+export function feesOf(f: { baseFee: bigint; priority: bigint; fixed?: boolean | undefined }): {
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+} {
   const maxFeePerGas = (f.fixed ? f.baseFee : f.baseFee * 2n) + f.priority;
   return { maxFeePerGas, maxPriorityFeePerGas: f.priority };
+}
+
+/** The FIXED_FEE_CHANGED notice: the block's base fee is not the document's chain.baseFee.fixed (either way). */
+export function fixedFeeChanged(block: bigint, stated: bigint): Reason {
+  return reason(
+    "FIXED_FEE_CHANGED",
+    "never",
+    `this chain's base fee is ${block} wei, ${block > stated ? "above" : "below"} the ${stated} wei its deployment document states (chain.baseFee.fixed); the send used the chain's. Update the document.`,
+  );
 }
 
 /**
@@ -579,17 +587,26 @@ export async function sendPlan(
               retryElsewhere: true,
               reason: reason("RPC_UNAVAILABLE", "transient"),
             };
-          const base = BigInt((block.result as { baseFeePerGas?: Hex }).baseFeePerGas ?? "0x0");
+          const stated = efs.deployment.chain?.fixedBaseFee;
+          const reported = (block.result as { baseFeePerGas?: Hex } | null)?.baseFeePerGas;
+          // On a fixed-fee chain the block's figure is the one signed: a block without it is an endpoint fault,
+          // never a fee of 0 (that would sign the tip alone, and call the document stale).
+          if (stated !== undefined && typeof reported !== "string")
+            return {
+              ok: false,
+              retryElsewhere: true,
+              reason: reason("RPC_ERROR", "transient", "the latest block carries no base fee"),
+            };
+          const base = BigInt(reported ?? "0x0");
           const priority = tip?.ok ? BigInt(tip.result as Hex) : 1_000_000_000n;
           return {
             ok: true,
             value: {
               nonce: Number(BigInt(n.result as Hex)),
-              ...feesOf({
-                baseFee: base,
-                priority,
-                fixed: efs.deployment.chain?.fixedBaseFee !== undefined,
-              }),
+              ...feesOf({ baseFee: base, priority, fixed: stated !== undefined }),
+              ...(stated !== undefined && base !== stated
+                ? { notice: fixedFeeChanged(base, stated) }
+                : {}),
             },
           };
         },
@@ -652,7 +669,13 @@ export async function sendPlan(
         };
       }
       await bestEffort(journal.put(stamp(record, "SUBMITTED")));
-      return { kind: "efs.send", status: "SUBMITTED", planId: plan.id, txHash };
+      return {
+        kind: "efs.send",
+        status: "SUBMITTED",
+        planId: plan.id,
+        txHash,
+        ...(fees.value.notice ? { notice: fees.value.notice } : {}),
+      };
     });
   } catch (e) {
     if (!(e instanceof EfsFault) || e.code !== "JOURNAL_UNAVAILABLE") throw e;

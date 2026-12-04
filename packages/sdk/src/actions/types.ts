@@ -87,7 +87,19 @@ export interface Review {
 }
 
 export type SendResult =
-  | { kind: "efs.send"; status: "SUBMITTED"; planId: Hex; txHash: Hex }
+  | {
+      kind: "efs.send";
+      status: "SUBMITTED";
+      planId: Hex;
+      txHash: Hex;
+      /**
+       * Something the app should fix that did not stop the send. Today only FIXED_FEE_CHANGED: a local account on a
+       * chain whose document states chain.baseFee.fixed found the block's base fee is another (it signed the
+       * block's). Say "This network's fee changed. Writes still work; the app's network settings need updating.";
+       * the figures are in `detail`.
+       */
+      notice?: Reason;
+    }
   | {
       kind: "efs.send";
       status: "NOT_SENT";

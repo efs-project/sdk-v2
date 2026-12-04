@@ -316,6 +316,7 @@ export type ReasonCode =
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
   | "INVALID"                   // the caller's input can never work as given
   | "NOT_IN_JOURNAL"            // reconcile: no attempt with that plan id
+  | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | (string & Record<never, never>);    // open union
 ```
 
@@ -989,7 +990,8 @@ export interface EffectView {
 }
 
 export type SendResult =
-  | { kind: "efs.send"; status: "SUBMITTED"; planId: Hex; txHash: Hex }
+  | { kind: "efs.send"; status: "SUBMITTED"; planId: Hex; txHash: Hex; notice?: Reason }
+                                                                                   // notice: e.g. FIXED_FEE_CHANGED
   | { kind: "efs.send"; status: "NOT_SENT"; planId: Hex; reason: Reason }          // nothing broadcast: see "Wallet errors"
   | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason }         // lost response or timeout
   | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo }
@@ -1097,8 +1099,10 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     account then signs the latest block's base fee plus the tip, never doubled: the doubled half is never charged
     there and would only make a funded account fail the funds check. The document's figure only marks the fee as
     fixed and is never signed: a runtime upgrade can move a fixed fee either way (Humanode's has been 10,000,
-    4,300,000 and 715,000 gwei), and the block's is exact. A malformed `baseFee` is a document problem. A wallet
-    (EIP-1193) picks its own fees.
+    4,300,000 and 715,000 gwei), and the block's is exact. When the block's differs from the document's, above or
+    below, the send still goes and its SUBMITTED result carries `notice` FIXED_FEE_CHANGED (a save reports it once,
+    as a "notice" progress event). A malformed `baseFee` is a document problem. A wallet (EIP-1193) picks its own
+    fees, so it never sees the notice.
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the
@@ -1335,8 +1339,12 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   the wallet or its node answered (INSUFFICIENT_FUNDS above all, so the page can show "Your wallet needs enough to
   cover the gas limit" at once while the save checks the ledger for its settle window; also WALLET_DISCONNECTED,
   WALLET_CHAIN_DISCONNECTED and RESPONSE_LOST, and only these: `WALLET_ANSWER_CODES`, an allow-list, so a new
-  AMBIGUOUS code reports nothing until someone decides it should; `reason.code` is typed `WalletAnswerCode`), or
-  `{ kind: "committed"; index }` as each part commits. Narrow on `kind` for each: a handler written as
+  AMBIGUOUS code reports nothing until someone decides it should; `reason.code` is typed `WalletAnswerCode`),
+  `{ kind: "notice"; parts; reason }` once per save on the writer, on the first part whose send came back SUBMITTED
+  with a `notice` (today only FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states,
+  above or below; the save went on at the chain's. Say "This network's fee changed. Writes still work; the app's
+  network settings need updating."; wei figures only in `reason.detail`), or `{ kind: "committed"; index }` as each
+  part commits. Narrow on `kind` for each: a handler written as
   "wallet-request, else a part index" must handle the new kind. It is advisory: not awaited,
   anything it throws is ignored, and a missed or extra event changes nothing. The returned `SequenceProgress`, the
   journal and reconcile stay the truth about what was sent.
