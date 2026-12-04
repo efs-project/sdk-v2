@@ -2607,8 +2607,7 @@ export async function planLinkEntries(
       // Every refusal for this entry is listed.
       if (!parentExists(p, seen.folders))
         refused.push({ index: i, code: "FOLDER_ABSENT", entry: entryOf(p) });
-      if (headState(st.mine.state) === "BOUND")
-        refused.push({ index: i, code: "NAME_TAKEN_MINE", entry: entryOf(p) });
+      if (headState(st.mine.state) === "BOUND") refused.push(takenMine(i, p, st.mine));
       if (!seen.created.get(subject))
         refused.push({ index: i, code: "TARGET_ABSENT", entry: entryOf(p) });
       else if (!isFile.get(subject))

@@ -257,7 +257,12 @@ describe("planLinkEntries (fixture)", () => {
       status: "REFUSED",
       refused: [
         { index: 0, code: "FOLDER_ABSENT", entry: { folder: nowhere, name: "x.txt" } },
-        { index: 1, code: "NAME_TAKEN_MINE", entry: { folder: homeA, name: "a.txt" } },
+        {
+          index: 1,
+          code: "NAME_TAKEN_MINE",
+          entry: { folder: homeA, name: "a.txt" },
+          existing: { target: file, admission: expect.any(BigInt) }, // what your entry points at (seeder F3)
+        },
         { index: 2, code: "TARGET_ABSENT", entry: { folder: shelf, name: "ghost.txt" } },
         { index: 3, code: "FOLDER_ABSENT" },
         { index: 3, code: "TARGET_ABSENT" },
