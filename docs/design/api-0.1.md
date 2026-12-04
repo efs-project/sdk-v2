@@ -1836,6 +1836,19 @@ is never a filter that matches nothing, which a scan from the start would report
   `tags.same` / `tags.broader` (`subject`, `other`, `remove`); a save's registration-only parts fold into its kind,
   and a save that only registers is `tags.register` (`topics`).
 
+### A folder's README (`findReadme`, `planReadme`, 0.1)
+
+A convention, not a ruling (v1 parity gap #14): the chain knows nothing of READMEs. A folder's README is an ordinary
+file named `README_NAME` ("README.md") directly in the folder. Whose README shows is whose entry the Lens shows at
+that name, and hiding it is hiding that entry, as for any file.
+
+- `findReadme(rows)` is pure: from a listing's rows (`listFolder`, `listFolderAll`), the file row named exactly
+  README.md, else the first file row, in listing order, whose name lowercases (ASCII letters only) to readme.md. Only
+  rows that are files whose target is a file count; README, readme.txt and README.markdown don't, and names are
+  compared as written. Null: none on these rows (with one page, there may be more).
+- `planReadme(efs, w, { folder, content, lens? }, o?)` is `planCreateFile` named README.md, directly in the folder,
+  with no media type. Your own README.md there refuses (`NAME_TAKEN_MINE`): edit it with `planEditFile` instead.
+
 ## 8. Errors that do throw
 
 ```ts
@@ -2100,6 +2113,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkRetrieval` | function | Read `input.locator` as a reader would and check it serves `length` bytes with this `sha256`. |
 | `fileChunks` | function | Verified chunks of an opened file, pulled on demand. |
 | `fileVersions` | function | Everyone's versions of a file under a Lens: the Lens decision, the Lens tier, the creator's row and a page of the public tier, read at one block. "N versions" is `public.live`, never `count`. |
+| `findReadme` | function | A folder's README among a listing's rows (a convention, not a ruling): the file row named exactly README.md, or else the first file row, in listing order, whose name lowercases (ASCII letters only) to readme.md. |
 | `folderNames` | function | Names for folders by the spec §3.7 order, at one block: for each folder, the reader's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's (in Lens order), else null; newest entry first within one author. |
 | `listFolder` | function | One page of a folder's entries under a Lens, read at one block. |
 | `listFolderAll` | function | A folder's listing gathered over as many pages as it takes, up to `maxRows` rows (default 1,000; the last page is asked for no more rows than are left, so never more than maxRows) and 1,000 pages. |
@@ -2122,11 +2136,13 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planEditFile` | function | Plan an edit of `file` from `base` to `content`, for writer.runSequence. |
 | `planHideEntries` | function | Plan hiding other authors' entries (an UNBIND, a mask, at your own position at each name): nothing shows there for a reader whose Lens puts you before the entry's author; readers who rank that author first still see it. |
 | `planMoveEntries` | function | Plan moves and renames of your own entries: each one RELEASEs the old place (the Lens falls through to the next author there) and BINDs the new one, atomically in one publication. |
+| `planReadme` | function | Plan a folder's README (a convention, not a ruling): planCreateFile named README.md, directly in `folder`, with no media type. |
 | `planRemoveEntries` | function | Plan removing your own entries from their folders. |
 | `planRestoreEntries` | function | Plan putting your removed entries back (released or hidden), each to the target it had before. |
 | `planUnhideEntries` | function | Plan removing your hides (RELEASE of your own MASKED entries): the Lens falls through to the next author's entry at each name again. |
 | `readBytes` | function | Read the whole file, verified, bounded by maxBytes. |
 | `readJson` | function | readText, then the text as JSON (JSON.parse, after the same removal of one leading byte order mark): VERIFIED with `value`, NOT_JSON (stage "decode", with the text) when it does not parse, or NOT_TEXT when it is not UTF-8. |
+| `README_NAME` | const | The name a folder's README has (a convention, not a ruling). |
 | `readPath` | function | Read a file by path in one call: resolvePath from `o.from` (default: the Realm's root folder), openFile on what the path names, then readBytes. |
 | `readRange` | function | Read [offset, offset + length) of an opened file, verified. |
 | `readText` | function | readPath, then the bytes as UTF-8 text: VERIFIED with `text`, or NOT_TEXT (stage "decode", with the bytes) when they are not valid UTF-8 (never decoded with replacement characters). |
@@ -2213,6 +2229,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PathResolution` | type |  |
 | `PathStep` | interface |  |
 | `PublicVersions` | type | The public tier: everyone else, newest first author first (by first HEAD statement, never by latest edit). |
+| `ReadmeInput` | interface | planReadme's input: the folder, the README's bytes, and the Lens the person sees the folder through. |
 | `ReadOpts` | interface |  |
 | `ReadPathOpts` | interface | readPath's options: resolvePath's (the Lens, `maxSegments`), readBytes' byte options, and where the path starts. |
 | `RemovedCursor` | interface | Continues a removed-entries listing: an index into the author's scope list, for the same folder and author. |

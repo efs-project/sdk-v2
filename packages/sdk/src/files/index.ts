@@ -125,6 +125,8 @@ export type { MediaTypeCheck } from "./media.js";
 export { MAX_MEDIA_TYPE_BYTES, normalizeMediaType } from "./media.js";
 export type { JsonRead, PathInput, PathRead, ReadPathOpts, TextRead } from "./read.js";
 export { readJson, readPath, readText } from "./read.js";
+export type { ReadmeInput } from "./readme.js";
+export { findReadme, planReadme, README_NAME } from "./readme.js";
 export type {
   LastBound,
   ListRemovedOpts,
