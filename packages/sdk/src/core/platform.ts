@@ -25,11 +25,14 @@ export function utf8DecodeLossy(bytes: Uint8Array): string {
 }
 /**
  * Strict UTF-8 decode: undefined when any byte sequence is malformed (never U+FFFD). One leading byte order mark is
- * removed (ignoreBOM false); a second stays in the text.
+ * removed (ignoreBOM false); a second stays in the text. A runtime with no TextDecoder throws: a platform fault, never
+ * "not UTF-8".
  */
 export function utf8DecodeStrict(bytes: Uint8Array): string | undefined {
+  // Built outside the try: only decode() failing means the bytes are not UTF-8.
+  const decoder = new (g().TextDecoder)("utf-8", { fatal: true, ignoreBOM: false });
   try {
-    return new (g().TextDecoder)("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+    return decoder.decode(bytes);
   } catch {
     return undefined;
   }
