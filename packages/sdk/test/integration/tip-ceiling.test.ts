@@ -4,9 +4,10 @@
 // TIP_CEILING (100 gwei, or the caller's SendOpts.tipCeiling) counts as no answer: 1 gwei. The swap is never silent:
 // the SUBMITTED result carries a TIP_OVER_CEILING notice ("the node suggested X; over the ceiling, using 1 gwei", with
 // the three figures in `tip`), and a save reports it as a "notice" progress event. A fixed-fee chain's node answers 0
-// (Humanode does), which stays 0. The endpoint's latest block and tip are rewritten to known figures
-// (rewrittenReplies); a recording wallet answers a made-up hash, and a local account sends for real on the fixture.
-// Account 116 of anvil's public development mnemonic.
+// (Humanode does), which stays 0. Whatever the ceiling, fees that would put maxFeePerGas over 2^256 − 1 are refused
+// before anything is signed or asked (NOT_SENT, RPC_ERROR, tried on the next endpoint first). The endpoint's latest
+// block and tip are rewritten to known figures (rewrittenReplies); a recording wallet answers a made-up hash, and a
+// local account sends for real on the fixture. Account 116 of anvil's public development mnemonic.
 import { readFileSync } from "node:fs";
 import { keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -34,6 +35,7 @@ const LOCAL = mnemonicToAccount(MNEMONIC, { addressIndex: 116 });
 const ME = LOCAL.address.toLowerCase() as Hex;
 const GWEI = 1_000_000_000n;
 const HUMANODE = 715_000n * GWEI;
+const MAX_WORD = 2n ** 256n - 1n;
 
 async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
   const res = await fetch(fixture.rpcUrl, {
@@ -413,5 +415,80 @@ describe("a fixed-fee chain's tip is unchanged", () => {
     );
     expect(asked[0]).toMatchObject({ maxPriorityFeePerGas: toHex(GWEI) });
     expect(sent.status === "SUBMITTED" && sent.notice).toBeUndefined();
+  });
+});
+
+describe("maxFeePerGas over 2^256 − 1 is refused unsent, whatever the ceiling", () => {
+  const overflow = {
+    status: "NOT_SENT",
+    reason: {
+      code: "RPC_ERROR",
+      retry: "transient",
+      detail: "the base fee and tip these answers give put maxFeePerGas over 2^256 - 1 wei",
+    },
+  };
+
+  it("exactly 2^256 − 1 is asked for", async () => {
+    const { sent, asked } = await viaWallet(client({ fixed: HUMANODE, base: MAX_WORD, tip: 0n }));
+    expect(sent).toMatchObject({ status: "SUBMITTED" });
+    expect(asked[0]).toMatchObject({ maxFeePerGas: toHex(MAX_WORD) });
+  });
+
+  it("one wei over: NOT_SENT, the wallet never asked, the journal untouched", async () => {
+    const { sent, asked, journal, planId } = await viaWallet(
+      client({ fixed: HUMANODE, base: MAX_WORD, tip: 1n }),
+    );
+    expect(sent).toMatchObject(overflow);
+    expect(asked).toHaveLength(0);
+    expect(await journal.get(planId)).toBeUndefined();
+  });
+
+  it("a moving fee doubled past it: a local account signs nothing, its nonce unmoved", async () => {
+    const { sent, journal, planId, nonceMoved } = await viaLocal(
+      client({ base: 2n ** 255n, tip: 0n }),
+    );
+    expect(sent).toMatchObject(overflow);
+    expect(nonceMoved).toBe(false);
+    expect(await journal.get(planId)).toBeUndefined();
+  });
+
+  it("a ceiling raised past any tip does not lift it; the default ceiling's swap stays within it", async () => {
+    const tip = MAX_WORD - HUMANODE + 1n; // base + tip = 2^256
+    const raised = await viaWallet(client({ fixed: HUMANODE, base: HUMANODE, tip }), {
+      tipCeiling: 2n ** 256n,
+    });
+    expect(raised.sent).toMatchObject(overflow);
+    expect(raised.asked).toHaveLength(0);
+    const capped = await viaWallet(client({ fixed: HUMANODE, base: HUMANODE, tip }));
+    expect(capped.sent).toMatchObject({
+      status: "SUBMITTED",
+      notice: { code: "TIP_OVER_CEILING" },
+    });
+    expect(capped.asked[0]).toMatchObject({ maxFeePerGas: toHex(HUMANODE + GWEI) });
+  });
+
+  it("an endpoint whose answers overflow: the next endpoint's are used", async () => {
+    const first = {
+      label: "huge-base-fee",
+      provider: {
+        async request({ method, params }: { method: string; params?: unknown }): Promise<unknown> {
+          const out = await rpc(method, (params as unknown[] | undefined) ?? []);
+          if (
+            method === "eth_getBlockByNumber" &&
+            (params as unknown[])[0] === "latest" &&
+            out !== null &&
+            typeof out === "object"
+          )
+            return { ...out, baseFeePerGas: toHex(MAX_WORD) };
+          if (method === "eth_maxPriorityFeePerGas") return toHex(7n);
+          return out;
+        },
+      },
+    };
+    const { sent, asked } = await viaWallet(
+      client({ fixed: HUMANODE, base: HUMANODE, tip: 7n, first }),
+    );
+    expect(sent).toMatchObject({ status: "SUBMITTED" });
+    expect(asked[0]).toMatchObject({ maxFeePerGas: toHex(HUMANODE + 7n) });
   });
 });

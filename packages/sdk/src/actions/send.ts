@@ -538,6 +538,8 @@ export function fixedFeeChanged(block: bigint, stated: bigint): Reason {
  */
 const DEFAULT_TIP = 1_000_000_000n;
 const GWEI = 1_000_000_000n;
+/** The largest maxFeePerGas a transaction can carry (one EVM word). */
+const MAX_FEE = 2n ** 256n - 1n;
 
 /**
  * @internal A wei figure in gwei, as a person reads it: "250 gwei", "0.5 gwei", "1,234,567.5 gwei"; from 10^12 gwei,
@@ -588,7 +590,8 @@ const noticesOf = (f: Fees): { notice?: Reason; notices?: readonly Reason[] } =>
  * (that would sign the tip alone, and call the document stale). Only hex quantities count: a base fee that isn't one
  * is none, and a fault on any chain (an EIP-1559 block that names none, null or absent, counts as 0); a tip that
  * isn't one is no answer (DEFAULT_TIP). A tip over the ceiling (SendOpts.tipCeiling, else TIP_CEILING) counts as no
- * answer too, and says so (TIP_OVER_CEILING); the tip used never exceeds the ceiling. A fault tries the next endpoint.
+ * answer too, and says so (TIP_OVER_CEILING); the tip used never exceeds the ceiling. Fees whose maxFeePerGas would
+ * not fit one word (over 2^256 - 1) are a fault, whatever the ceiling. A fault tries the next endpoint.
  */
 function feesFrom(
   efs: Efs,
@@ -614,6 +617,16 @@ function feesFrom(
   const over = suggested !== undefined && suggested > ceiling;
   const priority = suggested === undefined || over ? fallback : suggested;
   const fees = feesOf({ baseFee: base, priority, fixed: stated !== undefined });
+  if (fees.maxFeePerGas > MAX_FEE)
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: reason(
+        "RPC_ERROR",
+        "transient",
+        "the base fee and tip these answers give put maxFeePerGas over 2^256 - 1 wei",
+      ),
+    };
   const notices: Reason[] = [];
   if (stated !== undefined && base !== stated) notices.push(fixedFeeChanged(base, stated));
   if (over) notices.push(tipOverCeiling(suggested, ceiling, priority));

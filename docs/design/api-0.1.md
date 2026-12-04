@@ -1104,6 +1104,10 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     again right before it signs or asks, so a review could name a swap that doesn't happen and miss one that does.
     A tip at the ceiling is used as given. A fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is used.
     When a send meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
+  - **maxFeePerGas fits one word.** Whatever the ceiling, a base fee and tip that would put maxFeePerGas over
+    2^256 − 1 wei (twice a moving base fee, plus the tip) are refused before anything is signed or asked: an
+    endpoint fault, tried on the next endpoint first, else NOT_SENT `RPC_ERROR` (`retry: "transient"`), the journal
+    untouched. No real chain's fees come near: only an endpoint's answers can put it there.
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the
