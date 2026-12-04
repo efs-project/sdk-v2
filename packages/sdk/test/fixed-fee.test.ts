@@ -52,8 +52,10 @@ describe("chain.baseFee.fixed in the deployment document", () => {
 
 describe("a Humanode document", () => {
   it("Testnet 5 (chain 14853, Shanghai, fixed fee, no EIP-7825 cap) is accepted as written", () => {
-    // The contracts dev's network deployer writes this chain block (2026-12-04): the cap is the deployer's
-    // --tx-gas-cap (30M by default where no EIP-7825 cap exists), the block 60M.
+    // The contracts dev's network deployer writes this chain block (2026-12-04): the block 60M, and the cap the
+    // deployer's --tx-gas-cap. 30M is a GUESS, its default where no EIP-7825 cap exists: a Frontier chain may allow
+    // one extrinsic only part of the block, and the contracts dev's read-only Testnet 5 probe is measuring the real
+    // ceiling. The SDK enforces whatever the document states, so the measured figure belongs in the document.
     const r = validateDeploymentManifest({
       ...fixture,
       chainId: 14853,

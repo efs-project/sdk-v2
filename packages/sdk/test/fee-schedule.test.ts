@@ -72,10 +72,15 @@ describe("classifying a measured fresh-slot price", () => {
     expect(r).toMatchObject({ ok: false, reason: { code: "UNSUPPORTED_PROFILE" } });
   });
 
-  it("the bands never overlap", () => {
-    const b = [...scheduleBands()].sort((x, y) => (x.low < y.low ? -1 : 1));
-    for (let i = 1; i < b.length; i++)
-      expect((b[i] as { low: bigint }).low > (b[i - 1] as { high: bigint }).high).toBe(true);
+  it("two schedules' bands overlap only when they price a fresh slot the same", () => {
+    // Shanghai (Humanode) prices a slot as Prague does, so their bands coincide and a reading matches both: the
+    // document's name decides. Schedules that price differently must never share a reading.
+    const b = scheduleBands();
+    const price = FRESH_SLOT_GAS as Record<string, number>;
+    for (const x of b)
+      for (const y of b)
+        if (x !== y && x.low <= y.high && y.low <= x.high)
+          expect(price[x.schedule], `${x.schedule} overlaps ${y.schedule}`).toBe(price[y.schedule]);
   });
 
   it("the probe is GAS, a fresh SSTORE, GAS, the difference returned as one word", () => {
