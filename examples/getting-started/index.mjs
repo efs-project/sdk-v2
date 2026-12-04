@@ -30,19 +30,22 @@ try {
     if (j.error) throw Object.assign(new Error(j.error.message), { code: j.error.code });
     return j.result;
   };
-  const me = chain.accounts.fixture.address;
-  /** Stands in for the person's wallet (EIP-1193). Knobs: decline the next send; lose the next answer. */
+  /**
+   * Stands in for the person's wallet (EIP-1193): the fixture chain's wallet for its unlocked account, with two knobs:
+   * decline the next send; lose the next answer.
+   */
+  const fixtureWallet = chain.wallet();
+  const me = fixtureWallet.account;
   const wallet = {
     decline: false,
     loseAnswer: false,
-    async request({ method, params }) {
-      if (method === "eth_accounts" || method === "eth_requestAccounts") return [me];
-      if (method === "eth_sendTransaction" && this.decline) {
+    async request(args) {
+      if (args.method === "eth_sendTransaction" && this.decline) {
         this.decline = false;
         throw Object.assign(new Error("User rejected the request."), { code: 4001 });
       }
-      const result = await rpc(method, params ?? []);
-      if (method === "eth_sendTransaction" && this.loseAnswer) {
+      const result = await fixtureWallet.request(args);
+      if (args.method === "eth_sendTransaction" && this.loseAnswer) {
         this.loseAnswer = false;
         throw new Error("the connection dropped"); // it was sent; the answer never arrived
       }

@@ -22,24 +22,9 @@ const text = (s) => new TextEncoder().encode(s);
 
 const chain = await startFixtureChain({ ttlSeconds: 600 });
 try {
-  const rpc = async (method, params = []) => {
-    const res = await fetch(chain.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    });
-    const j = await res.json();
-    if (j.error) throw Object.assign(new Error(j.error.message), { code: j.error.code });
-    return j.result;
-  };
-  const me = chain.accounts.fixture.address;
   /** Stands in for the person's wallet (EIP-1193): the fixture chain signs for its unlocked account. */
-  const wallet = {
-    async request({ method, params }) {
-      if (method === "eth_accounts" || method === "eth_requestAccounts") return [me];
-      return rpc(method, params ?? []);
-    },
-  };
+  const wallet = chain.wallet();
+  const me = wallet.account;
   const efs = createEfs({ rpcs: [chain.rpcUrl], deployment: chain.deployment });
   const writer = await createWriter(efs, {
     authorizer: { kind: "eip1193", profile: "direct", provider: wallet, account: me },

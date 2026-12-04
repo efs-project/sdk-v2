@@ -10,6 +10,9 @@ this package was built with:
 
 anvil's ten default accounts stay unlocked, so a test wallet can forward `eth_sendTransaction` to anvil. That is the
 same path a real wallet takes through `createWriter({ authorizer: { kind: "eip1193", profile: "direct", … } })`.
+`chain.wallet(account?)` is that test wallet: an EIP-1193 provider for one unlocked account (default the fixture
+account). It answers `eth_accounts` with the account, forwards everything else to anvil, refuses to send from another
+account (4100), and throws a node error with its JSON-RPC `code` and `data`.
 
 Node only. Needs `anvil` (Foundry; CI pins 1.8.3) and `perl` (the watchdog that stops anvil after `ttlSeconds`).
 The contracts commit is in `contracts/PROVENANCE.json` and `chain.contracts.commit`: vendor this tarball together
@@ -18,10 +21,16 @@ with the `@efs/sdk` tarball packed from the same commit.
 ```js
 import { startFixtureChain } from "@efs/fixture";
 import { createEfs } from "@efs/sdk";
+import { createWriter, memoryJournal } from "@efs/sdk/actions";
 
-const chain = await startFixtureChain();          // { name, rpcUrl, chainId, deployment, accounts, seed, contracts, stop }
+const chain = await startFixtureChain(); // { name, rpcUrl, chainId, deployment, accounts, seed, wallet, contracts, stop }
 const efs = createEfs({ rpcs: [chain.rpcUrl], deployment: chain.deployment });
-// … edit chain.seed.files[0] as chain.accounts.fixture.address through your EIP-1193 provider …
+const wallet = chain.wallet(); // signs as chain.accounts.fixture.address, the seed's author
+const writer = await createWriter(efs, {
+  authorizer: { kind: "eip1193", profile: "direct", provider: wallet, account: wallet.account },
+  journal: memoryJournal(),
+});
+// … plan an edit of chain.seed.files[0], then writer.runSequence(plan.parts) …
 await chain.stop();
 ```
 

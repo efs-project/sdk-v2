@@ -46,6 +46,17 @@ export interface FixtureAccount {
   privateKey: Hex;
 }
 
+/**
+ * An EIP-1193 provider for one unlocked account: what a test passes as the writer's wallet. It answers eth_accounts
+ * and eth_requestAccounts with `account` and forwards every other request to the fixture node, which signs
+ * eth_sendTransaction for its unlocked accounts. Like a wallet, it refuses to send from another account (4100). A
+ * JSON-RPC error is thrown as an Error with the node's `code` and `data`.
+ */
+export interface FixtureWallet {
+  readonly account: Hex;
+  request(args: { method: string; params?: readonly unknown[] | object }): Promise<unknown>;
+}
+
 export interface FixtureSeedFile {
   name: string;
   subjectId: Hex;
@@ -83,6 +94,11 @@ export interface FixtureChain {
     unlocked: readonly Hex[];
   };
   seed: FixtureSeed;
+  /**
+   * An EIP-1193 provider that signs as `account` (default: the fixture account, the seed's author). Throws if the
+   * account is not one of `accounts.unlocked`.
+   */
+  wallet(account?: Hex): FixtureWallet;
   /** The contracts commit the snapshot is from. */
   contracts: { repo: string; commit: string };
   /**
@@ -242,17 +258,20 @@ export async function startFixtureChain(o: StartFixtureOptions = {}): Promise<Fi
     // One stop at a time; a failed stop can be retried, and keeps the home (anvil may still be running).
     let stopping: Promise<void> | undefined;
     let stopped = false;
+    const rpcUrl = String(ready["rpcUrl"]);
+    const unlocked = [...DEFAULT_ACCOUNTS];
     return {
       name,
-      rpcUrl: String(ready["rpcUrl"]),
+      rpcUrl,
       chainId: Number(ready["chainId"]),
       deployment,
       deploymentPath,
       accounts: {
         fixture: { address: DEFAULT_ACCOUNTS[0] as Hex, privateKey: FIXTURE_KEY },
-        unlocked: [...DEFAULT_ACCOUNTS],
+        unlocked,
       },
       seed: deployment["seed"] as FixtureSeed,
+      wallet: (account = DEFAULT_ACCOUNTS[0] as Hex) => fixtureWallet(rpcUrl, unlocked, account),
       contracts: { repo: provenance.contracts.repo, commit: provenance.contracts.commit },
       stop(): Promise<void> {
         if (stopped) return Promise.resolve();
@@ -273,4 +292,39 @@ export async function startFixtureChain(o: StartFixtureOptions = {}): Promise<Fi
     await down().catch(() => {});
     throw e;
   }
+}
+
+let rpcId = 0;
+function fixtureWallet(rpcUrl: string, unlocked: readonly Hex[], account: Hex): FixtureWallet {
+  const me = unlocked.find((a) => a.toLowerCase() === account.toLowerCase());
+  if (me === undefined)
+    throw new Error(
+      `fixture wallet: ${account} is not one of the fixture chain's unlocked accounts`,
+    );
+  const fail = (code: number, message: string, data?: unknown) =>
+    Object.assign(new Error(message), { code, ...(data !== undefined ? { data } : {}) });
+  return {
+    account: me,
+    async request({ method, params }) {
+      if (method === "eth_accounts" || method === "eth_requestAccounts") return [me];
+      const list = Array.isArray(params) ? params : params === undefined ? [] : [params];
+      if (method === "eth_sendTransaction") {
+        const from = (list[0] as { from?: unknown } | undefined)?.from;
+        if (typeof from !== "string" || from.toLowerCase() !== me.toLowerCase())
+          throw fail(4100, `fixture wallet: this wallet signs only for ${me}, not ${String(from)}`);
+      }
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params: list }),
+      });
+      if (!res.ok) throw fail(-32603, `fixture wallet: ${method}: HTTP ${res.status}`);
+      const j = (await res.json()) as {
+        result?: unknown;
+        error?: { code: number; message: string; data?: unknown };
+      };
+      if (j.error) throw fail(j.error.code, j.error.message, j.error.data);
+      return j.result;
+    },
+  };
 }

@@ -10,25 +10,10 @@ import { openFile, planEditFile, readBytes } from "@efs/sdk/files";
 
 const chain = await startFixtureChain({ ttlSeconds: 300 });
 try {
-  const rpc = async (method, params = []) => {
-    const res = await fetch(chain.rpcUrl, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-    });
-    const j = await res.json();
-    if (j.error) throw new Error(j.error.message);
-    return j.result;
-  };
   const efs = createEfs({ rpcs: [chain.rpcUrl], deployment: chain.deployment });
   assert.equal((await efs.at("latest")).status, "VERIFIED");
-  const me = chain.accounts.fixture.address;
-  const wallet = {
-    async request({ method, params }) {
-      if (method === "eth_accounts" || method === "eth_requestAccounts") return [me];
-      return rpc(method, params ?? []);
-    },
-  };
+  const wallet = chain.wallet(); // the packed fixture's own test wallet
+  assert.equal(wallet.account, chain.accounts.fixture.address);
   const writer = await createWriter(efs, {
     authorizer: { kind: "eip1193", profile: "direct", provider: wallet },
     journal: memoryJournal(),

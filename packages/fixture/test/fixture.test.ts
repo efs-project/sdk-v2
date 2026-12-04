@@ -51,15 +51,35 @@ describe("startFixtureChain", () => {
     expect((await efs.at("latest")).status).toBe("VERIFIED");
   });
 
+  it("wallet(): an EIP-1193 provider for an unlocked account, which anvil signs for", async () => {
+    const w = chain.wallet();
+    expect(w.account).toBe(chain.accounts.fixture.address);
+    expect(await w.request({ method: "eth_accounts" })).toEqual([w.account]);
+    expect(await w.request({ method: "eth_chainId" })).toBe("0x7a69");
+    const other = chain.wallet(chain.accounts.unlocked[3]);
+    expect(await other.request({ method: "eth_requestAccounts" })).toEqual([
+      chain.accounts.unlocked[3],
+    ]);
+    const hash = await other.request({
+      method: "eth_sendTransaction",
+      params: [{ from: other.account, to: other.account, value: "0x1" }],
+    });
+    expect(hash).toMatch(/^0x[0-9a-f]{64}$/);
+    // Like a wallet, it signs only for its own account (EIP-1193 4100 "unauthorized").
+    await expect(
+      other.request({
+        method: "eth_sendTransaction",
+        params: [{ from: chain.accounts.unlocked[4], to: other.account, value: "0x1" }],
+      }),
+    ).rejects.toMatchObject({ code: 4100 });
+    // A JSON-RPC error keeps its code, as a wallet's would.
+    await expect(w.request({ method: "no_suchMethod" })).rejects.toMatchObject({ code: -32601 });
+    expect(() => chain.wallet("0x000000000000000000000000000000000000dEaD")).toThrow(/unlocked/);
+  });
+
   it("edits the seeded readme through an unlocked-account wallet (the client's live e2e path)", async () => {
     const efs = createEfs({ rpcs: [chain.rpcUrl], deployment: chain.deployment });
-    const me = chain.accounts.fixture.address;
-    const wallet: Eip1193Like = {
-      async request({ method, params }: { method: string; params?: unknown }) {
-        if (method === "eth_accounts" || method === "eth_requestAccounts") return [me];
-        return rpc(method, (params as unknown[] | undefined) ?? []);
-      },
-    };
+    const wallet: Eip1193Like = chain.wallet();
     const writer = await createWriter(efs, {
       authorizer: { kind: "eip1193", profile: "direct", provider: wallet },
       journal: memoryJournal(),
