@@ -85,6 +85,11 @@ depend on anything in this repository yet.
   client that calls it; clearing the store covers every client.
 - **The read floor guards against lag, not lies.** Endpoints are trusted for chain state. A chain shorter than the
   floor (a reset or rewound dev chain) stays BEHIND until `resetReadFloor()` or a reload.
+- **A lookup's row carries no Type id.** lookupEntry's `selected` and resolvePath's `entry` leave `typeId` out (a
+  listing's rows carry it). The follow-up is one more record-header read per file (PM ruling, 2026-12-04).
+- **A fixed-fee notice can be lost.** FIXED_FEE_CHANGED (the chain's base fee is not the document's) rides on a send's
+  progress; when the wallet then rejects the request, the result carries the rejection and the notice is dropped. A
+  follow-up (PM ruling, 2026-12-04).
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 
@@ -101,6 +106,11 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
 | `examples/smoke-browser/build.mjs` | browser bundle excludes Node code; `./node` unresolvable in browsers |
 
 ## Known gaps in the scaffold itself
+
+- **The shared fixture chain's clock.** Integration files share one fixture chain, and the `evm_increaseTime` calls
+  already add up to about 738 s of the planner's 900 s clock-skew allowance. The next test that warps the clock can
+  break unrelated later files in a confusing way. The follow-up: a test helper that tracks the total warp and fails
+  with "fixture clock skew budget exceeded: X of 900 s", or a chain of its own for each file that warps.
 
 - The release workflow is a **dry run** only. There is no publish job, no npm organization,
   no token and no trusted-publisher configuration.

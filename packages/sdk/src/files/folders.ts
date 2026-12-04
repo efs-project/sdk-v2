@@ -116,7 +116,8 @@ export interface FolderRow {
   kind: EntryKind;
   /**
    * The Type id of what the row shows: files-directory/1 for a folder, the HEAD revision's Type (files-root/1 or
-   * files-child/1) for a file. Absent for other and invalid rows.
+   * files-child/1) for a file. Absent for other and invalid rows, and on lookupEntry's `selected` and resolvePath's
+   * `entry` (a lookup reads no record header: openFile or openObject does).
    */
   typeId?: Hex;
   /** With `withSize`: a file's content length in bytes, from its HEAD revision (inline) or its descriptor. */

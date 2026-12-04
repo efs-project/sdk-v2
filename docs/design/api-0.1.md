@@ -1647,7 +1647,9 @@ is never a filter that matches nothing, which a scan from the start would report
 - `lookupEntry(efs, { folder, name }, { lens? })` → `PRESENT { selected, candidates, conflict }` | `MASKED { by,
   candidates }` | `ABSENT_PROVEN` | `UNKNOWN` | `INVALID`. `candidates` is every author in the Lens with an entry at
   that name, in Lens order, each with `firstBound` (when it was first placed); `conflict` when there are several. An
-  app that shows same-named entries as a list orders them itself.
+  app that shows same-named entries as a list orders them itself. The `selected` row (here and as resolvePath's
+  `entry`) carries no `typeId`: a lookup reads no record header. listFolder's rows carry it; for one entry, openFile
+  (a file) or openObject reads it. Carrying it here is a follow-up (one more read per file).
 - `resolvePath(efs, { from, segments }, { lens?, maxSegments? })` → `PRESENT { target, entry, chain }` |
   `ABSENT_PROVEN` / `MASKED { segment, chain }` | `NOT_A_FOLDER { segment }` | `INVALID { segment?, rule? }` |
   `UNKNOWN`. A `from` (or a lookupEntry folder) that is not a files-directory/1 record is INVALID, never
