@@ -531,11 +531,14 @@ export async function planEditFile(
     return {
       kind: "efs.editPlan",
       status: "TOO_LARGE",
-      reason: reason(
-        "LIMIT_EXCEEDED",
-        "never",
-        `${split.parts.length} publications; the limit is ${maxParts} (store large files externally)`,
-      ),
+      reason: {
+        ...reason(
+          "LIMIT_EXCEEDED",
+          "never",
+          `${split.parts.length} publications; the limit is ${maxParts} (store large files externally)`,
+        ),
+        parts: { maxParts, partsNeeded: split.parts.length },
+      },
     };
 
   const authorIndex = lens.principals.findIndex((p) => lower(p) === me);

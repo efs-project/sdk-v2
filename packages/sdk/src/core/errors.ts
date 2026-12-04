@@ -39,6 +39,16 @@ export interface Reason {
    */
   prompts?: { before: number; now: number };
   /**
+   * Set when a planner refuses more parts than its `maxParts` (status TOO_LARGE, code LIMIT_EXCEEDED): the limit, and
+   * the publications the save needs, so a page can say "this file needs 267 parts" or offer to raise the limit.
+   * `partsNeeded` is exact: the save was split, and planned with that limit it takes exactly that many.
+   * `partsNeededAtLeast` is a floor: a file's bytes alone exceed the limit, so it was refused before splitting (the
+   * floor is its bytes over the per-publication body limit; headers, spans and the finish can need more).
+   */
+  parts?:
+    | { maxParts: number; partsNeeded: number }
+    | { maxParts: number; partsNeededAtLeast: number };
+  /**
    * Set on INSUFFICIENT_FUNDS when the send asked for a gas limit: the limit the wallet must hold enough to cover. A
    * save is charged only the gas it uses, which is usually less. Absent for a batch (the wallet sets each call's gas).
    */

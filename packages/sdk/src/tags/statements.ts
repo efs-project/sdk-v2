@@ -463,11 +463,14 @@ async function plan(
     return {
       kind: "efs.topicStatementPlan",
       status: "TOO_LARGE",
-      reason: reason(
-        "LIMIT_EXCEEDED",
-        "never",
-        `${split.parts.length} publications; the limit is ${maxParts}`,
-      ),
+      reason: {
+        ...reason(
+          "LIMIT_EXCEEDED",
+          "never",
+          `${split.parts.length} publications; the limit is ${maxParts}`,
+        ),
+        parts: { maxParts, partsNeeded: split.parts.length },
+      },
     };
   const subjectText =
     subject.place.kind === "topic" ? `/${subject.words.join("/")}` : subject.place.address;

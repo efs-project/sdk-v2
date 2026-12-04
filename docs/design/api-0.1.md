@@ -291,6 +291,9 @@ export interface Reason {
   feeSchedule?: { document: string; chain: string | null; freshSlotGas: bigint }; // the document is not the chain's
   gas?: { estimate: bigint; cap: bigint; suggestedParts: number }; // on OVER_TX_GAS_CAP: how many publications
   prompts?: { before: number; now: number }; // on RESPLIT: wallet approvals before the cut and now
+  parts?:                                    // on a planner's TOO_LARGE for maxParts: the limit and what it needs
+    | { maxParts: number; partsNeeded: number }        // exact: the save was split; with that limit it plans that many
+    | { maxParts: number; partsNeededAtLeast: number }; // a floor: a file's bytes alone are over, refused unsplit
   funds?: { gasLimit: bigint };   // on INSUFFICIENT_FUNDS for a single send: the limit the wallet must cover
 }
 export interface RevertInfo {
@@ -1469,7 +1472,12 @@ type EditPlanResult =
 - **Splitting:** chunks and spans go through `splitPublications` under the per-transaction gas cap. The finish
   (descriptor, revision and HEAD bind) stays in one publication, so the edit appears atomically when the last part
   commits. The model is `gasPlanFor(efs.deployment)` (`opts.gasModel` overrides; without either, planning is
-  UNKNOWN). `opts.maxParts` (default 64) bounds the save.
+  UNKNOWN). `opts.maxParts` (default 64) bounds the save. Over it, TOO_LARGE carries `reason.parts`: `{ maxParts,
+  partsNeeded }` once the save was split (exact: planned with `maxParts: partsNeeded` it takes that many), or `{
+  maxParts, partsNeededAtLeast }` when the bytes alone are over the limit and nothing was split (a floor: the bytes
+  over the per-publication body limit; headers, spans and the finish can need more, so a limit raised to the floor
+  can still be refused, then with the exact count). The same holds for planCreateFile and the other folder, tag and
+  topic-statement planners (their counts are always exact). Never parse `detail` for these numbers.
 - **`review`:** `file`, `base`, the new `revision` id, `author` (the writer's principal), `size`, `sha256`,
   `layout` (`inline` | `chunk` | `span` | `external`), `mediaType` (`""`: none), `parts`, `prompts { sequential, atomicBatch }` (approvals part by part, and with an
   atomic EIP-5792 wallet: the number of gas-packed batches, often equal to `sequential` for content, always on a

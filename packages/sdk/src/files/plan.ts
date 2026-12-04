@@ -284,11 +284,18 @@ export function tooManyBytes(
   maxBodyBytesPerPublication: number,
 ): Reason | null {
   return content instanceof Uint8Array && content.length > maxParts * maxBodyBytesPerPublication
-    ? reason(
-        "LIMIT_EXCEEDED",
-        "never",
-        `${content.length} bytes need more than ${maxParts} publications (store large files externally)`,
-      )
+    ? {
+        ...reason(
+          "LIMIT_EXCEEDED",
+          "never",
+          `${content.length} bytes need more than ${maxParts} publications (store large files externally)`,
+        ),
+        // Every content byte rides in some publication's body: a floor, never the exact count.
+        parts: {
+          maxParts,
+          partsNeededAtLeast: Math.ceil(content.length / maxBodyBytesPerPublication),
+        },
+      }
     : null;
 }
 

@@ -674,11 +674,14 @@ async function toParts<R extends FolderReviewBase>(
     return {
       kind: "efs.folderPlan",
       status: "TOO_LARGE",
-      reason: reason(
-        "LIMIT_EXCEEDED",
-        "never",
-        `${split.parts.length} publications; the limit is ${maxParts}`,
-      ),
+      reason: {
+        ...reason(
+          "LIMIT_EXCEEDED",
+          "never",
+          `${split.parts.length} publications; the limit is ${maxParts}`,
+        ),
+        parts: { maxParts, partsNeeded: split.parts.length },
+      },
     };
   const n = split.parts.length;
   const parts = split.parts.map((part, i): SequencePartInput => {
