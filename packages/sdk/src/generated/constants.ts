@@ -39,13 +39,19 @@ export const CAPABILITIES = {
   "STAGED_PUBLICATION": 512
 } as const;
 
-/** Binding purpose ids (keccak256 of their preimages, checked at codegen). */
+/** Binding purpose ids (keccak256 of their preimages, checked at codegen): the first word of a positionKey. */
 export const PURPOSES = {
+  /** A file's current revision, per author: `BIND(HEAD, file subject, 0 → revision record)`. */
   "head": "0x2aff50c30ebccff5d8992943840917312d756200f3a504ececd8a3265ed547ee",
+  /** A folder entry: `BIND(FOLDER, parent directory record or home, keccak(name) → file subject or directory record)`. */
   "folder": "0x8316732a0c2362b6d10c2442783a1b6b974d8647b23379f9dee65b576fa4afcf",
+  /** A tag: `BIND(TAG, topic, role = thing → thing)` with a strength; "not this" is the same position with target 0. */
   "tag": "0x0c188a98152f479eeaea5b4d414383b83c66920c872f6eac8d681113dd6f65db",
+  /** A property, one value per author per key: `BIND(PROPERTY, subject, key → value)`. Labels use it (`label:<lang>` keys). */
   "property": "0x2f6e2c067a273babd6f052511fa0fbbefd946138147520281191a783c01d2243",
+  /** "Same as": `BIND(SAME, topic, role = other → other)`, between two topics. */
   "same": "0x8e965fe46a3481cd6db64a45fda63e6e7b7a8dbf42024371aab1f405f1fa861e",
+  /** "Broader": `BIND(BROADER, topic, role = parent → parent)`, a topic's optional parent topic. */
   "broader": "0xf064225e057dbfc2c1a00dc847d06a7486d76609e9e32838546890d91eeb3b97"
 } as const;
 

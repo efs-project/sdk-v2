@@ -46,6 +46,7 @@ export type {
 } from "./deployment/manifest.js";
 export { validateDeploymentManifest } from "./deployment/manifest.js";
 export type { Evidence, LiveDeployment, PinMismatch, PinResult } from "./deployment/pin.js";
+export { PURPOSES } from "./generated/constants.js";
 export { PROTOCOL_INPUTS } from "./generated/inputs.js";
 export type { StableWordCheck, UnstableCheck } from "./names/fold.js";
 export { checkStableWord, FOLD_RULE, foldWord } from "./names/fold.js";
@@ -79,7 +80,7 @@ export { checkName, MAX_NAME_BYTES, NAME_PROFILE, normalizeName } from "./names/
 export type { SegmentParse } from "./names/segment.js";
 export { displaySegment, parseSegment, wireSegment } from "./names/segment.js";
 export type { PrincipalDisplay } from "./protocol/keys.js";
-export { principalDisplay } from "./protocol/keys.js";
+export { positionKey, principalDisplay, recordId, typeId } from "./protocol/keys.js";
 
 /** EIP-55 checksum form of an address (for display). */
 export function checksumAddress(address: Hex): Address {

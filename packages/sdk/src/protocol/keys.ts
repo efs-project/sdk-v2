@@ -73,10 +73,15 @@ export function roleKey(purpose: Hex, role: Hex): Hex {
 export function shape(descriptor: Hex): Hex {
   return k([W, { type: "bytes" }], [DOMAINS.describedShape, descriptor]);
 }
+/** A Type's id: its shape, the Types its fields refer to (in order) and its rule. The Keys.sol derivation. */
 export function typeId(shape_: Hex, refTypes: readonly Hex[], ruleId: Hex): TypeId {
   const refs = keccak256(enc([{ type: "bytes32[]" }], [refTypes]));
   return k([W, W, W, W], [DOMAINS.type, shape_, refs, ruleId]) as TypeId;
 }
+/**
+ * A record's id: its Type and the keccak256 of its body. Content-addressed, so the same body of the same Type has
+ * one id on every chain. The Keys.sol derivation.
+ */
 export function recordId(type: TypeId | Hex, body: Hex | Uint8Array): RecordId {
   return recordFromHash(type, keccak256(body));
 }
@@ -86,6 +91,11 @@ export function recordFromHash(type: TypeId | Hex, bodyHash: Hex): RecordId {
 export function subjectId(creator: PrincipalId, salt: Hex): SubjectId {
   return k([W, W, W], [DOMAINS.subject, creator, salt]) as SubjectId;
 }
+/**
+ * A position's key: a purpose (`PURPOSES`), the subject it is about and the role within it. A folder entry's is
+ * (`PURPOSES.folder`, the folder's record id or the home's principal, keccak256 of the name's bytes). Each author
+ * binds at most one value at a position. The Keys.sol derivation.
+ */
 export function positionKey(purpose: Hex, subject: Hex, role: Hex): Hex {
   return k([W, W, W, W], [DOMAINS.position, purpose, subject, role]);
 }

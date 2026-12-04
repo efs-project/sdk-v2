@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: MIT
 // The public root entry imports cleanly and exposes the stable surface; the node subpath exposes its adapters.
 import { describe, expect, it } from "vitest";
+import type { Hex } from "../src/core/hex.ts";
+import { KEY_VECTORS } from "../src/generated/domains.ts";
 import {
   checkName,
   checksumAddress,
   createEfs,
   link,
   PROTOCOL_INPUTS,
+  PURPOSES,
   parseLink,
+  positionKey,
+  recordId,
+  typeId,
 } from "../src/index.ts";
 import { fileJournal } from "../src/node/index.ts";
 
@@ -23,6 +29,19 @@ describe("root entry", () => {
     ).toBe("OK");
     expect(PROTOCOL_INPUTS.contractsCommit).toMatch(/^[0-9a-f]{40}$/);
     expect(typeof fileJournal).toBe("function");
+  });
+  it("exposes the id derivations an app needs to name things itself (parity gap #7)", () => {
+    const i = KEY_VECTORS.inputs;
+    const o = KEY_VECTORS.outputs;
+    const lc = (h: string) => h.toLowerCase();
+    expect(lc(typeId(i.shape as Hex, i.refTypes as readonly Hex[], i.ruleId as Hex))).toBe(
+      lc(o.typeId),
+    );
+    expect(lc(recordId(o.typeId as Hex, i.body as Hex))).toBe(lc(o.recordId));
+    expect(lc(positionKey(i.purpose as Hex, o.subjectId as Hex, i.role as Hex))).toBe(
+      lc(o.positionKey),
+    );
+    expect(Object.keys(PURPOSES)).toEqual(["head", "folder", "tag", "property", "same", "broader"]);
   });
   it("refuses an invalid deployment document as misuse", () => {
     expect(() =>

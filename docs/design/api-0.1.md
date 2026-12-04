@@ -1924,10 +1924,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `normalizeName` | function | NFC, the form the SDK writes. |
 | `parseLink` | function | Parse a link string from a route. |
 | `parseSegment` | function | Decode one segment (wire, display or encodeURIComponent form) to exact bytes. |
+| `positionKey` | function | A position's key: a purpose (`PURPOSES`), the subject it is about and the role within it. |
 | `principalDisplay` | function | How to show a principal: an account (`address`, for a key principal), one of the given contracts (`contract`), or an opaque principal id. |
 | `PROTOCOL_INPUTS` | const | The contracts commit (and, once release pinning starts, the release digest) this SDK build was generated from. |
+| `PURPOSES` | const | Binding purpose ids (keccak256 of their preimages, checked at codegen): the first word of a positionKey. |
+| `recordId` | function | A record's id: its Type and the keccak256 of its body. |
 | `splitRealm` | function | Split the realm off the front of a route path (what follows `#/r/`). |
 | `toJson` | function | Serialize SDK data (results, plans, journal records) to JSON text. |
+| `typeId` | function | A Type's id: its shape, the Types its fields refer to (in order) and its rule. |
 | `validateDeploymentManifest` | function | Check an efs-deployment/1 document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client. |
 | `VIEW_KINDS` | const | Every kind a listing row can be (file, folder, other, subject, revision, topic, address, invalid): pass a subset as `kinds` to filter a listing; a kind outside this list is MISUSE. |
 | `wireSegment` | function | Canonical wire segment for exact name bytes. |

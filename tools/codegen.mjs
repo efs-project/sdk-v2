@@ -166,8 +166,45 @@ const files = {};
   src += `export const ACTION = ${literal(Object.fromEntries(Object.entries(c.actionKinds).filter(([k]) => !reserved(k))))} as const;\n\n`;
   src += "/** Deployment capability bits (describe().capabilities). */\n";
   src += `export const CAPABILITIES = ${literal(c.capabilities)} as const;\n\n`;
-  src += "/** Binding purpose ids (keccak256 of their preimages, checked at codegen). */\n";
-  src += `export const PURPOSES = ${literal({ head: purposes.HEAD, folder: purposes.FOLDER, tag: purposes.TAG, property: purposes.PROPERTY, same: purposes.SAME, broader: purposes.BROADER })} as const;\n\n`;
+  src +=
+    "/** Binding purpose ids (keccak256 of their preimages, checked at codegen): the first word of a positionKey. */\n";
+  const purposeDocs = [
+    [
+      "head",
+      purposes.HEAD,
+      "A file's current revision, per author: `BIND(HEAD, file subject, 0 → revision record)`.",
+    ],
+    [
+      "folder",
+      purposes.FOLDER,
+      "A folder entry: `BIND(FOLDER, parent directory record or home, keccak(name) → file subject or directory record)`.",
+    ],
+    [
+      "tag",
+      purposes.TAG,
+      'A tag: `BIND(TAG, topic, role = thing → thing)` with a strength; "not this" is the same position with target 0.',
+    ],
+    [
+      "property",
+      purposes.PROPERTY,
+      "A property, one value per author per key: `BIND(PROPERTY, subject, key → value)`. Labels use it (`label:<lang>` keys).",
+    ],
+    [
+      "same",
+      purposes.SAME,
+      '"Same as": `BIND(SAME, topic, role = other → other)`, between two topics.',
+    ],
+    [
+      "broader",
+      purposes.BROADER,
+      '"Broader": `BIND(BROADER, topic, role = parent → parent)`, a topic\'s optional parent topic.',
+    ],
+  ];
+  src += "export const PURPOSES = {\n";
+  src += purposeDocs
+    .map(([k, v, doc]) => `  /** ${doc} */\n  ${JSON.stringify(k)}: ${JSON.stringify(v)}`)
+    .join(",\n");
+  src += "\n} as const;\n\n";
   src +=
     "/** The status vocabulary this SDK maps. The pin refuses a deployment with another vocabulary id. */\n";
   src += `export const STATUS_VOCABULARY_ID = ${JSON.stringify(vocabId)} as const;\n`;
