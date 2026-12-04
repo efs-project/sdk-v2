@@ -3,8 +3,8 @@
 // signs and the SDK broadcasts. Either way the journal records SUBMISSION_POSSIBLE before the call that might
 // broadcast; a lost response is AMBIGUOUS and is settled by reconcile, never by sending again.
 import { decodeErrorResult, keccak256 } from "viem";
-import { onEndpoint } from "../chain/pool.js";
-import type { Eip1193Like } from "../chain/rpc.js";
+import { onEndpoint, type PoolResult, type Step } from "../chain/pool.js";
+import type { Eip1193Like, RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
 import { type Address, type Hex, lower } from "../core/hex.js";
@@ -389,12 +389,13 @@ export async function estimate(
 export { TX_GAS_CAP, txGasCapOf } from "./split.js";
 
 /**
- * The fees a local account signs with. A moving (EIP-1559) base fee: twice the latest plus the tip, room for it to rise
- * for a few blocks. A fixed one (the deployment states chain.baseFee.fixed): the latest block's base fee plus the tip,
- * never doubled. An account must hold gas × maxFeePerGas to be admitted, and on a fixed-fee chain the doubled half is
- * never charged, so it would only make a funded account look unfunded. The document's figure only marks the fee as
- * fixed: the block's is exact there, and a runtime upgrade can move it either way (Humanode's went 10,000 → 4,300,000
- * → 715,000 gwei in autumn 2026), so a stale figure is never signed, as a floor or otherwise.
+ * The fees a local account signs with, and a wallet on a fixed-fee chain is asked for. A moving (EIP-1559) base fee:
+ * twice the latest plus the tip, room for it to rise for a few blocks. A fixed one (the deployment states
+ * chain.baseFee.fixed): the latest block's base fee plus the tip, never doubled. An account must hold gas ×
+ * maxFeePerGas to be admitted, and on a fixed-fee chain the doubled half is never charged, so it would only make a
+ * funded account look unfunded. The document's figure only marks the fee as fixed: the block's is exact there, and a
+ * runtime upgrade can move it either way (Humanode's went 10,000 → 4,300,000 → 715,000 gwei in autumn 2026), so a
+ * stale figure is never signed, as a floor or otherwise.
  */
 export function feesOf(f: { baseFee: bigint; priority: bigint; fixed?: boolean | undefined }): {
   maxFeePerGas: bigint;
@@ -412,6 +413,68 @@ export function fixedFeeChanged(block: bigint, stated: bigint): Reason {
     `this chain's base fee is ${block} wei, ${block > stated ? "above" : "below"} the ${stated} wei its deployment document states (chain.baseFee.fixed); the send used the chain's. Update the document.`,
   );
 }
+
+/**
+ * The tip when the node doesn't answer eth_maxPriorityFeePerGas: 1 gwei, for a local account and for a wallet on a
+ * fixed-fee chain alike. A node's own answer is used as given, 0 included.
+ */
+const DEFAULT_TIP = 1_000_000_000n;
+
+/** The fees a send uses (feesOf), with FIXED_FEE_CHANGED when the block's fixed fee is not the document's. */
+type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notice?: Reason };
+
+/**
+ * The fees from one endpoint's answers to eth_getBlockByNumber("latest") and eth_maxPriorityFeePerGas. Never
+ * eth_feeHistory: on a fixed-fee chain it can predict below the fee (Humanode's predicts 625,000 gwei against a fixed
+ * 715,000). There the block's base fee is the one used: a block without one is an endpoint fault, never a fee of 0
+ * (that would sign the tip alone, and call the document stale).
+ */
+function feesFrom(
+  efs: Efs,
+  block: RpcOutcome | undefined,
+  tip: RpcOutcome | undefined,
+): Step<Fees> {
+  if (!block?.ok)
+    return { ok: false, retryElsewhere: true, reason: reason("RPC_UNAVAILABLE", "transient") };
+  const stated = efs.deployment.chain?.fixedBaseFee;
+  const reported = (block.result as { baseFeePerGas?: Hex } | null)?.baseFeePerGas;
+  if (stated !== undefined && typeof reported !== "string")
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: reason("RPC_ERROR", "transient", "the latest block carries no base fee"),
+    };
+  const base = BigInt(reported ?? "0x0");
+  const priority = tip?.ok ? BigInt(tip.result as Hex) : DEFAULT_TIP;
+  return {
+    ok: true,
+    value: {
+      ...feesOf({ baseFee: base, priority, fixed: stated !== undefined }),
+      ...(stated !== undefined && base !== stated ? { notice: fixedFeeChanged(base, stated) } : {}),
+    },
+  };
+}
+
+const LATEST_BLOCK = { method: "eth_getBlockByNumber", params: ["latest", false] } as const;
+const TIP = { method: "eth_maxPriorityFeePerGas", params: [] } as const;
+
+/**
+ * The fees a wallet is asked for: on a fixed-fee chain (the document states chain.baseFee.fixed), the latest block's
+ * base fee plus the node's tip, read just before the request; elsewhere undefined, and the wallet picks its own.
+ */
+async function walletFees(efs: Efs, o: CallOpts): Promise<PoolResult<Fees> | undefined> {
+  if (efs.deployment.chain?.fixedBaseFee === undefined) return undefined;
+  return onEndpoint(
+    efs._internal.pool,
+    async (s) => {
+      const [block, tip] = await s.send([LATEST_BLOCK, TIP]);
+      return feesFrom(efs, block, tip);
+    },
+    o,
+  );
+}
+
+const quantity = (n: bigint): Hex => `0x${n.toString(16)}`;
 
 /**
  * @internal The open attempt of another plan for the same publication (the same actions and bodies) from this
@@ -566,6 +629,11 @@ export async function sendPlan(
         // Checked before the write-ahead record: a wallet that moved sends nothing and leaves the journal as it was.
         const moved = walletMismatch(plan, chainId, accounts);
         if (moved) return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: moved };
+        // On a fixed-fee chain the request names its fees (walletFees), read last before the write-ahead record, so
+        // an endpoint fault sends nothing and leaves the journal as it was. Elsewhere the wallet picks its own.
+        const fees = await walletFees(efs, o);
+        if (fees && !fees.ok)
+          return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: fees.reason };
         record = stamp(record, "SUBMISSION_POSSIBLE");
         await journal.put(record); // write-ahead: from here on, a crash or lost response is AMBIGUOUS
         mayHaveBroadcast = true;
@@ -575,13 +643,25 @@ export async function sendPlan(
             from: plan.account,
             to: plan.ledger,
             data: plan.calldata,
-            ...(gas ? { gas: `0x${gas.toString(16)}` } : {}),
+            ...(gas ? { gas: quantity(gas) } : {}),
+            ...(fees
+              ? {
+                  maxFeePerGas: quantity(fees.value.maxFeePerGas),
+                  maxPriorityFeePerGas: quantity(fees.value.maxPriorityFeePerGas),
+                }
+              : {}),
           };
           const hash = lower(
             String(await p.request({ method: "eth_sendTransaction", params: [tx] })) as Hex,
           );
           await bestEffort(journal.put({ ...stamp(record, "SUBMITTED"), txHash: hash }));
-          return { kind: "efs.send", status: "SUBMITTED", planId: plan.id, txHash: hash };
+          return {
+            kind: "efs.send",
+            status: "SUBMITTED",
+            planId: plan.id,
+            txHash: hash,
+            ...(fees?.value.notice ? { notice: fees.value.notice } : {}),
+          };
         } catch (e) {
           const how = classifyWalletError(e, "eth_sendTransaction", gas);
           if ("notSent" in how) {
@@ -615,37 +695,19 @@ export async function sendPlan(
         async (s) => {
           const [n, block, tip] = await s.send([
             { method: "eth_getTransactionCount", params: [plan.account, "pending"] },
-            { method: "eth_getBlockByNumber", params: ["latest", false] },
-            { method: "eth_maxPriorityFeePerGas", params: [] },
+            LATEST_BLOCK,
+            TIP,
           ]);
-          if (!n?.ok || !block?.ok)
+          if (!n?.ok)
             return {
               ok: false,
               retryElsewhere: true,
               reason: reason("RPC_UNAVAILABLE", "transient"),
             };
-          const stated = efs.deployment.chain?.fixedBaseFee;
-          const reported = (block.result as { baseFeePerGas?: Hex } | null)?.baseFeePerGas;
-          // On a fixed-fee chain the block's figure is the one signed: a block without it is an endpoint fault,
-          // never a fee of 0 (that would sign the tip alone, and call the document stale).
-          if (stated !== undefined && typeof reported !== "string")
-            return {
-              ok: false,
-              retryElsewhere: true,
-              reason: reason("RPC_ERROR", "transient", "the latest block carries no base fee"),
-            };
-          const base = BigInt(reported ?? "0x0");
-          const priority = tip?.ok ? BigInt(tip.result as Hex) : 1_000_000_000n;
-          return {
-            ok: true,
-            value: {
-              nonce: Number(BigInt(n.result as Hex)),
-              ...feesOf({ baseFee: base, priority, fixed: stated !== undefined }),
-              ...(stated !== undefined && base !== stated
-                ? { notice: fixedFeeChanged(base, stated) }
-                : {}),
-            },
-          };
+          const f = feesFrom(efs, block, tip);
+          return f.ok
+            ? { ok: true, value: { nonce: Number(BigInt(n.result as Hex)), ...f.value } }
+            : f;
         },
         o,
       );

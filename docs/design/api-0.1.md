@@ -996,8 +996,17 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     fixed and is never signed: a runtime upgrade can move a fixed fee either way (Humanode's has been 10,000,
     4,300,000 and 715,000 gwei), and the block's is exact. When the block's differs from the document's, above or
     below, the send still goes and its SUBMITTED result carries `notice` FIXED_FEE_CHANGED (a save reports it once,
-    as a "notice" progress event). A malformed `baseFee` is a document problem. A wallet (EIP-1193) picks its own
-    fees, so it never sees the notice.
+    as a "notice" progress event). A malformed `baseFee` is a document problem.
+  - **Fees a wallet is asked for:** on a chain whose document states `chain.baseFee.fixed`, the eth_sendTransaction
+    request carries `maxFeePerGas` (the latest block's base fee plus the tip) and `maxPriorityFeePerGas` (the tip),
+    as hex quantities, read from the SDK's endpoint just before the request: the block's base fee and the node's
+    `eth_maxPriorityFeePerGas` (0 when it says 0; 1 gwei only when it doesn't answer), as a local account signs.
+    A wallet left to price from `eth_feeHistory` underprices there: Humanode's predicts 625,000 gwei against its
+    fixed 715,000. The SDK never reads eth_feeHistory. A block's fee other than the document's goes on and carries
+    the same FIXED_FEE_CHANGED notice; a latest block without a base fee is an endpoint fault (NOT_SENT, `retry:
+    "transient"`, the wallet never asked, the journal untouched). On every other chain the request carries no fee
+    fields and the wallet picks its own. A wallet_sendCalls batch carries none either (EIP-5792 calls have no fee
+    fields).
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the

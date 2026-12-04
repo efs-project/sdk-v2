@@ -37,8 +37,9 @@ export interface ChainFacts {
   blockGasLimit: bigint | null;
   /**
    * The chain's base fee in wei when it never moves (efs-deployment chain.baseFee.fixed; Humanode charges 715,000 gwei a
-   * gas whatever the load). Absent on an EIP-1559 chain. A local account then signs with this fee plus the tip, never
-   * twice the base fee: see feesOf in actions/send.
+   * gas whatever the load). Absent on an EIP-1559 chain. A send then uses the latest block's base fee plus the tip,
+   * never twice the base fee: a local account signs it, and a wallet's request names it (see feesOf in actions/send).
+   * This figure only marks the fee as fixed; a block's that differs is used, with the FIXED_FEE_CHANGED notice.
    */
   fixedBaseFee?: bigint;
 }
