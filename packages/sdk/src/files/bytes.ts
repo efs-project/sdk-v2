@@ -86,6 +86,12 @@ export interface Location {
 export interface OpenedFile {
   file: SubjectId;
   revision: RecordId;
+  /**
+   * The revision this one was edited from: the parent word of an edit (files-child/1). Absent on a file's first
+   * revision (files-root/1). The chain admits an edit only when this names an existing revision of the same file
+   * (FilesChildRule), so it always opens at a block where this revision does; revisionHistory walks these links.
+   */
+  parent?: RecordId;
   author: PrincipalId | null;
   size: bigint;
   sha256: Hex;
@@ -441,6 +447,7 @@ export async function resolveRevision(
   const base = {
     file: lower((fileSubject ?? decoded.file) as Hex) as SubjectId,
     revision: revisionId as RecordId,
+    ...(decoded.parent ? { parent: lower(decoded.parent) as RecordId } : {}),
     author,
   };
   if (decoded.form === "inline") {

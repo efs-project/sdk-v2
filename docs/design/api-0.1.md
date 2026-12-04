@@ -460,8 +460,9 @@ string that an app places in its route, for example after `#/files/`:
 ## 5. Files reader (`@efs/sdk/files`)
 
 **The interface below is the original sketch, and much of it was never built:** a `files` member on the client,
-`history`, `placements`, `pathsOf`, `changedSince`, `listAll` and `ResultStore`, among others. What ships is the free functions
-in the subsections that follow and in the export index at the end of this file. v1-parity.md lists the gaps.
+`history` (it ships as `revisionHistory`, with another shape: below), `placements`, `pathsOf`, `changedSince`, `listAll`
+and `ResultStore`, among others. What ships is the free functions in the subsections that follow and in the export
+index at the end of this file. v1-parity.md lists the gaps.
 
 ```ts
 export interface FilesReader {
@@ -699,6 +700,26 @@ tier. The result has four parts:
   names none; no history is read per row). An author who only ever said "not this" (targetKind 0) is never a row.
 - `ABSENT_PROVEN`: the subject was never created. `UNKNOWN`: the deployment isn't verified, every endpoint is behind
   (`BEHIND`), or the reads failed. A cursor for another file, Lens or `includeRemoved` setting is MISUSE.
+
+### A revision's history (`revisionHistory`, 0.1)
+
+`OpenedFile.parent` is the revision an edit was made from (the parent word of a files-child/1 record); a file's first
+revision (files-root/1) has none. `revisionHistory(efs, { kind: "revision", recordId, file? }, { max? })` follows those
+links from one revision back to the file's first, newest first, every revision read at one block on one endpoint:
+
+- **One parent chain.** It is that revision's line, not the file's whole history: other authors' edits of the same base
+  are siblings, not ancestors, and are not listed. `fileVersions` lists every author's version.
+- **`revisions`**: `OpenedFile`s, opened as `openFile` opens a revision link, so `author` is null (a revision record
+  doesn't say who saved it).
+- **`coverage`**: `{ state: "COMPLETE" }` when the walk reached the first revision; `{ state: "PARTIAL", why:
+  "MORE_PAGES" }` when it read `max` revisions (default 32, at most `MAX_HISTORY_PAGE`, 100) and there is an older one,
+  named by `next`, a `RevisionRef` to pass back to continue. The same shape as FolderCoverage.
+- **Never cut short by a broken link.** The chain admits an edit only when its parent is an existing revision of the
+  same file (FilesChildRule: `parent == refs[0]`, the parent's file word), so every parent opens at the block its
+  child was read at. A parent an endpoint answers absent, or as another file's, is that endpoint's fault: the walk
+  moves to the next endpoint, and the result is `UNKNOWN` (`RPC_ERROR`) when none reads it.
+- The start revision itself answers as `openFile` would: `ABSENT_PROVEN` when no record has the id, `INVALID` when it
+  is not a revision of `file`, `UNKNOWN` when the deployment isn't verified or the reads failed.
 
 ### Gateway policy and publisher locations (0.1)
 
@@ -2042,6 +2063,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `listFolder` | function | One page of a folder's entries under a Lens, read at one block. |
 | `listRemoved` | function | List `author`'s removed entries in `folder` (released, or hidden), each with its last target, a page of their scope list at a time, at one block. |
 | `lookupEntry` | function | Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named entries as a list. |
+| `MAX_HISTORY_PAGE` | const | The most revisions one revisionHistory call may read (`max`). |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
 | `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |
@@ -2061,6 +2083,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `readBytes` | function | Read the whole file, verified, bounded by maxBytes. |
 | `readRange` | function | Read [offset, offset + length) of an opened file, verified. |
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
+| `revisionHistory` | function | A file's revision history from `from`: that revision, then the revision it was edited from (OpenedFile.parent), and so on to the file's first revision, newest first, every one read at one block (one pin, one endpoint), up to `max`. |
 | `unverifiedChunks` | function | Stream a whole file, emitting external bytes before they can be verified. |
 | `AddLocationInput` | interface |  |
 | `AddLocationOpts` | interface |  |
@@ -2108,6 +2131,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `HideEntriesInput` | interface |  |
 | `HideReview` | interface |  |
 | `HideReviewItem` | interface |  |
+| `HistoryCoverage` | type | How much of the chain a page holds. |
+| `HistoryOpts` | interface | revisionHistory's options: `max`, and the call options every read takes. |
 | `HomeOpen` | type |  |
 | `HomeRef` | interface | A home: an address as a folder parent (design §12.5). |
 | `LastBound` | type | What an entry pointed at before it was removed, read from its history: - KNOWN: the target of its last BIND, which Restore binds again; - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is nothing to restore, and Unhide (planUnhideEntries) removes the hide; - UNKNOWN: the history is deeper than the walk's bound, or the endpoint can't walk it (`reason`); never a guess. |
@@ -2145,6 +2170,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RetrievalCheck` | interface | Whether one location serves a file's bytes now (checkRetrieval). |
 | `RetrievalInput` | interface |  |
 | `RetrievalOpts` | interface |  |
+| `RevisionHistory` | type | What revisionHistory read: PRESENT with the revisions, newest first, or why the start revision could not be read. |
 | `RevisionRef` | interface |  |
 | `StreamFailure` | interface |  |
 | `StreamOpts` | interface |  |

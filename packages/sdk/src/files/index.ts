@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 /**
- * `@efs/sdk/files`: verified byte reads (open a file, read ranges or the whole file, or stream verified chunks), and
+ * `@efs/sdk/files`: verified byte reads (open a file, read ranges or the whole file, or stream verified chunks), a
+ * revision's history (revisionHistory: its parent chain, newest first), and
  * the edit planner (planEditFile: a new revision of an existing file, for writer.runSequence), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
  * Folders and homes (an address as a folder parent, HomeRef): listFolder, lookupEntry and resolvePath read one under
@@ -107,6 +108,8 @@ export {
   openPath,
   resolvePath,
 } from "./folders.js";
+export type { HistoryCoverage, HistoryOpts, RevisionHistory } from "./history.js";
+export { MAX_HISTORY_PAGE, revisionHistory } from "./history.js";
 export type {
   AddLocationInput,
   AddLocationOpts,
