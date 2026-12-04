@@ -5,7 +5,7 @@
   "note": "writer.reconcile() after the lost response",
   "result": {
     "kind": "efs.reconcile",
-    "planId": "0x784f1b0c1017a40793fa0a80d3e95a7bb21e8583480c0908b3fed3d3369220cb",
+    "planId": "0x1da9655aeb38bbf6e6b16701a6d925133d348934cbf9d5c36275e4d003c176f3",
     "outcome": "COMMITTED",
     "final": false,
     "publication": {
@@ -16,9 +16,9 @@
       "blockNumber": {
         "$efs:bigint": "82"
       },
-      "blockHash": "0x5187157972652425d42361af5e6042f89c51f08c227e1cde054344ebed0c3561",
+      "blockHash": "0x648590d61f69291a5543006acac77d333ebf0f2b7537962eb478bc8318e0a6f0",
       "timestamp": {
-        "$efs:bigint": "1796175130"
+        "$efs:bigint": "1796371400"
       },
       "executionSet": "0xbc587f0e8bdade1b5516745f0f8239dd4d03d5de6c91834adbf0239c3c5c3b75",
       "admissions": {
