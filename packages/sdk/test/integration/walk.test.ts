@@ -4,7 +4,7 @@
 // reached from a cursor never proves the whole listing): it is PARTIAL "RESUMED" with no `next`, and "no `next`" is
 // the test for "every page read". Account 85 of anvil's public development mnemonic.
 import { readFileSync } from "node:fs";
-import { toHex } from "viem";
+import { decodeFunctionResult, encodeFunctionResult, type Hex, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -13,6 +13,7 @@ import type { Address, RecordId } from "../../src/core/hex.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import { type FolderPage, listFolder, type ParentRef } from "../../src/files/folders.ts";
 import { listFolderAll, walkFolder } from "../../src/files/walk.ts";
+import { filesPageReaderAbi } from "../../src/generated/abis.ts";
 import { tamperedCalls } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -131,12 +132,103 @@ describe("walkFolder and listFolderAll", () => {
     expect(all).toMatchObject({ kind: "efs.folderAll", status: page.status });
   });
 
-  it("maxRows outside 1 to 10,000 is MISUSE", async () => {
-    await expect(listFolderAll(efs, home, { lens, maxRows: 0 })).rejects.toMatchObject({
-      code: "MISUSE",
+  it("maxRows outside 1 to 10,000, or a limit outside 1 to 64, is MISUSE, whatever maxRows would leave", async () => {
+    for (const maxRows of [0, 10_001, 1.5, Number.NaN])
+      await expect(listFolderAll(efs, home, { lens, maxRows })).rejects.toMatchObject({
+        code: "MISUSE",
+      });
+    // A limit of 65 is MISUSE even when maxRows would ask the page for fewer rows.
+    for (const limit of [0, 65, 1.5])
+      await expect(listFolderAll(efs, home, { lens, limit, maxRows: 3 })).rejects.toMatchObject({
+        code: "MISUSE",
+      });
+  });
+
+  it("the rows come in listing order: over several pages, the same order as one page", async () => {
+    const one = await listFolder(efs, home, { lens, limit: 64 });
+    const all = await listFolderAll(efs, home, { lens, limit: 2 });
+    if (one.status !== "PRESENT" || all.status !== "PRESENT") throw new Error("not PRESENT");
+    expect(one.rows.length).toBe(NAMES.length);
+    expect(all.rows.map((r) => r.position)).toEqual(one.rows.map((r) => r.position));
+  });
+
+  describe("a later page an endpoint answers wrongly", () => {
+    type Page = {
+      q: { status: number };
+      listingCoverage: number;
+      next: Hex;
+      rows: readonly unknown[];
+    };
+    /** A client whose listDirectory replies, for calls carrying the first page's continuation, pass through `edit`. */
+    const secondPage = async (edit: (page: Page, cont: Hex) => Page) => {
+      const first = await listFolder(efs, home, { lens, limit: 2 });
+      if (first.status !== "PRESENT" || !first.next) throw new Error("no second page");
+      const cont = first.next.continuation;
+      const liar = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment,
+        fetch: tamperedCalls((data, result) => {
+          if (!data.toLowerCase().includes(cont.slice(2).toLowerCase())) return null;
+          let page: Page;
+          try {
+            page = decodeFunctionResult({
+              abi: filesPageReaderAbi,
+              functionName: "listDirectory",
+              data: result,
+            }) as unknown as Page;
+          } catch {
+            return null; // the folder's own probe in the same batch
+          }
+          return encodeFunctionResult({
+            abi: filesPageReaderAbi,
+            functionName: "listDirectory",
+            result: edit(page, cont) as never,
+          });
+        }),
+      });
+      return { first, liar };
+    };
+
+    it("says UNKNOWN: the gathered listing is UNKNOWN, read to its end, no next", async () => {
+      const { liar } = await secondPage((page) => ({ ...page, listingCoverage: 1 }));
+      const all = await listFolderAll(liar, home, { lens, limit: 2 });
+      if (all.status !== "PRESENT") throw new Error(all.status);
+      expect(all.rows).toHaveLength(NAMES.length);
+      expect(all.coverage).toMatchObject({ state: "UNKNOWN" });
+      expect(all).not.toHaveProperty("next");
     });
-    await expect(listFolderAll(efs, home, { lens, maxRows: 10_001 })).rejects.toMatchObject({
-      code: "MISUSE",
+
+    it("calls its cursor stale: UNKNOWN with the reason, no next (read again from the start), the rows read so far", async () => {
+      const { liar } = await secondPage((page) => ({ ...page, q: { ...page.q, status: 11 } }));
+      const all = await listFolderAll(liar, home, { lens, limit: 2 });
+      if (all.status !== "PRESENT") throw new Error(all.status);
+      expect(all.rows).toHaveLength(2);
+      expect(all.pages).toBe(1);
+      expect(all.coverage).toEqual({
+        state: "UNKNOWN",
+        reason: expect.objectContaining({ code: "BASIS_STALE", retry: "after-replan" }),
+      });
+      expect(all.reason).toMatchObject({ code: "BASIS_STALE", retry: "after-replan" });
+      // Never a `next` to retry from: that cursor reads nothing, however often it is tried.
+      expect(all).not.toHaveProperty("next");
+    });
+
+    it("hands back its own cursor as next: the page is dropped, the walk stops, next is that cursor", async () => {
+      const { first, liar } = await secondPage((page, cont) => ({ ...page, next: cont }));
+      const all = await listFolderAll(liar, home, { lens, limit: 2 });
+      if (all.status !== "PRESENT") throw new Error(all.status);
+      expect(all.rows).toHaveLength(2);
+      expect(all.pages).toBe(1);
+      expect(all.coverage).toEqual({ state: "PARTIAL", why: "MORE_PAGES" });
+      expect(all.next).toEqual(first.next);
+      expect(all.reason).toMatchObject({ code: "RPC_ERROR", retry: "transient" });
+      // walkFolder yields an UNKNOWN in its place and stops: never the same page forever.
+      const pages: FolderPage[] = [];
+      for await (const page of walkFolder(liar, home, { lens, limit: 2 })) {
+        pages.push(page);
+        if (pages.length > 3) break;
+      }
+      expect(pages.map((p) => p.status)).toEqual(["PRESENT", "UNKNOWN"]);
     });
   });
 });

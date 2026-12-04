@@ -327,8 +327,8 @@ export type PathResolution =
       evidence: Evidence;
     };
 
-/** One page's rows fit one Lens resolution (64 coordinates) and one header read (maxReadIds). */
-const MAX_LIST_LIMIT = 64;
+/** @internal The largest `limit` (rows per page): one page's rows fit one Lens resolution (64 coordinates) and one header read (maxReadIds). */
+export const MAX_LIST_LIMIT = 64;
 /** Gas the page reader keeps for one more row and the return encoding (a row is about 150k). */
 const PAGE_GAS_RESERVE = 1_000_000n;
 // FilesPageReader Query fields and row kinds (src/readers/FilesPageReader.sol).
