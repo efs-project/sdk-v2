@@ -96,14 +96,45 @@ export type SequenceEvent =
   | { kind: "wallet-answer"; parts: readonly number[]; reason: WalletAnswerReason }
   /**
    * Something the app should fix that did not stop the save (the `notices` of a send that is SUBMITTED, or AMBIGUOUS
-   * and so may land), once per save and code on this writer, on the first part (0-based) that met it.
-   * FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states (above or below); the save
-   * went on at the chain's. Say "This network's fee changed. Writes still work; the app's network settings need
-   * updating."; the figures are in `reason.detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and the
-   * save used 1 gwei instead; show `reason.detail` ("the node suggested 250 gwei; over the 100 gwei ceiling, using 1
-   * gwei"), the figures are in `reason.tip`.
+   * and so may land), once per save, code and figures (noticeKey) on this writer, on the first part (0-based) that
+   * met it. FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states (above or below);
+   * the save went on at the chain's. Say "This network's fee changed. Writes still work; the app's network settings
+   * need updating."; the figures are in `reason.detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and
+   * the save used 1 gwei instead; show `reason.detail` ("the node suggested 250 gwei; over the 100 gwei ceiling,
+   * using 1 gwei"), the figures are in `reason.tip`.
    */
   | { kind: "notice"; parts: readonly number[]; reason: Reason };
+
+/**
+ * @internal What makes a notice news within a save: its code, and for TIP_OVER_CEILING its figures (a part that meets
+ * 5,000 gwei after one met 250 is reported again; the same figures are not).
+ */
+export const noticeKey = (n: Reason): string =>
+  n.tip ? `${n.code}:${n.tip.suggested}:${n.tip.ceiling}:${n.tip.used}` : n.code;
+
+/**
+ * @internal Which notices a writer has reported, per save: `first(sequenceId, key)` is true the first time that save
+ * meets that key. Bounded at `max` saves: past it, the save that went longest without reporting is dropped (and may
+ * report again), never one still reporting, so no save repeats a notice in the middle of a run unless `max` other
+ * saves reported since its last.
+ */
+export function noticeLedger(max: number): (sequenceId: Hex, key: string) => boolean {
+  const saves = new Map<Hex, Set<string>>();
+  return (sequenceId, key) => {
+    let seen = saves.get(sequenceId);
+    // A save seen before moves to the end (the most recent); a new one may first drop the least recent.
+    if (seen) saves.delete(sequenceId);
+    else {
+      seen = new Set();
+      const oldest = saves.keys().next();
+      if (saves.size >= max && !oldest.done) saves.delete(oldest.value);
+    }
+    saves.set(sequenceId, seen);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  };
+}
 
 /** The reasons a "wallet-answer" event carries: exactly these, the ones meaning the wallet or its node answered. */
 export const WALLET_ANSWER_CODES = [
@@ -778,18 +809,13 @@ export function sequenceOps(d: Deps) {
         }
       : o;
 
-  /**
-   * Saves on this writer that have reported a notice to a listener, by save and code (a "notice" event goes out once
-   * per save and code). Bounded: past NOTICED_MAX it starts over, so a long-lived writer may say it again for an old
-   * save.
-   */
-  const noticed = new Set<string>();
-  const NOTICED_MAX = 1024;
+  /** The notices this writer has reported to a listener, per save (noticeLedger), for up to 1,024 saves. */
+  const firstNotice = noticeLedger(1024);
 
   /**
    * Report a send that came back AMBIGUOUS after the wallet or node answered (a "wallet-answer"), before the settle
    * wait; and each notice of a send that may have gone out (SUBMITTED or AMBIGUOUS), the first time this save meets
-   * its code (a "notice").
+   * it with these figures (a "notice").
    */
   const answered = (
     o: SequenceOpts,
@@ -800,10 +826,7 @@ export function sequenceOps(d: Deps) {
   ): void => {
     const mayBeOut = sent.status === "SUBMITTED" || sent.status === "AMBIGUOUS";
     for (const note of mayBeOut ? (sent.notices ?? []) : []) {
-      const key = `${r.sequenceId}:${note.code}`;
-      if (!o.onProgress || noticed.has(key)) continue;
-      if (noticed.size >= NOTICED_MAX) noticed.clear();
-      noticed.add(key);
+      if (!o.onProgress || !firstNotice(r.sequenceId, noticeKey(note))) continue;
       const stage = sent.status === "SUBMITTED" ? "SUBMITTED" : "SUBMISSION_POSSIBLE";
       tell(o, () => snapshot(r, { mode }, stage), { kind: "notice", parts, reason: note });
     }
