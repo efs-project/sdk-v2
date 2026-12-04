@@ -1689,6 +1689,16 @@ is never a filter that matches nothing, which a scan from the start would report
   page stands. Cost: three
   round trips per page (the page, its authors, the rows' Types and owners); `withSize` adds one read per file row and
   one more round trip for files stored under a descriptor.
+- `walkFolder(efs, folder, opts)` yields every page of a listing, each its own `listFolder` read at a block no older
+  than the page before (`atLeast`), and stops after a page with no `next` or after yielding a page that isn't PRESENT.
+  `listFolderAll(efs, folder, { ...opts, maxRows? })` gathers those pages: `PRESENT { folder, rows, skipped (summed),
+  coverage, next?, pages, reason?, basis (the last page's) }`, or a first page's own non-PRESENT status. It reads up to
+  `maxRows` rows (default 1,000, at most `MAX_FOLDER_ALL_ROWS`, 10,000; the last page asks for no more than are left,
+  so never more) and 1,000 pages. **A listing read over several pages is never COMPLETE**: pages after the first come
+  from a cursor, and a resumed page never proves the whole listing, so a listing read to its end that way is PARTIAL
+  `RESUMED` with no `next` (`INDEX_PARTIAL` or `UNKNOWN` if a page said so). COMPLETE means it fit on one page scanned
+  from its start. Stopped early (maxRows, the page bound, or a later page that failed, with `reason`): PARTIAL
+  `MORE_PAGES` with `next`, to pass back as `cursor`. So "every page was read" is "no `next`", never "COMPLETE".
 - `lookupEntry(efs, { folder, name }, { lens? })` → `PRESENT { selected, candidates, conflict }` | `MASKED { by,
   candidates }` | `ABSENT_PROVEN` | `UNKNOWN` | `INVALID`. `candidates` is every author in the Lens with an entry at
   that name, in Lens order, each with `firstBound` (when it was first placed); `conflict` when there are several. An
@@ -2061,8 +2071,10 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `fileVersions` | function | Everyone's versions of a file under a Lens: the Lens decision, the Lens tier, the creator's row and a page of the public tier, read at one block. "N versions" is `public.live`, never `count`. |
 | `folderNames` | function | Names for folders by the spec §3.7 order, at one block: for each folder, the reader's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's (in Lens order), else null; newest entry first within one author. |
 | `listFolder` | function | One page of a folder's entries under a Lens, read at one block. |
+| `listFolderAll` | function | A folder's listing gathered over as many pages as it takes, up to `maxRows` rows (default 1,000; the last page is asked for no more rows than are left, so never more than maxRows) and 1,000 pages. |
 | `listRemoved` | function | List `author`'s removed entries in `folder` (released, or hidden), each with its last target, a page of their scope list at a time, at one block. |
 | `lookupEntry` | function | Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named entries as a list. |
+| `MAX_FOLDER_ALL_ROWS` | const | The most rows listFolderAll gathers (`maxRows`). |
 | `MAX_HISTORY_PAGE` | const | The most revisions one revisionHistory call may read (`max`). |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
@@ -2085,6 +2097,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
 | `revisionHistory` | function | A file's revision history from `from`: that revision, then the revision it was edited from (OpenedFile.parent), and so on to the file's first revision, newest first, every one read at one block (one pin, one endpoint), up to `max`. |
 | `unverifiedChunks` | function | Stream a whole file, emitting external bytes before they can be verified. |
+| `walkFolder` | function | Every page of a folder's listing under a Lens, in order: the first from `o.cursor` (or the start), then each page's `next`. |
 | `AddLocationInput` | interface |  |
 | `AddLocationOpts` | interface |  |
 | `AddLocationPlanResult` | type |  |
@@ -2115,6 +2128,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FileVersionsCursor` | interface | Where the public tier carries on: an absolute list position and what the earlier pages saw. |
 | `FileVersionsOpts` | interface |  |
 | `FileVersionsResult` | type |  |
+| `FolderAll` | type | What listFolderAll read: PRESENT with every page's rows, or the first page's own status when it wasn't PRESENT. |
 | `FolderCoverage` | type |  |
 | `FolderCursor` | interface | Continues a listing. |
 | `FolderName` | interface |  |
@@ -2138,6 +2152,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LastBound` | type | What an entry pointed at before it was removed, read from its history: - KNOWN: the target of its last BIND, which Restore binds again; - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is nothing to restore, and Unhide (planUnhideEntries) removes the hide; - UNKNOWN: the history is deeper than the walk's bound, or the endpoint can't walk it (`reason`); never a guess. |
 | `LensVersion` | type | A Lens author's version, with their place in the Lens. |
 | `LensView` | interface | What a reader with this Lens sees at a name. |
+| `ListFolderAllOpts` | interface | listFolderAll's options: listFolder's, plus `maxRows`. |
 | `ListFolderOpts` | interface |  |
 | `ListRemovedOpts` | interface |  |
 | `Location` | interface |  |

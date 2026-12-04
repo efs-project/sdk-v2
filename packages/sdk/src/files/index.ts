@@ -5,7 +5,7 @@
  * the edit planner (planEditFile: a new revision of an existing file, for writer.runSequence), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
  * Folders and homes (an address as a folder parent, HomeRef): listFolder, lookupEntry and resolvePath read one under
- * a Lens, always from a parent the caller names, and openHome / openPath open a home link;
+ * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link;
  * planCreateFile, planCreateFolder, planMoveEntries, planRemoveEntries, planRestoreEntries and planUnhideEntries plan
  * the writer's own entries, and planHideEntries hides other authors' entries for views that put the writer first, for
  * writer.runSequence.
@@ -144,3 +144,5 @@ export type {
   VersionsDecision,
 } from "./versions.js";
 export { fileVersions, MAX_VERSIONS_PAGE } from "./versions.js";
+export type { FolderAll, ListFolderAllOpts } from "./walk.js";
+export { listFolderAll, MAX_FOLDER_ALL_ROWS, walkFolder } from "./walk.js";

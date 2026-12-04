@@ -38,7 +38,7 @@ const source = (file) =>
 const regexName = (name) => name.replace(/\$/g, "\\$");
 const declaration = (name) =>
   new RegExp(
-    `(?:(/\\*\\*(?:(?!\\*/)[\\s\\S])*\\*/)\\s*)?export\\s+(?:declare\\s+)?(?:async\\s+)?(function|const|let|class|interface|type|enum)\\s+${regexName(name)}\\b`,
+    `(?:(/\\*\\*(?:(?!\\*/)[\\s\\S])*\\*/)\\s*)?export\\s+(?:declare\\s+)?(?:async\\s+)?(function|const|let|class|interface|type|enum)(?:\\s*\\*)?\\s+${regexName(name)}\\b`,
   );
 const RE_EXPORT = /export\s+(type\s+)?\{([^}]*)\}\s*from\s*"([^"]+)"/g;
 const parts = (list) =>
@@ -88,7 +88,7 @@ export function exportIndex() {
     const names = [];
     for (const x of src.matchAll(RE_EXPORT)) for (const p of parts(x[2])) names.push(p.name);
     for (const m of src.matchAll(
-      /^export\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|class|interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm,
+      /^export\s+(?:declare\s+)?(?:async\s+)?(?:function|const|let|class|interface|type|enum)(?:\s*\*)?\s+([A-Za-z_$][\w$]*)/gm,
     ))
       names.push(m[1]);
     out[entry] = names.map((name) => {
