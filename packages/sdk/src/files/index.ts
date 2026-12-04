@@ -123,8 +123,13 @@ export type {
   RetrievalCheck,
   RetrievalInput,
   RetrievalOpts,
+  WithdrawLocationInput,
+  WithdrawLocationOpts,
+  WithdrawLocationPlanResult,
+  WithdrawLocationRefusal,
+  WithdrawLocationReview,
 } from "./location.js";
-export { checkRetrieval, planAddLocation } from "./location.js";
+export { checkRetrieval, planAddLocation, planWithdrawLocation } from "./location.js";
 export type { MediaTypeCheck } from "./media.js";
 export { MAX_MEDIA_TYPE_BYTES, normalizeMediaType } from "./media.js";
 export type { JsonRead, PathInput, PathRead, ReadPathOpts, TextRead } from "./read.js";

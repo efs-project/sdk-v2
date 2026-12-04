@@ -188,7 +188,20 @@ export type SequenceEffect =
    * and the bytes' sha256 and size (a decimal string). Any file whose revision has that sha256 and size can be read
    * from it.
    */
-  | { kind: "files.addLocation"; descriptor: Hex; locator: string; sha256: Hex; size: string };
+  | { kind: "files.addLocation"; descriptor: Hex; locator: string; sha256: Hex; size: string }
+  /**
+   * A location withdrawn (planWithdrawLocation): its files-external/1 record, the admission withdrawn (your first
+   * publication of it, a decimal string), the bytes' sha256 and size, and the locator as published (absent when it may
+   * never be shown: an encrypted Swarm reference carries its key).
+   */
+  | {
+      kind: "files.withdrawLocation";
+      descriptor: Hex;
+      admission: string;
+      sha256: Hex;
+      size: string;
+      locator?: string;
+    };
 
 export interface SequenceRecord {
   schema: "efs-sdk-sequence/1";

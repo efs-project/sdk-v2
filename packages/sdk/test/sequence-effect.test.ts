@@ -337,6 +337,53 @@ describe("SequenceProgress.effect", () => {
     expect((await openJournal(efs, { journal }).pendingSequences())[0]?.effect).toEqual(effect);
   });
 
+  it("a withdrawn location: named from its one effect, and survives the journal codec", async () => {
+    const D = `0x${"d2".repeat(32)}`;
+    const S = `0x${"5b".repeat(32)}`;
+    const args = {
+      descriptor: D,
+      admission: "42",
+      locator: "https://alice.example/a.txt",
+      sha256: S,
+      size: "16",
+      part: "1",
+      parts: "1",
+      stage: "finish",
+    };
+    const effect = sequenceEffect([part({ code: "files.withdrawLocation", args })]);
+    expect(effect).toEqual({
+      kind: "files.withdrawLocation",
+      descriptor: D,
+      admission: "42",
+      locator: "https://alice.example/a.txt",
+      sha256: S,
+      size: "16",
+    });
+    // A location that may never be shown (an encrypted Swarm reference) is named without its locator.
+    const { locator: _gone, ...hidden } = args;
+    expect(sequenceEffect([part({ code: "files.withdrawLocation", args: hidden })])).toEqual({
+      kind: "files.withdrawLocation",
+      descriptor: D,
+      admission: "42",
+      sha256: S,
+      size: "16",
+    });
+    // Malformed: an empty locator, an admission that is not a positive decimal, a size that is not a decimal, no id.
+    for (const bad of [
+      { ...args, locator: "" },
+      { ...args, admission: "0" },
+      { ...args, admission: "0x2a" },
+      { ...args, size: "0x10" },
+      { ...args, descriptor: "0x12" },
+    ])
+      expect(sequenceEffect([part({ code: "files.withdrawLocation", args: bad })])).toBeUndefined();
+    const journal = memoryJournal();
+    const stored = record({ sequenceId: `0x${"7".repeat(64)}` as Hex, effect: effect as never });
+    expect(decodeSequenceRecord(encodeSequenceRecord(stored)).effect).toEqual(effect);
+    await journal.putSequence(stored);
+    expect((await openJournal(efs, { journal }).pendingSequences())[0]?.effect).toEqual(effect);
+  });
+
   it("is absent on a record written before it (the client keeps its account-wide hold for those)", async () => {
     const journal = memoryJournal();
     await journal.putSequence(record({}));

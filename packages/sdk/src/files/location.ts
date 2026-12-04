@@ -7,23 +7,35 @@
 //     read now is refused as LOCATION_UNVERIFIED with this check, never planned silently.
 //   - planAddLocation: publish another location for bytes already described on EFS (anyone may; readers find it
 //     through the digest list, siblings.ts). One files-external/1 record, no bind.
+//   - planWithdrawLocation: withdraw a location you published first (one WITHDRAW of that admission). The record
+//     stays; otherLocations lists it last, `withdrawn`, unless other publications of it keep it live.
 import { sha256 as sha256Hasher } from "@noble/hashes/sha2";
+import { numberToHex } from "viem";
 import type { SequencePartInput } from "../actions/sequence.js";
 import { atomicApprovals, batchGasOf, splitPublications } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
-import type { FetchLike } from "../chain/rpc.js";
+import { callsAt } from "../chain/basis.js";
+import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
+import { decodeExternal, type ExternalDescriptor } from "../content/codec.js";
 import { canonicalLocator, planLocator } from "../content/locator.js";
+import { recordCall } from "../content/records.js";
 import {
   type AbortSignalLike,
   type CallOpts,
   EfsFault,
+  misuse,
   type Reason,
   reason,
   throwIfAborted,
 } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, type RecordId } from "../core/hex.js";
+import { type Hex, hexToBytes, lower, type PrincipalId, type RecordId } from "../core/hex.js";
 import { clearTimer, setTimer } from "../core/platform.js";
+import { ledgerReadsAbi } from "../generated/abis.js";
+import { ACTION } from "../generated/constants.js";
+import { recordId } from "../protocol/keys.js";
+import { chainStatus } from "../protocol/status.js";
 import {
   Blocked,
   fetchExternal,
@@ -41,8 +53,10 @@ import {
   type ExternalContent,
   type FilesTypes,
   type GasOpts,
+  plain,
   publish,
 } from "./plan.js";
+import { callOf, decoded, externalLocation, wrongReply } from "./siblings.js";
 
 export interface RetrievalInput {
   locator: string;
@@ -484,4 +498,479 @@ export async function planAddLocation(
     }),
   );
   return { kind: "efs.addLocationPlan", status: "PLANNED", parts, review };
+}
+
+// ---- withdraw a location you published
+
+/** NOT_FIRST_PUBLISHER's detail, as ruled (PM, 2026-12-04). */
+const NOT_FIRST_DETAIL =
+  "you didn't publish this location first; if you reused it, removing a reuse isn't supported yet";
+
+/**
+ * Which location to withdraw: its files-external/1 record id (`descriptor`, the id planAddLocation's review names), or
+ * the admission that published it (`admission`, an ordinal). Exactly one.
+ */
+export type WithdrawLocationInput =
+  | { descriptor: RecordId; admission?: never }
+  | { admission: bigint; descriptor?: never };
+
+export interface WithdrawLocationOpts extends CallOpts, GasOpts {
+  /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
+  deadlineSeconds?: number;
+}
+
+export interface WithdrawLocationReview {
+  kind: "efs.withdrawLocationReview";
+  /** The files-external/1 record: the location's permanent id. */
+  descriptor: RecordId;
+  /** The admission withdrawn: the record's first, which is yours. */
+  admission: bigint;
+  /** The locator's scheme. */
+  scheme: string;
+  /** The location as published; absent when it may never be shown (an encrypted Swarm reference carries its key). */
+  locator?: string;
+  size: bigint;
+  sha256: Hex;
+  mediaType: string;
+  /** Who withdraws it: the writer, who published it first. */
+  author: PrincipalId;
+  /**
+   * The other publications of this record that stay live after this withdraw (PUBLISH or REUSE, anyone's, a later one
+   * of your own included). Above 0, otherLocations still lists the location as live; at 0 it lists it last with
+   * `withdrawn: true`, because a whole-file read may still try it. The record's bytes stay on chain either way.
+   */
+  keptListedBy: number;
+  parts: number;
+  prompts: { sequential: number; atomicBatch: number };
+  gas: { perPart: readonly number[]; schedule: string };
+}
+
+/**
+ * Why planWithdrawLocation planned nothing, one code per result.
+ * - NOT_A_LOCATION: no record has this id, the record is not a files-external/1 record, or the admission does not
+ *   exist or is not a PUBLISH or REUSE of one.
+ * - NOT_YOURS: the admission was published by someone else (`publisher`): only its publisher can withdraw it.
+ * - NOT_FIRST_PUBLISHER: the record's first admission (`admission`) is not yours, or the admission asked for is not the
+ *   record's first (a REUSE, or a PUBLISH of it again). Its detail is always "you didn't publish this location first;
+ *   if you reused it, removing a reuse isn't supported yet".
+ * - ALREADY_WITHDRAWN: your first publication of it (`admission`) was withdrawn already.
+ */
+export type WithdrawLocationRefusal =
+  | "NOT_A_LOCATION"
+  | "NOT_YOURS"
+  | "NOT_FIRST_PUBLISHER"
+  | "ALREADY_WITHDRAWN";
+
+export type WithdrawLocationPlanResult =
+  | {
+      kind: "efs.withdrawLocationPlan";
+      status: "PLANNED";
+      parts: SequencePartInput[];
+      review: WithdrawLocationReview;
+      basis: Basis;
+    }
+  | {
+      kind: "efs.withdrawLocationPlan";
+      status: "REFUSED";
+      code: WithdrawLocationRefusal;
+      /** The refusal in words (NOT_FIRST_PUBLISHER's is always the same sentence: see WithdrawLocationRefusal). */
+      detail: string;
+      /** The record, when one was read. */
+      descriptor?: RecordId;
+      /** The admission the refusal is about: the one asked for, or (NOT_FIRST_PUBLISHER) the record's first. */
+      admission?: bigint;
+      /** NOT_YOURS: who published that admission. */
+      publisher?: PrincipalId;
+      basis: Basis;
+    }
+  | { kind: "efs.withdrawLocationPlan"; status: "TOO_LARGE"; reason: Reason }
+  /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
+  | { kind: "efs.withdrawLocationPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
+
+const MAX_ORDINAL = 2n ** 64n - 1n;
+
+/** The one target of a withdraw, or MISUSE before any read. */
+function withdrawTarget(
+  input: WithdrawLocationInput,
+): { descriptor: Hex; admission?: undefined } | { admission: bigint; descriptor?: undefined } {
+  const { descriptor, admission } = (input ?? {}) as { descriptor?: unknown; admission?: unknown };
+  if ((descriptor === undefined) === (admission === undefined))
+    throw misuse("planWithdrawLocation takes exactly one of { descriptor } and { admission }");
+  if (descriptor !== undefined) {
+    if (typeof descriptor !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(descriptor))
+      throw misuse("descriptor is a record id: 32 bytes of hex");
+    return { descriptor: lower(descriptor as Hex) };
+  }
+  if (typeof admission !== "bigint" || admission < 1n || admission > MAX_ORDINAL)
+    throw misuse("admission is an admission ordinal: a bigint from 1 to 2^64 - 1");
+  return { admission };
+}
+
+type RowRead = {
+  kind: number;
+  leaf: number;
+  publication: bigint;
+  withdrawn: boolean;
+  a: Hex;
+};
+type RecordRead = {
+  status: string;
+  typeId: Hex;
+  firstAdmission: bigint;
+  occurrences: bigint;
+  body: Uint8Array;
+};
+/** What the reads decided: a refusal, or the location and your first publication of it. */
+type Decided =
+  | {
+      refused: Omit<
+        Extract<WithdrawLocationPlanResult, { status: "REFUSED" }>,
+        "kind" | "status" | "basis"
+      >;
+    }
+  | {
+      refused?: undefined;
+      descriptor: RecordId;
+      admission: bigint;
+      location: ExternalDescriptor;
+      keptListedBy: number;
+    };
+
+/**
+ * Plan withdrawing a location you published, for writer.runSequence: one WITHDRAW of your first publication of its
+ * files-external/1 record (by its id, or by that admission). Nothing is erased: the record stays on chain, and a
+ * location nobody else publishes too is listed last by otherLocations, marked `withdrawn`; one that others publish
+ * too stays listed (the review's `keptListedBy`). Only the record's first publisher can withdraw this way: a reuse,
+ * or a later publication of the same record, is refused NOT_FIRST_PUBLISHER. Every read is at one basis; who
+ * published is checked against the ledger's own publication index, so an endpoint that lies about it, or answers
+ * something the chain's rules forbid, is skipped for the next (with none left, UNKNOWN), never a plan or a refusal.
+ */
+export async function planWithdrawLocation(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId },
+  input: WithdrawLocationInput,
+  o: WithdrawLocationOpts = {},
+): Promise<WithdrawLocationPlanResult> {
+  const d = efs.deployment;
+  const externalType = (d.typeIds as Record<string, Hex | undefined>)["files-external/1"];
+  if (!externalType) throw new EfsFault("MISUSE", "this deployment has no files external Type");
+  const ask = withdrawTarget(input);
+  const me = lower(writer.principal) as PrincipalId;
+  const pin = await efs.at("latest", o);
+  if (pin.status !== "VERIFIED")
+    return {
+      kind: "efs.withdrawLocationPlan",
+      status: "UNKNOWN",
+      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    };
+  const basis = pin.basis;
+  const r = await onEndpoint(
+    efs._internal.pool,
+    (s) => readWithdrawal(efs, s, basis.blockHash, ask, me, lower(externalType)),
+    o,
+  );
+  if (!r.ok)
+    return { kind: "efs.withdrawLocationPlan", status: "UNKNOWN", reason: r.reason, basis };
+  const v = r.value;
+  if (v.refused)
+    return { kind: "efs.withdrawLocationPlan", status: "REFUSED", ...v.refused, basis };
+
+  const g = await checkedGasSetup(efs, o);
+  if (!g.ok)
+    return { kind: "efs.withdrawLocationPlan", status: "UNKNOWN", reason: g.reason, basis };
+  const gas = g.gas;
+  const split = splitPublications(
+    [plain({ kind: ACTION.WITHDRAW, target: numberToHex(v.admission, { size: 32 }) as Hex })],
+    {
+      model: gas.model,
+      limits: d.limits,
+      txGasCap: gas.txGasCap,
+      headroom: gas.headroom,
+      ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+      typeNames: gas.typeNames,
+      firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
+    },
+  );
+  if (!split.ok)
+    return { kind: "efs.withdrawLocationPlan", status: "TOO_LARGE", reason: split.reason };
+  const loc = externalLocation(v.location.locator, v.descriptor);
+  const review: WithdrawLocationReview = {
+    kind: "efs.withdrawLocationReview",
+    descriptor: v.descriptor,
+    admission: v.admission,
+    scheme: loc.scheme,
+    ...(loc.uri !== undefined ? { locator: loc.uri } : {}),
+    size: v.location.length,
+    sha256: lower(v.location.sha256) as Hex,
+    mediaType: v.location.mediaType,
+    author: me,
+    keptListedBy: v.keptListedBy,
+    parts: split.parts.length,
+    prompts: {
+      sequential: split.parts.length,
+      atomicBatch: packBatches(
+        split.parts.map((p) => ({
+          actions: p.actions.map((a) => a.action),
+          bodies: p.actions.map((a) => a.body),
+          ...batchGasOf(p),
+        })),
+        gas,
+      ).length,
+    },
+    gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+  };
+  // What the person signs: this admission of this record, for these bytes (SequenceEffect "files.withdrawLocation").
+  const where = carrierName(`${loc.scheme}:`);
+  const effect = (i: number, n: number): EffectView => ({
+    code: "files.withdrawLocation",
+    args: {
+      descriptor: review.descriptor,
+      admission: review.admission.toString(),
+      ...(review.locator !== undefined ? { locator: review.locator } : {}),
+      sha256: review.sha256,
+      size: review.size.toString(),
+      ...(review.mediaType ? { mediaType: review.mediaType } : {}),
+      part: String(i + 1),
+      parts: String(n),
+      stage: "finish",
+    },
+    text:
+      review.locator !== undefined
+        ? `Remove the ${where} location ${review.locator}`
+        : `Remove a ${where} location`,
+  });
+  const n = split.parts.length;
+  const parts = split.parts.map(
+    (p, i): SequencePartInput => ({
+      actions: p.actions.map((a) => a.action),
+      bodies: p.actions.map((a) => a.body),
+      effects: [effect(i, n)],
+      ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
+      ...batchGasOf(p),
+    }),
+  );
+  return { kind: "efs.withdrawLocationPlan", status: "PLANNED", parts, review, basis };
+}
+
+/**
+ * The reads behind planWithdrawLocation, on one endpoint at one block: the record and its first admission (or the
+ * admission asked for and its record), that admission's publication, and the ledger's own index of that publication
+ * by (principal, nonce), which must name it back. A reply that contradicts another, or the chain's rules, moves the
+ * read to the next endpoint.
+ */
+async function readWithdrawal(
+  efs: Efs,
+  s: Session,
+  at: Hex,
+  ask: { descriptor: Hex; admission?: undefined } | { admission: bigint; descriptor?: undefined },
+  me: PrincipalId,
+  externalType: Hex,
+): Promise<Step<Decided>> {
+  const d = efs.deployment;
+  const reads = d.readers.ledgerReads;
+  const rowCall = (ordinal: bigint) =>
+    callOf(reads, ledgerReadsAbi, "admission", [d.ledger, ordinal]);
+  const rowOf = (out: RpcOutcome | undefined): Step<{ status: string; row: RowRead }> => {
+    const x = decoded<[number, RowRead]>(ledgerReadsAbi, "admission", out);
+    if (!x.ok) return x;
+    const [st, row] = x.value;
+    return {
+      ok: true,
+      value: {
+        status: chainStatus(st),
+        row: {
+          kind: Number(row.kind),
+          leaf: Number(row.leaf),
+          publication: BigInt(row.publication),
+          withdrawn: row.withdrawn,
+          a: lower(row.a),
+        },
+      },
+    };
+  };
+  const recordOf = (id: Hex, out: RpcOutcome | undefined): Step<RecordRead> => {
+    const x = decoded<
+      [number, { typeId: Hex; firstAdmission: bigint; occurrences: bigint }, Hex, unknown]
+    >(ledgerReadsAbi, "record", out);
+    if (!x.ok) return x;
+    const [st, h, body] = x.value;
+    const bytes = hexToBytes(body);
+    const status = chainStatus(st);
+    // A PRESENT record's body must hash, with its own Type, to its id: then both are verified.
+    if (status === "PRESENT" && recordId(h.typeId, bytes) !== id)
+      return wrongReply(`record: a body that does not hash to record ${id}`);
+    return {
+      ok: true,
+      value: {
+        status,
+        typeId: lower(h.typeId),
+        firstAdmission: BigInt(h.firstAdmission),
+        occurrences: BigInt(h.occurrences),
+        body: bytes,
+      },
+    };
+  };
+  const notALocation = (detail: string, extra: { descriptor?: Hex; admission?: bigint } = {}) => ({
+    ok: true as const,
+    value: {
+      refused: {
+        code: "NOT_A_LOCATION" as const,
+        detail,
+        ...(extra.descriptor ? { descriptor: extra.descriptor as RecordId } : {}),
+        ...(extra.admission !== undefined ? { admission: extra.admission } : {}),
+      },
+    },
+  });
+
+  // 1. The record and the admission it is about: its first (by id), or the one asked for.
+  let id: Hex;
+  let ordinal: bigint;
+  let row: RowRead;
+  let rec: RecordRead;
+  if (ask.descriptor !== undefined) {
+    id = ask.descriptor;
+    const [recOut] = await callsAt(s, at, [recordCall(d, id)]);
+    const got = recordOf(id, recOut);
+    if (!got.ok) return got;
+    rec = got.value;
+    if (rec.status === "ABSENT_PROVEN") return notALocation("no record has this id");
+    if (rec.status !== "PRESENT") return wrongReply(`record() answered ${rec.status}`);
+    if (rec.typeId !== externalType)
+      return notALocation(
+        `this record is not a location (files-external/1): its Type is ${rec.typeId}`,
+        { descriptor: id },
+      );
+    ordinal = rec.firstAdmission;
+    if (ordinal === 0n) return wrongReply("record: a present record with no first admission");
+    const [rowOut] = await callsAt(s, at, [rowCall(ordinal)]);
+    const r = rowOf(rowOut);
+    if (!r.ok) return r;
+    // A record's first admission is the PUBLISH that stored it (a REUSE needs the record to exist already).
+    if (r.value.status !== "PRESENT" || r.value.row.kind !== ACTION.PUBLISH || r.value.row.a !== id)
+      return wrongReply("admission: a record's first admission that is not the PUBLISH of it");
+    row = r.value.row;
+  } else {
+    ordinal = ask.admission;
+    const [rowOut] = await callsAt(s, at, [rowCall(ordinal)]);
+    const r = rowOf(rowOut);
+    if (!r.ok) return r;
+    if (r.value.status === "ABSENT_PROVEN")
+      return notALocation(`admission ${ordinal} does not exist`, { admission: ordinal });
+    if (r.value.status !== "PRESENT") return wrongReply(`admission() answered ${r.value.status}`);
+    row = r.value.row;
+    if (row.kind !== ACTION.PUBLISH && row.kind !== ACTION.REUSE)
+      return notALocation(`admission ${ordinal} is not a publication of a record`, {
+        admission: ordinal,
+      });
+    id = row.a;
+    const [recOut] = await callsAt(s, at, [recordCall(d, id)]);
+    const got = recordOf(id, recOut);
+    if (!got.ok) return got;
+    rec = got.value;
+    // An admitted record is always there to read: an endpoint that says otherwise is wrong.
+    if (rec.status !== "PRESENT")
+      return wrongReply("record: an admitted record the endpoint calls absent");
+    if (rec.typeId !== externalType)
+      return notALocation(
+        `admission ${ordinal} publishes a record that is not a location (files-external/1)`,
+        { descriptor: id, admission: ordinal },
+      );
+    if (
+      rec.firstAdmission === 0n ||
+      rec.firstAdmission > ordinal ||
+      (rec.firstAdmission === ordinal && row.kind !== ACTION.PUBLISH)
+    )
+      return wrongReply("record: a first admission the admission contradicts");
+  }
+
+  // 2. Who published that admission: its publication's evidence, named back by the ledger's (principal, nonce) index.
+  const [evOut] = await callsAt(s, at, [
+    callOf(reads, ledgerReadsAbi, "evidence", [d.ledger, row.publication]),
+  ]);
+  const ev = decoded<
+    [
+      number,
+      {
+        principalId: Hex;
+        leafCount: number;
+        firstAdmission: bigint;
+        nonce: bigint;
+        intentDigest: Hex;
+      },
+    ]
+  >(ledgerReadsAbi, "evidence", evOut);
+  if (!ev.ok) return ev;
+  const [evSt, e] = ev.value;
+  const from = BigInt(e.firstAdmission);
+  if (
+    chainStatus(evSt) !== "PRESENT" ||
+    ordinal < from ||
+    ordinal >= from + BigInt(e.leafCount) ||
+    ordinal - from !== BigInt(row.leaf)
+  )
+    return wrongReply("evidence: a publication that does not hold this admission");
+  const publisher = lower(e.principalId) as PrincipalId;
+  const [pubOut] = await callsAt(s, at, [
+    callOf(reads, ledgerReadsAbi, "publicationAt", [d.ledger, publisher, BigInt(e.nonce)]),
+  ]);
+  const pub = decoded<[number, bigint, Hex]>(ledgerReadsAbi, "publicationAt", pubOut);
+  if (!pub.ok) return pub;
+  const [pubSt, named, intent] = pub.value;
+  if (
+    chainStatus(pubSt) !== "PRESENT" ||
+    BigInt(named) !== row.publication ||
+    lower(intent) !== lower(e.intentDigest)
+  )
+    return wrongReply("evidence: a publisher the ledger's publication index does not name back");
+
+  // 3. Whose, which, and whether it is still live.
+  const descriptor = id as RecordId;
+  const refuse = (
+    code: WithdrawLocationRefusal,
+    detail: string,
+    extra: { admission: bigint; publisher?: PrincipalId },
+  ): Step<Decided> => ({
+    ok: true,
+    value: { refused: { code, detail, descriptor, ...extra } },
+  });
+  if (ask.descriptor !== undefined) {
+    if (publisher !== me)
+      return refuse("NOT_FIRST_PUBLISHER", NOT_FIRST_DETAIL, { admission: ordinal });
+  } else {
+    if (publisher !== me)
+      return refuse(
+        "NOT_YOURS",
+        `admission ${ordinal} was published by someone else: only its publisher can withdraw it`,
+        { admission: ordinal, publisher },
+      );
+    if (ordinal !== rec.firstAdmission)
+      return refuse("NOT_FIRST_PUBLISHER", NOT_FIRST_DETAIL, { admission: rec.firstAdmission });
+  }
+  if (row.withdrawn)
+    return refuse("ALREADY_WITHDRAWN", "your publication of this location was already withdrawn", {
+      admission: ordinal,
+    });
+  // Your live publication is one of the record's occurrences (live PUBLISH and REUSE admissions).
+  if (rec.occurrences < 1n)
+    return wrongReply("record: no live publication counted while its first one is live");
+  const location = decodeExternal(rec.body);
+  if (!location)
+    return {
+      ok: false,
+      retryElsewhere: false,
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "a files-external/1 body this SDK can't read: nothing was planned",
+      ),
+    };
+  return {
+    ok: true,
+    value: {
+      descriptor,
+      admission: ordinal,
+      location,
+      keptListedBy: Number(rec.occurrences - 1n),
+    },
+  };
 }

@@ -133,7 +133,8 @@ export const digestValue = (sha: Hex): Hex =>
     ),
   );
 
-const callOf = (
+/** @internal One eth_call request, to batch with others at one basis. */
+export const callOf = (
   to: Hex,
   abi: readonly unknown[],
   functionName: string,
@@ -142,18 +143,20 @@ const callOf = (
   to: to as `0x${string}`,
   data: encodeFunctionData({ abi: abi as never, functionName, args } as never),
 });
-const badReply = (what: string): Step<never> => ({
+/** @internal A reply that does not decode: the endpoint's fault, so the read moves on. */
+export const badReply = (what: string): Step<never> => ({
   ok: false,
   retryElsewhere: true,
   reason: reason("RPC_ERROR", "transient", `${what} did not decode`),
 });
-/** A reply that decodes but contradicts the chain's rules: the endpoint's fault, so the read moves on. */
-const wrongReply = (what: string): Step<never> => ({
+/** @internal A reply that decodes but contradicts the chain's rules: the endpoint's fault, so the read moves on. */
+export const wrongReply = (what: string): Step<never> => ({
   ok: false,
   retryElsewhere: true,
   reason: reason("RPC_ERROR", "transient", what),
 });
-function decoded<T>(
+/** @internal One call's reply decoded, or the step that moves the read to the next endpoint. */
+export function decoded<T>(
   abi: readonly unknown[],
   functionName: string,
   out: RpcOutcome | undefined,

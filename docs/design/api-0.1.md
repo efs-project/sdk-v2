@@ -720,6 +720,26 @@ Every location still goes through the gateway policy. A file whose descriptor is
   publish one; readers order it by who published it (above). The same location with another media type is another
   record. Its save's effect is `files.addLocation` (SequenceEffect `{ kind: "files.addLocation", descriptor,
   locator, sha256, size }`): what the person signs, checked by the signed-equals-reviewed suite.
+- **`planWithdrawLocation(efs, writer, { descriptor } | { admission })`** plans one WITHDRAW of your first
+  publication of a location: the `files-external/1` record by its id (`descriptor`, as planAddLocation's review names
+  it), or the admission that published it (`admission`, a bigint ordinal). Exactly one, or MISUSE before any read
+  (also a malformed id, or an ordinal outside 1 to 2^64 − 1). Nothing is erased: the record stays on chain. The
+  review (`"efs.withdrawLocationReview"`) names the `descriptor`, the `admission` withdrawn, the `scheme`, the
+  `locator` (absent when it may never be shown), `size`, `sha256`, `mediaType`, and `keptListedBy`: how many other
+  live publications of the record remain (anyone's, a later one of yours included). Above 0, `otherLocations` still
+  lists the location as live; at 0 it lists it last with `withdrawn: true`. A refusal is `status: "REFUSED"` with one
+  `code`, a `detail` in words, and the `descriptor`, `admission` and (NOT_YOURS) `publisher` it is about:
+  NOT_A_LOCATION (no such record or admission, another Type's record, or an admission that is not a PUBLISH or REUSE
+  of a location), NOT_YOURS (someone else published that admission), NOT_FIRST_PUBLISHER (the record's first
+  admission isn't yours, or the admission asked for isn't the record's first: a REUSE, or a PUBLISH of it again; the
+  detail is "you didn't publish this location first; if you reused it, removing a reuse isn't supported yet", and
+  `admission` is the record's first) or ALREADY_WITHDRAWN. Every read is at one basis, and who published is checked
+  against the ledger's own publication index (`publicationAt` must name the publication back), so an endpoint that
+  lies about it, or contradicts the chain's rules, is skipped for the next; with none left the result is UNKNOWN,
+  never a plan or a refusal. Pass `atLeast` (the add's `visibleAt`) to withdraw a location you just published. Once
+  withdrawn, publishing the same location again is a later publication of the record, which this planner can't take
+  back yet. Its save's effect is `files.withdrawLocation` (SequenceEffect `{ kind: "files.withdrawLocation",
+  descriptor, admission, sha256, size, locator? }`, `admission` a decimal string).
 - **`uploadToSwarm({ endpoint, bytes, name?, contentType?, postageBatchId? })`** (`@efs/sdk/swarm`) sends `POST
   <endpoint>/bzz?name=…` to the app's own Bee. Its result is `{ kind: "efs.swarmUpload", status }`: UPLOADED
   (`reference`, `locator` in its canonical spelling, and `length` and `sha256` computed from the bytes), REFUSED (a
@@ -1726,7 +1746,9 @@ is never a filter that matches nothing, which a scan from the start would report
   the names it touches, so a listing knows which folders a save changes. Tag saves: `tags.tag` / `tags.deny`
   (`topic`, `number`, `targets`), `tags.untag` (`topic`, `targets`), `tags.label` (`subject`, `lang`, `remove`),
   `tags.same` / `tags.broader` (`subject`, `other`, `remove`); a save's registration-only parts fold into its kind,
-  and a save that only registers is `tags.register` (`topics`).
+  and a save that only registers is `tags.register` (`topics`). Location saves: `files.addLocation` (`descriptor`,
+  `locator`, `sha256`, `size`) and `files.withdrawLocation` (`descriptor`, `admission`, `sha256`, `size`, and
+  `locator` unless it may never be shown).
 
 ### A folder's README (`findReadme`, `planReadme`, 0.1)
 
@@ -2033,6 +2055,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planRemoveEntries` | function | Plan removing your own entries from their folders. |
 | `planRestoreEntries` | function | Plan putting your removed entries back (released or hidden), each to the target it had before. |
 | `planUnhideEntries` | function | Plan removing your hides (RELEASE of your own MASKED entries): the Lens falls through to the next author's entry at each name again. |
+| `planWithdrawLocation` | function | Plan withdrawing a location you published, for writer.runSequence: one WITHDRAW of your first publication of its files-external/1 record (by its id, or by that admission). |
 | `readBytes` | function | Read the whole file, verified, bounded by maxBytes. |
 | `readJson` | function | readText, then the text as JSON (JSON.parse, after the same removal of one leading byte order mark): VERIFIED with `value`, NOT_JSON (stage "decode", with the text) when it does not parse, or NOT_TEXT when it is not UTF-8. |
 | `README_NAME` | const | The name a folder's README has (a convention, not a ruling). |
@@ -2153,6 +2176,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `UnverifiedOpts` | interface |  |
 | `UnverifiedResult` | interface |  |
 | `VersionsDecision` | type | What the file shows under the Lens (LensReader.resolve, as openFile reads it): the first Lens author with a BOUND or MASKED head decides; UNSET and RELEASED heads fall through. |
+| `WithdrawLocationInput` | type | Which location to withdraw: its files-external/1 record id (`descriptor`, the id planAddLocation's review names), or the admission that published it (`admission`, an ordinal). |
+| `WithdrawLocationOpts` | interface |  |
+| `WithdrawLocationPlanResult` | type |  |
+| `WithdrawLocationRefusal` | type | Why planWithdrawLocation planned nothing, one code per result. - NOT_A_LOCATION: no record has this id, the record is not a files-external/1 record, or the admission does not exist or is not a PUBLISH or REUSE of one. - NOT_YOURS: the admission was published by someone else (`publisher`): only its publisher can withdraw it. - NOT_FIRST_PUBLISHER: the record's first admission (`admission`) is not yours, or the admission asked for is not the record's first (a REUSE, or a PUBLISH of it again). |
+| `WithdrawLocationReview` | interface |  |
 
 #### `@efs/sdk/actions`
 
