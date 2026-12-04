@@ -119,20 +119,37 @@ describe("unverifiedChunks (external)", () => {
     expect(g.log.fetched).toEqual(["https://a.example/f"]); // never a silent switch after bytes went out
   });
 
-  it("fails over before the first byte: HTTP errors and a wrong declared length", async () => {
+  it("fails over before the first byte on an HTTP error", async () => {
     const g = gateway({
       "https://a.example/f": { status: 502 },
+      "https://b.example/f": {},
+    });
+    const it = unverifiedChunks(
+      client(g.fetch),
+      external("https://a.example/f", "https://b.example/f"),
+    );
+    expect((await drain(it)).error).toBeUndefined();
+    const r = await it.result;
+    expect(r.grade).toBe("VERIFIED");
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["FAILED", "VERIFIED"]);
+  });
+
+  // Under Content-Encoding, Content-Length is the compressed size, and a browser shows a cross-origin gateway's
+  // Content-Length but usually not its Content-Encoding: a declared length is never a reason to refuse an answer.
+  it("a declared length unlike the file's is no reason to fail over: the bytes decide", async () => {
+    const g = gateway({
       "https://b.example/f": { length: 3 },
       "https://c.example/f": {},
     });
     const it = unverifiedChunks(
       client(g.fetch),
-      external("https://a.example/f", "https://b.example/f", "https://c.example/f"),
+      external("https://b.example/f", "https://c.example/f"),
     );
     expect((await drain(it)).error).toBeUndefined();
     const r = await it.result;
     expect(r.grade).toBe("VERIFIED");
-    expect(r.attempts.map((a) => a.outcome)).toEqual(["FAILED", "MISMATCH", "VERIFIED"]);
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["VERIFIED"]);
+    expect(g.log.fetched).toEqual(["https://b.example/f"]);
   });
 
   it("a download that breaks mid-body is UNAVAILABLE with the bytes emitted, and is not retried elsewhere", async () => {

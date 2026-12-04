@@ -174,8 +174,18 @@ describe("publisher https:// locations", () => {
       "ipfs://x",
     ])
       await expect(readBytes(efs, f, { allowOrigins: [bad] })).rejects.toThrow(
-        /allowOrigins entry/,
+        /^allowOrigins\[0\] /,
       );
+    // A refused entry is named by its index, never echoed: it may carry a password or a token.
+    const secret = "https://user:hunter2@files.example.org/?token=s3cret";
+    const thrown = await readBytes(efs, f, {
+      allowOrigins: ["https://files.example.org", secret],
+    }).catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(EfsFault);
+    expect((thrown as EfsFault).message).toMatch(/^allowOrigins\[1\] /);
+    expect(
+      JSON.stringify([(thrown as EfsFault).message, (thrown as EfsFault).details]),
+    ).not.toMatch(/hunter2|s3cret/);
     // http and private hosts become possible only with the client's own opt-ins
     const lax = client(net().fetch, { allowInsecureHttp: true, allowPrivateHosts: true });
     expect(
@@ -206,10 +216,10 @@ describe("publisher https:// locations", () => {
       });
     }
     expect(() => fileChunks(efs, f, { allowOrigins: ["https://x.example/p"] })).toThrow(
-      /allowOrigins entry/,
+      /allowOrigins\[0\]/,
     );
     expect(() => unverifiedChunks(efs, f, { allowOrigins: ["https://x.example/p"] })).toThrow(
-      /allowOrigins entry/,
+      /allowOrigins\[0\]/,
     );
     const u = unverifiedChunks(efs, f, { allowOrigins: ["https://files.example.org"] });
     for await (const _ of u) void _;

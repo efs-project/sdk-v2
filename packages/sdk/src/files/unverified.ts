@@ -160,6 +160,14 @@ export function unverifiedChunks(
   const policy = gatewayPolicyOf(efs, o.allowOrigins);
   let emitted = 0n;
   let done = false;
+  /** Set by return() before it aborts the stream's own controller: what that abort breaks is a cancel, not a failure. */
+  let cancelled = false;
+  /** The caller's abort or the stream's own cancel, rethrown as such: never a gateway failure, never a next gateway. */
+  const rethrowIfStopped = (): void => {
+    if (o.signal?.aborted)
+      throw new EfsFault("ABORTED", "aborted by the caller", { cause: o.signal.reason });
+    if (cancelled) throw new EfsFault("ABORTED", "stream cancelled");
+  };
 
   const stop = (grade: ByteGrade, why: Reason | undefined, location?: Location): never => {
     const b = blocked.origins.length ? { blockedOrigins: [...blocked.origins] } : {};
@@ -231,8 +239,7 @@ export function unverifiedChunks(
       }
     } catch (e) {
       if (e instanceof EfsFault) throw e;
-      if (o.signal?.aborted)
-        throw new EfsFault("ABORTED", "aborted by the caller", { cause: o.signal.reason });
+      rethrowIfStopped();
       attempts.push({
         location: origin,
         outcome: "FAILED",
@@ -338,6 +345,18 @@ export function unverifiedChunks(
         finish({ grade: "VERIFIED", emitted: BigInt(out.bytes.length), location: loc, attempts });
         return;
       }
+      // D4: an id that can serve other bytes later (a Swarm feed looks exactly like a root) is read whole and verified
+      // before it is emitted, so one over the client's cap can't be read here at all: decided before any request.
+      const mutable = carrierFor(plan.scheme)?.immutable === false;
+      const cap = efs.gateways.maxBytes ?? 50n * 1024n * 1024n;
+      if (mutable && file.size > cap) {
+        attempts.push({
+          location: originLabel(plan.urls[0] ?? uri, plan.scheme),
+          outcome: "TOO_LARGE",
+          detail: `${plan.scheme}:// is verified before it is emitted; file is ${file.size} bytes, limit ${cap}`,
+        });
+        continue;
+      }
       for (const url of plan.urls) {
         throwIfAborted(o.signal);
         const origin = originLabel(url, plan.scheme);
@@ -345,24 +364,37 @@ export function unverifiedChunks(
           attempts.push({ location: origin, outcome: "FAILED", detail: "no fetch implementation" });
           continue;
         }
+        // One controller per attempt, following the stream's own (a cancel or the caller's abort still reaches it): an
+        // attempt that times out or is answered wrongly is aborted, so its request and body never keep running while
+        // the stream moves on to the next gateway.
+        const attempt = Ctl ? new Ctl() : undefined;
+        const link = (): void => attempt?.abort(signal?.reason);
+        signal?.addEventListener("abort", link, { once: true });
+        const abandon = (why: string): void => {
+          signal?.removeEventListener("abort", link);
+          attempt?.abort(new Error(why));
+        };
         let res: FetchResponse;
         let timer: unknown;
         try {
           const headers = new Promise<never>((_, reject) => {
-            timer = setTimer(() => reject(new Error("timeout")), timeoutMs);
+            timer = setTimer(() => {
+              attempt?.abort(new Error("timeout"));
+              reject(new Error("timeout"));
+            }, timeoutMs);
           });
           res = await getChecked(
             fetchImpl,
             url,
             plan.scheme,
             policy,
-            signal,
+            attempt?.signal ?? signal,
             headers,
             plan.originGrant === true,
           );
         } catch (e) {
-          if (o.signal?.aborted)
-            throw new EfsFault("ABORTED", "aborted by the caller", { cause: o.signal.reason });
+          abandon("failed");
+          rethrowIfStopped();
           attempts.push({
             location: origin,
             outcome: "FAILED",
@@ -373,37 +405,23 @@ export function unverifiedChunks(
           clearTimer(timer);
         }
         if (!res.ok) {
+          abandon("refused");
           attempts.push({ location: origin, outcome: "FAILED", detail: `HTTP ${res.status}` });
           continue;
         }
-        const declared = res.headers.get("content-length");
-        if (declared && /^\d+$/.test(declared) && BigInt(declared) !== file.size) {
-          // Caught before any byte is emitted, so failing over is still honest.
-          attempts.push({
-            location: origin,
-            outcome: "MISMATCH",
-            detail: `declares ${declared} bytes`,
-          });
-          continue;
-        }
-        if (carrierFor(plan.scheme)?.immutable === false) {
-          // D4: an id that can serve other bytes later (a Swarm feed looks exactly like a root) is never streamed
-          // unverified: read it whole within the client's cap, verify, then emit (failing over is still honest).
-          const cap = efs.gateways.maxBytes ?? 50n * 1024n * 1024n;
-          if (file.size > cap) {
-            attempts.push({
-              location: origin,
-              outcome: "TOO_LARGE",
-              detail: `${plan.scheme}:// is verified before it is emitted; file is ${file.size} bytes, limit ${cap}`,
-            });
-            continue;
-          }
+        // Content-Length is not compared with the file's size: under Content-Encoding it is the compressed size, and a
+        // browser shows a cross-origin gateway's Content-Length but usually not its Content-Encoding, so a gzipped
+        // answer that verifies (as checkRetrieval and readBytes read it) would be refused here. The running count
+        // still stops one byte past the file.
+        if (mutable) {
+          // D4: never streamed unverified: read whole (under the cap, checked above), verify, then emit (failing over
+          // is still honest).
           let whole: Uint8Array | "TOO_LARGE";
           try {
             whole = await boundedBody(res, file.size, timed); // `timeoutMs` between chunks, as a stream
           } catch (e) {
-            if (o.signal?.aborted)
-              throw new EfsFault("ABORTED", "aborted by the caller", { cause: o.signal.reason });
+            abandon("failed");
+            rethrowIfStopped();
             attempts.push({
               location: origin,
               outcome: "FAILED",
@@ -416,7 +434,10 @@ export function unverifiedChunks(
             BigInt(whole.length) === file.size &&
             toHex(sha256Hasher(whole)) === file.sha256.toLowerCase();
           attempts.push({ location: origin, outcome: ok ? "VERIFIED" : "MISMATCH" });
-          if (!ok || whole === "TOO_LARGE") continue;
+          if (!ok || whole === "TOO_LARGE") {
+            abandon("refused");
+            continue;
+          }
           yield whole;
           finish({ grade: "VERIFIED", emitted: BigInt(whole.length), location: loc, attempts });
           return;
@@ -427,6 +448,12 @@ export function unverifiedChunks(
     }
     if (!sawSupported)
       return stop(lastBlocked, lastBlocked === "POLICY_BLOCKED" ? blocked.reason() : undefined);
+    // Every location over the cap: no retry helps (readBytes says the same), never a transient gateway failure.
+    if (attempts.length > 0 && attempts.every((a) => a.outcome === "TOO_LARGE"))
+      return stop(
+        "UNAVAILABLE",
+        reason("TOO_LARGE", "never", attempts[attempts.length - 1]?.detail ?? "over the cap"),
+      );
     const anyMismatch = attempts.some((a) => a.outcome === "MISMATCH");
     return stop(
       anyMismatch ? "MISMATCH" : "UNAVAILABLE",
@@ -450,7 +477,14 @@ export function unverifiedChunks(
         return r.done ? { done: true, value: undefined } : r;
       } catch (e) {
         end();
-        if (!(e instanceof EfsFault && e.code === "STREAM_FAILED"))
+        if (cancelled)
+          finish({
+            grade: "UNKNOWN",
+            reason: reason("CANCELLED", "never", "cancelled"),
+            emitted,
+            attempts,
+          });
+        else if (!(e instanceof EfsFault && e.code === "STREAM_FAILED"))
           finish({
             grade: "UNKNOWN",
             reason: reason("ABORTED", "never", String(e)),
@@ -463,6 +497,7 @@ export function unverifiedChunks(
     async return() {
       if (!done) {
         end();
+        cancelled = true;
         ctl?.abort(new EfsFault("ABORTED", "stream cancelled"));
         await inner.return(undefined).catch(() => {});
         finish({

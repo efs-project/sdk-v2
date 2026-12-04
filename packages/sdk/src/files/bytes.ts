@@ -776,10 +776,11 @@ export function gatewayPolicyOf(efs: Efs, allowOrigins?: readonly string[]): Gat
     web3ChainId: efs.deployment.chainId,
   };
   if (!allowOrigins?.length) return base;
-  const origins = allowOrigins.map((entry) => {
+  const origins = allowOrigins.map((entry, i) => {
     const n = normalizeOrigin(entry, base);
     if (typeof n !== "string")
-      throw new EfsFault("MISUSE", `allowOrigins entry ${JSON.stringify(entry)} ${n.refused}`);
+      // Named by index, never echoed: a refused entry may carry a token or a Swarm key (as normalizeGateway does).
+      throw new EfsFault("MISUSE", `allowOrigins[${i}] ${n.refused}`);
     return n;
   });
   return { ...base, allowOrigins: origins };
@@ -1202,8 +1203,33 @@ export async function fetchExternal(
           attempts.push({ location: origin, outcome: "TOO_LARGE" });
           continue;
         }
+        // The headers came within the attempt's timeout. The body may take longer: as checkRetrieval and a stream do,
+        // `timeoutMs` bounds each gap between chunks, so a slow but steady gateway that verified when the location was
+        // published reads back too (one timer over headers and body made a file that takes over 10 s to download
+        // verify, land on chain, and then never read). Another location's read still stops at the pass's deadline.
+        clearTimer(timer);
+        const idle = async <T>(p: Promise<T>): Promise<T> => {
+          const limit = own ? Math.min(timeoutMs, siblingsUntil - Date.now()) : timeoutMs;
+          let t: unknown;
+          try {
+            return await Promise.race([
+              p,
+              new Promise<never>((_, reject) => {
+                t = setTimer(
+                  () => {
+                    ctl?.abort(new Error("timeout"));
+                    reject(new Error("timeout"));
+                  },
+                  Math.max(0, limit),
+                );
+              }),
+            ]);
+          } finally {
+            clearTimer(t);
+          }
+        };
         // Never more than the file: a longer body stops at once (a wrong answer, never a download of maxBytes).
-        const bytes = await Promise.race([boundedBody(res, file.size), timeout]);
+        const bytes = await boundedBody(res, file.size, idle);
         if (bytes === "TOO_LARGE") {
           attempts.push({ location: origin, outcome: "MISMATCH", detail: "longer than the file" });
           continue;
@@ -1225,6 +1251,9 @@ export async function fetchExternal(
       } finally {
         clearTimer(timer);
         o.signal?.removeEventListener("abort", forward);
+        // Done with this attempt whatever it gave: a refused answer's unread body never keeps its request (and, in
+        // Node, its socket) open. After a whole body was read this changes nothing.
+        ctl?.abort(new Error("attempt over"));
       }
     }
     if (spent) {

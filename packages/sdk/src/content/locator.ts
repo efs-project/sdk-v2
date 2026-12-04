@@ -405,6 +405,9 @@ export function canonicalOf(
   locator: string,
 ): { ok: true; locator: string } | { ok: false; detail: string } {
   const c = canonicalSpelling(locator);
+  // The key rule judges the spelling that is published and fetched, not only the input: re-encoding a CID (base58 to
+  // base32) can raise a token's run of hex digits past a Swarm key's length, and checkLocator refuses that spelling.
+  if (c.ok && carriesEncryptedReference(c.locator)) return { ok: false, detail: ENCRYPTED_DETAIL };
   if (c.ok && c.locator.length > MAX_LOCATOR_BYTES)
     return {
       ok: false,
