@@ -4,7 +4,7 @@
 // TIP_CEILING (100 gwei, or the caller's SendOpts.tipCeiling) counts as no answer: 1 gwei. The swap is never silent:
 // the SUBMITTED result carries a TIP_OVER_CEILING notice ("the node suggested X; over the ceiling, using 1 gwei", with
 // the three figures in `tip`), and so does an AMBIGUOUS one (the transaction may land with the swapped tip); a save
-// reports it as a "notice" progress event. A fixed-fee chain's node answers 0
+// reports it as a "notice" progress event, once per save and figures. A fixed-fee chain's node answers 0
 // (Humanode does), which stays 0. Whatever the ceiling, fees that would put maxFeePerGas over 2^256 − 1 are refused
 // before anything is signed or asked (NOT_SENT, RPC_ERROR, tried on the next endpoint first). The endpoint's latest
 // block and tip are rewritten to known figures (rewrittenReplies); a recording wallet answers a made-up hash, and a
@@ -640,5 +640,37 @@ describe("an AMBIGUOUS send carries the notice", () => {
       { kind: "notice", parts: [0], reason: notice250 },
       { kind: "wallet-answer", parts: [0], reason: { code: "RESPONSE_LOST" } },
     ]);
+  });
+});
+
+// A save reports a notice once for the same figures, and again for different ones: part 2 seeing 5,000 gwei after part
+// 1 saw 250 is news. Sent for real, part by part.
+describe("a save's notice events, by figures", () => {
+  const save = async (tips: readonly bigint[]) => {
+    const efs = client({ tips });
+    const writer = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: LOCAL },
+      journal: memoryJournal(),
+    });
+    const events: SequenceEvent[] = [];
+    const r = await writer.runSequence([chunkPart(efs), chunkPart(efs), chunkPart(efs)], {
+      pollMs: 50,
+      onProgress: (_p, e) => events.push(e),
+    });
+    expect(r).toMatchObject({ state: "COMPLETE", committed: 3 });
+    return events.flatMap((e) =>
+      e.kind === "notice" ? [{ parts: e.parts, suggested: e.reason.tip?.suggested }] : [],
+    );
+  };
+
+  it("different suggestions: one event each", async () => {
+    expect(await save([250n * GWEI, 250n * GWEI, 5_000n * GWEI])).toEqual([
+      { parts: [0], suggested: 250n * GWEI },
+      { parts: [2], suggested: 5_000n * GWEI },
+    ]);
+  });
+
+  it("the same suggestion on every part: one event", async () => {
+    expect(await save([250n * GWEI])).toEqual([{ parts: [0], suggested: 250n * GWEI }]);
   });
 });
