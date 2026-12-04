@@ -199,11 +199,15 @@ export function unverifiedChunks(
     }
   };
 
+  /**
+   * Stream one answer, verifying as it goes. "failover": the first chunk was already longer than the file, so nothing
+   * was emitted and the next gateway may still be tried honestly.
+   */
   async function* body(
     res: FetchResponse,
     loc: Location,
     origin: string,
-  ): AsyncGenerator<Uint8Array> {
+  ): AsyncGenerator<Uint8Array, "failover" | undefined> {
     const hasher = sha256Hasher.create();
     let total = 0n;
     const reader = (res.body as { getReader?: () => BodyReader } | undefined)?.getReader?.();
@@ -225,9 +229,11 @@ export function unverifiedChunks(
     try {
       for await (const part of parts) {
         throwIfAborted(o.signal);
+        const first = total === 0n;
         total += BigInt(part.length);
         if (total > file.size) {
           attempts.push({ location: origin, outcome: "MISMATCH", detail: "longer than the file" });
+          if (first) return "failover"; // nothing of it was emitted
           return stop(
             "MISMATCH",
             reason("DIGEST_MISMATCH", "never", `the body is longer than ${file.size} bytes`),
@@ -358,7 +364,7 @@ export function unverifiedChunks(
         continue;
       }
       for (const url of plan.urls) {
-        throwIfAborted(o.signal);
+        rethrowIfStopped(); // the caller's abort, or a cancel that landed while the last answer was on its way
         const origin = originLabel(url, plan.scheme);
         if (!fetchImpl) {
           attempts.push({ location: origin, outcome: "FAILED", detail: "no fetch implementation" });
@@ -409,13 +415,27 @@ export function unverifiedChunks(
           attempts.push({ location: origin, outcome: "FAILED", detail: `HTTP ${res.status}` });
           continue;
         }
-        // Content-Length is not compared with the file's size: under Content-Encoding it is the compressed size, and a
-        // browser shows a cross-origin gateway's Content-Length but usually not its Content-Encoding, so a gzipped
-        // answer that verifies (as checkRetrieval and readBytes read it) would be refused here. The running count
-        // still stops one byte past the file.
-        if (mutable) {
-          // D4: never streamed unverified: read whole (under the cap, checked above), verify, then emit (failing over
-          // is still honest).
+        // A declared length unlike the file's is either a wrong answer (a gateway's error page) or a compressed one:
+        // under Content-Encoding, Content-Length is the compressed size, and a browser shows a cross-origin gateway's
+        // Content-Length but usually not its Content-Encoding. Either way it is never streamed: within the cap it is
+        // read whole and verified first (a compressed answer verifies, as readBytes and checkRetrieval read it; a
+        // wrong one fails over, emitting nothing); over the cap readBytes can't read the file at all, so it fails
+        // over as a MISMATCH.
+        const declared = res.headers.get("content-length");
+        const unlike =
+          declared !== null && /^\d+$/.test(declared) && BigInt(declared) !== file.size;
+        if (unlike && file.size > cap) {
+          abandon("refused");
+          attempts.push({
+            location: origin,
+            outcome: "MISMATCH",
+            detail: `declares ${declared} bytes`,
+          });
+          continue;
+        }
+        if (mutable || unlike) {
+          // Read whole (under the cap), verify, then emit: failing over is still honest. D4: an id that can serve
+          // other bytes later is never streamed unverified.
           let whole: Uint8Array | "TOO_LARGE";
           try {
             whole = await boundedBody(res, file.size, timed); // `timeoutMs` between chunks, as a stream
@@ -442,7 +462,11 @@ export function unverifiedChunks(
           finish({ grade: "VERIFIED", emitted: BigInt(whole.length), location: loc, attempts });
           return;
         }
-        yield* body(res, loc, origin); // from the first byte on, this location is final
+        // From the first byte on, this location is final.
+        if ((yield* body(res, loc, origin)) === "failover") {
+          abandon("refused");
+          continue;
+        }
         return;
       }
     }

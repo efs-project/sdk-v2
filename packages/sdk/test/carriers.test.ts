@@ -260,9 +260,9 @@ for (const row of ROWS) {
       expect(u.reason?.code).toBe("GATEWAY_UNAVAILABLE");
     });
 
-    it("bounds the body: a declared or actual length over maxBytes is TOO_LARGE, then the next gateway", async () => {
+    it("bounds the body: a body longer than the file is refused, then the next gateway", async () => {
       const n = net({
-        "https://big.example": { body: TEXT, length: "999999999" },
+        "https://big.example": { body: new Uint8Array([...TEXT, ...TEXT]) }, // the file, then more
         "https://ok.example": { body: TEXT },
       });
       const r = await readBytes(
@@ -270,7 +270,16 @@ for (const row of ROWS) {
         file(loc),
       );
       expect(r.grade).toBe("VERIFIED");
-      expect(r.attempts[0]).toEqual({ location: "https://big.example", outcome: "TOO_LARGE" });
+      expect(r.attempts[0]?.location).toBe("https://big.example");
+      expect(r.attempts[0]?.outcome).not.toBe("VERIFIED");
+      expect(r.attempts[1]).toEqual({ location: "https://ok.example", outcome: "VERIFIED" });
+    });
+
+    // Under Content-Encoding a declared length is the compressed size: never a reason to refuse the bytes.
+    it("a declared length over maxBytes is no refusal: the bytes decide", async () => {
+      const n = net({ "https://big.example": { body: TEXT, length: "999999999" } });
+      const r = await readBytes(client(n.fetch, { [list]: ["https://big.example"] }), file(loc));
+      expect(r.grade).toBe("VERIFIED");
     });
 
     it("follows its redirect rule", async () => {

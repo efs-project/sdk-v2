@@ -17,6 +17,15 @@ const deployment = JSON.parse(
 ) as unknown;
 const enc = (s: string) => new TextEncoder().encode(s);
 const CONTENT = [enc("frame-1 "), enc("frame-2 "), enc("frame-3\n")];
+const concat = (parts: Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
 const ALL = enc("frame-1 frame-2 frame-3\n");
 
 const external = (...uris: string[]): OpenedFile => ({
@@ -32,7 +41,8 @@ const external = (...uris: string[]): OpenedFile => ({
 interface Serve {
   status?: number;
   parts?: Uint8Array[];
-  length?: number;
+  /** The declared Content-Length; null: none (a chunked answer). Default: the body's own length. */
+  length?: number | null;
   breakAfter?: number;
   hang?: boolean;
 }
@@ -43,12 +53,14 @@ function gateway(routes: Record<string, Serve>) {
     log.fetched.push(url);
     const r = routes[url] ?? { status: 404 };
     const parts = r.parts ?? CONTENT;
-    const length = r.length ?? parts.reduce((n, p) => n + p.length, 0);
+    const length = r.length === undefined ? parts.reduce((n, p) => n + p.length, 0) : r.length;
     let i = 0;
     return {
       ok: (r.status ?? 200) < 300,
       status: r.status ?? 200,
-      headers: { get: (n: string) => (n === "content-length" ? String(length) : null) },
+      headers: {
+        get: (n: string) => (n === "content-length" && length !== null ? String(length) : null),
+      },
       text: async () => "",
       arrayBuffer: async () => new ArrayBuffer(0),
       body: {
@@ -70,12 +82,16 @@ function gateway(routes: Record<string, Serve>) {
 }
 // Publisher https:// locations are off by default (privacy); these tests opt in as an app's "always" setting would.
 const HTTPS = ["https", "ipfs", "ar", "data"];
-const client = (fetch: FetchLike, timeoutMs?: number) =>
+const client = (fetch: FetchLike, timeoutMs?: number, maxBytes?: bigint) =>
   createEfs({
     rpcs: ["http://127.0.0.1:1"],
     deployment,
     fetch,
-    gateways: { allowSchemes: HTTPS, ...(timeoutMs ? { timeoutMs } : {}) },
+    gateways: {
+      allowSchemes: HTTPS,
+      ...(timeoutMs ? { timeoutMs } : {}),
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
+    },
   });
 
 async function drain(it: UnverifiedChunks): Promise<{ parts: Uint8Array[]; error?: EfsFault }> {
@@ -150,6 +166,81 @@ describe("unverifiedChunks (external)", () => {
     expect(r.grade).toBe("VERIFIED");
     expect(r.attempts.map((a) => a.outcome)).toEqual(["VERIFIED"]);
     expect(g.log.fetched).toEqual(["https://b.example/f"]);
+  });
+
+  // A wrong 200 answer (a gateway's error page) must fail over before a byte is emitted, as readBytes does: a
+  // declared length unlike the file's is read whole and verified first (a compressed answer verifies that way too).
+  it("a wrong page whose declared length is its own fails over, and none of it is emitted", async () => {
+    for (const page of [enc("<html>gone</html>"), enc("x".repeat(100))]) {
+      const g = gateway({ "https://a.example/f": { parts: [page] }, "https://b.example/f": {} });
+      const it = unverifiedChunks(
+        client(g.fetch),
+        external("https://a.example/f", "https://b.example/f"),
+      );
+      const { parts, error } = await drain(it);
+      expect(error).toBeUndefined();
+      expect(concat(parts)).toEqual(ALL);
+      const r = await it.result;
+      expect(r.grade).toBe("VERIFIED");
+      expect(r.attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "VERIFIED"]);
+    }
+  });
+
+  it("an answer with no declared length whose first chunk is longer than the file fails over", async () => {
+    const g = gateway({
+      "https://a.example/f": { parts: [enc("y".repeat(100))], length: null },
+      "https://b.example/f": {},
+    });
+    const it = unverifiedChunks(
+      client(g.fetch),
+      external("https://a.example/f", "https://b.example/f"),
+    );
+    const { parts, error } = await drain(it);
+    expect(error).toBeUndefined();
+    expect(concat(parts)).toEqual(ALL);
+    expect((await it.result).attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "VERIFIED"]);
+  });
+
+  it("over the cap, a declared length unlike the file's fails over (readBytes can't read it at all)", async () => {
+    const g = gateway({ "https://a.example/f": { length: 3 }, "https://b.example/f": {} });
+    const it = unverifiedChunks(
+      client(g.fetch, undefined, 8n),
+      external("https://a.example/f", "https://b.example/f"),
+    );
+    const { parts, error } = await drain(it);
+    expect(error).toBeUndefined();
+    expect(concat(parts)).toEqual(ALL);
+    expect((await it.result).attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "VERIFIED"]);
+  });
+
+  it("a cancel while an answer is on its way starts no other gateway", async () => {
+    const fetched: string[] = [];
+    let answerA: (() => void) | undefined;
+    const fetch: FetchLike = async (url) => {
+      fetched.push(url);
+      if (url.startsWith("https://a.example")) await new Promise<void>((r) => (answerA = r));
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: () => null },
+        text: async () => "",
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    const it = unverifiedChunks(
+      client(fetch),
+      external("https://a.example/f", "https://b.example/f"),
+    );
+    const first = it.next();
+    for (let i = 0; i < 50 && !answerA; i++) await new Promise((r) => setTimeout(r, 1));
+    // The cancel lands while A's answer is on its way (this fake ignores the abort, as a slow network can): A then
+    // answers, and no other gateway may be asked.
+    const cancelled = it.return();
+    answerA?.();
+    await cancelled;
+    await first.catch(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fetched).toEqual(["https://a.example/f"]);
   });
 
   it("a download that breaks mid-body is UNAVAILABLE with the bytes emitted, and is not retried elsewhere", async () => {

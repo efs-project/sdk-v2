@@ -69,6 +69,10 @@ depend on anything in this repository yet.
     plays one as it downloads and settles the grade at the end, but only for whole files.
   - Verified seeking into IPFS content is planned as per-block verification against the CID (trustless-gateway raw
     blocks or a CAR), not as unverified range reads, which can never be checked against a whole-file sha256.
+- **A gateway that drips bytes slowly can hold a read.** `timeoutMs` bounds the headers and each pause in the body,
+  never the whole download. A gateway that sends a byte just inside every pause can hold one location for up to the
+  file's size × `timeoutMs`. The follow-up is a size-scaled overall ceiling, applied to `readBytes` and
+  `checkRetrieval` together, so the two readers keep agreeing on what verifies.
 - **The read floor guards against lag, not lies.** Endpoints are trusted for chain state. A chain shorter than the
   floor (a reset or rewound dev chain) stays BEHIND until `resetReadFloor()` or a reload.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release

@@ -1198,11 +1198,9 @@ export async function fetchExternal(
           attempts.push({ location: origin, outcome: "FAILED", detail: `HTTP ${res.status}` });
           continue;
         }
-        const declared = res.headers.get("content-length");
-        if (declared && /^\d+$/.test(declared) && BigInt(declared) > max) {
-          attempts.push({ location: origin, outcome: "TOO_LARGE" });
-          continue;
-        }
+        // A declared Content-Length is never compared with the cap: under Content-Encoding it is the compressed size,
+        // which can exceed a file at the cap. The file's own size is within the cap (checked above), and the body is
+        // read at most one byte past it.
         // The headers came within the attempt's timeout. The body may take longer: as checkRetrieval and a stream do,
         // `timeoutMs` bounds each gap between chunks, so a slow but steady gateway that verified when the location was
         // published reads back too (one timer over headers and body made a file that takes over 10 s to download

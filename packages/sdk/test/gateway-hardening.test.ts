@@ -140,6 +140,30 @@ describe("H2: a compressed answer's Content-Length never refuses the bytes", () 
       expect((await it.result).grade).toBe("VERIFIED");
     });
   }
+
+  // gzip grows incompressible bytes a little: a file right at the reader's cap can declare more than the cap.
+  it("a file at the cap whose compressed answer declares more than the cap still reads", async () => {
+    const over: FetchLike = (async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (n: string) => (n === "content-length" ? String(KITE.length + 20) : null) },
+      text: async () => "",
+      arrayBuffer: async () => KITE.slice().buffer,
+    })) as unknown as FetchLike;
+    const mk = () =>
+      createEfs({
+        rpcs: ["http://127.0.0.1:1"],
+        deployment,
+        fetch: over,
+        gateways: { ipfs: ["https://ipfs.example"], maxBytes: BigInt(KITE.length) },
+      });
+    const locator = `ipfs://${CID}`;
+    const claim = { locator, length: BigInt(KITE.length), sha256: sha256(KITE) };
+    expect((await checkRetrieval(mk(), claim)).status).toBe("VERIFIED");
+    expect((await readBytes(mk(), openedAt(locator, KITE), { otherLocations: false })).grade).toBe(
+      "VERIFIED",
+    );
+  });
 });
 
 describe("H3/H4: no request is left running", () => {
