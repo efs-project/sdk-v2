@@ -441,21 +441,54 @@ export async function fileVersions(
         if (c?.lowest && admissions.some((x) => BigInt(x) >= BigInt(c.lowest as string)))
           return badReply("postingSliceOf (an entry an earlier page already returned)");
         lowest = String(admissions[0]);
-        ctx.requests += 1 + n;
+        // authorHeads takes at most limits.maxReadIds entries a call (over it, every row is LIMIT_EXCEEDED and names no
+        // author): a page goes in chunks of that bound, all in one batch at the one block.
+        const bound = d.limits.maxReadIds;
+        const chunks: (readonly bigint[])[] = [];
+        for (let k = 0; k < n; k += bound) chunks.push(admissions.slice(k, k + bound));
+        ctx.requests += chunks.length + n;
         // Each entry's own admission row, in the same batch: the list holds an author's FIRST HEAD statement, so a row
         // with a previous admission (a later statement of that author) is not a list entry; this keeps every author to
         // one entry across all pages.
-        const [ah, ...rows0] = await callsAt(s, at, [
-          callOf(d.readers.ledgerViews, ledgerViewsAbi, "authorHeads", [
-            d.ledger,
-            position,
-            admissions,
-          ]),
+        const outs = await callsAt(s, at, [
+          ...chunks.map((part) =>
+            callOf(d.readers.ledgerViews, ledgerViewsAbi, "authorHeads", [
+              d.ledger,
+              position,
+              part,
+            ]),
+          ),
           ...admissions.map((a) =>
             callOf(d.readers.ledgerReads, ledgerReadsAbi, "admission", [d.ledger, a]),
           ),
         ]);
-        for (const r of rows0) {
+        const st: number[] = [];
+        const authors: Hex[] = [];
+        const hs: RawHead[] = [];
+        for (const [k, part] of chunks.entries()) {
+          const got = decoded<[readonly number[], readonly Hex[], readonly RawHead[]]>(
+            ledgerViewsAbi,
+            "authorHeads",
+            outs[k],
+          );
+          if (!got.ok) return got;
+          // A refusal of the call's size is the reader's bound, not a bad node: no other endpoint answers otherwise,
+          // so the public tier is UNKNOWN here and the read never fails over.
+          if (got.value[0].some((x) => chainStatus(x) === "LIMIT_EXCEEDED"))
+            return done(
+              unknown(
+                reason(
+                  "LIMIT_EXCEEDED",
+                  "never",
+                  `authorHeads refused ${part.length} entries in one call (the deployment document's limits.maxReadIds is ${bound})`,
+                ),
+              ),
+            );
+          st.push(...got.value[0]);
+          authors.push(...got.value[1]);
+          hs.push(...got.value[2]);
+        }
+        for (const r of outs.slice(chunks.length)) {
           const row = decoded<[number, { prevAdmission: bigint }]>(ledgerReadsAbi, "admission", r);
           if (!row.ok) return row;
           if (chainStatus(row.value[0]) !== "PRESENT" || BigInt(row.value[1].prevAdmission) !== 0n)
@@ -463,13 +496,6 @@ export async function fileVersions(
               "admission (a list entry that is not its author's first HEAD statement)",
             );
         }
-        const got = decoded<[readonly number[], readonly Hex[], readonly RawHead[]]>(
-          ledgerViewsAbi,
-          "authorHeads",
-          ah,
-        );
-        if (!got.ok) return got;
-        const [st, authors, hs] = got.value;
         if (st.length !== n || authors.length !== n || hs.length !== n)
           return badReply("authorHeads (one row per entry)");
         if (new Set(authors.map((a) => lower(a))).size !== n)

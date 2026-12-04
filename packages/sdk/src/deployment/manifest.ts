@@ -24,6 +24,11 @@ export interface ProtocolLimits {
   maxReadSetPrincipals: number;
   maxReadSetPositions: number;
   maxReadCount: number;
+  /**
+   * The most ids, entries or keys one reader call takes (Limits.maxReadIds, 64 on the fixture). A call over it is
+   * refused whole (LIMIT_EXCEEDED on every row), so readers chunk at it.
+   */
+  maxReadIds: number;
 }
 
 /**
@@ -242,6 +247,14 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       problems.push(`${path} must be a non-negative integer`);
     return typeof v === "number" ? v : 0;
   };
+  // A bound readers chunk by: 0 would chunk forever.
+  const atLeastOne = (path: string, v: unknown): number => {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) {
+      problems.push(`${path} must be a positive integer`);
+      return 1;
+    }
+    return v;
+  };
   const readers = obj(d["readers"]) ?? {};
   // A field only newer documents carry: absent is null; present but malformed is a problem, never a silent null.
   const optAddr = (v: unknown): Address | null => {
@@ -405,6 +418,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       maxReadSetPrincipals: num("limits.maxReadSetPrincipals", limits["maxReadSetPrincipals"]),
       maxReadSetPositions: num("limits.maxReadSetPositions", limits["maxReadSetPositions"]),
       maxReadCount: num("limits.maxReadCount", limits["maxReadCount"]),
+      maxReadIds: atLeastOne("limits.maxReadIds", limits["maxReadIds"]),
     },
     kernelFloor: kernelFloorOf(indexDoc, limits, problems),
     executionSet: word("activation.executionSet", activation["executionSet"]),

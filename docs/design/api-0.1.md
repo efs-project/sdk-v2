@@ -129,6 +129,7 @@ export interface ProtocolLimits {
   maxReadSetPrincipals: number;      // 64: the read-set guard's principals
   maxReadSetPositions: number;       // 128: its positions
   maxReadCount: number;              // 256: principals × positions
+  maxReadIds: number;                // 64: ids one reader call takes (over it, the call is refused whole)
 }
 export interface Capabilities { tags: boolean; properties: boolean; lists: boolean; homes: boolean; web3Gateway: boolean }
 
@@ -497,6 +498,10 @@ tier. The result has four parts:
     removed versions are filtered after the read, so a page can be short or empty while `next` is set: only a
     missing `next` is the end. The scan ends early once every standing public version has been returned, unless
     `includeRemoved` is set (removed versions can lie further back) or the list moved since the first page.
+  - A page reads its entries' heads in calls of at most `limits.maxReadIds` (64) entries, in one batch at the one
+    block. A call the reader refuses as too large is the reader's bound, never a bad node: the public tier is
+    `UNKNOWN` with `LIMIT_EXCEEDED` (`retry: "never"`), the decision and the Lens tier stay exact, and no other
+    endpoint is tried (it would answer the same).
   - `changed`: the list's `count` or `live` differs from the first page's (the cursor carries them): the scan
     carries on, and the view can offer a refresh. A remove and a restore that cancel out are not seen.
   - The cursor also carries the lowest entry the pages so far returned (`lowest`): a later page's entries must all
