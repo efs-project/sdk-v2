@@ -1094,19 +1094,20 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     so a save on a fixed-fee chain never batches: even with an atomic wallet each part goes through
     eth_sendTransaction with these fees, one approval each, and the wallet is never asked for its capabilities (a
     review counts it so: there `prompts.atomicBatch` equals `prompts.sequential`).
-  - **The tip ceiling** (PM, 2026-12-04). Wherever the SDK takes the node's tip (a local account on any chain, a
-    wallet on a fixed-fee chain), it takes at most `TIP_CEILING`, 100 gwei, or `SendOpts.tipCeiling` (a positive
-    bigint of wei, else MISUSE; also on runSequence and resume, checked before anything is sent). A tip over it counts
-    as no answer: 1 gwei, or the ceiling when that is lower, so the tip used never exceeds the ceiling. The swap is
-    never silent: the SUBMITTED result carries a TIP_OVER_CEILING notice, and so does an AMBIGUOUS one (the
-    transaction may still land with the swapped tip), `detail` "the node suggested 250 gwei; over the 100 gwei
-    ceiling, using 1 gwei" (gwei with thousands separators; from 10^12 gwei in round figures, "about 5.79e+67 gwei")
-    and `tip { suggested, ceiling, used }` in wei. A save reports it as a "notice" progress event, once per save and
-    figures: a part that meets 5,000 gwei after one met 250 is reported again. Not in a review: a planner's review is
-    made before any fee is read, and the send reads the tip again right before it signs or asks, so a review could
-    name a swap that doesn't happen and miss one that does. A tip at the ceiling is used as given. A fixed-fee chain
-    is unchanged: Humanode's node answers 0, and 0 is used. When a send meets both notices, `notices` holds both
-    (FIXED_FEE_CHANGED first) and `notice` is the first.
+  - **The tip ceiling** (PM, 2026-12-04). Wherever the SDK takes the node's tip (a local account on any chain, a wallet
+    on a fixed-fee chain), it takes at most `TIP_CEILING`, 100 gwei, or `SendOpts.tipCeiling` (a positive bigint of wei,
+    else MISUSE; also on runSequence and resume, checked before anything is sent). A tip over it counts as no answer: 1
+    gwei, or the ceiling when that is lower, so the tip used never exceeds the ceiling. The swap is never silent: the
+    SUBMITTED result carries a TIP_OVER_CEILING notice, and so does an AMBIGUOUS one (the transaction may still land
+    with the swapped tip), `detail` "the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei" (gwei with
+    thousands separators; from 10^12 gwei in round figures, "about 5.79e+67 gwei") and
+    `tip { suggested, ceiling, used }` in wei. A save reports it as a "notice" progress event, once per save and
+    figures: a part that meets 5,000 gwei after one met 250 is reported again. The swap is reported at send time, not in
+    the review (PM, 2026-12-04), for three reasons: a planner's review is built before any fee is read; the send reads
+    the tip again right before it signs or asks, so a review could name a swap that doesn't happen and miss one that
+    does; and where a wallet signs, its own confirmation shows the fee it is asked for, the real one. A tip at the
+    ceiling is used as given. A fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is used. When a send
+    meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
   - **maxFeePerGas fits one word.** Whatever the ceiling, a base fee and tip that would put maxFeePerGas over
     2^256 − 1 wei (twice a moving base fee, plus the tip) are refused before anything is signed or asked: an
     endpoint fault, tried on the next endpoint first, else NOT_SENT `RPC_ERROR` (`retry: "transient"`), the journal
