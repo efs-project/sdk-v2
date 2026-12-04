@@ -191,6 +191,18 @@ export type EditPlanResult =
       headAdmission?: bigint;
       basis: Basis;
     }
+  /**
+   * Nothing to save: the new revision would carry exactly the base's content (the same descriptor record, so the same
+   * bytes, media type and location; or the same inline bytes). `head` is the base, which is the Lens's HEAD now, and
+   * `headAuthor` whose version it is: not always yours, and an identical save never makes you an author of the file.
+   */
+  | {
+      kind: "efs.editPlan";
+      status: "UNCHANGED";
+      head: RevisionRef;
+      headAuthor: PrincipalId;
+      basis: Basis;
+    }
   | { kind: "efs.editPlan"; status: "TOO_LARGE"; reason: Reason }
   /**
    * External content only: the location did not read as these bytes now (see RetrievalCheck), so nothing was
@@ -199,6 +211,9 @@ export type EditPlanResult =
   | { kind: "efs.editPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.editPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** files-child/1 header: abi.encode(parent, file, form). */
 const CHILD_HEADER_BYTES = 96;
@@ -274,6 +289,8 @@ export async function planEditFile(
         /** Your HEAD here is MASKED or RELEASED and never bound (only a "not this"): the BIND is a yes after a no. */
         myNeverBound: boolean;
         mediaType: string;
+        /** The base's content: its inline bytes, or its descriptor record (null when neither was read). */
+        baseContent: { inline: Uint8Array } | { descriptor: RecordId } | null;
         /** With the guard: your head and each Lens author's up to the decider, at this file's HEAD position. */
         guardHeads: GuardHead[];
         /** Every head the base rests on is guarded (all but the 65-principal edge). */
@@ -322,6 +339,14 @@ export async function planEditFile(
           },
         };
       const mediaType = asked ?? b.value.file.mediaType ?? "";
+      const bf = b.value.file;
+      const baseDescriptor = bf.locations[0]?.descriptor;
+      const baseContent =
+        bf.layout === "inline" && bf.inline
+          ? { inline: bf.inline }
+          : baseDescriptor
+            ? { descriptor: lower(baseDescriptor) as RecordId }
+            : null;
       // The guard's heads (G6): every Lens author up to and including the one whose version decided the base, and you.
       // An author after the decider can't change the base while those before it don't move, so they are not read.
       const lensList = uniquePrincipals(lens.principals).map((p) => lower(p) as PrincipalId);
@@ -439,6 +464,7 @@ export async function planEditFile(
           myState: cs,
           myNeverBound: (cs === "MASKED" || cs === "RELEASED") && neverBoundHead(mine),
           mediaType,
+          baseContent,
           guardHeads,
           guardFull: guardHeads.length > 0 && guardSet.length === read.length,
         },
@@ -471,6 +497,21 @@ export async function planEditFile(
   );
   if (!built.ok) return { kind: "efs.editPlan", status: "TOO_LARGE", reason: built.reason };
   const { records, descriptor, layout, size, sha256: digest } = built;
+  // Nothing new: the revision would name the base's own descriptor, or carry the base's own inline bytes.
+  const was = seen.baseContent;
+  if (
+    was &&
+    (descriptor
+      ? "descriptor" in was && was.descriptor === lower(descriptor.id)
+      : "inline" in was && sameBytes(was.inline, built.inline as Uint8Array))
+  )
+    return {
+      kind: "efs.editPlan",
+      status: "UNCHANGED",
+      head: { kind: "revision", recordId: base, file },
+      headAuthor: seen.lensAuthor,
+      basis,
+    };
   const childBody = descriptor
     ? encode.childContent(base, file, descriptor.id)
     : encode.childInline(base, file, built.inline as Uint8Array);

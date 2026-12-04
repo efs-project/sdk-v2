@@ -1468,7 +1468,9 @@ does not wait on the tags-vs-directories ruling. Planning reads the chain at one
 type EditPlanResult =
   | { status: "PLANNED"; parts: SequencePartInput[]; review: EditReview; basis }   // always parts: runSequence(parts)
   | { status: "BASE_CHANGED"; head: RevisionRef | null; basis }  // HEAD under the Lens is not `base` (null: no HEAD)
+  | { status: "UNCHANGED"; head: RevisionRef; headAuthor; basis } // the base's own content again: nothing to save
   | { status: "TOO_LARGE"; reason }                              // more than maxParts publications, or a huge locator
+  | { status: "LOCATION_UNVERIFIED"; check }                     // external content that didn't read as these bytes
   | { status: "UNKNOWN"; reason; basis? };                        // the chain could not be read: nothing decided
 ```
 - **What is published:** a `files-child/1` revision whose parent is `base`, and `BIND(HEAD, file, 0 → revision)`.
@@ -1522,6 +1524,10 @@ type EditPlanResult =
 - **Effects:** every part carries one `files.edit` effect with the same facts as strings (`mediaType` only when one is
   declared), plus `part`, `parts` and
   `stage` (`content` stores bytes only; `finish` moves HEAD), so a resumed save can still describe itself.
+- **UNCHANGED** (seeder finding F4): the new revision would carry exactly the base's content, the same descriptor
+  record (so the same bytes, media type and location) or the same inline bytes, so nothing is planned and no no-op
+  revision is stacked on the file's history. The base check comes first: a stale base is BASE_CHANGED even with
+  identical bytes. `headAuthor` is whose version the base is; an identical save never makes you an author.
 - **BASE_CHANGED** also carries `headAuthor` and `headAdmission` (the admission that last set that HEAD). Compare
   `headAdmission` with `basis.admissions` of the read the edit began from (`OpenResult.basis`): at or below it, the
   head was already there (for example your own version, now first because you connected); above it, someone saved
@@ -1746,9 +1752,11 @@ is never a filter that matches nothing, which a scan from the start would report
   `NEVER_BOUND` (or `KNOWN` where you once had an entry of your own there).
 - Every planner writes only the writer's own positions (a hide masks yours; it never touches the other author's
   entry), each with a compare-and-swap on its revision. Refusal codes:
-  `NAME_TAKEN_MINE` (your own entry holds the name), `NOT_YOURS` (with `author` and `admission`), `FOLDER_ABSENT`,
-  `ENTRY_ABSENT`, `NOT_REMOVED`, `NEVER_BOUND`, `HISTORY_UNKNOWN`, `NOT_HIDDEN`, `ALREADY_HIDDEN`, `PATH_CHANGED`,
-  `TARGET_ABSENT`, `NOT_A_FILE`, `NOT_IN_LENS`. A batch refuses as a whole and lists every refusal by `index`
+  `NAME_TAKEN_MINE` (your own entry holds the name; `existing: { target, admission }` says what it points at and
+  the admission that set it, so a second run can use or edit it without a lookup), `NOT_YOURS` (with `author` and
+  `admission`), `FOLDER_ABSENT`, `ENTRY_ABSENT`, `NOT_REMOVED`, `NEVER_BOUND`, `HISTORY_UNKNOWN`, `NOT_HIDDEN`,
+  `ALREADY_HIDDEN`, `PATH_CHANGED`, `TARGET_ABSENT`, `NOT_A_FILE`, `NOT_IN_LENS`. A batch refuses as a whole and lists
+  every refusal by `index`
   (a move's source and destination refusals both). A `salt` the writer already used is MISUSE. Another author's
   entry at the name is not a refusal: the review says what this Lens will show (`visibleInLens`, `shownInstead`,
   `hiddenBy`, and `shownAfter` for the place an entry leaves). Invalid names (checkName) and media types throw MISUSE

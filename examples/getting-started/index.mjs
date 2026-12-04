@@ -92,7 +92,7 @@ try {
     base: { kind: "revision", recordId: opened.file.revision },
     content: text("Hello from the getting-started guide.\n"),
   });
-  assert.equal(edit.status, "PLANNED"); // or BASE_CHANGED (reopen), TOO_LARGE, UNKNOWN (try again)
+  assert.equal(edit.status, "PLANNED"); // or BASE_CHANGED (reopen), UNCHANGED (nothing to save), TOO_LARGE, UNKNOWN
   const r = edit.review;
   say(
     "review",

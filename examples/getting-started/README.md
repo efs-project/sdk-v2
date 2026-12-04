@@ -37,7 +37,8 @@ const writer = await createWriter(efs, {
   journal: indexedDbJournal(), // browser; fileJournal(dir) in Node
 });
 const edit = await planEditFile(efs, writer, { file, base: { kind: "revision", recordId: opened.file.revision }, content });
-// PLANNED | BASE_CHANGED (reopen) | TOO_LARGE | UNKNOWN. Planning never calls the wallet.
+// PLANNED | BASE_CHANGED (reopen) | UNCHANGED (nothing to save) | TOO_LARGE | LOCATION_UNVERIFIED | UNKNOWN.
+// Planning never calls the wallet.
 edit.review; // prompts, size, gas per part, guard, visibleInLens (warn before Send when false)
 const saved = await writer.runSequence(edit.parts, { onProgress }); // onProgress: advisory hints only
 ```

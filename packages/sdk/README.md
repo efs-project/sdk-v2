@@ -80,6 +80,8 @@ const edit = await planEditFile(efs, writer, {
 });
 if (edit.status === "BASE_CHANGED") {
   // "This file changed since you opened it": show edit.head, then plan again from it
+} else if (edit.status === "UNCHANGED") {
+  // the same content as the version you opened: nothing to save
 } else if (edit.status === "PLANNED") {
   const saved = await writer.runSequence(edit.parts); // COMPLETE, or PARTIAL / IN_FLIGHT to resume later
 }

@@ -132,6 +132,11 @@ export interface EntryRefusal {
      */
     | "NOT_IN_LENS";
   entry: EntryRef;
+  /**
+   * NAME_TAKEN_MINE: what your entry at the name points at, and the admission that last set it, so a second run (a
+   * seeder, say) can use or edit it without looking it up.
+   */
+  existing?: { target: EntryTarget; admission: bigint };
   /** NOT_YOURS: whose entry the Lens shows, and the admission that last set it (compare with Basis.admissions). */
   author?: PrincipalId;
   admission?: bigint;
@@ -623,6 +628,14 @@ export const folderBindRow = (
 /** The writer has never stated anything at this place: a BIND there is a first statement (the kernel's floor). */
 const isUnset = (h: RawHead): boolean => headState(h.state) === "UNSET";
 
+/** NAME_TAKEN_MINE at a place: your bound entry there, with what it points at and the admission that set it. */
+const takenMine = (index: number, p: Place, mine: RawHead): EntryRefusal => ({
+  index,
+  code: "NAME_TAKEN_MINE",
+  entry: entryOf(p),
+  existing: { target: targetOf(mine), admission: BigInt(mine.admission) },
+});
+
 /** NOT_YOURS or ENTRY_ABSENT for a place where your own entry is not bound. */
 const notMine = (
   principals: readonly PrincipalId[],
@@ -889,8 +902,7 @@ export async function planCreateFile(
     const refused: EntryRefusal[] = [];
     if (!parentExists(place, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(place) });
-    if (headState(st.mine.state) === "BOUND")
-      refused.push({ index: 0, code: "NAME_TAKEN_MINE", entry: entryOf(place) });
+    if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, place, st.mine));
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const FINISH = 1;
@@ -1043,8 +1055,7 @@ export async function planCreateFolder(
     const refused: EntryRefusal[] = [];
     if (!parentExists(place, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(place) });
-    if (headState(st.mine.state) === "BOUND")
-      refused.push({ index: 0, code: "NAME_TAKEN_MINE", entry: entryOf(place) });
+    if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, place, st.mine));
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
@@ -1280,8 +1291,7 @@ export async function planMoveEntries(
       if (!mine) refused.push(notMine(principals, from, me, i, m.from));
       if (!parentExists(m.to, seen.folders))
         refused.push({ index: i, code: "FOLDER_ABSENT", entry: entryOf(m.to) });
-      if (headState(to.mine.state) === "BOUND")
-        refused.push({ index: i, code: "NAME_TAKEN_MINE", entry: entryOf(m.to) });
+      if (headState(to.mine.state) === "BOUND") refused.push(takenMine(i, m.to, to.mine));
       if (!mine) continue;
       const target = targetOf(from.mine);
       if (target.kind === "folder") {
@@ -1773,7 +1783,7 @@ export async function planHideEntries(
       const st = seen.places.get(p.position) as PlaceState;
       const state = headState(st.mine.state);
       if (state === "BOUND") {
-        refused.push({ index: i, code: "NAME_TAKEN_MINE", entry: entryOf(p) });
+        refused.push(takenMine(i, p, st.mine));
         continue;
       }
       if (state === "MASKED") {
@@ -1871,8 +1881,7 @@ export async function planOtherEntry(
     const refused: EntryRefusal[] = [];
     if (!parentExists(p, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(p) });
-    if (headState(st.mine.state) === "BOUND")
-      refused.push({ index: 0, code: "NAME_TAKEN_MINE", entry: entryOf(p) });
+    if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, p, st.mine));
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, false);
@@ -1983,8 +1992,7 @@ export async function planFolderEntry(
     const refused: EntryRefusal[] = [];
     if (!parentExists(p, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(p) });
-    if (headState(st.mine.state) === "BOUND")
-      refused.push({ index: 0, code: "NAME_TAKEN_MINE", entry: entryOf(p) });
+    if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, p, st.mine));
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
