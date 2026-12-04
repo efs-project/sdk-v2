@@ -119,6 +119,75 @@ export function putExternal(
 }
 
 /**
+ * New file `name` in folder `dir` whose first revision's descriptor is ENCRYPTED content (files-content/1, cipher 1,
+ * carrier 1 remote: the empty sentinel), which the chain admits and SDK 0.1 can't open. FilesContentRule: length =
+ * plaintextLength + 16, plaintext digest zero, a 12-byte nonce left-aligned. Returns the root revision's id too.
+ */
+export function putEncrypted(
+  efs: Efs,
+  me: PrincipalId,
+  dir: Hex,
+  name: string,
+  plainLength: bigint,
+  salt: Hex,
+) {
+  const t = efs.deployment.typeIds as Record<string, Hex>;
+  const file = subjectId(me, salt);
+  const sentinelBody = encode.chunk(new Uint8Array());
+  const sentinel = recordId(t["files-bytes/1"] as Hex, sentinelBody);
+  const word = (x: Hex | bigint) =>
+    typeof x === "bigint" ? x.toString(16).padStart(64, "0") : x.slice(2).padStart(64, "0");
+  const nonce = `0x${"0c".repeat(12)}${"00".repeat(20)}` as Hex;
+  const words = [
+    sentinel,
+    1n,
+    1n,
+    1n,
+    plainLength + 16n,
+    keccak256(salt),
+    1n,
+    nonce,
+    plainLength,
+    ZERO_WORD,
+  ];
+  const contentBody = new Uint8Array(
+    (words.map(word).join("").match(/../g) as string[]).map((b) => Number.parseInt(b, 16)),
+  );
+  const content = recordId(t["files-content/1"] as Hex, contentBody);
+  const rootBody = encode.rootContent(file, content);
+  const root = recordId(t["files-root/1"] as Hex, rootBody);
+  const nameBytes = new TextEncoder().encode(name);
+  const steps = [
+    publish(t["files-bytes/1"] as Hex, sentinelBody),
+    publish(t["files-content/1"] as Hex, contentBody),
+    plain({ kind: ACTION.CREATE, saltOrStrength: salt }),
+    publish(t["files-root/1"] as Hex, rootBody),
+    publish(t["files-name/3"] as Hex, nameBytes),
+    plain({
+      kind: ACTION.BIND,
+      purpose: PURPOSES.head,
+      subject: file,
+      role: ZERO_WORD,
+      target: root,
+    }),
+    plain({
+      kind: ACTION.BIND,
+      purpose: PURPOSES.folder,
+      subject: dir,
+      role: keccak256(nameBytes),
+      target: file,
+    }),
+  ];
+  return {
+    file,
+    root,
+    actions: steps.map((s) => s.action),
+    bodies: steps.map((s) => s.body),
+    effects: [{ code: "files.put", args: { name } }],
+  };
+}
+
+/**
  * RELEASE my FOLDER entry `name` in `dir` at its revision. The SDK's remove takes only a bound entry, so this is how a
  * test reaches the RELEASE of a hidden (MASKED) one, which the ledger admits.
  */

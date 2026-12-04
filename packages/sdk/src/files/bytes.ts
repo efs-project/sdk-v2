@@ -89,7 +89,8 @@ export interface OpenedFile {
   /**
    * The revision this one was edited from: the parent word of an edit (files-child/1). Absent on a file's first
    * revision (files-root/1). The chain admits an edit only when this names an existing revision of the same file
-   * (FilesChildRule), so it always opens at a block where this revision does; revisionHistory walks these links.
+   * (FilesChildRule), so it always exists at a block where this revision does (it opens unless 0.1 can't read its
+   * descriptor, e.g. encrypted content); revisionHistory walks these links.
    */
   parent?: RecordId;
   author: PrincipalId | null;
@@ -375,6 +376,17 @@ export function openResult(v: RevisionOpen, basis: Basis, evidence: Evidence): O
 }
 
 /** @internal What one revision resolves to: the opened file, or why it cannot be opened. */
+/**
+ * @internal The reasons resolveRevision gives a revision whose record decoded but whose DESCRIPTOR this SDK can't open
+ * (encrypted content, a malformed or unknown descriptor): hash-checked data the chain admitted, never a reply's fault.
+ * revisionHistory stops at such a parent (UNREADABLE) instead of failing over.
+ */
+export const descriptorRefusals: WeakSet<Reason> = new WeakSet<Reason>();
+const refusedDescriptor = (r: Reason): Reason => {
+  descriptorRefusals.add(r);
+  return r;
+};
+
 export type RevisionOpen =
   | { status: "PRESENT"; file: OpenedFile }
   | { status: "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID"; reason?: Reason };
@@ -485,7 +497,9 @@ export async function resolveRevision(
         ok: true,
         value: {
           status: "INVALID",
-          reason: reason("UNSUPPORTED_PROFILE", "never", "malformed external descriptor"),
+          reason: refusedDescriptor(
+            reason("UNSUPPORTED_PROFILE", "never", "malformed external descriptor"),
+          ),
         },
       };
     return {
@@ -510,10 +524,12 @@ export async function resolveRevision(
         ok: true,
         value: {
           status: "INVALID",
-          reason: reason(
-            "UNSUPPORTED_PROFILE",
-            "never",
-            c ? "encrypted content is not supported in 0.1" : "malformed content descriptor",
+          reason: refusedDescriptor(
+            reason(
+              "UNSUPPORTED_PROFILE",
+              "never",
+              c ? "encrypted content is not supported in 0.1" : "malformed content descriptor",
+            ),
           ),
         },
       };
@@ -539,7 +555,9 @@ export async function resolveRevision(
     ok: true,
     value: {
       status: "INVALID",
-      reason: reason("UNSUPPORTED_PROFILE", "never", `descriptor is ${dType ?? "an unknown Type"}`),
+      reason: refusedDescriptor(
+        reason("UNSUPPORTED_PROFILE", "never", `descriptor is ${dType ?? "an unknown Type"}`),
+      ),
     },
   };
 }

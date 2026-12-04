@@ -735,11 +735,17 @@ links from one revision back to the file's first, newest first, every revision r
 - **`coverage`**: `{ state: "COMPLETE" }` when the walk reached the first revision; `{ state: "PARTIAL", why:
   "MORE_PAGES" }` when it read `max` revisions (default 32, at most `MAX_HISTORY_PAGE`, 100: a bound per call, not on
   the history; pass `next` to continue) and there is an older one, named by `next`, a `RevisionRef` to pass back to
-  continue. The same shape as FolderCoverage.
+  continue; or `{ state: "PARTIAL", why: "UNREADABLE", revision, reason }` (below), with no `next`. The same shape as
+  FolderCoverage.
 - **Never cut short by a broken link.** The chain admits an edit only when its parent is an existing revision of the
-  same file (FilesChildRule: `parent == refs[0]`, the parent's file word), so every parent opens at the block its
-  child was read at. A parent an endpoint answers absent, or as another file's, is that endpoint's fault: the walk
-  moves to the next endpoint, and the result is `UNKNOWN` (`RPC_ERROR`) when none reads it.
+  same file (FilesChildRule: `parent == refs[0]`, the parent's file word), so every parent exists at the block its
+  child was read at, and a missing parent is the endpoint's fault, never the data's. A parent an endpoint answers
+  absent, or as another file's, moves the walk to the next endpoint, and the result is `UNKNOWN` (`RPC_ERROR`) when
+  none reads it.
+- **A parent 0.1 can't open stops the page.** A parent that exists but whose descriptor 0.1 can't read (encrypted
+  content, a descriptor Type this client doesn't know) is the data's: the page ends there, PARTIAL "UNREADABLE" with
+  that `revision` and its `reason` (retry "never"). The revisions listed are real; older ones are not read.
+- `max` outside 1 to `MAX_HISTORY_PAGE`, or not a whole number, is MISUSE.
 - The start revision itself answers as `openFile` would: `ABSENT_PROVEN` when no record has the id, `INVALID` when it
   is not a revision of `file`, `UNKNOWN` when the deployment isn't verified or the reads failed.
 
@@ -2120,7 +2126,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `listRemoved` | function | List `author`'s removed entries in `folder` (released, or hidden), each with its last target, a page of their scope list at a time, at one block. |
 | `lookupEntry` | function | Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named entries as a list. |
 | `MAX_FOLDER_ALL_ROWS` | const | The most rows one listFolderAll call gathers (`maxRows`; default 1,000): a bound per call, not on the listing; pass `next` to continue. |
-| `MAX_HISTORY_PAGE` | const | The most revisions one revisionHistory call may read (`max`; default 32): a bound per call, not on the history; pass `next` to continue. |
+| `MAX_HISTORY_PAGE` | const | The largest `max` revisionHistory accepts (MISUSE above; default 32): a bound per call, not on the history; pass `next` to continue. |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
 | `MAX_SIBLINGS` | const | The most digest-list entries one read scans for other locations. |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |

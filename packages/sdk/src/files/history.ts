@@ -10,6 +10,7 @@ import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { lower, type RecordId, type SubjectId } from "../core/hex.js";
 import {
   type Ctx,
+  descriptorRefusals,
   type Evidence,
   type OpenedFile,
   type RevisionOpen,
@@ -18,7 +19,7 @@ import {
 } from "./bytes.js";
 
 /**
- * The most revisions one revisionHistory call may read (`max`; default 32): a bound per call, not on the history; pass
+ * The largest `max` revisionHistory accepts (MISUSE above; default 32): a bound per call, not on the history; pass
  * `next` to continue.
  */
 export const MAX_HISTORY_PAGE = 100;
@@ -34,10 +35,15 @@ export interface HistoryOpts extends CallOpts {
 
 /**
  * How much of the chain a page holds. COMPLETE: it reaches the file's first revision (one with no parent). PARTIAL
- * "MORE_PAGES": `max` revisions were read and there is an older one, named by `next`; read on with another call. The
- * same shape as FolderCoverage.
+ * "MORE_PAGES": `max` revisions were read and there is an older one, named by `next`; read on with another call. PARTIAL
+ * "UNREADABLE": the walk stopped at `revision`, a parent the chain admitted that this SDK can't open (`reason`, e.g.
+ * "encrypted content is not supported in 0.1", retry "never"): the revisions listed are real, older ones are not read,
+ * and there is no `next`. The same shape as FolderCoverage.
  */
-export type HistoryCoverage = { state: "COMPLETE" } | { state: "PARTIAL"; why: "MORE_PAGES" };
+export type HistoryCoverage =
+  | { state: "COMPLETE" }
+  | { state: "PARTIAL"; why: "MORE_PAGES" }
+  | { state: "PARTIAL"; why: "UNREADABLE"; revision: RecordId; reason: Reason };
 
 /** What revisionHistory read: PRESENT with the revisions, newest first, or why the start revision could not be read. */
 export type RevisionHistory =
@@ -47,14 +53,17 @@ export type RevisionHistory =
       /** Newest first: the start revision, then its parent, and so on, all read at `basis`. */
       revisions: readonly OpenedFile[];
       coverage: HistoryCoverage;
-      /** The next older revision, when coverage is PARTIAL: pass it back as the start to continue. */
+      /** The next older revision, when coverage is PARTIAL "MORE_PAGES": pass it back as the start to continue. */
       next?: RevisionRef;
       basis: Basis;
       evidence: Evidence;
     }
   | {
       kind: "efs.history";
-      /** The start revision itself could not be opened (the status openFile gives it), or no endpoint answered. */
+      /**
+       * The start revision itself could not be opened (the status openFile gives it), or no endpoint read the chain
+       * through (UNKNOWN, e.g. RPC_ERROR when a parent the chain admitted is missing on every endpoint).
+       */
       status: Exclude<RevisionOpen["status"], "PRESENT">;
       reason?: Reason;
       basis?: Basis;
@@ -63,7 +72,11 @@ export type RevisionHistory =
 
 /** One endpoint's walk: the revisions read and the next older id, or why the start revision did not open. */
 type Walk =
-  | { revisions: OpenedFile[]; next?: RecordId }
+  | {
+      revisions: OpenedFile[];
+      next?: RecordId;
+      unreadable?: { revision: RecordId; reason: Reason };
+    }
   | { first: Exclude<RevisionOpen, { status: "PRESENT" }> };
 
 /**
@@ -80,6 +93,11 @@ type Walk =
  * The chain admits an edit only when its parent is an existing revision of the same file (FilesChildRule: parent ==
  * refs[0], and the parent's file word), so a missing parent is the endpoint's fault, never the data's: the walk moves
  * to the next endpoint, and is UNKNOWN when none reads it. A PRESENT page is never cut short by a broken link.
+ *
+ * A parent that exists but that 0.1 can't open (its descriptor is encrypted content, or of a Type this client doesn't
+ * know) is the data's, not the endpoint's: the page ends there, PARTIAL "UNREADABLE" with that revision and its reason.
+ *
+ * MISUSE: `max` not a whole number from 1 to MAX_HISTORY_PAGE.
  */
 export async function revisionHistory(
   efs: Efs,
@@ -111,6 +129,12 @@ export async function revisionHistory(
         const v = step.value;
         if (v.status !== "PRESENT") {
           if (!revisions.length) return { ok: true, value: { first: v } };
+          // Hash-checked data the chain admitted, whose descriptor 0.1 can't open: the history stops here, as it is.
+          if (v.status === "INVALID" && v.reason && descriptorRefusals.has(v.reason))
+            return {
+              ok: true,
+              value: { revisions, unreadable: { revision: id, reason: v.reason } },
+            };
           return {
             ok: false,
             retryElsewhere: true,
@@ -148,8 +172,11 @@ export async function revisionHistory(
     kind: "efs.history",
     status: "PRESENT",
     revisions: w.revisions,
-    coverage:
-      w.next === undefined ? { state: "COMPLETE" } : { state: "PARTIAL", why: "MORE_PAGES" },
+    coverage: w.unreadable
+      ? { state: "PARTIAL", why: "UNREADABLE", ...w.unreadable }
+      : w.next === undefined
+        ? { state: "COMPLETE" }
+        : { state: "PARTIAL", why: "MORE_PAGES" },
     ...(w.next !== undefined
       ? { next: { kind: "revision", recordId: w.next, ...(file ? { file } : {}) } }
       : {}),

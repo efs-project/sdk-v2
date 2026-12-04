@@ -8,6 +8,7 @@ import {
   decodeFunctionResult,
   encodeFunctionResult,
   keccak256,
+  sha256,
   toHex,
 } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -29,7 +30,7 @@ import { revisionHistory } from "../../src/files/history.ts";
 import { ledgerReadsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import { recordId } from "../../src/protocol/keys.ts";
-import { putInline } from "./recipes.ts";
+import { putEncrypted, putExternal, putInline } from "./recipes.ts";
 import { sel, tamperedCalls } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -87,6 +88,57 @@ async function editedFile(name: string, edits: string[]) {
     ids.push((await head()).revision);
   }
   return { file, ids };
+}
+
+/** A raw inline edit of `file` on top of `parent` (its HEAD at revision 1): the new revision's id. */
+async function childOn(file: SubjectId, parent: Hex, content: string): Promise<RecordId> {
+  const t = deployment.typeIds;
+  const body = encode.childInline(parent, file, text(content));
+  const blank = {
+    kind: 0,
+    typeId: ZERO_WORD,
+    bodyHashOrRecordId: ZERO_WORD,
+    purpose: ZERO_WORD,
+    subject: ZERO_WORD,
+    role: ZERO_WORD,
+    target: ZERO_WORD,
+    expectedRevision: 0n,
+    saltOrStrength: ZERO_WORD,
+  };
+  const child = recordId(t["files-child/1"] as Hex, body) as RecordId;
+  const p = await w.planActions({
+    actions: [
+      {
+        ...blank,
+        kind: ACTION.PUBLISH,
+        typeId: t["files-child/1"] as Hex,
+        bodyHashOrRecordId: keccak256(body),
+      },
+      {
+        ...blank,
+        kind: ACTION.BIND,
+        purpose: PURPOSES.head,
+        subject: file,
+        target: child,
+        expectedRevision: 1n,
+      },
+    ],
+    bodies: [bytesToHex(body), "0x"],
+    effects: [{ code: "test.history", args: {} }],
+  });
+  if (p.status !== "PLANNED") throw new Error(p.status);
+  expect((await w.run(p.plan)).reconcile?.outcome).toBe("COMMITTED");
+  return child;
+}
+
+/** Run a raw put recipe; the recipe's result. */
+async function runPut<T extends { actions: unknown; bodies: unknown; effects: unknown }>(
+  put: T,
+): Promise<T> {
+  const p = await w.planActions(put as never);
+  if (p.status !== "PLANNED") throw new Error(p.status);
+  expect((await w.run(p.plan)).reconcile?.outcome).toBe("COMMITTED");
+  return put;
 }
 
 describe("revision history", () => {
@@ -221,4 +273,83 @@ describe("revision history", () => {
     });
     expect(h).toMatchObject({ kind: "efs.history", status: "ABSENT_PROVEN" });
   });
+  it("a parent the chain admitted that 0.1 can't open (encrypted content) ends the page UNREADABLE, never UNKNOWN", async () => {
+    const put = await runPut(
+      putEncrypted(
+        efs,
+        w.principal,
+        docs,
+        "history-encrypted.txt",
+        5n,
+        keccak256(toHex("history-encrypted")),
+      ),
+    );
+    const file = put.file as SubjectId;
+    const child = await childOn(file, put.root, "plain on top");
+    const h = await revisionHistory(efs, { kind: "revision", recordId: child, file });
+    expect(h).toMatchObject({
+      status: "PRESENT",
+      coverage: {
+        state: "PARTIAL",
+        why: "UNREADABLE",
+        revision: put.root,
+        reason: { code: "UNSUPPORTED_PROFILE", retry: "never" },
+      },
+    });
+    if (h.status !== "PRESENT") throw new Error(h.status);
+    expect(h.revisions.map((r) => r.revision)).toEqual([child]);
+    expect(h).not.toHaveProperty("next");
+  }, 60_000);
+
+  it("a parent whose descriptor Type this client doesn't know ends the page UNREADABLE too", async () => {
+    const abc = text("abc");
+    const put = await runPut(
+      putExternal(
+        efs,
+        w.principal,
+        docs,
+        "history-unknown-type.txt",
+        {
+          length: 3n,
+          sha256: sha256(abc),
+          locator: "ipfs://bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy",
+        },
+        keccak256(toHex("history-unknown-type")),
+      ),
+    );
+    const file = put.file as SubjectId;
+    const first = await openFile(efs, { kind: "file", subject: file }, { lens });
+    if (first.status !== "PRESENT") throw new Error(first.status);
+    const child = await childOn(file, first.file.revision, "inline on top");
+    // A client whose document doesn't name files-external/1 (an older client, a newer descriptor Type).
+    const { ["files-external/1"]: _gone, ...typeIds } = deployment.typeIds;
+    const older = createEfs({ rpcs: [fixture.rpcUrl], deployment: { ...deployment, typeIds } });
+    const h = await revisionHistory(older, { kind: "revision", recordId: child, file });
+    expect(h).toMatchObject({
+      status: "PRESENT",
+      coverage: {
+        state: "PARTIAL",
+        why: "UNREADABLE",
+        revision: first.file.revision,
+        reason: { retry: "never" },
+      },
+    });
+  }, 60_000);
+
+  it("max outside 1 to MAX_HISTORY_PAGE, or not whole, is MISUSE", async () => {
+    const from = { kind: "revision" as const, recordId: `0x${"11".repeat(32)}` as RecordId };
+    for (const max of [0, 101, 1.5, Number.NaN])
+      await expect(revisionHistory(efs, from, { max })).rejects.toMatchObject({ code: "MISUSE" });
+  });
+
+  it("a start revision of another file than `from.file` is INVALID, never that other file's history", async () => {
+    const a = await editedFile("history-start-a.txt", ["v2"]);
+    const b = await editedFile("history-start-b.txt", []);
+    const h = await revisionHistory(efs, {
+      kind: "revision",
+      recordId: a.ids[1] as RecordId,
+      file: b.file,
+    });
+    expect(h).toMatchObject({ kind: "efs.history", status: "INVALID" });
+  }, 60_000);
 });
