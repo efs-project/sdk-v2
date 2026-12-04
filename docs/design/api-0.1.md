@@ -1004,11 +1004,13 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     A wallet left to price from `eth_feeHistory` underprices there: Humanode's predicts 625,000 gwei against its
     fixed 715,000. The SDK never reads eth_feeHistory. A block's fee other than the document's goes on and carries
     the same FIXED_FEE_CHANGED notice; a latest block without a base fee is an endpoint fault (NOT_SENT, `retry:
-    "transient"`, the wallet never asked, the journal untouched). On every other chain the request carries no fee
-    fields and the wallet picks its own. EIP-5792 calls carry no fee fields, so a save on a fixed-fee chain never
-    batches: even with an atomic wallet each part goes through eth_sendTransaction with these fees, one approval
-    each, and the wallet is never asked for its capabilities (a review's `prompts.atomicBatch` does not apply there:
-    count `prompts.sequential`).
+    "transient"`, the wallet never asked, the journal untouched). Only hex quantities count, here and for a local
+    account: a base fee that isn't one is none (the same fault, tried on the next endpoint first; on an EIP-1559
+    chain too, where a block naming none counts as 0), and a tip that isn't one is no answer (1 gwei). On every
+    other chain the request carries no fee fields and the wallet picks its own. EIP-5792 calls carry no fee fields,
+    so a save on a fixed-fee chain never batches: even with an atomic wallet each part goes through
+    eth_sendTransaction with these fees, one approval each, and the wallet is never asked for its capabilities (a
+    review's `prompts.atomicBatch` does not apply there: count `prompts.sequential`).
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the

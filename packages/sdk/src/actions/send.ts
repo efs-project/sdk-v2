@@ -423,11 +423,17 @@ const DEFAULT_TIP = 1_000_000_000n;
 /** The fees a send uses (feesOf), with FIXED_FEE_CHANGED when the block's fixed fee is not the document's. */
 type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notice?: Reason };
 
+/** A JSON-RPC quantity as a bigint: "0x" and at least one hex digit, else undefined (never a throw, never a guess). */
+const quantityOf = (x: unknown): bigint | undefined =>
+  typeof x === "string" && /^0x[0-9a-fA-F]+$/.test(x) ? BigInt(x) : undefined;
+
 /**
  * The fees from one endpoint's answers to eth_getBlockByNumber("latest") and eth_maxPriorityFeePerGas. Never
  * eth_feeHistory: on a fixed-fee chain it can predict below the fee (Humanode's predicts 625,000 gwei against a fixed
  * 715,000). There the block's base fee is the one used: a block without one is an endpoint fault, never a fee of 0
- * (that would sign the tip alone, and call the document stale).
+ * (that would sign the tip alone, and call the document stale). Only hex quantities count: a base fee that isn't one
+ * is none, and a fault on any chain (an EIP-1559 block that names none, null or absent, counts as 0); a tip that
+ * isn't one is no answer (DEFAULT_TIP). A fault tries the next endpoint.
  */
 function feesFrom(
   efs: Efs,
@@ -437,15 +443,16 @@ function feesFrom(
   if (!block?.ok)
     return { ok: false, retryElsewhere: true, reason: reason("RPC_UNAVAILABLE", "transient") };
   const stated = efs.deployment.chain?.fixedBaseFee;
-  const reported = (block.result as { baseFeePerGas?: Hex } | null)?.baseFeePerGas;
-  if (stated !== undefined && typeof reported !== "string")
+  const reported = (block.result as { baseFeePerGas?: unknown } | null)?.baseFeePerGas;
+  const read = quantityOf(reported);
+  if (read === undefined && (stated !== undefined || reported != null))
     return {
       ok: false,
       retryElsewhere: true,
       reason: reason("RPC_ERROR", "transient", "the latest block carries no base fee"),
     };
-  const base = BigInt(reported ?? "0x0");
-  const priority = tip?.ok ? BigInt(tip.result as Hex) : DEFAULT_TIP;
+  const base = read ?? 0n;
+  const priority = (tip?.ok ? quantityOf(tip.result) : undefined) ?? DEFAULT_TIP;
   return {
     ok: true,
     value: {

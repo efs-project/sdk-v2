@@ -7,14 +7,16 @@
 // asked for, never the document's; when they differ the send still goes and says FIXED_FEE_CHANGED, as a local
 // account's does. A block without a base fee is an endpoint fault: nothing is asked. Every other chain's request
 // carries no fee fields. The wallet here records the request and answers a made-up hash (nothing is signed or sent);
-// the endpoint's latest block and tip are rewritten to known figures (rewrittenReplies). Account 112 of anvil's public
+// the endpoint's latest block and tip are rewritten to known figures (rewrittenReplies). Only hex quantities count: a
+// base fee that isn't one is no base fee (an endpoint fault, tried on the next endpoint), and a tip that isn't one is
+// no answer (the 1 gwei default), on the wallet path and a local account's alike. Account 112 of anvil's public
 // development mnemonic.
 import { readFileSync } from "node:fs";
 import { keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { fixedFeeChanged } from "../../src/actions/send.ts";
+import { fixedFeeChanged, type LocalAccountLike } from "../../src/actions/send.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
@@ -45,43 +47,71 @@ beforeAll(async () => {
   await rpc("anvil_setBalance", [ME, toHex(10n ** 24n)]);
 });
 
+/** A figure an endpoint reports as given, not as a hex quantity (a malformed answer). */
+type Raw = { raw: unknown };
+const isRaw = (x: unknown): x is Raw => typeof x === "object" && x !== null && "raw" in x;
+
+/** A deployment document stating `fixed` as its fixed base fee, or none. */
+const documentWith = (fixed?: bigint) =>
+  fixed === undefined
+    ? deployment
+    : { ...deployment, chain: { ...deployment.chain, baseFee: { fixed: String(fixed) } } };
+
 /**
  * A client whose document states `fixed` (or no fixed fee), and whose endpoint reports `base` as the latest block's
- * base fee ("none": a block without one) and `tip` as eth_maxPriorityFeePerGas ("error": it doesn't answer). The
- * methods the client asked its endpoint for are in `methods`.
+ * base fee ("none": a block without one) and `tip` as eth_maxPriorityFeePerGas ("error": it doesn't answer), either
+ * as hex quantities or `{ raw }` as given. `failFeeRead`: a request that asks for the tip fails in transport (the fee
+ * read of a wallet send). `first`: an endpoint tried before this one. The methods the client asked its endpoint for
+ * are in `methods`.
  */
-function client(o: { fixed?: bigint; base?: bigint | "none"; tip?: bigint | "error" }) {
+function client(o: {
+  fixed?: bigint;
+  base?: bigint | "none" | Raw;
+  tip?: bigint | "error" | Raw;
+  failFeeRead?: boolean;
+  first?: {
+    provider: { request(a: { method: string; params?: unknown }): Promise<unknown> };
+    label: string;
+  };
+}) {
   const methods: string[] = [];
+  const rewrite = rewrittenReplies((method, params, result) => {
+    methods.push(method);
+    if (
+      method === "eth_getBlockByNumber" &&
+      params[0] === "latest" &&
+      o.base !== undefined &&
+      result !== null &&
+      typeof result === "object"
+    ) {
+      const { baseFeePerGas: _real, ...rest } = result as { baseFeePerGas?: Hex };
+      void _real;
+      return {
+        result:
+          o.base === "none"
+            ? rest
+            : { ...rest, baseFeePerGas: isRaw(o.base) ? o.base.raw : toHex(o.base) },
+      };
+    }
+    if (method === "eth_maxPriorityFeePerGas" && o.tip !== undefined)
+      return o.tip === "error"
+        ? {
+            error: {
+              code: -32601,
+              message: "the method eth_maxPriorityFeePerGas does not exist",
+            },
+          }
+        : { result: isRaw(o.tip) ? o.tip.raw : toHex(o.tip) };
+    return undefined;
+  });
   const efs = createEfs({
-    rpcs: [fixture.rpcUrl],
-    deployment:
-      o.fixed === undefined
-        ? deployment
-        : { ...deployment, chain: { ...deployment.chain, baseFee: { fixed: String(o.fixed) } } },
-    fetch: rewrittenReplies((method, params, result) => {
-      methods.push(method);
-      if (
-        method === "eth_getBlockByNumber" &&
-        params[0] === "latest" &&
-        o.base !== undefined &&
-        result !== null &&
-        typeof result === "object"
-      ) {
-        const { baseFeePerGas: _real, ...rest } = result as { baseFeePerGas?: Hex };
-        void _real;
-        return { result: o.base === "none" ? rest : { ...rest, baseFeePerGas: toHex(o.base) } };
-      }
-      if (method === "eth_maxPriorityFeePerGas" && o.tip !== undefined)
-        return o.tip === "error"
-          ? {
-              error: {
-                code: -32601,
-                message: "the method eth_maxPriorityFeePerGas does not exist",
-              },
-            }
-          : { result: toHex(o.tip) };
-      return undefined;
-    }),
+    rpcs: o.first ? [o.first, fixture.rpcUrl] : [fixture.rpcUrl],
+    deployment: documentWith(o.fixed),
+    fetch: async (url, init) => {
+      if (o.failFeeRead && String(init.body ?? "").includes("eth_maxPriorityFeePerGas"))
+        throw new TypeError("fetch failed: connection reset");
+      return rewrite(url, init);
+    },
   });
   return { efs, methods };
 }
@@ -205,6 +235,112 @@ describe("a fixed-fee chain: the wallet is asked for the block's base fee plus t
     expect(sent.status === "NOT_SENT" && sent.reason.detail).toContain("no base fee");
     expect(asked).toHaveLength(0);
     expect(await journal.get(planId)).toBeUndefined();
+  });
+});
+
+describe("the fee answers' shapes: only hex quantities count", () => {
+  it("a base fee that isn't a hex quantity is no base fee: NOT_SENT, the wallet never asked", async () => {
+    for (const raw of ["", "0x", "0xzz", null, 715]) {
+      const { efs } = client({ fixed: HUMANODE, base: { raw }, tip: 7n });
+      const { sent, asked, journal, planId } = await sendThroughWallet(efs);
+      expect(sent, JSON.stringify(raw)).toMatchObject({
+        status: "NOT_SENT",
+        reason: { code: "RPC_ERROR", retry: "transient" },
+      });
+      expect(sent.status === "NOT_SENT" && sent.reason.detail).toContain("no base fee");
+      expect(asked).toHaveLength(0);
+      expect(await journal.get(planId)).toBeUndefined();
+    }
+  });
+
+  it("a tip that isn't a hex quantity is no answer: the 1 gwei default", async () => {
+    for (const raw of ["0x", null, "", "7"]) {
+      const { efs } = client({ fixed: HUMANODE, base: HUMANODE, tip: { raw } });
+      const { sent, asked } = await sendThroughWallet(efs);
+      expect(sent, JSON.stringify(raw)).toMatchObject({ status: "SUBMITTED" });
+      expect(asked[0], JSON.stringify(raw)).toMatchObject({
+        maxFeePerGas: toHex(HUMANODE + ONE_GWEI),
+        maxPriorityFeePerGas: toHex(ONE_GWEI),
+      });
+    }
+  });
+
+  it("the fee read fails in transport: NOT_SENT, the wallet never asked, the journal untouched", async () => {
+    const { efs } = client({ fixed: HUMANODE, base: HUMANODE, tip: 7n, failFeeRead: true });
+    const { sent, asked, journal, planId } = await sendThroughWallet(efs);
+    expect(sent).toMatchObject({ status: "NOT_SENT", reason: { retry: "transient" } });
+    expect(asked).toHaveLength(0);
+    expect(await journal.get(planId)).toBeUndefined();
+  });
+
+  it("a malformed base fee on one endpoint: the next endpoint's block is used", async () => {
+    // The first endpoint answers honestly but for its latest block's base fee ("").
+    const first = {
+      label: "empty-base-fee",
+      provider: {
+        async request({ method, params }: { method: string; params?: unknown }): Promise<unknown> {
+          const out = await rpc(method, (params as unknown[] | undefined) ?? []);
+          if (
+            method === "eth_getBlockByNumber" &&
+            (params as unknown[])[0] === "latest" &&
+            out !== null &&
+            typeof out === "object"
+          )
+            return { ...out, baseFeePerGas: "" };
+          return out;
+        },
+      },
+    };
+    const { efs } = client({ fixed: HUMANODE, base: HUMANODE, tip: 7n, first });
+    const { sent, asked } = await sendThroughWallet(efs);
+    expect(sent).toMatchObject({ status: "SUBMITTED" });
+    expect(asked[0]).toMatchObject({
+      maxFeePerGas: toHex(HUMANODE + 7n),
+      maxPriorityFeePerGas: "0x7",
+    });
+  });
+
+  it("a local account reads them the same way", async () => {
+    const signed: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }[] = [];
+    const local: LocalAccountLike = {
+      address: ME,
+      async signTransaction(tx) {
+        signed.push({
+          maxFeePerGas: tx.maxFeePerGas,
+          maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
+        });
+        throw new Error("recorded, not signed");
+      },
+    };
+    const sendLocal = async (efs: Efs) => {
+      const writer = await createWriter(efs, {
+        authorizer: { kind: "local", profile: "direct", account: local },
+        journal: memoryJournal(),
+      });
+      const planned = await writer.planActions(chunkPart(efs));
+      if (planned.status !== "PLANNED") throw new Error(planned.status);
+      return writer.send(planned.plan);
+    };
+    // A malformed tip: the default, never a throw.
+    await expect(
+      sendLocal(client({ fixed: HUMANODE, base: HUMANODE, tip: { raw: "0x" } }).efs),
+    ).rejects.toThrow("recorded, not signed");
+    expect(signed.at(-1)).toEqual({
+      maxFeePerGas: HUMANODE + ONE_GWEI,
+      maxPriorityFeePerGas: ONE_GWEI,
+    });
+    // A malformed base fee on a fixed-fee chain: nothing is signed.
+    const count = signed.length;
+    expect(
+      await sendLocal(client({ fixed: HUMANODE, base: { raw: "" }, tip: 7n }).efs),
+    ).toMatchObject({ status: "NOT_SENT", reason: { code: "RPC_ERROR" } });
+    expect(signed).toHaveLength(count);
+    // On a moving-fee chain too: an unreadable base fee is a fault, never 0 (that would sign the tip alone).
+    expect(await sendLocal(client({ base: { raw: "" }, tip: 7n }).efs)).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "RPC_ERROR" },
+    });
+    expect(signed).toHaveLength(count);
   });
 });
 
