@@ -15,6 +15,7 @@
 //   remove         RELEASE(FOLDER, at): the Lens falls through to the next author's entry. With hide: UNBIND, a
 //                  mask: nothing shows there for a reader who ranks you above the entry's author
 //   restore        BIND(FOLDER, at → the target it had before it was removed), read from the binding's history
+//   link           the name record if new, BIND(FOLDER, at → an existing file): a hardlink, with no RELEASE anywhere
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
@@ -117,7 +118,9 @@ export interface EntryRefusal {
     /** Hide: your hide is already at this name (planUnhideEntries removes it). */
     | "ALREADY_HIDDEN"
     /** The destination path (`via`) no longer reaches the destination folder under this Lens: resolve it again. */
-    | "PATH_CHANGED";
+    | "PATH_CHANGED"
+    /** Link: no such file on this chain (its subject was never created). */
+    | "TARGET_ABSENT";
   entry: EntryRef;
   /** NOT_YOURS: whose entry the Lens shows, and the admission that last set it (compare with Basis.admissions). */
   author?: PrincipalId;
@@ -2425,6 +2428,162 @@ export async function planRestoreEntries(
           me,
           basis,
           0,
+          guard.on ? seen.snapshots : null,
+        ),
+    };
+  });
+}
+
+// ---- link: one more entry for an existing file (a hardlink)
+
+export interface LinkEntriesInput {
+  /**
+   * Each new entry: the folder (or home) it goes in, its name, and the existing file it points at. Files only: a
+   * folder target is MISUSE (a folder in two places could end up below itself; planMoveEntries moves one).
+   */
+  entries: readonly (EntryRef & { target: FileRef })[];
+  /** The Lens for each item's LensView (default: the client's default Lens). */
+  lens?: Lens;
+}
+export interface LinkReviewItem extends LensView {
+  entry: EntryRef;
+  target: FileRef;
+  /**
+   * How many live placements point at the file now, by anyone, not counting this link (the index's backlink count):
+   * the link puts it in one more place. Null when the index can't vouch for the count.
+   */
+  alsoPlaced: number | null;
+}
+export interface LinkReview extends FolderReviewBase {
+  kind: "efs.linkReview";
+  entries: readonly LinkReviewItem[];
+}
+
+/**
+ * Plan hardlinks: for each entry, your own entry `name` in `folder` pointing at an existing file, which stays where
+ * it is (the name record when missing, then the FOLDER bind; nothing is released). It is the same file in every
+ * place: a version saved through any of them shows in all, and removing one entry removes only that one. Your own
+ * removed or hidden entry at the name is replaced, as planCreateFile does. Refused: FOLDER_ABSENT, NAME_TAKEN_MINE
+ * (your own entry holds the name) and TARGET_ABSENT (the file's subject was never created on this chain); the plan
+ * refuses as a whole and lists every refusal by `index`. MISUSE: no entries, a target that is not
+ * `{ kind: "file", subject }`, or the same entry listed twice. Effect `files.link`.
+ */
+export async function planLinkEntries(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: LinkEntriesInput,
+  o: FolderPlanOpts = {},
+): Promise<FolderPlanResult<LinkReview>> {
+  if (!input.entries?.length) throw misuse("planLinkEntries needs at least one entry");
+  const types = typesOf(efs);
+  const me = lower(writer.principal) as PrincipalId;
+  const principals = lensPrincipals(efs, input.lens);
+  const links = input.entries.map((e, i) => {
+    const t = e.target as EntryTarget | undefined;
+    if (t?.kind === "folder")
+      throw misuse(
+        "planLinkEntries links files only: a folder in two places could end up below itself (move it instead)",
+        { index: i },
+      );
+    const subject = typeof t?.subject === "string" ? lower(t.subject) : "";
+    if (t?.kind !== "file" || !/^0x[0-9a-f]{64}$/.test(subject))
+      throw misuse("a link's target is a file: { kind: 'file', subject }", { index: i });
+    return { place: placeOf(e.folder, e.name, i), subject: subject as SubjectId };
+  });
+  const positions = new Set<Hex>();
+  for (const [i, l] of links.entries()) {
+    if (positions.has(l.place.position))
+      throw misuse("the same entry is listed twice", { index: i });
+    positions.add(l.place.position);
+  }
+  const places = links.map((l) => l.place);
+  const subjects = [...new Set(links.map((l) => l.subject))];
+  const ids = [...new Set(places.flatMap((p) => [...parentIds([p]), nameRecord(types, p)]))];
+  const guard = guardingOf(efs, writer);
+  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
+  return atOneBasis(efs, o, async (ctx, s, basis) => {
+    const r = await readSeen(ctx, s, basis, me, principals, places, ids, subjects, {
+      snapshots: guard.on,
+    });
+    if (!r.ok) return r;
+    const seen = r.value;
+    const refused: EntryRefusal[] = [];
+    const items: LinkReviewItem[] = [];
+    const units: Unit[] = [];
+    const namesPublished = new Set<Hex>();
+    let records = 0;
+    for (const [i, { place: p, subject }] of links.entries()) {
+      const st = seen.places.get(p.position) as PlaceState;
+      // Every refusal for this entry is listed.
+      if (!parentExists(p, seen.folders))
+        refused.push({ index: i, code: "FOLDER_ABSENT", entry: entryOf(p) });
+      if (headState(st.mine.state) === "BOUND")
+        refused.push({ index: i, code: "NAME_TAKEN_MINE", entry: entryOf(p) });
+      if (!seen.created.get(subject))
+        refused.push({ index: i, code: "TARGET_ABSENT", entry: entryOf(p) });
+      if (refused.some((x) => x.index === i)) continue;
+      const nameId = nameRecord(types, p);
+      const needName =
+        !(seen.records.get(nameId) as RecordInfo).present && !namesPublished.has(nameId);
+      if (needName) {
+        namesPublished.add(nameId);
+        records++;
+      }
+      const group = i + 1;
+      const row = folderBindRow(st.mine, false);
+      const args = effectArgs(p, { target: subject });
+      units.push({
+        effect: (stage, part, parts) => ({
+          code: "files.link",
+          args: { ...args, part: String(part), parts: String(parts), stage },
+          text: `Link ${p.name} here too`,
+        }),
+        actions: [
+          ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, group)] : []),
+          plain(
+            {
+              kind: ACTION.BIND,
+              purpose: PURPOSES.folder,
+              subject: p.folder,
+              role: p.role,
+              target: subject,
+              expectedRevision: BigInt(st.mine.revision),
+            },
+            { group, firstStatement: isUnset(st.mine), ...(row ? { bindRow: row } : {}) },
+          ),
+        ],
+        finishes: true,
+      });
+      items.push({
+        entry: entryOf(p),
+        target: { kind: "file", subject },
+        alsoPlaced: null,
+        ...viewAfterBind(principals, st, me),
+      });
+    }
+    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // Where else each file is placed now: the backlink list's live count, from the live index generation.
+    const counted = await placements(
+      ctx,
+      s,
+      basis,
+      items.map((x) => x.target.subject),
+    );
+    if (!counted.ok) return counted;
+    items.forEach((x, i) => {
+      x.alsoPlaced = counted.value[i] ?? null;
+    });
+    return {
+      ok: true,
+      value: () =>
+        toParts(
+          efs,
+          o,
+          units,
+          (base) => ({ kind: "efs.linkReview", ...base, entries: items }),
+          me,
+          basis,
+          records,
           guard.on ? seen.snapshots : null,
         ),
     };

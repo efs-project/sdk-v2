@@ -37,6 +37,7 @@ import {
   planCreateFile,
   planCreateFolder,
   planHideEntries,
+  planLinkEntries,
   planMoveEntries,
   planRemoveEntries,
   planRestoreEntries,
@@ -571,6 +572,16 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
                 stage: "finish",
               },
         );
+      } else if (a.kind === ACTION.BIND && mine(a).state === 0) {
+        // A bind where you never stated anything is a link (a restore needs your removed entry there). A link over
+        // your own removed entry reads as a restore from the calldata alone; the audit links only at fresh names.
+        use(i);
+        useName(a.role);
+        p.did.push({
+          code: "files.link",
+          args: { folder: a.subject, name, target: a.target },
+          stage: "finish",
+        });
       } else if (a.kind === ACTION.BIND) {
         use(i);
         p.did.push({
@@ -976,6 +987,27 @@ describe("folders and files: every planner, signed as reviewed", () => {
     out = await run(hide.parts);
     signedIsReviewed(hide.parts, out.asked, known());
     expect(out.progress.state).toBe("COMPLETE");
+  });
+
+  it("planLinkEntries: one file placed in two more folders under one new name, nothing released", async () => {
+    const name = named(`${tag}-hi-link.txt`);
+    const r = planned(
+      await planLinkEntries(
+        efs,
+        { principal: ME },
+        {
+          entries: [
+            { folder: home, name, target: { kind: "file", subject: hello } },
+            { folder, name, target: { kind: "file", subject: hello } },
+          ],
+        },
+      ),
+    );
+    expect(r.review).toMatchObject({ records: 1, entries: [{ alsoPlaced: 1 }, { alsoPlaced: 1 }] });
+    const { progress, asked } = await run(r.parts);
+    signedIsReviewed(r.parts, asked, known());
+    expect(progress.state).toBe("COMPLETE");
+    expect(progress.effect).toMatchObject({ kind: "files.link" });
   });
 
   it("planHideEntries and planUnhideEntries over another author's entry", async () => {

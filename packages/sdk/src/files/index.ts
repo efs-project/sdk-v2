@@ -7,8 +7,8 @@
  * (the check planning applies to a declared media type, for validating one as it is typed).
  * Folders and homes (an address as a folder parent, HomeRef): listFolder, lookupEntry and resolvePath read one under
  * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link;
- * planCreateFile, planCreateFolder, planMoveEntries, planRemoveEntries, planRestoreEntries and planUnhideEntries plan
- * the writer's own entries, and planHideEntries hides other authors' entries for views that put the writer first, for
+ * planCreateFile, planCreateFolder, planMoveEntries, planRemoveEntries, planRestoreEntries, planUnhideEntries and
+ * planLinkEntries (a hardlink: one more entry for an existing file) plan the writer's own entries, and planHideEntries hides other authors' entries for views that put the writer first, for
  * writer.runSequence.
  */
 
@@ -48,6 +48,9 @@ export type {
   HideReview,
   HideReviewItem,
   LensView,
+  LinkEntriesInput,
+  LinkReview,
+  LinkReviewItem,
   MoveEntriesInput,
   MoveInput,
   MoveReview,
@@ -66,6 +69,7 @@ export {
   planCreateFile,
   planCreateFolder,
   planHideEntries,
+  planLinkEntries,
   planMoveEntries,
   planRemoveEntries,
   planRestoreEntries,

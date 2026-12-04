@@ -167,6 +167,8 @@ export type SequenceEffect =
     }
   /** Entries restored to the target each had before it was removed. */
   | { kind: "files.restore"; entries: readonly { folder: Hex; name: string; target: Hex }[] }
+  /** Hardlinks: one more entry for each existing file (target), at (folder, name); nothing is released. */
+  | { kind: "files.link"; entries: readonly { folder: Hex; name: string; target: Hex }[] }
   /** Your hides removed (Unhide): each name falls through to the next author's entry again. */
   | { kind: "files.unhide"; entries: readonly { folder: Hex; name: string }[] }
   /** Names hidden (planHideEntries), each with the author whose entry the hide covers when the planner knew it. */

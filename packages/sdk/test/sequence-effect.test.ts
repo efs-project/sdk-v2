@@ -97,6 +97,20 @@ describe("sequenceEffect for folder saves", () => {
     expect(sequenceEffect([part(r("a", "false"), r("b", "true"))])).toBeUndefined(); // one save, one hide
   });
 
+  it("links list each entry once, across parts; a malformed link is no effect", () => {
+    const l = (name: string, folder = DIR) =>
+      fx("files.link", { folder, name, target: FILE, ...stage("finish") });
+    expect(sequenceEffect([part(l("a"), l("b")), part(l("c"))])).toEqual({
+      kind: "files.link",
+      entries: ["a", "b", "c"].map((name) => ({ folder: DIR, name, target: FILE })),
+    });
+    expect(sequenceEffect([part(l("a", "docs"))])).toBeUndefined();
+    expect(sequenceEffect([part(fx("files.link", { folder: DIR, name: "a" }))])).toBeUndefined();
+    expect(
+      sequenceEffect([part(l("a"), fx("files.restore", { folder: DIR, name: "b", target: FILE }))]),
+    ).toBeUndefined(); // one save, one kind
+  });
+
   it("hides and unhides list each entry once; a hide names the author it covers when the planner knew it", () => {
     const AUTHOR = `0x${"0".repeat(24)}${"ee".repeat(20)}`;
     const u = (name: string, st: string) => fx("files.unhide", { folder: DIR, name, ...stage(st) });

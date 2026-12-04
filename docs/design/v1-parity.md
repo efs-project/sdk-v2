@@ -34,7 +34,7 @@ counted as v1 not having the feature.
 | Move, rename | none | `planMoveEntries` (RELEASE + BIND, one publication) | V2-ONLY | – |
 | Remove | `pins.unplace` | `planRemoveEntries` (RELEASE, or UNBIND with `hide`) | SAME | – |
 | Restore, hide, unhide | none | `planRestoreEntries`, `planHideEntries`, `planUnhideEntries`, `listRemoved` | V2-ONLY | – |
-| Hardlink (one content, a second name) | `pins.place(anchor, dataUID)` | none | MISSING | M |
+| Hardlink (one content, a second name) | `pins.place(anchor, dataUID)` | `planLinkEntries` (files/entries.ts): the name record when missing, then a FOLDER bind to an existing file, no RELEASE; files only; `alsoPlaced` in the review | SAME | – |
 | Folder overview (README) | `fs.setOverview`: a README.md tagged `system` | `planReadme` (files/readme.ts): README.md, no media type; a convention, not a ruling; no `system` tag (see Tags) | SAME (by convention) | – |
 | On-chain bytes | one SSTORE2 chunk, at most 24,575 B | inline, chunk or span-tree records, `maxParts` 64 × 16 KiB ≈ 1 MiB, raisable | DIFFERENT-BY-RULING (greenfield) | – |
 | EIP-5792 batching | detection only; `efs.batch()` not implemented | `wallet_sendCalls` for consecutive parts | V2-ONLY | – |
@@ -156,7 +156,7 @@ counted as v1 not having the feature.
 11. **Properties on files:** `planProperty(subject, key, text | remove)` and a property read (generalise `labelsAt`).
     Needs a key convention.
 12. **Built.** **Revision history:** the parent on `OpenedFile`, and a bounded walk.
-13. **Hardlinks:** `planLinkEntries`, a BIND with no RELEASE.
+13. **Built.** **Hardlinks:** `planLinkEntries`, a BIND with no RELEASE.
 14. **Built.** **Folder overview:** read README.md; whose README, and hiding it, need a convention.
 15. **Hide tagged items in a listing, SDK-side:** built on 3. A default safety list needs a ruling.
 16. **web3:// gateway URLs:** a gateway address in the document (contracts) and a formatter in names/links.ts.

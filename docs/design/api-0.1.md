@@ -1675,6 +1675,16 @@ is never a filter that matches nothing, which a scan from the start would report
   `alsoPlaced`: how many live placements point at the target now, by anyone (the index's backlink count, from the
   generation the ledger names). Above 0, restoring puts it in one more place, for example after it was moved. Null
   when the index can't vouch.
+- `planLinkEntries(efs, w, { entries, lens? })`: hardlinks (v1 parity gap #13). Each entry is `{ folder, name,
+  target }` with `target` an existing `FileRef`: your own entry at that name points at the file, which stays where it
+  is (the name record when missing, then the FOLDER bind; nothing is released). It is one file in every place: a
+  version saved through any entry shows in all, and removing one entry removes only that one. Files only: a
+  `FolderRef` target is MISUSE (a folder in two places could end up below itself; move it instead), and there is no
+  `via`. Your own removed or hidden entry at the name is replaced, as `planCreateFile` does. Refused:
+  `FOLDER_ABSENT`, `NAME_TAKEN_MINE`, `TARGET_ABSENT` (the file's subject was never created on this chain). Review
+  kind `"efs.linkReview"`: per entry `target`, the Lens view, and `alsoPlaced` (the live placements that already point
+  at the file, by anyone, from the index's backlink count; null when the index can't vouch). A batch publishes a new
+  name record once, however many folders share it. Effect `files.link`.
 - `planUnhideEntries(efs, w, { entries, lens? })`: RELEASE your own hidden (MASKED) entries, so the Lens falls through
   to the next author's entry at each name again. It answers a `NEVER_BOUND` row and works on any of your hides;
   `NOT_HIDDEN` for an entry that isn't hidden, `ENTRY_ABSENT` where you have no entry. Effect `files.unhide`.
@@ -1697,13 +1707,15 @@ is never a filter that matches nothing, which a scan from the start would report
 - Every planner writes only the writer's own positions (a hide masks yours; it never touches the other author's
   entry), each with a compare-and-swap on its revision. Refusal codes:
   `NAME_TAKEN_MINE` (your own entry holds the name), `NOT_YOURS` (with `author` and `admission`), `FOLDER_ABSENT`,
-  `ENTRY_ABSENT`, `NOT_REMOVED`, `NEVER_BOUND`, `HISTORY_UNKNOWN`, `NOT_HIDDEN`, `ALREADY_HIDDEN`, `PATH_CHANGED`. A batch refuses as a whole and lists every refusal by `index`
+  `ENTRY_ABSENT`, `NOT_REMOVED`, `NEVER_BOUND`, `HISTORY_UNKNOWN`, `NOT_HIDDEN`, `ALREADY_HIDDEN`, `PATH_CHANGED`,
+  `TARGET_ABSENT`. A batch refuses as a whole and lists every refusal by `index`
   (a move's source and destination refusals both). A `salt` the writer already used is MISUSE. Another author's
   entry at the name is not a refusal: the review says what this Lens will show (`visibleInLens`, `shownInstead`,
   `hiddenBy`, and `shownAfter` for the place an entry leaves). Invalid names (checkName) and media types throw MISUSE
   before any read.
 - `SequenceRecord.effect` names the save: `files.create`, `files.createFolder`, `files.move` (its moves),
-  `files.remove` (`hide` and its entries), `files.restore`, `files.unhide` (its entries) or `files.hide` (its entries,
+  `files.remove` (`hide` and its entries), `files.restore`, `files.link` (its entries and their targets),
+  `files.unhide` (its entries) or `files.hide` (its entries,
   each with the `author` whose entry it covers when planHideEntries knew it; planLoneHide's have none), each listing
   the names it touches, so a listing knows which folders a save changes. Tag saves: `tags.tag` / `tags.deny`
   (`topic`, `number`, `targets`), `tags.untag` (`topic`, `targets`), `tags.label` (`subject`, `lang`, `remove`),
@@ -2009,6 +2021,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planCreateFolder` | function | Plan a new, empty folder `name` in `folder`. |
 | `planEditFile` | function | Plan an edit of `file` from `base` to `content`, for writer.runSequence. |
 | `planHideEntries` | function | Plan hiding other authors' entries (an UNBIND, a mask, at your own position at each name): nothing shows there for a reader whose Lens puts you before the entry's author; readers who rank that author first still see it. |
+| `planLinkEntries` | function | Plan hardlinks: for each entry, your own entry `name` in `folder` pointing at an existing file, which stays where it is (the name record when missing, then the FOLDER bind; nothing is released). |
 | `planMoveEntries` | function | Plan moves and renames of your own entries: each one RELEASEs the old place (the Lens falls through to the next author there) and BINDs the new one, atomically in one publication. |
 | `planReadme` | function | Plan a folder's README (a convention, not a ruling): planCreateFile named README.md, directly in `folder`, with no media type. |
 | `planRemoveEntries` | function | Plan removing your own entries from their folders. |
@@ -2079,6 +2092,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LastBound` | type | What an entry pointed at before it was removed, read from its history: - KNOWN: the target of its last BIND, which Restore binds again; - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is nothing to restore, and Unhide (planUnhideEntries) removes the hide; - UNKNOWN: the history is deeper than the walk's bound, or the endpoint can't walk it (`reason`); never a guess. |
 | `LensVersion` | type | A Lens author's version, with their place in the Lens. |
 | `LensView` | interface | What a reader with this Lens sees at a name. |
+| `LinkEntriesInput` | interface |  |
+| `LinkReview` | interface |  |
+| `LinkReviewItem` | interface |  |
 | `ListFolderAllOpts` | interface | listFolderAll's options: listFolder's, plus `maxRows`. |
 | `ListFolderOpts` | interface |  |
 | `ListRemovedOpts` | interface |  |

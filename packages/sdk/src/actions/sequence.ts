@@ -350,6 +350,14 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
       });
       return entries ? { kind: "files.restore", entries } : undefined;
     }
+    case "files.link": {
+      const entries = each((e) => {
+        const p = place(e);
+        const target = word(e, "target");
+        return p && target ? { ...p, target } : undefined;
+      });
+      return entries ? { kind: "files.link", entries } : undefined;
+    }
     case "files.unhide": {
       const entries = each(place);
       return entries ? { kind: "files.unhide", entries } : undefined;
