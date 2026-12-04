@@ -50,9 +50,10 @@ import {
   ZERO_WORD,
 } from "../core/hex.js";
 import { clearTimer, setTimer } from "../core/platform.js";
-import { lensReaderAbi } from "../generated/abis.js";
+import { indexAbi, ledgerAbi, ledgerViewsAbi, lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { chainStatus } from "../protocol/status.js";
+import { positionKey } from "../protocol/keys.js";
+import { chainStatus, headState, strictlyIncreasing } from "../protocol/status.js";
 import { digestSiblings, externalLocation } from "./siblings.js";
 import { readWeb3 } from "./web3read.js";
 
@@ -218,6 +219,149 @@ export function headCall(efs: Efs, lens: Lens, subject: Hex): CallRequest {
 /** The most principals a LensReader query takes (its LIMIT_EXCEEDED past that is a real refusal, not a fault). */
 const LENS_READER_MAX = 64;
 
+/** The most head-authors entries the everyone read scans: one LensReader call per standing author, in one batch. */
+const EVERYONE_MAX_AUTHORS = 64;
+const COVERAGE_COMPLETE = 3;
+
+/**
+ * @internal PROTOTYPE (branch only, not merged): a file's HEAD under a blank Lens, "everyone" (James, 2026-12-03: the
+ * newest file wins). The head-authors list (kind 22) names every author who ever made a HEAD statement on the file;
+ * each standing (BOUND) head is read through the LensReader as a one-author Lens, which gives its admission, and the
+ * newest admission wins. Nobody's "not this" or hidden version hides anyone else's here: a blank Lens trusts no one.
+ * ABSENT_PROVEN when no author says yes now. UNKNOWN when the deployment keeps no list, the index does not vouch for
+ * it (coverage short of COMPLETE), or more authors ever stated a head than one read scans (reader gap: no view
+ * returns a position's newest standing head).
+ */
+async function newestFromAnyone(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  subject: Hex,
+): Promise<Step<HeadSelection>> {
+  const d = ctx.efs.deployment;
+  const family = d.index.headAuthorsFamily;
+  const indexAddr = d.index.address;
+  const unknown = (why: Reason): Step<HeadSelection> => ({
+    ok: true,
+    value: { status: "UNKNOWN", reason: why },
+  });
+  const fail = (what: string): Step<HeadSelection> => ({
+    ok: false,
+    retryElsewhere: true,
+    reason: reason("RPC_ERROR", "transient", `${what} did not decode or does not hold`),
+  });
+  if (!family || !indexAddr)
+    return unknown(
+      reason("UNSUPPORTED_PROFILE", "never", "the deployment keeps no head-authors list"),
+    );
+  const call = (to: Hex, abi: readonly unknown[], functionName: string, args: unknown[]) => ({
+    to: to as `0x${string}`,
+    data: encodeFunctionData({ abi: abi as never, functionName, args } as never),
+  });
+  const dec = <T>(abi: readonly unknown[], functionName: string, out: RpcOutcome | undefined) => {
+    if (!out?.ok) return null;
+    try {
+      return decodeFunctionResult({
+        abi: abi as never,
+        functionName,
+        data: out.result as Hex,
+      } as never) as T;
+    } catch {
+      return null;
+    }
+  };
+  const at = basis.blockHash;
+  const position = positionKey(PURPOSES.head, subject, ZERO_WORD);
+  ctx.requests += 2;
+  const [ixOut, headOut] = await callsAt(s, at, [
+    call(d.ledger, ledgerAbi, "index", []),
+    call(indexAddr, indexAbi, "postingHeadOf", [family, ZERO_WORD, 0, position]),
+  ]);
+  const ix = dec<Hex>(ledgerAbi, "index", ixOut);
+  if (ix === null) return fail("Ledger.index");
+  if (lower(ix) !== lower(indexAddr))
+    return unknown(
+      reason("UNSUPPORTED_PROFILE", "never", "the live index is not the one the deployment names"),
+    );
+  const lh = dec<[number, bigint, bigint, bigint, boolean]>(indexAbi, "postingHeadOf", headOut);
+  if (lh === null) return fail("postingHeadOf");
+  const [coverage, countRaw, liveRaw] = lh;
+  if (Number(coverage) !== COVERAGE_COMPLETE)
+    return unknown(
+      reason(
+        "NOT_YET_DECIDABLE",
+        "transient",
+        `the index does not vouch for this file's head-authors list (coverage ${coverage})`,
+      ),
+    );
+  const count = Number(countRaw);
+  const live = Number(liveRaw);
+  if (live === 0) return { ok: true, value: { status: "ABSENT_PROVEN" } };
+  if (count > EVERYONE_MAX_AUTHORS)
+    return unknown(
+      reason(
+        "LIMIT_EXCEEDED",
+        "never",
+        `${count} authors stated a head; everyone is read for at most ${EVERYONE_MAX_AUTHORS}`,
+      ),
+    );
+  ctx.requests += 1;
+  const [sl] = await callsAt(s, at, [
+    call(indexAddr, indexAbi, "postingSliceOf", [family, ZERO_WORD, 0, position, 0, count]),
+  ]);
+  const slice = dec<[number, readonly bigint[], boolean]>(indexAbi, "postingSliceOf", sl);
+  if (slice === null) return fail("postingSliceOf");
+  if (Number(slice[0]) !== COVERAGE_COMPLETE)
+    return unknown(reason("NOT_YET_DECIDABLE", "transient", "the list's slice is not COMPLETE"));
+  const admissions = slice[1];
+  if (admissions.length !== count || !strictlyIncreasing(admissions)) return fail("postingSliceOf");
+  ctx.requests += 1;
+  const [ah] = await callsAt(s, at, [
+    call(d.readers.ledgerViews, ledgerViewsAbi, "authorHeads", [d.ledger, position, admissions]),
+  ]);
+  const got = dec<[readonly number[], readonly Hex[], readonly { state: number; target: Hex }[]]>(
+    ledgerViewsAbi,
+    "authorHeads",
+    ah,
+  );
+  if (got === null) return fail("authorHeads");
+  const [st, authors, heads] = got;
+  if (st.length !== count || authors.length !== count || heads.length !== count)
+    return fail("authorHeads (one row per entry)");
+  const standing: { author: PrincipalId; target: Hex }[] = [];
+  for (let k = 0; k < count; k++) {
+    const cs = chainStatus(st[k] as number);
+    if (cs !== "PRESENT" && cs !== "MASKED" && cs !== "RELEASED")
+      return fail(`authorHeads (a listed entry reads ${cs})`);
+    const h = heads[k] as { state: number; target: Hex };
+    if (headState(h.state) === "BOUND")
+      standing.push({ author: lower(authors[k] as Hex) as PrincipalId, target: lower(h.target) });
+  }
+  if (new Set(standing.map((x) => x.author)).size !== standing.length)
+    return fail("authorHeads (two entries name one author)");
+  // The list's yes-count and the heads read at the same block must agree, or the endpoint is not one chain.
+  if (standing.length !== live)
+    return fail("authorHeads (the standing heads are not the list's live count)");
+  ctx.requests += standing.length;
+  const outs = await callsAt(
+    s,
+    at,
+    standing.map((x) => headCall(ctx.efs, { principals: [x.author] }, subject)),
+  );
+  let best: { target: Hex; author: PrincipalId; admission: bigint } | null = null;
+  for (const [i, x] of standing.entries()) {
+    const one = decodeHead(outs[i], { principals: [x.author] });
+    if (!one.ok) return one;
+    const v = one.value;
+    if (v.status !== "PRESENT" || v.author !== x.author || lower(v.target) !== x.target)
+      return fail("LensReader.resolve (a standing head the one-author Lens does not show)");
+    if (!best || v.admission > best.admission)
+      best = { target: v.target, author: v.author, admission: v.admission };
+  }
+  if (!best) return fail("the newest standing head");
+  return { ok: true, value: { status: "PRESENT", ...best } };
+}
+
 /**
  * @internal Decode and check a headCall reply, for the same `lens` the call was built with. A reply that does not
  * decode, or that a sound LensReader could not give, fails over to the next endpoint: a selection that disagrees with
@@ -314,7 +458,7 @@ export function decodeHead(out: RpcOutcome | undefined, lens: Lens): Step<HeadSe
   };
 }
 
-/** @internal A file's HEAD under a Lens at the basis block, in its own request. */
+/** @internal A file's HEAD under a Lens at the basis block, in its own request. A blank Lens is everyone. */
 export async function headUnderLens(
   ctx: Ctx,
   s: Session,
@@ -322,6 +466,8 @@ export async function headUnderLens(
   lens: Lens,
   subject: Hex,
 ): Promise<Step<HeadSelection>> {
+  if (uniquePrincipals(lens.principals).length === 0)
+    return newestFromAnyone(ctx, s, basis, subject);
   ctx.requests += 1;
   const [out] = await callsAt(s, basis.blockHash, [headCall(ctx.efs, lens, subject)]);
   return decodeHead(out, lens);
