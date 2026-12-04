@@ -8,7 +8,9 @@
 // read decides now: this plan's digest there is COMMITTED (final), and "not committed by the deadline" is proven only
 // when the finalized block itself, past the deadline, holds no admission. And a reload whose only endpoint is behind
 // the block a COMMITTED attempt was seen at (its committedAt) is UNKNOWN BEHIND with the record untouched, never
-// "reorged out". Accounts 70, 71 and 73 of anvil's public development mnemonic.
+// "reorged out". A read that proves nothing (an endpoint behind the save, or one that answers no ledger read) moves
+// neither the attempt nor its save: "Saved · confirming" stays. Accounts 70, 71, 73 and 74 of anvil's public
+// development mnemonic.
 import { readFileSync } from "node:fs";
 import { decodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -106,6 +108,53 @@ function lagThenGood(lagAt: bigint) {
   });
 }
 
+/**
+ * A client whose only endpoint is a node stuck at block `at`: its latest is that block and it has no finality yet. With
+ * `failCalls`, every eth_call fails instead (a node that answers nothing about the ledger).
+ */
+function stuckAt(at: bigint, failCalls = false) {
+  type Req = { id: number; method: string; params: unknown[] };
+  const fetchImpl: FetchLike = async (url, init) => {
+    const body = JSON.parse(init.body ?? "null") as Req | Req[];
+    const all = Array.isArray(body) ? body : [body];
+    if (failCalls && all.some((r) => r.method === "eth_call")) {
+      const out = all.map((r) => ({
+        jsonrpc: "2.0",
+        id: r.id,
+        error: { code: -32000, message: "unavailable" },
+      }));
+      const text = JSON.stringify(Array.isArray(body) ? out : out[0]);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => text,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    }
+    const list = all.map((r) =>
+      r.method === "eth_getBlockByNumber" && r.params[0] === "latest"
+        ? { ...r, params: [`0x${at.toString(16)}`, ...r.params.slice(1)] }
+        : r.method === "eth_getBlockByNumber" && r.params[0] === "finalized"
+          ? { ...r, params: ["earliest", ...r.params.slice(1)] }
+          : r,
+    );
+    const res = await fetch(url, {
+      ...init,
+      body: JSON.stringify(Array.isArray(body) ? list : list[0]),
+    } as RequestInit);
+    const text = await res.text();
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers: res.headers,
+      text: async () => text,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+  };
+  return createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: fetchImpl });
+}
+
 describe("reconcile on a pin older than the finalized block", () => {
   it("a part committed and finalized before its deadline is COMMITTED, final, on a client whose first endpoint lags", async () => {
     const me = acct(70);
@@ -181,33 +230,7 @@ describe("reconcile on a pin older than the finalized block", () => {
     const before = await journal.get(p.plan.id);
     expect(before?.committedAt?.blockNumber).toBeGreaterThan(p.plan.basis.blockNumber);
     // Its only endpoint is stuck at the plan's basis, before the admission (its own view is consistent).
-    type Req = { id: number; method: string; params: unknown[] };
-    const lagOnly = createEfs({
-      rpcs: [fixture.rpcUrl],
-      deployment,
-      fetch: async (url, init) => {
-        const body = JSON.parse(init.body ?? "null") as Req | Req[];
-        const list = (Array.isArray(body) ? body : [body]).map((r) =>
-          r.method === "eth_getBlockByNumber" && r.params[0] === "latest"
-            ? { ...r, params: [`0x${p.plan.basis.blockNumber.toString(16)}`, ...r.params.slice(1)] }
-            : r.method === "eth_getBlockByNumber" && r.params[0] === "finalized"
-              ? { ...r, params: ["earliest", ...r.params.slice(1)] }
-              : r,
-        );
-        const res = await fetch(url, {
-          ...init,
-          body: JSON.stringify(Array.isArray(body) ? list : list[0]),
-        } as RequestInit);
-        const text = await res.text();
-        return {
-          ok: res.ok,
-          status: res.status,
-          headers: res.headers,
-          text: async () => text,
-          arrayBuffer: async () => new ArrayBuffer(0),
-        };
-      },
-    });
+    const lagOnly = stuckAt(p.plan.basis.blockNumber);
     const w2 = await createWriter(lagOnly, {
       authorizer: { kind: "local", profile: "direct", account: me },
       journal,
@@ -269,6 +292,62 @@ describe("reconcile on a pin older than the finalized block", () => {
       state: "COMPLETE",
       committed: 1,
       reason: undefined,
+    });
+  });
+});
+
+describe("a read that proves nothing never moves a save (PM ruling, 2026-12-04)", () => {
+  /** One part saved COMPLETE (not final) by account 74; its journal and the block its admission was seen at. */
+  async function savedOnce(name: string) {
+    const me = acct(74);
+    await rpc("anvil_setBalance", [me.address, toHex(10n ** 20n)]);
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const done = await w.runSequence([
+      putInline(efs, w.principal, docs, name, new Uint8Array([7]), keccak256(toHex(name))),
+    ]);
+    expect(done).toMatchObject({ state: "COMPLETE", final: false, committed: 1 });
+    const seq = await journal.getSequence(done.sequenceId);
+    const planId = seq?.parts[0]?.planId as Hex;
+    const basisBlock = (await journal.get(planId))?.plan.basis.blockNumber as bigint;
+    return { journal, sequenceId: done.sequenceId, seq, planId, basisBlock };
+  }
+
+  it("an endpoint behind the save leaves it 'Saved · confirming', never back to 'Saving'", async () => {
+    const s = await savedOnce("seq-lag-only.txt");
+    const attempt = await s.journal.get(s.planId);
+    const view = openJournal(stuckAt(s.basisBlock), { journal: s.journal });
+    const p = await view.reconcileSequence(s.sequenceId);
+    expect({ state: p.state, committed: p.committed, final: p.final }).toEqual({
+      state: "COMPLETE",
+      committed: 1,
+      final: false,
+    });
+    // Neither record moved: the part keeps its committed flag and the block it was seen at.
+    expect(await s.journal.get(s.planId)).toEqual(attempt);
+    expect((await s.journal.getSequence(s.sequenceId))?.parts[0]).toMatchObject({
+      committed: true,
+      committedAt: s.seq?.parts[0]?.committedAt,
+    });
+  });
+
+  it("an endpoint that answers no ledger read leaves it as it was", async () => {
+    const s = await savedOnce("seq-no-answer.txt");
+    const head = BigInt((await rpc("eth_blockNumber")) as Hex);
+    const view = openJournal(stuckAt(head, true), { journal: s.journal });
+    const p = await view.reconcileSequence(s.sequenceId);
+    expect({ state: p.state, committed: p.committed, final: p.final }).toEqual({
+      state: "COMPLETE",
+      committed: 1,
+      final: false,
+    });
+    expect((await s.journal.getSequence(s.sequenceId))?.parts[0]).toMatchObject({
+      committed: true,
+      committedAt: s.seq?.parts[0]?.committedAt,
     });
   });
 });
