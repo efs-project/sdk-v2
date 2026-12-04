@@ -35,6 +35,12 @@ export interface ChainFacts {
   feeSchedule: string | null;
   txGasCap: bigint;
   blockGasLimit: bigint | null;
+  /**
+   * The chain's base fee in wei when it never moves (efs-deployment chain.baseFee.fixed; Humanode charges 715,000 gwei a
+   * gas whatever the load). Absent on an EIP-1559 chain. A local account then signs with this fee plus the tip, never
+   * twice the base fee: see feesOf in actions/send.
+   */
+  fixedBaseFee?: bigint;
 }
 
 /**
@@ -276,17 +282,36 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       }
       return BigInt(v);
     };
+    // chain.baseFee: absent on an EIP-1559 chain; otherwise { fixed: wei }, as a decimal string (no sign, no leading
+    // zero, no exponent or hex) or a safe integer. Present but malformed is a problem, never a silent moving fee.
+    const fixedBaseFee = (v: unknown): bigint | null => {
+      if (v === undefined) return null;
+      const b = obj(v);
+      if (!b || !("fixed" in b)) {
+        problems.push("chain.baseFee must be { fixed: <wei> } when present");
+        return null;
+      }
+      const f = b["fixed"];
+      if (typeof f === "string" && /^[1-9][0-9]*$/.test(f)) return BigInt(f);
+      if (typeof f === "number" && Number.isSafeInteger(f) && f > 0) return BigInt(f);
+      problems.push(
+        "chain.baseFee.fixed must be a positive whole number of wei (a decimal string)",
+      );
+      return null;
+    };
     if (!c || typeof c["hardfork"] !== "string" || !c["hardfork"])
       problems.push("chain.hardfork must be a non-empty string");
     else {
       const fee = c["feeSchedule"];
       if (fee !== undefined && (typeof fee !== "string" || !fee))
         problems.push("chain.feeSchedule must be a non-empty string");
+      const fixed = fixedBaseFee(c["baseFee"]);
       chain = {
         hardfork: c["hardfork"] as string,
         feeSchedule: typeof fee === "string" && fee ? fee : null,
         txGasCap: gasNum("chain.txGasCap", c["txGasCap"], false) ?? TX_GAS_CAP_DEFAULT,
         blockGasLimit: gasNum("chain.blockGasLimit", c["blockGasLimit"], false),
+        ...(fixed !== null ? { fixedBaseFee: fixed } : {}),
       };
     }
   }

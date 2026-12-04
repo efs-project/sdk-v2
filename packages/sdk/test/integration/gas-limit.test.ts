@@ -196,3 +196,55 @@ describe("the limit by fee profile, through the real send path", () => {
     expect((signed[0] as bigint) - CAP).toBeGreaterThanOrEqual((11_000_000n * 115n) / 100n);
   });
 });
+
+describe("the fees a local account signs with, through the real send path", () => {
+  // Humanode charges 715,000 gwei a gas whatever the load: its document states chain.baseFee.fixed, and the account
+  // signs that fee plus the node's tip, never doubled (the fixture's own base fee is far below it, so the stated fee
+  // is the higher). The fixture's document states none: twice the block's base fee plus the tip.
+  const FIXED = 715_000_000_000_000n;
+  const fixedFee = createEfs({
+    rpcs: [fixture.rpcUrl],
+    deployment: {
+      ...deployment,
+      chain: { ...deployment.chain, baseFee: { fixed: String(FIXED) } },
+    },
+  });
+  async function signedFees(efs: typeof prague) {
+    const plan = await planOne(efs, part(efs, 7));
+    const signed: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }[] = [];
+    const local: LocalAccountLike = {
+      address: account.address,
+      async signTransaction(tx) {
+        signed.push({
+          maxFeePerGas: tx.maxFeePerGas,
+          maxPriorityFeePerGas: tx.maxPriorityFeePerGas,
+        });
+        throw new Error("recorded, not signed");
+      },
+    };
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: local },
+      journal: memoryJournal(),
+    });
+    await expect(w.send(plan)).rejects.toThrow("recorded, not signed");
+    expect(signed).toHaveLength(1);
+    return signed[0] as { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint };
+  }
+
+  it("a fixed base fee: the stated fee plus the tip", async () => {
+    expect(fixedFee.deployment.chain?.fixedBaseFee).toBe(FIXED);
+    const f = await signedFees(fixedFee);
+    expect(f.maxFeePerGas).toBe(FIXED + f.maxPriorityFeePerGas);
+  });
+
+  it("a moving base fee (the fixture): twice the block's base fee plus the tip", async () => {
+    const f = await signedFees(prague);
+    const block = (await rpc("eth_getBlockByNumber", ["latest", false])) as { baseFeePerGas: Hex };
+    const base = BigInt(block.baseFeePerGas);
+    // The block may move between the send's read and this one: the fee is twice some recent base fee plus the tip.
+    expect(f.maxFeePerGas - f.maxPriorityFeePerGas).toBeGreaterThan(0n);
+    expect((f.maxFeePerGas - f.maxPriorityFeePerGas) % 2n).toBe(0n);
+    expect(f.maxFeePerGas - f.maxPriorityFeePerGas).toBeLessThan(FIXED);
+    expect(base).toBeGreaterThan(0n);
+  });
+});

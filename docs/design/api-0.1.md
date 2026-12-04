@@ -1083,6 +1083,12 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     ceiling and is not refused for size: a node estimates only a limit that runs.
   - **Funds:** the account must hold limit × maxFeePerGas up front. A large-state save asks for a limit well over
     2^24 (about 33M for the deep first tag), though only the gas used is paid.
+  - **Fees a local account signs with:** twice the latest base fee plus the node's tip (`eth_maxPriorityFeePerGas`, 1
+    gwei when it doesn't answer). A chain whose base fee never moves states it in the deployment document as
+    `chain.baseFee: { "fixed": "<wei>" }` (a decimal string; Humanode's is `"715000000000000"`, 715,000 gwei). The
+    account then signs that fee (or the block's, if higher) plus the tip, never doubled: the doubled half is never
+    charged there and would only make a funded account fail the funds check. A malformed `baseFee` is a document
+    problem. A wallet (EIP-1193) picks its own fees.
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the

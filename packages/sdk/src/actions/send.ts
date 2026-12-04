@@ -352,6 +352,25 @@ export async function estimate(
 export { TX_GAS_CAP, txGasCapOf } from "./split.js";
 
 /**
+ * The fees a local account signs with. A moving (EIP-1559) base fee: twice the latest plus the tip, room for it to rise
+ * for a few blocks. A fixed one (the deployment's chain.baseFee.fixed): that fee, or the block's if it is higher, plus
+ * the tip, never doubled. An account must hold gas × maxFeePerGas to be admitted, and on a fixed-fee chain the doubled
+ * half is never charged, so it would only make a funded account look unfunded.
+ */
+export function feesOf(f: {
+  baseFee: bigint;
+  priority: bigint;
+  fixedBaseFee?: bigint | undefined;
+}): { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } {
+  const fixed = f.fixedBaseFee;
+  const maxFeePerGas =
+    fixed === undefined
+      ? f.baseFee * 2n + f.priority
+      : (f.baseFee > fixed ? f.baseFee : fixed) + f.priority;
+  return { maxFeePerGas, maxPriorityFeePerGas: f.priority };
+}
+
+/**
  * @internal The open attempt of another plan for the same publication (the same actions and bodies) from this
  * account, with its save when the journal knows it, or undefined. Open: on its way (SUBMISSION_POSSIBLE, SUBMITTED)
  * or COMMITTED and not yet final. A second plan of one publication (a double submit, or the same parts saved again)
@@ -568,8 +587,11 @@ export async function sendPlan(
             ok: true,
             value: {
               nonce: Number(BigInt(n.result as Hex)),
-              maxFeePerGas: base * 2n + priority,
-              maxPriorityFeePerGas: priority,
+              ...feesOf({
+                baseFee: base,
+                priority,
+                fixedBaseFee: efs.deployment.chain?.fixedBaseFee,
+              }),
             },
           };
         },
