@@ -112,7 +112,7 @@ export interface EditFileOpts extends CallOpts {
   txGasCap?: bigint;
   /** Plan each part to txGasCap × (1 − headroom). Default: the contracts' 15%. */
   headroom?: number;
-  /** Refuse (TOO_LARGE) rather than plan more parts than this. Default 64 (about 0.5 MB on chain). */
+  /** Refuse (TOO_LARGE) rather than plan more parts than this. Default 64 (16 KiB of body each, about 1 MiB on chain). */
   maxParts?: number;
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;

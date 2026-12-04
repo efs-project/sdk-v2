@@ -18,6 +18,8 @@ depend on anything in this repository yet.
   and topic names; file names in a topic; "same as", "broader", synonym gathering and the merged read.
 
 **Not yet, and known limits:**
+- **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
+  capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, James).** Until it is ruled, the interim `foldWord` trims, joins and lowercases all-ASCII
   words and leaves any other word as typed. The word guard refuses, on writes that add a tag, any non-ASCII word a
   candidate rule would change. The ruled rule extends the interim one and never contradicts it. Topic ids can still

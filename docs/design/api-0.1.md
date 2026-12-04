@@ -456,6 +456,10 @@ string that an app places in its route, for example after `#/files/`:
 
 ## 5. Files reader (`@efs/sdk/files`)
 
+**The interface below is the original sketch, and much of it was never built:** a `files` member on the client,
+`history`, `placements`, `pathsOf`, `changedSince`, `listAll` and `ResultStore`, among others. What ships is the free functions
+in the subsections that follow and in the export index at the end of this file. v1-parity.md lists the gaps.
+
 ```ts
 export interface FilesReader {
   resolve(path: string | readonly NameInput[], o?: ReadOpts): Promise<ResolveResult>;  // segments are already decoded
@@ -870,6 +874,10 @@ nothing to storage. The persistent store, like the journal, creates no database 
   (bytes) or a security decision (pins).
 
 ## 7. Writes (`@efs/sdk/actions`)
+
+**Parts of the block below are the original sketch and were never built:** a `plan` namespace on the writer
+(mkdir, put, update, link, copy, batch), `Review.fee`, a bytes-in `PutContent` and a `review` that takes a PlanSet. What ships is the `plan*` functions in the
+subsections that follow and in the export index at the end of this file. v1-parity.md lists the gaps.
 
 ```ts
 import { createWriter } from "@efs/sdk/actions";
