@@ -961,7 +961,8 @@ export type SendResult =
   | { kind: "efs.send"; status: "SUBMITTED"; planId: Hex; txHash: Hex; notice?: Reason; notices?: readonly Reason[] }
                                   // notices: FIXED_FEE_CHANGED, TIP_OVER_CEILING, in that order; notice: the first
   | { kind: "efs.send"; status: "NOT_SENT"; planId: Hex; reason: Reason }          // nothing broadcast: see "Wallet errors"
-  | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason }         // lost response or timeout
+  | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason; notices?: readonly Reason[] }
+                                  // lost response or timeout; notices: as on SUBMITTED, since it may still land
   | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo }
                                                                                    // the ledger refuses the plan (e.g. E_CAS)
   | { kind: "efs.send"; status: "BUSY"; planId: Hex; holder?: Hex };              // the lock is held (another tab)
@@ -1095,15 +1096,16 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     review counts it so: there `prompts.atomicBatch` equals `prompts.sequential`).
   - **The tip ceiling** (PM, 2026-12-04). Wherever the SDK takes the node's tip (a local account on any chain, a
     wallet on a fixed-fee chain), it takes at most `TIP_CEILING`, 100 gwei, or `SendOpts.tipCeiling` (a positive
-    bigint of wei, else MISUSE; also on runSequence and resume, checked before anything is sent). A tip over it
-    counts as no answer: 1 gwei, or the ceiling when that is lower, so the tip used never exceeds the ceiling. The
-    swap is never silent: the SUBMITTED result carries a TIP_OVER_CEILING notice, `detail` "the node suggested
-    250 gwei; over the 100 gwei ceiling, using 1 gwei" (gwei with thousands separators; from 10^12 gwei in round
-    figures, "about 5.79e+67 gwei") and `tip { suggested, ceiling, used }` in wei. A save reports it as a "notice"
-    progress event. Not in a review: a planner's review is made before any fee is read, and the send reads the tip
-    again right before it signs or asks, so a review could name a swap that doesn't happen and miss one that does.
-    A tip at the ceiling is used as given. A fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is used.
-    When a send meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
+    bigint of wei, else MISUSE; also on runSequence and resume, checked before anything is sent). A tip over it counts
+    as no answer: 1 gwei, or the ceiling when that is lower, so the tip used never exceeds the ceiling. The swap is
+    never silent: the SUBMITTED result carries a TIP_OVER_CEILING notice, and so does an AMBIGUOUS one (the
+    transaction may still land with the swapped tip), `detail` "the node suggested 250 gwei; over the 100 gwei
+    ceiling, using 1 gwei" (gwei with thousands separators; from 10^12 gwei in round figures, "about 5.79e+67 gwei")
+    and `tip { suggested, ceiling, used }` in wei. A save reports it as a "notice" progress event. Not in a review: a
+    planner's review is made before any fee is read, and the send reads the tip again right before it signs or asks,
+    so a review could name a swap that doesn't happen and miss one that does. A tip at the ceiling is used as given. A
+    fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is used. When a send meets both notices, `notices`
+    holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
   - **maxFeePerGas fits one word.** Whatever the ceiling, a base fee and tip that would put maxFeePerGas over
     2^256 − 1 wei (twice a moving base fee, plus the tip) are refused before anything is signed or asked: an
     endpoint fault, tried on the next endpoint first, else NOT_SENT `RPC_ERROR` (`retry: "transient"`), the journal
@@ -1348,14 +1350,14 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   WALLET_CHAIN_DISCONNECTED and RESPONSE_LOST, and only these: `WALLET_ANSWER_CODES`, an allow-list, so a new
   AMBIGUOUS code reports nothing until someone decides it should; `reason.code` is typed `WalletAnswerCode`),
   `{ kind: "notice"; parts; reason }` once per save and code on the writer, on the first part whose send came back
-  SUBMITTED with that notice (FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states,
-  above or below; the save went on at the chain's. Say "This network's fee changed. Writes still work; the app's
-  network settings need updating."; wei figures only in `reason.detail`. TIP_OVER_CEILING: the node's tip was over
-  the ceiling and the save used 1 gwei; show `reason.detail`, figures in `reason.tip`), or
-  `{ kind: "committed"; index }` as each part commits. Narrow on `kind` for each: a handler written as
-  "wallet-request, else a part index" must handle the new kind. It is advisory: not awaited,
-  anything it throws is ignored, and a missed or extra event changes nothing. The returned `SequenceProgress`, the
-  journal and reconcile stay the truth about what was sent.
+  SUBMITTED, or AMBIGUOUS (it may still land), with that notice (FIXED_FEE_CHANGED: the chain's base fee is not the
+  one its deployment document states, above or below; the save went on at the chain's. Say "This network's fee
+  changed. Writes still work; the app's network settings need updating."; wei figures only in `reason.detail`.
+  TIP_OVER_CEILING: the node's tip was over the ceiling and the save used 1 gwei; show `reason.detail`, figures in
+  `reason.tip`), or `{ kind: "committed"; index }` as each part commits. Narrow on `kind` for each: a handler written
+  as "wallet-request, else a part index" must handle the new kind. It is advisory: not awaited, anything it throws is
+  ignored, and a missed or extra event changes nothing. The returned `SequenceProgress`, the journal and reconcile
+  stay the truth about what was sent.
 - **A wallet that moves:** before each send the wallet's chain and accounts are re-read. If they are not the
   plan's, nothing is sent and the journal is untouched: NOT_SENT with reason WALLET_MISMATCH (`retry: "transient"`,
   `reason.wallet` = expected vs actual). Remaining parts are never sent under another account. Switch the wallet
