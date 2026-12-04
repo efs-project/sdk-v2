@@ -736,7 +736,9 @@ Every location still goes through the gateway policy. A file whose descriptor is
   `admission` is the record's first) or ALREADY_WITHDRAWN. Every read is at one basis, and who published is checked
   against the ledger's own publication index (`publicationAt` must name the publication back), so an endpoint that
   lies about it, or contradicts the chain's rules, is skipped for the next; with none left the result is UNKNOWN,
-  never a plan or a refusal. Pass `atLeast` (the add's `visibleAt`) to withdraw a location you just published. Once
+  never a plan or a refusal. A lie that contradicts nothing it also served (a record or admission said to be absent,
+  or a row said to be withdrawn) can't be caught over eth_call: it gives a wrong refusal (NOT_A_LOCATION or
+  ALREADY_WITHDRAWN), and planning again may reach an honest endpoint. Pass `atLeast` (the add's `visibleAt`) to withdraw a location you just published. Once
   withdrawn, publishing the same location again is a later publication of the record, which this planner can't take
   back yet. Its save's effect is `files.withdrawLocation` (SequenceEffect `{ kind: "files.withdrawLocation",
   descriptor, admission, sha256, size, locator? }`, `admission` a decimal string).

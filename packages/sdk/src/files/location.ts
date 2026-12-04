@@ -644,6 +644,8 @@ type Decided =
  * or a later publication of the same record, is refused NOT_FIRST_PUBLISHER. Every read is at one basis; who
  * published is checked against the ledger's own publication index, so an endpoint that lies about it, or answers
  * something the chain's rules forbid, is skipped for the next (with none left, UNKNOWN), never a plan or a refusal.
+ * A lie that contradicts nothing it also served (a record or admission said to be absent, a row said to be withdrawn)
+ * can't be caught over eth_call: it gives a wrong refusal (NOT_A_LOCATION or ALREADY_WITHDRAWN).
  */
 export async function planWithdrawLocation(
   efs: Efs,
