@@ -80,11 +80,17 @@ export interface EfsConfig {
   reads?: { behindWaitMs?: number };
 }
 
+/** What this client can use on its deployment, decided from the document at creation (no read). */
 export interface Capabilities {
+  /** The tag reads and writes: true when the document names the three topic readers (pinned with the rest). */
   tags: boolean;
+  /** Properties on files and folders: false until the SDK has a property planner and read (parity gap #11). */
   properties: boolean;
+  /** Lists: false; the contracts have no list purpose yet (parity gap #21). */
   lists: boolean;
+  /** Address homes (openHome, a home's listing and writes): part of every files deployment, so true. */
   homes: boolean;
+  /** web3:// links through the deployment's own gateway: false until the SDK verifies and formats them (gap #16). */
   web3Gateway: boolean;
 }
 
@@ -296,13 +302,16 @@ export function createEfs(config: EfsConfig): Efs {
   const efs: Efs = {
     deployment,
     limits: deployment.limits,
-    capabilities: {
-      tags: false,
+    capabilities: Object.freeze({
+      tags:
+        deployment.readers.topicMine !== null &&
+        deployment.readers.topicEveryone !== null &&
+        deployment.readers.topicLookup !== null,
       properties: false,
       lists: false,
-      homes: false,
+      homes: true,
       web3Gateway: false,
-    },
+    }),
     lens: lensTools(
       deployment.defaultLens,
       deployment.limits.maxLensPrincipals,

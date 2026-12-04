@@ -103,7 +103,8 @@ export interface GatewayConfig {
 export interface Efs {
   readonly deployment: DeploymentInfo;           // validated from the manifest at creation; not yet pinned
   readonly limits: ProtocolLimits;               // so the UI can warn "this takes N prompts" before planning
-  readonly capabilities: Capabilities;           // plain data, e.g. { tags: false, properties: false }
+  readonly capabilities: Capabilities;           // plain data from the document: tags (the three topic readers
+                                                 // named), homes (always); properties, lists, web3Gateway false for now
   /** The cold pin: chain id, block, describe(), proxy implementation slot and the code hashes of every contract the
    *  SDK reads through (the ledger implementation, LedgerReads, LedgerViews, the Lens and Files page readers, and,
    *  when the document names them, the index, its reads contract and the three topic readers), compared with
@@ -1938,7 +1939,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BasisPolicy` | type |  |
 | `ByteStore` | interface | Exact verified bytes, keyed by content id (record id or sha256). |
 | `CallOpts` | interface |  |
-| `Capabilities` | interface |  |
+| `Capabilities` | interface | What this client can use on its deployment, decided from the document at creation (no read). |
 | `CaughtUp` | interface | What onCaughtUp tells a listener: the policy whose BEHIND episode closed, and the block that was served then (informational: re-read, never compare it). |
 | `ChainFacts` | interface | Chain facts the deployment document records (efs-deployment.chain): a snapshot from when the instance was deployed. |
 | `DeploymentInfo` | interface |  |
