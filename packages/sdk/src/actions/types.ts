@@ -98,12 +98,15 @@ export type SendResult =
       planId: Hex;
       txHash: Hex;
       /**
-       * Something the app should fix that did not stop the send. Today only FIXED_FEE_CHANGED: a local account on a
-       * chain whose document states chain.baseFee.fixed found the block's base fee is another (it signed the
-       * block's). Say "This network's fee changed. Writes still work; the app's network settings need updating.";
-       * the figures are in `detail`.
+       * Something the app should fix that did not stop the send: the first of `notices`. FIXED_FEE_CHANGED: the
+       * chain's base fee is not the one its document states (chain.baseFee.fixed), and the send used the block's.
+       * Say "This network's fee changed. Writes still work; the app's network settings need updating."; the figures
+       * are in `detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and the send used 1 gwei instead;
+       * show `detail`, the figures are in `tip`.
        */
       notice?: Reason;
+      /** Every notice this send met, in that order (FIXED_FEE_CHANGED first). Set whenever `notice` is. */
+      notices?: readonly Reason[];
     }
   | {
       kind: "efs.send";

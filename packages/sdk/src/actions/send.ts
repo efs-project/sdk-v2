@@ -51,6 +51,29 @@ export interface SendOpts extends CallOpts {
    * is sent. Not awaited; anything it throws is ignored.
    */
   onWalletRequest?: () => void;
+  /**
+   * The highest tip, in wei, the SDK takes from a node's eth_maxPriorityFeePerGas (default TIP_CEILING, 100 gwei). A
+   * positive bigint, else MISUSE. Only where the SDK reads the tip: a local account's send, and a wallet's on a chain
+   * whose document states a fixed base fee (elsewhere the wallet picks its own fees).
+   */
+  tipCeiling?: bigint;
+}
+
+/**
+ * The highest tip the SDK takes from a node, unless SendOpts.tipCeiling says otherwise: 100 gwei, in wei. A node
+ * answering more counts as not answering (1 gwei, or the ceiling when that is lower), and the send says so with a
+ * TIP_OVER_CEILING notice.
+ */
+export const TIP_CEILING = 100_000_000_000n;
+
+/** @internal Throws MISUSE when SendOpts.tipCeiling is set and is not a positive bigint. */
+export function checkSendOpts(o: SendOpts): void {
+  const c = o.tipCeiling as unknown;
+  if (c !== undefined && (typeof c !== "bigint" || c <= 0n))
+    throw new EfsFault(
+      "MISUSE",
+      `tipCeiling is a positive bigint of wei; got ${typeof c === "bigint" ? `${c}n` : String(c)}`,
+    );
 }
 
 /**
@@ -509,13 +532,54 @@ export function fixedFeeChanged(block: bigint, stated: bigint): Reason {
 }
 
 /**
- * The tip when the node doesn't answer eth_maxPriorityFeePerGas: 1 gwei, for a local account and for a wallet on a
- * fixed-fee chain alike. A node's own answer is used as given, 0 included.
+ * The tip when the node doesn't answer eth_maxPriorityFeePerGas, or answers over the ceiling: 1 gwei (or the ceiling
+ * when that is lower), for a local account and for a wallet on a fixed-fee chain alike. A node's own answer up to the
+ * ceiling is used as given, 0 included.
  */
 const DEFAULT_TIP = 1_000_000_000n;
+const GWEI = 1_000_000_000n;
 
-/** The fees a send uses (feesOf), with FIXED_FEE_CHANGED when the block's fixed fee is not the document's. */
-type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notice?: Reason };
+/**
+ * @internal A wei figure in gwei, as a person reads it: "250 gwei", "0.5 gwei", "1,234,567.5 gwei"; from 10^12 gwei,
+ * in round figures ("about 5.79e+67 gwei").
+ */
+export function gweiText(wei: bigint): string {
+  const whole = wei / GWEI;
+  if (whole >= 10n ** 12n) {
+    const s = whole.toString();
+    let m = (BigInt(s.slice(0, 3)) + (Number(s[3]) >= 5 ? 1n : 0n)).toString();
+    let e = s.length - 1;
+    if (m.length > 3) {
+      m = m.slice(0, 3);
+      e += 1;
+    }
+    return `about ${`${m[0]}.${m.slice(1)}`.replace(/\.?0+$/, "")}e+${e} gwei`;
+  }
+  const frac = (wei % GWEI).toString().padStart(9, "0").replace(/0+$/, "");
+  return `${whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${frac ? `.${frac}` : ""} gwei`;
+}
+
+/** The TIP_OVER_CEILING notice: the node's tip was over the ceiling, and the send used `used` instead. */
+export function tipOverCeiling(suggested: bigint, ceiling: bigint, used: bigint): Reason {
+  return {
+    ...reason(
+      "TIP_OVER_CEILING",
+      "never",
+      `the node suggested ${gweiText(suggested)}; over the ${gweiText(ceiling)} ceiling, using ${gweiText(used)}`,
+    ),
+    tip: { suggested, ceiling, used },
+  };
+}
+
+/**
+ * The fees a send uses (feesOf), with its notices in order: FIXED_FEE_CHANGED when the block's fixed fee is not the
+ * document's, TIP_OVER_CEILING when the node's tip was over the ceiling.
+ */
+type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notices: Reason[] };
+
+/** A SUBMITTED result's notice fields: the first, and all of them, or neither when there are none. */
+const noticesOf = (f: Fees): { notice?: Reason; notices?: readonly Reason[] } =>
+  f.notices[0] ? { notice: f.notices[0], notices: f.notices } : {};
 
 /**
  * The fees from one endpoint's answers to eth_getBlockByNumber("latest") and eth_maxPriorityFeePerGas. Never
@@ -523,12 +587,14 @@ type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notice?: Reaso
  * 715,000). There the block's base fee is the one used: a block without one is an endpoint fault, never a fee of 0
  * (that would sign the tip alone, and call the document stale). Only hex quantities count: a base fee that isn't one
  * is none, and a fault on any chain (an EIP-1559 block that names none, null or absent, counts as 0); a tip that
- * isn't one is no answer (DEFAULT_TIP). A fault tries the next endpoint.
+ * isn't one is no answer (DEFAULT_TIP). A tip over the ceiling (SendOpts.tipCeiling, else TIP_CEILING) counts as no
+ * answer too, and says so (TIP_OVER_CEILING); the tip used never exceeds the ceiling. A fault tries the next endpoint.
  */
 function feesFrom(
   efs: Efs,
   block: RpcOutcome | undefined,
   tip: RpcOutcome | undefined,
+  o: SendOpts,
 ): Step<Fees> {
   if (!block?.ok)
     return { ok: false, retryElsewhere: true, reason: reason("RPC_UNAVAILABLE", "transient") };
@@ -542,14 +608,16 @@ function feesFrom(
       reason: reason("RPC_ERROR", "transient", "the latest block carries no base fee"),
     };
   const base = read ?? 0n;
-  const priority = (tip?.ok ? quantityOf(tip.result) : undefined) ?? DEFAULT_TIP;
-  return {
-    ok: true,
-    value: {
-      ...feesOf({ baseFee: base, priority, fixed: stated !== undefined }),
-      ...(stated !== undefined && base !== stated ? { notice: fixedFeeChanged(base, stated) } : {}),
-    },
-  };
+  const ceiling = o.tipCeiling ?? TIP_CEILING;
+  const fallback = DEFAULT_TIP < ceiling ? DEFAULT_TIP : ceiling;
+  const suggested = tip?.ok ? quantityOf(tip.result) : undefined;
+  const over = suggested !== undefined && suggested > ceiling;
+  const priority = suggested === undefined || over ? fallback : suggested;
+  const fees = feesOf({ baseFee: base, priority, fixed: stated !== undefined });
+  const notices: Reason[] = [];
+  if (stated !== undefined && base !== stated) notices.push(fixedFeeChanged(base, stated));
+  if (over) notices.push(tipOverCeiling(suggested, ceiling, priority));
+  return { ok: true, value: { ...fees, notices } };
 }
 
 const LATEST_BLOCK = { method: "eth_getBlockByNumber", params: ["latest", false] } as const;
@@ -559,13 +627,13 @@ const TIP = { method: "eth_maxPriorityFeePerGas", params: [] } as const;
  * The fees a wallet is asked for: on a fixed-fee chain (the document states chain.baseFee.fixed), the latest block's
  * base fee plus the node's tip, read just before the request; elsewhere undefined, and the wallet picks its own.
  */
-async function walletFees(efs: Efs, o: CallOpts): Promise<PoolResult<Fees> | undefined> {
+async function walletFees(efs: Efs, o: SendOpts): Promise<PoolResult<Fees> | undefined> {
   if (efs.deployment.chain?.fixedBaseFee === undefined) return undefined;
   return onEndpoint(
     efs._internal.pool,
     async (s) => {
       const [block, tip] = await s.send([LATEST_BLOCK, TIP]);
-      return feesFrom(efs, block, tip);
+      return feesFrom(efs, block, tip, o);
     },
     o,
   );
@@ -623,6 +691,7 @@ export async function sendPlan(
   plan: Plan,
   o: SendOpts = {},
 ): Promise<SendResult> {
+  checkSendOpts(o);
   // The calldata a wallet is asked to sign is re-derived from the plan's own fields first (a stored plan included).
   checkPlan(efs, plan);
   const lock = lockKey(plan);
@@ -761,7 +830,7 @@ export async function sendPlan(
             status: "SUBMITTED",
             planId: plan.id,
             txHash: hash,
-            ...(fees?.value.notice ? { notice: fees.value.notice } : {}),
+            ...(fees ? noticesOf(fees.value) : {}),
           };
         } catch (e) {
           const how = classifyWalletError(e, "eth_sendTransaction", gas);
@@ -818,7 +887,7 @@ export async function sendPlan(
                 "the account's pending nonce is not a quantity",
               ),
             };
-          const f = feesFrom(efs, block, tip);
+          const f = feesFrom(efs, block, tip, o);
           return f.ok ? { ok: true, value: { nonce: Number(nonce), ...f.value } } : f;
         },
         o,
@@ -887,7 +956,7 @@ export async function sendPlan(
         status: "SUBMITTED",
         planId: plan.id,
         txHash,
-        ...(fees.value.notice ? { notice: fees.value.notice } : {}),
+        ...noticesOf(fees.value),
       };
     });
   } catch (e) {
