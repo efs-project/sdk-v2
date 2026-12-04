@@ -656,7 +656,9 @@ export async function topicItemsMerged(
           cursorLists,
           missing,
           finished,
-          complete: missing.length === 0 && st.every((x) => x.completeCall),
+          // The whole listing on this one page: every list read whole in one vouched call, and no row left over for
+          // the cursor (a list read whole can still hold rows past `rows`).
+          complete: missing.length === 0 && finished && st.every((x) => x.completeCall),
           shownTo,
           seen: seenList,
           bounded,
@@ -824,6 +826,9 @@ async function gather(
       scan,
       ...(o.fold ? { fold: o.fold } : {}),
       ...(o.signal ? { signal: o.signal } : {}),
+      // The set is read at or after the caller's block, like the page it is merged into: a save another tab hands
+      // over as atLeast must show its synonyms too, never only the topic's own list.
+      ...(o.atLeast ? { atLeast: o.atLeast } : {}),
     },
   );
   const evidence: Tally = { attempts: [...syn.evidence.attempts], requests: syn.evidence.requests };
