@@ -712,8 +712,9 @@ links from one revision back to the file's first, newest first, every revision r
 - **`revisions`**: `OpenedFile`s, opened as `openFile` opens a revision link, so `author` is null (a revision record
   doesn't say who saved it).
 - **`coverage`**: `{ state: "COMPLETE" }` when the walk reached the first revision; `{ state: "PARTIAL", why:
-  "MORE_PAGES" }` when it read `max` revisions (default 32, at most `MAX_HISTORY_PAGE`, 100) and there is an older one,
-  named by `next`, a `RevisionRef` to pass back to continue. The same shape as FolderCoverage.
+  "MORE_PAGES" }` when it read `max` revisions (default 32, at most `MAX_HISTORY_PAGE`, 100: a bound per call, not on
+  the history; pass `next` to continue) and there is an older one, named by `next`, a `RevisionRef` to pass back to
+  continue. The same shape as FolderCoverage.
 - **Never cut short by a broken link.** The chain admits an edit only when its parent is an existing revision of the
   same file (FilesChildRule: `parent == refs[0]`, the parent's file word), so every parent opens at the block its
   child was read at. A parent an endpoint answers absent, or as another file's, is that endpoint's fault: the walk
@@ -1693,12 +1694,13 @@ is never a filter that matches nothing, which a scan from the start would report
   than the page before (`atLeast`), and stops after a page with no `next` or after yielding a page that isn't PRESENT.
   `listFolderAll(efs, folder, { ...opts, maxRows? })` gathers those pages: `PRESENT { folder, rows, skipped (summed),
   coverage, next?, pages, reason?, basis (the last page's) }`, or a first page's own non-PRESENT status. It reads up to
-  `maxRows` rows (default 1,000, at most `MAX_FOLDER_ALL_ROWS`, 10,000; the last page asks for no more than are left,
-  so never more) and 1,000 pages. **A listing read over several pages is never COMPLETE**: pages after the first come
-  from a cursor, and a resumed page never proves the whole listing, so a listing read to its end that way is PARTIAL
-  `RESUMED` with no `next` (`INDEX_PARTIAL` or `UNKNOWN` if a page said so). COMPLETE means it fit on one page scanned
-  from its start. Stopped early (maxRows, the page bound, or a later page that failed, with `reason`): PARTIAL
-  `MORE_PAGES` with `next`, to pass back as `cursor`. So "every page was read" is "no `next`", never "COMPLETE".
+  `maxRows` rows (default 1,000, at most `MAX_FOLDER_ALL_ROWS`, 10,000; the last page asks for no more than are left, so
+  never more) and 1,000 pages: bounds per call, not on the listing; pass `next` to continue. **A listing read over
+  several pages is never COMPLETE**: pages after the first come from a cursor, and a resumed page never proves the whole
+  listing, so a listing read to its end that way is PARTIAL `RESUMED` with no `next` (`INDEX_PARTIAL` or `UNKNOWN` if a
+  page said so). COMPLETE means it fit on one page scanned from its start. Stopped early (maxRows, the page bound, or a
+  later page that failed, with `reason`): PARTIAL `MORE_PAGES` with `next`, to pass back as `cursor`. So "every page was
+  read" is "no `next`", never "COMPLETE".
 - `lookupEntry(efs, { folder, name }, { lens? })` → `PRESENT { selected, candidates, conflict }` | `MASKED { by,
   candidates }` | `ABSENT_PROVEN` | `UNKNOWN` | `INVALID`. `candidates` is every author in the Lens with an entry at
   that name, in Lens order, each with `firstBound` (when it was first placed); `conflict` when there are several. An
@@ -2074,8 +2076,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `listFolderAll` | function | A folder's listing gathered over as many pages as it takes, up to `maxRows` rows (default 1,000; the last page is asked for no more rows than are left, so never more than maxRows) and 1,000 pages. |
 | `listRemoved` | function | List `author`'s removed entries in `folder` (released, or hidden), each with its last target, a page of their scope list at a time, at one block. |
 | `lookupEntry` | function | Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named entries as a list. |
-| `MAX_FOLDER_ALL_ROWS` | const | The most rows listFolderAll gathers (`maxRows`). |
-| `MAX_HISTORY_PAGE` | const | The most revisions one revisionHistory call may read (`max`). |
+| `MAX_FOLDER_ALL_ROWS` | const | The most rows one listFolderAll call gathers (`maxRows`; default 1,000): a bound per call, not on the listing; pass `next` to continue. |
+| `MAX_HISTORY_PAGE` | const | The most revisions one revisionHistory call may read (`max`; default 32): a bound per call, not on the history; pass `next` to continue. |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
 | `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |

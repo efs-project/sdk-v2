@@ -15,14 +15,20 @@ import {
   type ParentRef,
 } from "./folders.js";
 
-/** The most rows listFolderAll gathers (`maxRows`). The default is 1,000. */
+/**
+ * The most rows one listFolderAll call gathers (`maxRows`; default 1,000): a bound per call, not on the listing; pass
+ * `next` to continue.
+ */
 export const MAX_FOLDER_ALL_ROWS = 10_000;
 /** The most pages one listFolderAll reads, whatever they hold (an endpoint can serve empty pages without end). */
 const MAX_PAGES = 1_000;
 
 /** listFolderAll's options: listFolder's, plus `maxRows`. */
 export interface ListFolderAllOpts extends ListFolderOpts {
-  /** Stop once this many rows are gathered (default 1,000, at most MAX_FOLDER_ALL_ROWS). Never more rows than this. */
+  /**
+   * Stop once this many rows are gathered (default 1,000, at most MAX_FOLDER_ALL_ROWS; never more rows than this): a
+   * bound per call, not on the listing; pass `next` to continue.
+   */
   maxRows?: number;
 }
 

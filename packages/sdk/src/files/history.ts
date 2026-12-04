@@ -17,12 +17,18 @@ import {
   resolveRevision,
 } from "./bytes.js";
 
-/** The most revisions one revisionHistory call may read (`max`). The default is 32. */
+/**
+ * The most revisions one revisionHistory call may read (`max`; default 32): a bound per call, not on the history; pass
+ * `next` to continue.
+ */
 export const MAX_HISTORY_PAGE = 100;
 
 /** revisionHistory's options: `max`, and the call options every read takes. */
 export interface HistoryOpts extends CallOpts {
-  /** The most revisions to read in this call, 1 to MAX_HISTORY_PAGE (default 32). Continue from `next`. */
+  /**
+   * The most revisions to read in this call, 1 to MAX_HISTORY_PAGE (default 32): a bound per call, not on the history;
+   * pass `next` to continue.
+   */
   max?: number;
 }
 
