@@ -53,6 +53,11 @@ export interface Reason {
    * save is charged only the gas it uses, which is usually less. Absent for a batch (the wallet sets each call's gas).
    */
   funds?: { gasLimit: bigint };
+  /**
+   * Set on TIP_OVER_CEILING: the tip the node suggested (eth_maxPriorityFeePerGas), the ceiling it was over
+   * (SendOpts.tipCeiling, else TIP_CEILING), and the tip the send used instead, all in wei.
+   */
+  tip?: { suggested: bigint; ceiling: bigint; used: bigint };
   /** Set on WALLET_MISMATCH: the chain and account the plan needs, and what the wallet is on now. */
   wallet?: WalletMismatch;
   /**
@@ -176,6 +181,13 @@ export type ReasonCode =
    * the document needs updating. Wei figures in `detail` only.
    */
   | "FIXED_FEE_CHANGED"
+  /**
+   * A notice, never a failure (SendResult SUBMITTED `notice`, the "notice" SequenceEvent): the node's tip was over the
+   * ceiling (SendOpts.tipCeiling, else TIP_CEILING, 100 gwei), so the send used 1 gwei (or the ceiling, when lower)
+   * instead. `detail` says it ("the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei"); the figures
+   * are in `tip`.
+   */
+  | "TIP_OVER_CEILING"
   | (string & Record<never, never>);
 
 export function reason(code: ReasonCode, retry: Reason["retry"], detail?: string): Reason {

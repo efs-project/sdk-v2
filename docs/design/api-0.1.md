@@ -295,6 +295,7 @@ export interface Reason {
     | { maxParts: number; partsNeeded: number }        // exact: the save was split; with that limit it plans that many
     | { maxParts: number; partsNeededAtLeast: number }; // a floor: a file's bytes alone are over, refused unsplit
   funds?: { gasLimit: bigint };   // on INSUFFICIENT_FUNDS for a single send: the limit the wallet must cover
+  tip?: { suggested: bigint; ceiling: bigint; used: bigint }; // on TIP_OVER_CEILING: the node's tip, the ceiling, used
 }
 export interface RevertInfo {
   selector: Hex;                // always
@@ -324,6 +325,7 @@ export type ReasonCode =
   | "NOT_IN_JOURNAL"            // reconcile: no attempt with that plan id
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
+  | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
   | (string & Record<never, never>);    // open union
 ```
 
@@ -881,6 +883,11 @@ export interface SendOpts extends CallOpts {
   /** If another tab or process holds the submission lock: false (default) returns BUSY at once; true waits; a
    *  number waits at most that many milliseconds. */
   waitForLock?: boolean | number;
+  /** Called just before the wallet is asked to approve, after the write-ahead record. Not awaited. */
+  onWalletRequest?: () => void;
+  /** The highest tip, in wei, taken from a node's eth_maxPriorityFeePerGas: default TIP_CEILING (100 gwei). A
+   *  positive bigint, else MISUSE. See "Fees" under the send. */
+  tipCeiling?: bigint;
 }
 export interface RunProgress { planIndex: number; of: number; planId: Hex; stage: "SENDING" | "SUBMITTED" | "RECONCILING" | "DONE" }
 
@@ -935,8 +942,8 @@ export interface EffectView {
 }
 
 export type SendResult =
-  | { kind: "efs.send"; status: "SUBMITTED"; planId: Hex; txHash: Hex; notice?: Reason }
-                                                                                   // notice: e.g. FIXED_FEE_CHANGED
+  | { kind: "efs.send"; status: "SUBMITTED"; planId: Hex; txHash: Hex; notice?: Reason; notices?: readonly Reason[] }
+                                  // notices: FIXED_FEE_CHANGED, TIP_OVER_CEILING, in that order; notice: the first
   | { kind: "efs.send"; status: "NOT_SENT"; planId: Hex; reason: Reason }          // nothing broadcast: see "Wallet errors"
   | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason }         // lost response or timeout
   | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo }
@@ -1047,14 +1054,15 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
   - **Funds:** the account must hold limit × maxFeePerGas up front. A large-state save asks for a limit well over
     2^24 (about 33M for the deep first tag), though only the gas used is paid.
   - **Fees a local account signs with:** twice the latest base fee plus the node's tip (`eth_maxPriorityFeePerGas`, 1
-    gwei when it doesn't answer). A chain whose base fee never moves states it in the deployment document as
-    `chain.baseFee: { "fixed": "<wei>" }` (a decimal string; Humanode's is `"715000000000000"`, 715,000 gwei). The
-    account then signs the latest block's base fee plus the tip, never doubled: the doubled half is never charged
-    there and would only make a funded account fail the funds check. The document's figure only marks the fee as
-    fixed and is never signed: a runtime upgrade can move a fixed fee either way (Humanode's has been 10,000,
-    4,300,000 and 715,000 gwei), and the block's is exact. When the block's differs from the document's, above or
-    below, the send still goes and its SUBMITTED result carries `notice` FIXED_FEE_CHANGED (a save reports it once,
-    as a "notice" progress event). A malformed `baseFee` is a document problem.
+    gwei when it doesn't answer or answers over the ceiling: see "The tip ceiling"). A chain whose base fee never
+    moves states it in the deployment document as `chain.baseFee: { "fixed": "<wei>" }` (a decimal string; Humanode's
+    is `"715000000000000"`, 715,000 gwei). The account then signs the latest block's base fee plus the tip, never
+    doubled: the doubled half is never charged there and would only make a funded account fail the funds check. The
+    document's figure only marks the fee as fixed and is never signed: a runtime upgrade can move a fixed fee either
+    way (Humanode's has been 10,000, 4,300,000 and 715,000 gwei), and the block's is exact. When the block's differs
+    from the document's, above or below, the send still goes and its SUBMITTED result carries `notice`
+    FIXED_FEE_CHANGED (a save reports it once, as a "notice" progress event). A malformed `baseFee` is a document
+    problem.
   - **Fees a wallet is asked for:** on a chain whose document states `chain.baseFee.fixed`, the eth_sendTransaction
     request carries `maxFeePerGas` (the latest block's base fee plus the tip) and `maxPriorityFeePerGas` (the tip),
     as hex quantities, read from the SDK's endpoint just before the request: the block's base fee and the node's
@@ -1069,6 +1077,17 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     so a save on a fixed-fee chain never batches: even with an atomic wallet each part goes through
     eth_sendTransaction with these fees, one approval each, and the wallet is never asked for its capabilities (a
     review counts it so: there `prompts.atomicBatch` equals `prompts.sequential`).
+  - **The tip ceiling** (PM, 2026-12-04). Wherever the SDK takes the node's tip (a local account on any chain, a
+    wallet on a fixed-fee chain), it takes at most `TIP_CEILING`, 100 gwei, or `SendOpts.tipCeiling` (a positive
+    bigint of wei, else MISUSE; also on runSequence and resume, checked before anything is sent). A tip over it
+    counts as no answer: 1 gwei, or the ceiling when that is lower, so the tip used never exceeds the ceiling. The
+    swap is never silent: the SUBMITTED result carries a TIP_OVER_CEILING notice, `detail` "the node suggested
+    250 gwei; over the 100 gwei ceiling, using 1 gwei" (gwei with thousands separators; from 10^12 gwei in round
+    figures, "about 5.79e+67 gwei") and `tip { suggested, ceiling, used }` in wei. A save reports it as a "notice"
+    progress event. Not in a review: a planner's review is made before any fee is read, and the send reads the tip
+    again right before it signs or asks, so a review could name a swap that doesn't happen and miss one that does.
+    A tip at the ceiling is used as given. A fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is used.
+    When a send meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the
@@ -1308,11 +1327,12 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   cover the gas limit" at once while the save checks the ledger for its settle window; also WALLET_DISCONNECTED,
   WALLET_CHAIN_DISCONNECTED and RESPONSE_LOST, and only these: `WALLET_ANSWER_CODES`, an allow-list, so a new
   AMBIGUOUS code reports nothing until someone decides it should; `reason.code` is typed `WalletAnswerCode`),
-  `{ kind: "notice"; parts; reason }` once per save on the writer, on the first part whose send came back SUBMITTED
-  with a `notice` (today only FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states,
+  `{ kind: "notice"; parts; reason }` once per save and code on the writer, on the first part whose send came back
+  SUBMITTED with that notice (FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states,
   above or below; the save went on at the chain's. Say "This network's fee changed. Writes still work; the app's
-  network settings need updating."; wei figures only in `reason.detail`), or `{ kind: "committed"; index }` as each
-  part commits. Narrow on `kind` for each: a handler written as
+  network settings need updating."; wei figures only in `reason.detail`. TIP_OVER_CEILING: the node's tip was over
+  the ceiling and the save used 1 gwei; show `reason.detail`, figures in `reason.tip`), or
+  `{ kind: "committed"; index }` as each part commits. Narrow on `kind` for each: a handler written as
   "wallet-request, else a part index" must handle the new kind. It is advisory: not awaited,
   anything it throws is ignored, and a missed or extra event changes nothing. The returned `SequenceProgress`, the
   journal and reconcile stay the truth about what was sent.
@@ -2248,6 +2268,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `reconcileAttempt` | function | Settle one journaled attempt from the ledger, by plan id, without a wallet (what `writer.reconcile` runs): COMMITTED, NOT_COMMITTED_PROVEN or UNKNOWN, with `final`. |
 | `reservoirProfile` | function | True when the deployment's fee schedule splits execution gas from state gas (the vendored schedule has `executionGas`, as amsterdam does: EIP-8037's reservoir). |
 | `splitPublications` | function | Greedy, order-keeping split: each publication takes as many whole units as fit. |
+| `TIP_CEILING` | const | The highest tip the SDK takes from a node, unless SendOpts.tipCeiling says otherwise: 100 gwei, in wei. |
 | `TX_GAS_CAP` | const | EIP-7825's per-transaction gas cap (2^24): the default when the deployment document states none. |
 | `TX_GAS_HARD_MAX` | const | EIP-8037's ceiling on tx.gas (2^32 − 1): the reservoir profile's limit never goes above it. |
 | `txGasCapOf` | const | The cap of this deployment's chain (efs-deployment.chain.txGasCap). |

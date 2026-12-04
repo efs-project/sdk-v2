@@ -42,7 +42,14 @@ import {
 import { actionsHash, type PlanInput } from "./plan.js";
 import { waitForReceipt } from "./receipt.js";
 import { reconcileAttempt } from "./reconcile.js";
-import { type Authorizer, fundsResendable, notify, type SendOpts, sendPlan } from "./send.js";
+import {
+  type Authorizer,
+  checkSendOpts,
+  fundsResendable,
+  notify,
+  type SendOpts,
+  sendPlan,
+} from "./send.js";
 import { gasPlanFor, packBatches } from "./split.js";
 import type { EffectView, Plan, PlanResult, PlanSequenceResult } from "./types.js";
 
@@ -88,10 +95,12 @@ export type SequenceEvent =
    */
   | { kind: "wallet-answer"; parts: readonly number[]; reason: WalletAnswerReason }
   /**
-   * Something the app should fix that did not stop the save (a send's SUBMITTED `notice`), once per save on this
-   * writer, on the first part (0-based) that met it. Today only FIXED_FEE_CHANGED: the chain's base fee is not the one
-   * its deployment document states (above or below); the save went on at the chain's. Say "This network's fee
-   * changed. Writes still work; the app's network settings need updating."; the figures are in `reason.detail`.
+   * Something the app should fix that did not stop the save (a send's SUBMITTED `notices`), once per save and code on
+   * this writer, on the first part (0-based) that met it. FIXED_FEE_CHANGED: the chain's base fee is not the one its
+   * deployment document states (above or below); the save went on at the chain's. Say "This network's fee changed.
+   * Writes still work; the app's network settings need updating."; the figures are in `reason.detail`.
+   * TIP_OVER_CEILING: the node's tip was over the ceiling, and the save used 1 gwei instead; show `reason.detail`
+   * ("the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei"), the figures are in `reason.tip`.
    */
   | { kind: "notice"; parts: readonly number[]; reason: Reason };
 
@@ -769,27 +778,29 @@ export function sequenceOps(d: Deps) {
       : o;
 
   /**
-   * Saves on this writer that have reported their notice to a listener (a "notice" event goes out once per save).
-   * Bounded: past NOTICED_MAX it starts over, so a long-lived writer may say it again for an old save.
+   * Saves on this writer that have reported a notice to a listener, by save and code (a "notice" event goes out once
+   * per save and code). Bounded: past NOTICED_MAX it starts over, so a long-lived writer may say it again for an old
+   * save.
    */
   const noticed = new Set<string>();
   const NOTICED_MAX = 1024;
 
   /**
    * Report a send that came back AMBIGUOUS after the wallet or node answered (a "wallet-answer"), before the settle
-   * wait; and a SUBMITTED send's notice (a "notice"), the first time this save meets one.
+   * wait; and each of a SUBMITTED send's notices (a "notice"), the first time this save meets its code.
    */
   const answered = (
     o: SequenceOpts,
     r: SequenceRecord,
     parts: readonly number[],
     mode: "batch" | "sequential",
-    sent: { status: string; reason?: Reason; notice?: Reason },
+    sent: { status: string; reason?: Reason; notices?: readonly Reason[] },
   ): void => {
-    const note = sent.status === "SUBMITTED" ? sent.notice : undefined;
-    if (note && o.onProgress && !noticed.has(r.sequenceId)) {
+    for (const note of sent.status === "SUBMITTED" ? (sent.notices ?? []) : []) {
+      const key = `${r.sequenceId}:${note.code}`;
+      if (!o.onProgress || noticed.has(key)) continue;
       if (noticed.size >= NOTICED_MAX) noticed.clear();
-      noticed.add(r.sequenceId);
+      noticed.add(key);
       tell(o, () => snapshot(r, { mode }, "SUBMITTED"), { kind: "notice", parts, reason: note });
     }
     const why = walletAnswer(sent);
@@ -1177,6 +1188,7 @@ export function sequenceOps(d: Deps) {
       const call = { sent: false };
       let stored: Hex | undefined;
       try {
+        checkSendOpts(o);
         if (parts.length === 0) throw new EfsFault("MISUSE", "runSequence needs at least one part");
         const dep = efs.deployment;
         const seed = toJson({
@@ -1235,6 +1247,7 @@ export function sequenceOps(d: Deps) {
         before = recordMayHaveSent(r); // read before the lock check: another account's save may be on chain too
         if (r.lock !== d.lock)
           throw new EfsFault("MISUSE", "that sequence belongs to another account or deployment");
+        checkSendOpts(o);
         if (r.state === "COMPLETE" || r.state === "ABANDONED") return await progress(r);
         return await advance(r, o, call);
       } catch (e) {

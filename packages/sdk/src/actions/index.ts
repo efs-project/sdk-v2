@@ -35,7 +35,7 @@ export { actionsHash, planPublication } from "./plan.js";
 export type { ReconcileOpts } from "./reconcile.js";
 export { reconcileAttempt } from "./reconcile.js";
 export type { Authorizer, LocalAccountLike, SendOpts } from "./send.js";
-export { decodeRevert } from "./send.js";
+export { decodeRevert, TIP_CEILING } from "./send.js";
 export type {
   JournalView,
   SequenceEvent,
