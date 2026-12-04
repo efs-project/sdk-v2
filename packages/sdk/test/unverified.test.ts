@@ -201,7 +201,9 @@ describe("unverifiedChunks (external)", () => {
     expect((await it.result).attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "VERIFIED"]);
   });
 
-  it("over the cap, a declared length unlike the file's fails over (readBytes can't read it at all)", async () => {
+  // Over the cap the stream is the only reader (readBytes says TOO_LARGE; checkRetrieval has no cap), so a header is
+  // never a refusal there: a gateway whose declared length is unlike the file's is tried last, then streamed.
+  it("over the cap, a declared length unlike the file's is tried last, after the others", async () => {
     const g = gateway({ "https://a.example/f": { length: 3 }, "https://b.example/f": {} });
     const it = unverifiedChunks(
       client(g.fetch, undefined, 8n),
@@ -210,7 +212,41 @@ describe("unverifiedChunks (external)", () => {
     const { parts, error } = await drain(it);
     expect(error).toBeUndefined();
     expect(concat(parts)).toEqual(ALL);
-    expect((await it.result).attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "VERIFIED"]);
+    expect((await it.result).attempts.map((a) => a.outcome)).toEqual(["FAILED", "VERIFIED"]);
+    expect(g.log.fetched).toEqual(["https://a.example/f", "https://b.example/f"]);
+  });
+
+  it("over the cap, a compressed answer from the only gateway is streamed as a last resort and verifies", async () => {
+    const g = gateway({ "https://a.example/f": { length: 7 } }); // gzip's size, the right bytes
+    const it = unverifiedChunks(client(g.fetch, undefined, 8n), external("https://a.example/f"));
+    const { parts, error } = await drain(it);
+    expect(error).toBeUndefined();
+    expect(concat(parts)).toEqual(ALL);
+    const r = await it.result;
+    expect(r.grade).toBe("VERIFIED");
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["FAILED", "VERIFIED"]);
+  });
+
+  it("a cancel while the last gateway's answer is on its way ends CANCELLED", async () => {
+    let answer: (() => void) | undefined;
+    const fetch: FetchLike = async () => {
+      await new Promise<void>((r) => (answer = r));
+      return {
+        ok: false,
+        status: 503,
+        headers: { get: () => null },
+        text: async () => "",
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+    const it = unverifiedChunks(client(fetch), external("https://a.example/f"));
+    const first = it.next();
+    for (let i = 0; i < 50 && !answer; i++) await new Promise((r) => setTimeout(r, 1));
+    const cancelled = it.return();
+    answer?.();
+    await cancelled;
+    await first.catch(() => {});
+    expect((await it.result).reason?.code).toBe("CANCELLED");
   });
 
   it("a cancel while an answer is on its way starts no other gateway", async () => {

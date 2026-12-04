@@ -284,9 +284,12 @@ export function unverifiedChunks(
     }
     let sawSupported = false;
     let lastBlocked: ByteGrade = "UNSUPPORTED_LOCATOR";
-    const queue = locationQueue(file);
+    // `lastResort`: a gateway whose declared length was unlike an over-the-cap file's, tried again after every other
+    // location (appended to the queue's end), then streamed like any answer.
+    const queue: (QueuedLocation & { lastResort?: string })[] = locationQueue(file);
     for (let qi = 0; qi < queue.length; qi++) {
-      const { loc, uri, hops } = queue[qi] as QueuedLocation;
+      const entry = queue[qi] as QueuedLocation & { lastResort?: string };
+      const { loc, uri, hops } = entry;
       const plan = planLocator(uri, policy);
       if (!plan.ok) {
         attempts.push({
@@ -363,7 +366,8 @@ export function unverifiedChunks(
         });
         continue;
       }
-      for (const url of plan.urls) {
+      const last = entry.lastResort !== undefined;
+      for (const url of last ? [entry.lastResort as string] : plan.urls) {
         rethrowIfStopped(); // the caller's abort, or a cancel that landed while the last answer was on its way
         const origin = originLabel(url, plan.scheme);
         if (!fetchImpl) {
@@ -417,23 +421,25 @@ export function unverifiedChunks(
         }
         // A declared length unlike the file's is either a wrong answer (a gateway's error page) or a compressed one:
         // under Content-Encoding, Content-Length is the compressed size, and a browser shows a cross-origin gateway's
-        // Content-Length but usually not its Content-Encoding. Either way it is never streamed: within the cap it is
-        // read whole and verified first (a compressed answer verifies, as readBytes and checkRetrieval read it; a
-        // wrong one fails over, emitting nothing); over the cap readBytes can't read the file at all, so it fails
-        // over as a MISMATCH.
+        // Content-Length but usually not its Content-Encoding. A header alone never refuses an answer:
+        //   - within the cap it is read whole and verified first (a compressed answer verifies, as readBytes and
+        //     checkRetrieval read it; a wrong one fails over, emitting nothing);
+        //   - over the cap this stream is the only reader (readBytes says TOO_LARGE), so it is tried again after every
+        //     other gateway, then streamed like any answer.
         const declared = res.headers.get("content-length");
         const unlike =
           declared !== null && /^\d+$/.test(declared) && BigInt(declared) !== file.size;
-        if (unlike && file.size > cap) {
-          abandon("refused");
+        if (unlike && file.size > cap && !last) {
+          abandon("deferred");
           attempts.push({
             location: origin,
-            outcome: "MISMATCH",
-            detail: `declares ${declared} bytes`,
+            outcome: "FAILED",
+            detail: `declares ${declared} bytes, unlike the file's ${file.size}: tried again last`,
           });
+          queue.push({ ...entry, lastResort: url });
           continue;
         }
-        if (mutable || unlike) {
+        if (mutable || (unlike && file.size <= cap)) {
           // Read whole (under the cap), verify, then emit: failing over is still honest. D4: an id that can serve
           // other bytes later is never streamed unverified.
           let whole: Uint8Array | "TOO_LARGE";
@@ -470,6 +476,7 @@ export function unverifiedChunks(
         return;
       }
     }
+    rethrowIfStopped(); // a cancel that landed on the last gateway is CANCELLED, not that gateway's failure
     if (!sawSupported)
       return stop(lastBlocked, lastBlocked === "POLICY_BLOCKED" ? blocked.reason() : undefined);
     // Every location over the cap: no retry helps (readBytes says the same), never a transient gateway failure.
