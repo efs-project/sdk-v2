@@ -14,6 +14,8 @@ feat/2026-12-04-withdraw-location). Their rows below say what shipped; the gap l
 - **DIFFERENT-BY-RULING:** v0.1 does it differently because an owner ruling says so.
 - **PARTIAL:** some of it, or only through low-level calls.
 - **MISSING:** v1 had it; v0.1 doesn't.
+- **BLOCKED:** v1 had it; the chain can't hold it until an open owner question is answered (the row names it). There
+  is nothing for the SDK to read yet, so nothing to build.
 - **V2-ONLY:** v0.1 has it; v1 didn't.
 
 **Sizes.**
@@ -131,7 +133,7 @@ counted as v1 not having the feature.
 | Capability | v1 | v0.1 | Status | Size |
 |---|---|---|---|---|
 | Revision history | `redirects.history` (a supersededBy walk) | `OpenedFile.parent`, `revisionHistory` (files/history.ts), newest first, a bound per call | SAME | – |
-| Redirects, aliases | `followRedirects`, `redirects.*` | none: contracts-v2 generation 1 admits no alias rows | MISSING | L |
+| Redirects, aliases | `followRedirects`, `redirects.*` | none. In generation 1 a FOLDER bind's target must be a created file subject or a files-directory/1 record (FilesFinalValidator `_folderTarget`, codes 5 and 6), so a directory-alias/1 record can be admitted but never placed, and the page reader's ALIAS row never occurs. Allowing it is contracts QUESTIONS-FOR-JAMES item 39 (a new generation, or a reader convention) | BLOCKED (Q39) | L |
 | Whiteouts (removed and hidden entries) | none (revoked reads as absent) | MASKED in open, lookup and resolve; `skipped.hidden`; `listRemoved` | V2-ONLY | – |
 
 ## The gaps, most useful first
@@ -169,9 +171,13 @@ counted as v1 not having the feature.
 **L, contracts, design or a ruling first:**
 19. **A blank Lens means everyone for files and folders.** Ruled 2026-12-03: everyone is one more Lens, last, and the
     newest file wins. Prototyped on a branch, not merged.
+    Held with it, not built before James rules (seeder finding F1(c)): telling a reader whose Lens has no entry at a
+    path that someone outside the view has one costs one more `postingHeadOf`; an exact count is about M, the same
+    read Everyone needs.
 20. Tag filters on chain (the page reader's S3).
 21. Lists.
-22. Redirects and aliases.
+22. Redirects and aliases: blocked on contracts question 39 (may a FOLDER bind target an alias record?). No reader
+    until it is answered: generation 1 has no alias rows to read.
 23. Authoring from smart-contract wallets.
 24. Custom locator schemes, magnet, IPNS.
 25. Listing a subject's property keys.
