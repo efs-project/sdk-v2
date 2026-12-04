@@ -1468,9 +1468,12 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
 - **Reorgs:** if a re-check no longer finds the admission at the latest block, and the block the attempt was seen
   committed at (its `committedAt`) is no longer canonical there, reconcile answers UNKNOWN with reason REORGED. An
   endpoint behind that block is UNKNOWN `BEHIND`, the attempt untouched; a final admission is never moved back; and
-  this plan's digest at the finalized block is COMMITTED (final) whatever an older pin said. The attempt goes back to SUBMISSION_POSSIBLE, and a COMPLETE sequence becomes IN_FLIGHT. The
-  part remembers the reorg, so every later progress for that save (`reconcileSequence`, `pendingSequences`,
-  `resume`) carries the reason:
+  this plan's digest at the finalized block is COMMITTED (final) whatever an older pin said. An attempt without
+  `committedAt` (recorded by an SDK before it) is never moved back by a read at the latest block: it stays COMMITTED
+  until a finalized block shows it (final) or a finalized block past the deadline lacks it (NOT_COMMITTED_PROVEN). A
+  read that proves nothing (UNKNOWN for any other reason) never moves an attempt or its save. On REORGED the attempt
+  goes back to SUBMISSION_POSSIBLE, and a COMPLETE sequence becomes IN_FLIGHT. The part remembers the reorg, so
+  every later progress for that save (`reconcileSequence`, `pendingSequences`, `resume`) carries the reason:
   - **REORGED** (`retry: "after-reconcile"`): the part is in flight again and may be re-included. Wait: "This save
     was undone by the network — checking". `resume` sends nothing while it is in flight.
   - **REORGED_DROPPED** (`retry: "transient"`): a finalized block past the plan's deadline proves it was not

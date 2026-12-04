@@ -9,8 +9,8 @@
 // when the finalized block itself, past the deadline, holds no admission. And a reload whose only endpoint is behind
 // the block a COMMITTED attempt was seen at (its committedAt) is UNKNOWN BEHIND with the record untouched, never
 // "reorged out". A read that proves nothing (an endpoint behind the save, or one that answers no ledger read) moves
-// neither the attempt nor its save: "Saved · confirming" stays. Accounts 70, 71, 73 and 74 of anvil's public
-// development mnemonic.
+// neither the attempt nor its save: "Saved · confirming" stays, and a COMMITTED record from before committedAt is
+// moved only by the finalized read. Accounts 70 to 74 of anvil's public development mnemonic.
 import { readFileSync } from "node:fs";
 import { decodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -350,4 +350,93 @@ describe("a read that proves nothing never moves a save (PM ruling, 2026-12-04)"
       committedAt: s.seq?.parts[0]?.committedAt,
     });
   });
+});
+
+describe("a COMMITTED record from before committedAt (PM ruling, 2026-12-04)", () => {
+  // The same rule: an absence at the latest block is no proof, so only the finalized read moves the record.
+  it("stays put on a lagging latest, then becomes COMMITTED final once finality shows it", async () => {
+    const me = acct(72);
+    await rpc("anvil_setBalance", [me.address, toHex(10n ** 20n)]);
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const p = await w.planActions(
+      putInline(
+        efs,
+        w.principal,
+        docs,
+        "pre-1b.txt",
+        new Uint8Array([5]),
+        keccak256(toHex("pre-1b")),
+      ),
+    );
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect((await w.run(p.plan)).reconcile).toMatchObject({ outcome: "COMMITTED", final: false });
+    const seen = await journal.get(p.plan.id);
+    if (!seen) throw new Error("no record");
+    const { committedAt: _c, ...bare } = seen;
+    void _c;
+    await journal.put(bare);
+    // (a) Its only endpoint is stuck at the plan's basis, before the admission, with no finality yet.
+    const w2 = await createWriter(stuckAt(p.plan.basis.blockNumber), {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const r = await w2.reconcile(p.plan.id);
+    expect({ outcome: r.outcome, code: r.reason?.code }).toEqual({
+      outcome: "UNKNOWN",
+      code: "NOT_YET_DECIDABLE",
+    });
+    expect(await journal.get(p.plan.id)).toEqual(bare);
+    // (b) Finality shows the admission: COMMITTED, final.
+    await rpc("anvil_mine", ["0x50"]);
+    expect(await w.reconcile(p.plan.id)).toMatchObject({ outcome: "COMMITTED", final: true });
+    expect(await journal.get(p.plan.id)).toMatchObject({ stage: "COMMITTED", final: true });
+  }, 30_000);
+
+  it("(c) resolves to NOT_COMMITTED_PROVEN once the finalized block past the deadline lacks it", async () => {
+    const me = acct(72);
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const p = await w.planActions({
+      ...putInline(
+        efs,
+        w.principal,
+        docs,
+        "pre-1b-never.txt",
+        new Uint8Array([6]),
+        keccak256(toHex("pre-1b-never")),
+      ),
+      deadlineSeconds: 30,
+    });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    // A COMMITTED record (not final, no committedAt) for a plan that was never sent.
+    await journal.put({
+      schema: "efs-sdk-attempt/1",
+      planId: p.plan.id,
+      plan: p.plan,
+      stage: "COMMITTED",
+      publication: 1n,
+      final: false,
+      history: [{ stage: "COMMITTED", at: Date.now() }],
+    });
+    // Before the deadline, an absence proves nothing: the record stays.
+    const early = await w.reconcile(p.plan.id);
+    expect(early.outcome).toBe("UNKNOWN");
+    expect(await journal.get(p.plan.id)).toMatchObject({ stage: "COMMITTED", final: false });
+    // A finalized block past the deadline holds no admission: not committed, final.
+    await rpc("evm_increaseTime", [120]);
+    await rpc("anvil_mine", ["0x50"]);
+    expect(await w.reconcile(p.plan.id)).toMatchObject({
+      outcome: "NOT_COMMITTED_PROVEN",
+      final: true,
+    });
+  }, 30_000);
 });

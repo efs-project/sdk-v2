@@ -215,17 +215,20 @@ export async function reconcileAttempt(
         ? { blockNumber: basis.blockNumber, blockHash: basis.blockHash }
         : finalBlock;
   const isFinal = outcome === "COMMITTED" ? finalHasThis : outcome === "NOT_COMMITTED_PROVEN";
-  // Reorged out: this attempt was COMMITTED (not final) and the latest block no longer shows its admission. It goes
-  // back to SUBMISSION_POSSIBLE, never left as a stale COMMITTED. Sending it again is the user's choice (the same
+  // Reorged out: this attempt was COMMITTED (not final), the latest block no longer shows its admission, and the block
+  // it was seen at is no longer canonical. It goes back to SUBMISSION_POSSIBLE, never left as a stale COMMITTED. Sending it again is the user's choice (the same
   // plan is safe to send: AlreadyAdmitted if the original is re-included); reconcile keeps watching meanwhile.
-  // Never moved back: a final admission (a finalized block is not reorged out; a record without `final` is from an
-  // SDK before it, and is final by the journal's rule), nor one whose block is still
-  // canonical (committedAt with no reorgedSince: the admission is in this basis's history, whatever a read said).
+  // Only a proven reorg moves it back: a block at the committedAt height with another hash (basis.reorgedSince). An
+  // absence at the latest block proves nothing (the endpoint may lag), so a record without committedAt (from an SDK
+  // before it) is never moved back here: it stays COMMITTED until the finalized read decides, COMMITTED final once a
+  // finalized block shows it, or NOT_COMMITTED_PROVEN once one past the deadline lacks it. Never moved back either: a
+  // final admission (a finalized block is not reorged out; a record without `final` is from an SDK before it, and is
+  // final by the journal's rule).
   if (
     record.stage === "COMMITTED" &&
     record.final === false &&
     outcome === "UNKNOWN" &&
-    (!seenAt || basis.reorgedSince !== undefined)
+    basis.reorgedSince !== undefined
   ) {
     const { committedAt: _gone, ...was } = record;
     void _gone;

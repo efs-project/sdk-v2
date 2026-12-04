@@ -52,7 +52,8 @@ export interface AttemptRecord {
    * On COMMITTED: the block reconcile first saw the admission at (at or after its inclusion). Reconcile reads at or
    * after it, so an endpoint behind it is UNKNOWN BEHIND, never "reorged out"; a canonical block at that height with
    * another hash is a reorg. Replaced when a reorg moves the admission, dropped when it undoes it. Absent on records
-   * from SDKs before it, which reconcile as before. The same shape as a sequence part's.
+   * from SDKs before it: only the finalized read moves those (never an absence at the latest block). The same shape
+   * as a sequence part's.
    */
   committedAt?: BlockRef;
   /**
