@@ -3,7 +3,7 @@
 // a body whose recordId(type, body) differs from the id asked for is lying or broken: the read fails over.
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
 import { type ByteStore, cacheGet, cachePut } from "../cache/stores.js";
-import { callsAt } from "../chain/basis.js";
+import { callsAt, getBlock } from "../chain/basis.js";
 import type { Session, Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import { reason } from "../core/errors.js";
@@ -34,17 +34,69 @@ type RecordOut = readonly [
 const BATCH = 16;
 
 /**
- * The cache key of a record on one ledger. Scoped to the chain and ledger, so an entry is only ever a record this
- * ledger itself returned as PRESENT (and records are never removed): a body cached from another deployment can
- * never make a file read here when this ledger lacks its records (an incomplete upload must stay visible).
+ * Where verified record bodies are kept, and how they are keyed.
+ * - `scope` null: the client's own in-memory store, keyed by (chain id, ledger, id). It lives only as long as the
+ *   client, so it never outlives the chain it was filled on.
+ * - `scope` a block hash: a store the app supplied (it may persist across a reset of a dev chain, which keeps its chain
+ *   id and deterministic ledger address). Keyed by (chain id, ledger, the hash of the block at the deployment's
+ *   genesis.blockNumber, id), so another chain's records never answer here (an incomplete upload must stay visible).
+ * - `scope` undefined: no store for this read (the hash could not be read yet).
  */
-const recordKey = (d: DeploymentInfo, id: Hex): Hex =>
-  keccak256(
-    encodeAbiParameters(
-      [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }],
-      [BigInt(d.chainId), d.ledger, id],
-    ),
-  );
+export interface RecordCache {
+  store: ByteStore;
+  scope(s: Session): Promise<Hex | null | undefined>;
+}
+
+/** The client's own in-memory record cache. */
+export const ownRecordCache = (store: ByteStore): RecordCache => ({
+  store,
+  scope: async () => null,
+});
+
+/**
+ * A record cache in a store the app supplied, keyed by the hash of the block at `genesisBlock`. The hash is read once
+ * per client (a failed read is tried again on the next read; meanwhile that read uses no store).
+ */
+export function chainScopedRecordCache(store: ByteStore, genesisBlock: bigint): RecordCache {
+  let hash: Promise<Hex | undefined> | undefined;
+  return {
+    store,
+    scope: (s) => {
+      if (!hash) {
+        const read = getBlock(s, genesisBlock).then(
+          (b) => (b.ok ? lower(b.value.hash) : undefined),
+          () => undefined,
+        );
+        hash = read;
+        void read.then((h) => {
+          if (h === undefined && hash === read) hash = undefined;
+        });
+      }
+      return hash;
+    },
+  };
+}
+
+/**
+ * The cache key of a record on one ledger. Scoped to the chain and ledger (and, in a store the app supplied, the
+ * chain's genesis-block hash), so an entry is only ever a record this ledger itself returned as PRESENT (and records
+ * are never removed): a body cached from another deployment can never make a file read here when this ledger lacks
+ * its records.
+ */
+const recordKey = (d: DeploymentInfo, id: Hex, scope: Hex | null): Hex =>
+  scope === null
+    ? keccak256(
+        encodeAbiParameters(
+          [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }],
+          [BigInt(d.chainId), d.ledger, id],
+        ),
+      )
+    : keccak256(
+        encodeAbiParameters(
+          [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }, { type: "bytes32" }],
+          [BigInt(d.chainId), d.ledger, scope, id],
+        ),
+      );
 
 /**
  * A present record's cache entry: typeId (32 bytes) ‖ body. The record id commits to both, so an entry is checked
@@ -54,9 +106,10 @@ async function fromCache(
   cache: ByteStore | undefined,
   d: DeploymentInfo,
   id: Hex,
+  scope: Hex | null,
 ): Promise<LedgerRecord | undefined> {
   if (!cache) return undefined;
-  const raw = await cacheGet(() => cache.get(recordKey(d, id)));
+  const raw = await cacheGet(() => cache.get(recordKey(d, id, scope)));
   if (!raw || raw.length < 32) return undefined;
   const typeId = bytesToHex(raw.subarray(0, 32));
   const body = raw.slice(32);
@@ -69,11 +122,14 @@ export async function readRecords(
   d: DeploymentInfo,
   blockHash: Hex,
   ids: readonly Hex[],
-  cache?: ByteStore,
+  records?: RecordCache,
 ): Promise<Step<LedgerRecord[]>> {
+  const scope = records ? await records.scope(s) : undefined;
+  const cache = scope === undefined ? undefined : records?.store;
+  const key: Hex | null = scope ?? null;
   const found = new Map<string, LedgerRecord>();
   for (const id of ids) {
-    const hit = await fromCache(cache, d, id);
+    const hit = await fromCache(cache, d, id, key);
     if (hit) found.set(hit.id, hit);
   }
   const misses = ids.filter((id) => !found.has(lower(id)));
@@ -97,7 +153,7 @@ export async function readRecords(
           const entry = new Uint8Array(32 + bytes.length);
           entry.set(hexToBytes(lower(h.typeId)), 0);
           entry.set(bytes, 32);
-          await cachePut(() => cache.put(recordKey(d, id), entry));
+          await cachePut(() => cache.put(recordKey(d, id, key), entry));
         }
       }
       found.set(id, rec);

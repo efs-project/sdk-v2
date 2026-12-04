@@ -149,23 +149,34 @@ describe("cache scope (security review)", () => {
     if (o.status !== "PRESENT") throw new Error(o.status);
     expect((await readBytes(real, o.file)).grade).toBe("VERIFIED");
     expect(shared.size).toBeGreaterThan(0);
-    // … holds nothing under the keys a client of another ledger (same chain) would use.
+    // … holds nothing under the keys a client of another ledger (same chain) would use. A store the app supplies is
+    // keyed by the chain too: the hash of the block at the deployment's genesis.blockNumber.
     const other = structuredClone(deployment) as unknown as { ledger: string };
     other.ledger = "0x000000000000000000000000000000000000dEaD";
     const { keccak256, encodeAbiParameters } = await import("viem");
     const rec = (o.file.root ?? "0x") as `0x${string}`;
-    const keyHere = keccak256(
-      encodeAbiParameters(
-        [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }],
-        [31337n, (deployment as unknown as { ledger: `0x${string}` }).ledger, rec],
-      ),
-    );
-    const keyThere = keccak256(
-      encodeAbiParameters(
-        [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }],
-        [31337n, other.ledger as `0x${string}`, rec],
-      ),
-    );
+    const genesisAt = (deployment as unknown as { genesis: { blockNumber: number } }).genesis
+      .blockNumber;
+    const res = await fetch(fixture.rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_getBlockByNumber",
+        params: [`0x${genesisAt.toString(16)}`, false],
+      }),
+    });
+    const chain = ((await res.json()) as { result: { hash: `0x${string}` } }).result.hash;
+    const key = (ledger: string) =>
+      keccak256(
+        encodeAbiParameters(
+          [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }, { type: "bytes32" }],
+          [31337n, ledger as `0x${string}`, chain, rec],
+        ),
+      );
+    const keyHere = key((deployment as unknown as { ledger: string }).ledger);
+    const keyThere = key(other.ledger);
     expect(shared.has(keyHere.toLowerCase())).toBe(true);
     expect(shared.has(keyThere.toLowerCase())).toBe(false);
   });

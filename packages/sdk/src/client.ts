@@ -9,6 +9,7 @@ import { type Basis, type BasisPolicy, createPool, type Pool } from "./chain/poo
 import { type FetchLike, type RequestEvent, type RpcEndpoint, toPort } from "./chain/rpc.js";
 import { CARRIERS } from "./content/carriers.js";
 import { normalizeGateway } from "./content/locator.js";
+import { chainScopedRecordCache, ownRecordCache, type RecordCache } from "./content/records.js";
 import { type CallOpts, EfsFault, untilAborted } from "./core/errors.js";
 import { type Address, type Hex, isAddress, isWord, lower, type PrincipalId } from "./core/hex.js";
 import {
@@ -66,8 +67,10 @@ export interface EfsConfig {
   /**
    * The byte cache (verified record bodies and external content). The default is in memory only, so nothing is
    * written to storage unless the app passes a persistent store (for example `indexedDbByteStore()` from
-   * `@efs/sdk/web/cache`). Entries are re-verified on every read. Verified pins are kept privately in memory and are
-   * never read from a store.
+   * `@efs/sdk/web/cache`). Entries are re-verified on every read. Records in a store the app supplies are keyed by
+   * the chain they were read on (the hash of the block at the deployment's genesis.blockNumber, read once per client),
+   * so a reset dev chain never reads the old chain's records. Verified pins are kept privately in memory and are never
+   * read from a store.
    */
   cache?: { bytes?: ByteStore };
   /**
@@ -147,10 +150,20 @@ export interface Efs {
     pool: Pool;
     fetch: FetchLike | undefined;
     onRequest: ((e: RequestEvent) => void) | undefined;
-    cache: { bytes: ByteStore };
+    /** `records`: where verified record bodies are kept (content/records.ts). */
+    cache: { bytes: ByteStore; records: RecordCache };
     /** The last fee-schedule measurement (actions/schedule.ts): write path only. */
     schedule: ScheduleCache;
   };
+}
+
+/** The deployment document's genesis.blockNumber (the block the ledger was deployed in), when it names one. */
+function genesisBlockOf(doc: unknown): bigint | undefined {
+  const g = (doc as { genesis?: { blockNumber?: unknown } } | null)?.genesis;
+  const n = g && typeof g === "object" ? g.blockNumber : undefined;
+  if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) return BigInt(n);
+  if (typeof n === "string" && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(n)) return BigInt(n);
+  return undefined;
 }
 
 const toPrincipal = (x: PrincipalId | Address): PrincipalId => {
@@ -240,7 +253,18 @@ export function createEfs(config: EfsConfig): Efs {
     config.timeoutMs ?? 10_000,
     floor,
   );
-  const cache = { bytes: config.cache?.bytes ?? memoryByteStore() };
+  // Records in a store the app supplies are keyed by the chain they were read on (the hash of the block at the
+  // deployment's genesis.blockNumber); a document that names no genesis block keeps them in this client's memory only.
+  const supplied = config.cache?.bytes;
+  const genesisBlock = supplied ? genesisBlockOf(config.deployment) : undefined;
+  const bytes = supplied ?? memoryByteStore();
+  const cache = {
+    bytes,
+    records:
+      supplied && genesisBlock !== undefined
+        ? chainScopedRecordCache(supplied, genesisBlock)
+        : ownRecordCache(supplied ? memoryByteStore() : bytes),
+  };
   const pins = new PinMemory();
   let pinned: Promise<PinResult> | undefined;
   const pin = (o: CallOpts = {}): Promise<PinResult> => {

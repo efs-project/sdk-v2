@@ -318,7 +318,7 @@ export async function digestSiblings(
           return badReply("evidence (a publication that is not present)");
         publishers.push(lower(ev.value[1].principalId));
       }
-      const bodies = await readRecords(s, d, at, ids, efs._internal.cache.bytes);
+      const bodies = await readRecords(s, d, at, ids, efs._internal.cache.records);
       if (!bodies.ok) return bodies;
 
       const candidates: SiblingCandidate[] = [];

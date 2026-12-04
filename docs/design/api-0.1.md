@@ -862,6 +862,12 @@ nothing to storage. The persistent store, like the journal, creates no database 
   entry is re-hashed against its record id, so a tampered or corrupted entry is a miss. The scoping means that
   only records this ledger itself returned as PRESENT are reused: a body cached from another deployment can never
   make a file read here while this ledger lacks its records. A second read of a span file needs no record calls.
+  - **A store the app supplies** is also keyed by the chain it was filled on: the hash of the block at the deployment
+    document's `genesis.blockNumber`, read once per client (one request, at the first record read). A reset dev chain
+    keeps its chain id and deterministic ledger address, so without it the old chain's records would answer on the
+    new one, and an upload the new chain never saw would read as complete. Until that hash is read, a read uses no
+    store. A document that names no `genesis.blockNumber` keeps records in the client's memory only.
+  - **The default in-memory store** lives only as long as the client, so it stays keyed by chain id and ledger.
 - **External content** is cached by sha256 and checked against the digest and size on every read. A hit makes no
   request, so no gateway policy is involved: nobody learns anything from it. The PM ruled on this (#19).
   Consequences: bytes allowed once with `allowOrigins` are reused by the same client without asking, and with a

@@ -179,7 +179,7 @@ async function readOne(ctx: Ctx, s: Session, basis: Basis, id: Hex): Promise<Ste
     ctx.efs.deployment,
     basis.blockHash,
     [id],
-    ctx.efs._internal.cache.bytes,
+    ctx.efs._internal.cache.records,
   );
   return r.ok ? { ok: true, value: r.value[0] as LedgerRecord } : r;
 }

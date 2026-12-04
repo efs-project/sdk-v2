@@ -196,7 +196,7 @@ export async function labelsAt(
       ctx.requests += want.length;
       // Each target's type and body, hash-checked against its id (readRecords fails over on a body that doesn't hash):
       // only a verified record that isn't an admitted text is skipped, never a forged one.
-      const got = await readRecords(s, d, basis.blockHash, want, ctx.efs._internal.cache.bytes);
+      const got = await readRecords(s, d, basis.blockHash, want, ctx.efs._internal.cache.records);
       if (!got.ok) return got;
       for (const [k, id] of want.entries()) {
         const rec = got.value[k];
