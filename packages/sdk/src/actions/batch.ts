@@ -65,6 +65,18 @@ export async function atomicBatchSupport(
   }
 }
 
+/**
+ * @internal Whether a save may put its parts in one EIP-5792 request: the wallet runs calls atomically
+ * (atomicBatchSupport) and the chain's base fee is not fixed. wallet_sendCalls carries no fee fields, so the wallet
+ * prices each call itself, from eth_feeHistory, which underprices a fixed-fee chain (Humanode's predicts 625,000
+ * gwei against a fixed 715,000). There every part goes through eth_sendTransaction with the latest block's base fee
+ * plus the node's tip (send.ts), and the wallet is never asked for its capabilities.
+ */
+export async function mayBatch(efs: Efs, provider: Eip1193Like, account: Hex): Promise<boolean> {
+  if (efs.deployment.chain?.fixedBaseFee !== undefined) return false;
+  return atomicBatchSupport(provider, account, efs.deployment.chainId);
+}
+
 export async function sendPlansAsBatch(
   efs: Efs,
   journal: Journal,

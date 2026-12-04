@@ -4,7 +4,8 @@
 //
 //   - Settling a sequence never needs the wallet: every in-flight part is decided from the ledger (reconcile).
 //   - Atomic EIP-5792 wallets get consecutive remaining parts in one wallet_sendCalls request (one approval) while
-//     their summed gas fits one transaction, since an atomic batch may run as a single transaction: only a batch's
+//     their summed gas fits one transaction (never on a fixed-fee chain: EIP-5792 calls carry no fee fields, see
+//     mayBatch), since an atomic batch may run as a single transaction: only a batch's
 //     parts are planned ahead with consecutive native nonces. A failed batch lowers the save's batchMax, so the
 //     same batch is never sent again. Everything else is just in time: a part is planned right before it is sent,
 //     and sent only after the previous part committed, so a nonce gap cannot happen.
@@ -25,12 +26,7 @@ import {
 import { type Address, type Hex, isWord, lower } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { setTimer, utf8Encode } from "../core/platform.js";
-import {
-  atomicBatchSupport,
-  type BatchSendResult,
-  sendPlansAsBatch,
-  waitForBatch,
-} from "./batch.js";
+import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
 import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
   type AttemptStage,
@@ -53,7 +49,8 @@ import type { EffectView, Plan, PlanResult, PlanSequenceResult } from "./types.j
 export interface SequenceOpts extends SendOpts {
   /**
    * "auto" (default): with a wallet that runs calls atomically (EIP-5792), consecutive parts share one request while
-   * their summed gas fits one transaction; "never": part by part.
+   * their summed gas fits one transaction, except on a chain whose document states a fixed base fee (EIP-5792 calls
+   * carry no fee fields: there each part goes alone, with the block's fee); "never": part by part.
    */
   batch?: "auto" | "never";
   /**
@@ -814,7 +811,7 @@ export function sequenceOps(d: Deps) {
       return one;
     const g = gasPlanFor(efs.deployment);
     if (!g.ok) return one; // no gas model for this chain: nothing to judge a batch's size by
-    if (!(await atomicBatchSupport(a.provider, d.account, efs.deployment.chainId))) return one;
+    if (!(await mayBatch(efs, a.provider, d.account))) return one;
     return packBatches(
       remaining.map((i) => r.parts[i] as SequencePart),
       g,
@@ -830,8 +827,7 @@ export function sequenceOps(d: Deps) {
     const a = d.authorizer;
     if (a.kind !== "eip1193" || (o.batch ?? "auto") !== "auto") return parts.length;
     const g = gasPlanFor(efs.deployment);
-    if (!g.ok || !(await atomicBatchSupport(a.provider, d.account, efs.deployment.chainId)))
-      return parts.length;
+    if (!g.ok || !(await mayBatch(efs, a.provider, d.account))) return parts.length;
     return packBatches(parts, g).length;
   };
 

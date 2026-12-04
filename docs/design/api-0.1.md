@@ -1005,8 +1005,10 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     fixed 715,000. The SDK never reads eth_feeHistory. A block's fee other than the document's goes on and carries
     the same FIXED_FEE_CHANGED notice; a latest block without a base fee is an endpoint fault (NOT_SENT, `retry:
     "transient"`, the wallet never asked, the journal untouched). On every other chain the request carries no fee
-    fields and the wallet picks its own. A wallet_sendCalls batch carries none either (EIP-5792 calls have no fee
-    fields).
+    fields and the wallet picks its own. EIP-5792 calls carry no fee fields, so a save on a fixed-fee chain never
+    batches: even with an atomic wallet each part goes through eth_sendTransaction with these fees, one approval
+    each, and the wallet is never asked for its capabilities (a review's `prompts.atomicBatch` does not apply there:
+    count `prompts.sequential`).
   - **Sepolia runs Glamsterdam** (since 2026-11). The contracts dev measured it there on Geth 1.17.9 and reth 2.11.0,
     with read-only calls (contracts `tools/state-gas-probe.mjs`, results in `docs/GAS-SCHEDULES.md`):
     - over 2^24, a transaction starts with exactly the cap less intrinsic gas, and its state gas comes from the
@@ -1168,7 +1170,9 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
 - **Fewer approvals where they fit:** an atomic EIP-5792 wallet (`wallet_getCapabilities` reports atomic) gets
   consecutive remaining parts in one `wallet_sendCalls` request, but only while their summed gas fits ONE
   transaction (`packBatches`). An atomic batch may run as a single transaction (EIP-7702 and ERC-4337 accounts run
-  it that way), so it is under the same per-transaction cap as one part.
+  it that way), so it is under the same per-transaction cap as one part. Never on a chain whose document states
+  `chain.baseFee.fixed`: EIP-5792 calls carry no fee fields, so there each part goes alone with the block's fee
+  (see "Fees a wallet is asked for").
   - Content parts each nearly fill a transaction, so they still go one at a time: a 5 MB file is about 324 parts
     and 324 approvals today, batch or not. Batches help when a save was split by the per-publication counts (64
     actions or binds, 16 KiB of body), not by gas.
