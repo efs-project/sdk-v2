@@ -81,6 +81,13 @@
 >   when someone says yes, and Mine nothing. topicItems' page laws: two limits, only EXHAUSTED ends, repeats removed by
 >   place across pages; each place checked to name the thing, each head reply checked against the Lens law, and a
 >   deciding yes checked to name the thing. `tagsOf` stays the unfiltered list;
+> - `tagAt(place, thing, { lens })`: one (place, thing) under a Lens ("is this nsfw under my Lens?"): every Lens
+>   author's head at the TAG position in one call at one block, by the same law. `applies` with the deciding author's
+>   `decider: { author, number }`, and every Lens author's `number` (null with no stance) in Lens order. `applies:
+>   false, decider: null` means no Lens author has a stance, not that the crowd says no (`authorCount` has the crowd's
+>   yeses). With no `lens`, the client's default Lens, as every tag read; an empty Lens is MISUSE, as there. So an
+>   Everyone Lens, when ruled, lands where the other tag reads' does. A head reply that breaks the law, or a deciding
+>   yes about another thing, is the endpoint's fault (UNKNOWN when no endpoint gives a sound one);
 > - save effects for every tag planner: `tags.tag` / `tags.deny` (topic, number, targets), `tags.untag`,
 >   `tags.label`, `tags.same`, `tags.broader`, with registration-only parts folded into their save's kind
 >   (`tags.register` when a save is nothing else), on the record and through resume;

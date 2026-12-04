@@ -7,6 +7,8 @@
  * give (labelOf, topicName) under a Lens. See docs/design/tags-0.1.md.
  */
 
+export type { TagAt, TagAtOpts } from "./at.js";
+export { tagAt } from "./at.js";
 export type {
   FileName,
   FileNameInput,

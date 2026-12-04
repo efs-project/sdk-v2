@@ -29,7 +29,7 @@
 | `@efs/sdk/links` | the route and link grammar alone (`link`, `parseLink`, `formatRealm`, `splitRealm`): no runtime dependencies, for startup routers | yes |
 | `@efs/sdk/files` | the Files reader (`resolve`, `list`, `lookup`, `open`, `read`, `stream`, `history`, `folderNames`, …) | yes |
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
-| `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
+| `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
@@ -2350,6 +2350,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
 | `strengthOf` | function | The action a number takes: a BIND with strength n (n ≥ 0) or an UNBIND with strength −1 − n. |
 | `tagAction` | function | "thing is in topic, with number n ≥ 0": a TAG BIND whose target is the thing. |
+| `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |
 | `tagsOf` | function | Every place a thing is filed at (TAG), either sign, newest first, each with its exact yes-count; no Lens. |
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
@@ -2397,6 +2398,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SegmentName` | interface |  |
 | `SynonymOpts` | interface |  |
 | `SynonymsResult` | type |  |
+| `TagAt` | type | What tagAt read: the Lens's answer at (place, thing), with every Lens author's stance, or why it can't be read. |
+| `TagAtOpts` | interface | tagAt's options: the Lens (default: the client's default Lens, as the other tag reads) and the word fold. |
 | `TagInput` | interface |  |
 | `TagPlace` | type | Where a statement is made: a topic by its words (registered as needed), or a home (an address; no record). |
 | `TagPlanOpts` | interface |  |

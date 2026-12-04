@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: MIT
+// One stance at (place, thing) under a Lens (v1 parity gap #3): tagAt reads every Lens author's head at the TAG
+// position in one call and applies the tag Lens law (tags-0.1 §5.1): the first Lens author with a stance decides, a
+// yes (applies, with their number) or a "not this" (does not apply, with their negative number); RELEASED and UNSET
+// fall through. No Lens stance is `applies: false, decider: null`: nobody in the Lens says, which is not the crowd
+// saying no. Accounts 87 and 88 of anvil's public development mnemonic.
+import { readFileSync } from "node:fs";
+import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult, toHex } from "viem";
+import { mnemonicToAccount } from "viem/accounts";
+import { beforeAll, describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { createEfs } from "../../src/client.ts";
+import type { Address, Hex, PrincipalId } from "../../src/core/hex.ts";
+import { ledgerViewsAbi } from "../../src/generated/abis.ts";
+import { authorCount, homeId, planDeny, planTag, planUntag, tagAt } from "../../src/tags/index.ts";
+import { sel, tamperedCalls } from "./tamper.ts";
+
+const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+const MN = "test test test test test test test test test test test junk";
+const alice = mnemonicToAccount(MN, { addressIndex: 87 });
+const bob = mnemonicToAccount(MN, { addressIndex: 88 });
+const topic = ["tagat-check"];
+/** Things: addresses no other test tags. */
+const addr = (n: number) => `0x${"e2".repeat(18)}${n.toString(16).padStart(4, "0")}` as Address;
+const thing = (n: number) => homeId(addr(n));
+
+async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
+  const res = await fetch(fixture.rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return ((await res.json()) as { result?: unknown }).result;
+}
+type W = Awaited<ReturnType<typeof createWriter>>;
+const writer = async (a: typeof alice) => {
+  await rpc("anvil_setBalance", [a.address, toHex(10n ** 20n)]);
+  return createWriter(efs, {
+    authorizer: { kind: "local", profile: "direct", account: a },
+    journal: memoryJournal(),
+  });
+};
+const run = async (w: W, planned: Promise<unknown>) => {
+  const p = (await planned) as { status: string; parts?: unknown[] };
+  if (p.status !== "PLANNED") throw new Error(`not planned: ${p.status}`);
+  expect((await w.runSequence(p.parts as never)).state).toBe("COMPLETE");
+};
+const on = (n: number, number?: number) => ({
+  topic,
+  targets: [{ kind: "address" as const, address: addr(n) }],
+  ...(number !== undefined ? { number } : {}),
+});
+
+let A: PrincipalId;
+let B: PrincipalId;
+const lens = (...ps: PrincipalId[]) => ({ lens: { principals: ps } });
+
+beforeAll(async () => {
+  const wa = await writer(alice);
+  const wb = await writer(bob);
+  A = wa.principal;
+  B = wb.principal;
+  await run(wa, planTag(efs, wa, on(1, 5))); // Alice: thing 1 is in, number 5
+  await run(wb, planDeny(efs, wb, on(1))); // Bob: thing 1 is not (-1)
+  await run(wb, planTag(efs, wb, on(2))); // Bob: thing 2 is in (0)
+  await run(wa, planTag(efs, wa, on(3, 7))); // Alice: thing 3 is in, then she takes it back
+  await run(wa, planUntag(efs, wa, on(3)));
+  await run(wb, planDeny(efs, wb, on(3, -4))); // Bob: thing 3 is not (-4)
+}, 180_000);
+
+describe("tagAt", () => {
+  it("the first Lens author with a stance decides: a yes applies with their number", async () => {
+    const r = await tagAt(efs, topic, thing(1), lens(A, B));
+    expect(r).toMatchObject({
+      kind: "efs.tagAt",
+      status: "PRESENT",
+      applies: true,
+      decider: { author: A, number: 5 },
+      authors: [
+        { author: A, number: 5 },
+        { author: B, number: -1 },
+      ],
+    });
+  });
+
+  it("a 'not this' first in the Lens decides: it does not apply, with their negative number", async () => {
+    const r = await tagAt(efs, topic, thing(1), lens(B, A));
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      applies: false,
+      decider: { author: B, number: -1 },
+    });
+  });
+
+  it("a stance taken back (RELEASED) falls through to the next Lens author", async () => {
+    const r = await tagAt(efs, topic, thing(3), lens(A, B));
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      applies: false,
+      decider: { author: B, number: -4 },
+      authors: [
+        { author: A, number: null },
+        { author: B, number: -4 },
+      ],
+    });
+  });
+
+  it("no Lens stance: applies false, decider null, even when someone outside the Lens says yes", async () => {
+    const r = await tagAt(efs, topic, thing(2), lens(A));
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      applies: false,
+      decider: null,
+      authors: [{ author: A, number: null }],
+    });
+    // Bob says yes, outside this Lens: the counts show it; tagAt's "no" here is only "nobody in the Lens says".
+    const c = await authorCount(efs, topic, thing(2));
+    expect(c).toMatchObject({ status: "PRESENT", yes: 1n });
+  });
+
+  it("a head that names another thing as a yes is the endpoint's fault: UNKNOWN, never a decision", async () => {
+    const HEADS = sel(ledgerViewsAbi, "headsAt");
+    const liar = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: tamperedCalls((data, result) => {
+        if (!data.startsWith(HEADS)) return null;
+        decodeFunctionData({ abi: ledgerViewsAbi, data });
+        const out = [
+          ...(decodeFunctionResult({
+            abi: ledgerViewsAbi,
+            functionName: "headsAt",
+            data: result,
+          }) as unknown as readonly unknown[]),
+        ];
+        // Every head now names another thing as its target.
+        out[3] = (out[3] as readonly { target: Hex }[]).map((h) => ({ ...h, target: thing(9) }));
+        return encodeFunctionResult({
+          abi: ledgerViewsAbi,
+          functionName: "headsAt",
+          result: out as never,
+        });
+      }),
+    });
+    const r = await tagAt(liar, topic, thing(1), lens(A, B));
+    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
+
+  it("an empty Lens, or a thing that is not 32 bytes, is MISUSE, as in the other tag reads", async () => {
+    await expect(tagAt(efs, topic, thing(1), { lens: { principals: [] } })).rejects.toMatchObject({
+      code: "MISUSE",
+    });
+    await expect(tagAt(efs, topic, "0x1234" as Hex)).rejects.toMatchObject({ code: "MISUSE" });
+  });
+});
