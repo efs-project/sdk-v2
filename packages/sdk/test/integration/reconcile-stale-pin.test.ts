@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: MIT
+// Reconcile never proves "not committed" from a pin older than the finalized block (write-path bug hunt, 2026-12-04).
+// The rule "not admitted at the pin, and a finalized block is past the deadline" held only while the pin was at or
+// after the finalized block. A pin taken on a lagging endpoint (a reload with no read floor yet, a first endpoint
+// stuck at the plan's basis) and a read that fails over to a healthy one could pair a stale "not admitted" with a
+// fresh finalized block, and a plan committed and finalized before its deadline was settled as NOT_COMMITTED_PROVEN,
+// final: the journal never checked it again, and a sequence offered "Send again" (REORGED_DROPPED). The finalized
+// read decides now: this plan's digest there is COMMITTED (final), and "not committed by the deadline" is proven only
+// when the finalized block itself, past the deadline, holds no admission. Accounts 70 and 71 of anvil's public
+// development mnemonic.
+import { readFileSync } from "node:fs";
+import { decodeFunctionData, keccak256, toHex } from "viem";
+import { mnemonicToAccount } from "viem/accounts";
+import { describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal, openJournal } from "../../src/actions/index.ts";
+import type { FetchLike } from "../../src/chain/rpc.ts";
+import { createEfs } from "../../src/client.ts";
+import type { Hex } from "../../src/core/hex.ts";
+import { ledgerReadsAbi } from "../../src/generated/abis.ts";
+import { putInline } from "./recipes.ts";
+
+const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
+  seed: { folder: { directoryRecordId: Hex } };
+};
+const docs = deployment.seed.folder.directoryRecordId;
+const MN = "test test test test test test test test test test test junk";
+const acct = (i: number) => mnemonicToAccount(MN, { addressIndex: i });
+
+async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
+  const res = await fetch(fixture.rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return ((await res.json()) as { result?: unknown }).result;
+}
+
+const isPublicationAt = (r: { method: string; params: unknown[] }) => {
+  if (r.method !== "eth_call") return false;
+  try {
+    return (
+      decodeFunctionData({ abi: ledgerReadsAbi, data: (r.params[0] as { data: Hex }).data })
+        .functionName === "publicationAt"
+    );
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Two honest endpoints: "lag" is a node stuck at block `lagAt` (its latest is that block, it has no finality yet) that
+ * rate-limits one kind of call; "good" is the fixture as it is. "lag" is listed first.
+ */
+function lagThenGood(lagAt: bigint) {
+  const fetchImpl: FetchLike = async (url, init) => {
+    type Req = { id: number; jsonrpc: string; method: string; params: unknown[] };
+    const lag = url.includes("lag=1");
+    const real = url.replace(/[?&]lag=1/, "");
+    const body = JSON.parse(init.body ?? "null") as Req | Req[];
+    const list = Array.isArray(body) ? body : [body];
+    if (lag && list.some(isPublicationAt)) {
+      // the lagging node rate-limits this call (any per-endpoint failure does the same)
+      const out = list.map((r) => ({
+        jsonrpc: "2.0",
+        id: r.id,
+        error: { code: -32005, message: "rate limited" },
+      }));
+      const text = JSON.stringify(Array.isArray(body) ? out : out[0]);
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => text,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    }
+    const reqs = lag
+      ? list.map((r) =>
+          r.method === "eth_getBlockByNumber" && r.params[0] === "latest"
+            ? { ...r, params: [`0x${lagAt.toString(16)}`, ...r.params.slice(1)] }
+            : r.method === "eth_getBlockByNumber" && r.params[0] === "finalized"
+              ? { ...r, params: ["earliest", ...r.params.slice(1)] }
+              : r,
+        )
+      : list;
+    const res = await fetch(real, {
+      ...init,
+      body: JSON.stringify(Array.isArray(body) ? reqs : reqs[0]),
+    } as RequestInit);
+    const text = await res.text();
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers: res.headers,
+      text: async () => text,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    };
+  };
+  const sep = fixture.rpcUrl.includes("?") ? "&" : "?";
+  return createEfs({
+    rpcs: [`${fixture.rpcUrl}${sep}lag=1`, fixture.rpcUrl],
+    deployment,
+    fetch: fetchImpl,
+  });
+}
+
+describe("reconcile on a pin older than the finalized block", () => {
+  it("a part committed and finalized before its deadline is COMMITTED, final, on a client whose first endpoint lags", async () => {
+    const me = acct(70);
+    await rpc("anvil_setBalance", [me.address, toHex(10n ** 20n)]);
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const recipe = putInline(
+      efs,
+      w.principal,
+      docs,
+      "hunt-reconcile.txt",
+      new Uint8Array([7]),
+      keccak256(toHex("hunt-reconcile")),
+    );
+    const done = await w.runSequence([{ ...recipe, deadlineSeconds: 30 }]);
+    expect(done).toMatchObject({ state: "COMPLETE", final: false });
+    const planId = (await journal.getSequence(done.sequenceId))?.parts[0]?.planId as Hex;
+    const attempt = await journal.get(planId);
+    const basisBlock = attempt?.plan.basis.blockNumber as bigint; // before the admission
+    // Time passes: the admission is finalized and a finalized block is past the deadline.
+    await rpc("evm_increaseTime", [120]);
+    await rpc("anvil_mine", ["0x50"]);
+    // The fixture itself: committed, final.
+    expect(await w.reconcile(planId)).toMatchObject({ outcome: "COMMITTED", final: true });
+    // Undo the settle so the next client re-checks it (as a reload before the first final check would have it).
+    await journal.put({ ...(attempt as NonNullable<typeof attempt>), stage: "COMMITTED", final: false });
+
+    // A reload whose first endpoint lags at the plan's basis block.
+    const efs2 = lagThenGood(basisBlock);
+    const w2 = await createWriter(efs2, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const r = await w2.reconcile(planId);
+    // What the ledger says at the finalized block: this plan's digest, admitted. Expected COMMITTED.
+    expect({ outcome: r.outcome, final: r.final }).toEqual({ outcome: "COMMITTED", final: true });
+  });
+
+  it("the sequence view on such a client shows the save COMPLETE, never 'Send again'", async () => {
+    const me = acct(71);
+    await rpc("anvil_setBalance", [me.address, toHex(10n ** 20n)]);
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const journal = memoryJournal();
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: me },
+      journal,
+    });
+    const recipe = putInline(
+      efs,
+      w.principal,
+      docs,
+      "hunt-reconcile-seq.txt",
+      new Uint8Array([8]),
+      keccak256(toHex("hunt-reconcile-seq")),
+    );
+    const done = await w.runSequence([{ ...recipe, deadlineSeconds: 30 }]);
+    expect(done).toMatchObject({ state: "COMPLETE", final: false });
+    const planId = (await journal.getSequence(done.sequenceId))?.parts[0]?.planId as Hex;
+    const basisBlock = (await journal.get(planId))?.plan.basis.blockNumber as bigint;
+    await rpc("evm_increaseTime", [120]);
+    await rpc("anvil_mine", ["0x50"]);
+    // A wallet-free view on a client whose first endpoint lags: what the app shows on start.
+    const view = openJournal(lagThenGood(basisBlock), { journal });
+    const p = await view.reconcileSequence(done.sequenceId);
+    expect({ state: p.state, committed: p.committed, reason: p.reason?.code }).toEqual({
+      state: "COMPLETE",
+      committed: 1,
+      reason: undefined,
+    });
+  });
+});

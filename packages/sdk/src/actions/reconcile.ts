@@ -178,17 +178,24 @@ export async function reconcileAttempt(
   const { latest, final, finalTimestamp } = r.value;
   let outcome: ReconcileResult["outcome"] = "UNKNOWN";
   let why = "not admitted, and no finalized block is past the deadline yet";
+  // The pin's block can be older than the finalized one (a pin taken on a lagging endpoint, then a read that failed
+  // over to a healthy one), so "not admitted at the pin" never proves anything on its own: the finalized read decides.
+  const finalHasThis = final.present && final.publication !== 0n && final.digest === plan.digest;
   if (latest.publication !== 0n && latest.digest === plan.digest) outcome = "COMMITTED";
-  else if (final.present && final.publication !== 0n && final.digest !== plan.digest)
+  else if (finalHasThis) outcome = "COMMITTED"; // admitted at a finalized block newer than the pin
+  else if (final.present && final.publication !== 0n)
     outcome = "NOT_COMMITTED_PROVEN"; // nonce finalized for another plan
-  else if (latest.publication === 0n && final.present && finalTimestamp > plan.deadline)
-    outcome = "NOT_COMMITTED_PROVEN"; // a live ledger, final, past the deadline
+  else if (final.present && final.publication === 0n && finalTimestamp > plan.deadline)
+    outcome = "NOT_COMMITTED_PROVEN"; // a finalized block past the deadline holds no admission
   else if (latest.publication !== 0n)
     why = "the nonce was admitted for a different plan, but that is not final yet";
-  const isFinal =
-    outcome === "COMMITTED"
-      ? final.present && final.publication !== 0n && final.digest === plan.digest
-      : outcome === "NOT_COMMITTED_PROVEN";
+  const publication =
+    latest.publication !== 0n && latest.digest === plan.digest
+      ? latest.publication
+      : final.present
+        ? final.publication
+        : 0n;
+  const isFinal = outcome === "COMMITTED" ? finalHasThis : outcome === "NOT_COMMITTED_PROVEN";
   // Reorged out: this attempt was COMMITTED (not final) and the latest block no longer shows its admission. It goes
   // back to SUBMISSION_POSSIBLE, never left as a stale COMMITTED. Sending it again is the user's choice (the same
   // plan is safe to send: AlreadyAdmitted if the original is re-included); reconcile keeps watching meanwhile.
@@ -225,7 +232,7 @@ export async function reconcileAttempt(
     await journal.put({
       ...rest,
       stage: outcome,
-      ...(outcome === "COMMITTED" ? { publication: latest.publication, final: isFinal } : {}),
+      ...(outcome === "COMMITTED" ? { publication, final: isFinal } : {}),
       history: [
         ...record.history,
         {
@@ -241,7 +248,7 @@ export async function reconcileAttempt(
     planId,
     outcome,
     final: isFinal,
-    ...(outcome === "COMMITTED" ? { publication: latest.publication } : {}),
+    ...(outcome === "COMMITTED" ? { publication } : {}),
     ...(outcome === "UNKNOWN"
       ? { reason: reason("NOT_YET_DECIDABLE", "after-reconcile", why) }
       : {}),
