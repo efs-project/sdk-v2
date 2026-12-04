@@ -316,6 +316,7 @@ export type ReasonCode =
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
   | "INVALID"                   // the caller's input can never work as given
   | "NOT_IN_JOURNAL"            // reconcile: no attempt with that plan id
+  | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | (string & Record<never, never>);    // open union
 ```
@@ -1660,7 +1661,9 @@ is never a filter that matches nothing, which a scan from the start would report
 - `resolvePath(efs, { from, segments }, { lens?, maxSegments? })` → `PRESENT { target, entry, chain }` |
   `ABSENT_PROVEN` / `MASKED { segment, chain }` | `NOT_A_FOLDER { segment }` | `INVALID { segment?, rule? }` |
   `UNKNOWN`. A `from` (or a lookupEntry folder) that is not a files-directory/1 record is INVALID, never
-  ABSENT_PROVEN. Each segment follows the Lens's choice, with its author in `chain`. Every folder on the way
+  ABSENT_PROVEN: a record of another Type is `UNSUPPORTED_PROFILE`, retry "never"; an id no record has at the block
+  read is `NO_RECORD`, retry "transient", with the block in `detail` (the folder may be newer than that block, or
+  the endpoint may lag: read again, with `atLeast` once a save names its block). Each segment follows the Lens's choice, with its author in `chain`. Every folder on the way
   carries its creator (`owner`, on each step's `folder` and on a folder `target`), read with the record that proves
   it is a folder, at no extra request. No depth limit: a path costs one
   round trip per segment, so object links are the fast (and rename-proof) way to open a file; a path is a lookup that

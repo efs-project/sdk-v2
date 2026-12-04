@@ -149,6 +149,12 @@ export type ReasonCode =
   /** reconcile: this journal holds no attempt with that plan id. */
   | "NOT_IN_JOURNAL"
   /**
+   * INVALID, retry "transient": no record has this id at the block read (`detail` names it). It may be newer than that
+   * block, or this endpoint may lag, so read again (with `atLeast` once a save names its block). A record of another
+   * Type is UNSUPPORTED_PROFILE, retry "never".
+   */
+  | "NO_RECORD"
+  /**
    * A notice, never a failure (SendResult SUBMITTED `notice`, the "notice" SequenceEvent): the chain's base fee is not
    * the one its deployment document states (chain.baseFee.fixed), above or below. The send went at the block's fee;
    * the document needs updating. Wei figures in `detail` only.

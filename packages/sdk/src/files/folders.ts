@@ -489,6 +489,10 @@ export const decodeParent = (
   return { ok: true, value: { status: "PRESENT", owner: x.owner } };
 };
 
+/** @internal INVALID, retry "transient": no record has a folder's id at this read's block. */
+const noRecord = (basis: Basis): Reason =>
+  reason("NO_RECORD", "transient", `no record has this id at block ${basis.blockNumber}`);
+
 /**
  * A reader's refusal status (null when the status is a served one). BASIS_STALE is the chain moving between reads: an
  * UNKNOWN to read again. Every other refusal is one the SDK's well-formed query can't earn from a sound reader (it
@@ -1173,6 +1177,8 @@ type RawHead = {
 /** @internal */
 export type Looked =
   | { status: "NOT_A_FOLDER" }
+  /** No record has the folder's id at this block (a record of another Type is NOT_A_FOLDER). */
+  | { status: "NO_RECORD" }
   | { status: "PRESENT"; selected: FolderRow; candidates: EntryCandidate[]; conflict: boolean }
   | { status: "MASKED"; by: PrincipalId; candidates: EntryCandidate[]; conflict: boolean }
   | { status: "ABSENT_PROVEN" }
@@ -1248,6 +1254,7 @@ export async function lookupAt(
     const fr = decodeParent(ctx.efs, folder, outs[fi]);
     if (!fr.ok) return fr;
     const x = fr.value;
+    if (x.status === "ABSENT_PROVEN") return { ok: true, value: { status: "NO_RECORD" } };
     if (x.status !== "PRESENT") return { ok: true, value: { status: "NOT_A_FOLDER" } };
     if (folderSeen) folderSeen.owner = x.owner;
   }
@@ -1395,7 +1402,9 @@ const validName = (name: string): Uint8Array => {
 /**
  * Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an
  * entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named
- * entries as a list. An invalid name throws MISUSE (checkName's rule in `details`).
+ * entries as a list. An invalid name throws MISUSE (checkName's rule in `details`). A folder id that is not a
+ * files-directory/1 record is INVALID: UNSUPPORTED_PROFILE ("never") for a record of another Type, NO_RECORD
+ * ("transient") when no record has it at the block read.
  */
 export async function lookupEntry(
   efs: Efs,
@@ -1429,6 +1438,16 @@ export async function lookupEntry(
   if (!r.ok)
     return { kind: "efs.entry", status: "UNKNOWN", entry: e, reason: r.reason, basis, evidence };
   // The folder itself is checked in the same batch: a name in something that is not a folder is never "absent".
+  // No record with the folder's id at this block may only mean the folder is newer than it: read again.
+  if (r.value.status === "NO_RECORD")
+    return {
+      kind: "efs.entry",
+      status: "INVALID",
+      entry: e,
+      reason: noRecord(basis),
+      basis,
+      evidence,
+    };
   if (r.value.status === "NOT_A_FOLDER")
     return {
       kind: "efs.entry",
@@ -1536,8 +1555,15 @@ export async function resolvePath(
             chain[i - 1] = { ...prev, target: { ...prev.target, owner: seen.owner } };
         }
         const v = step.value;
-        // The folder segment i-1 pointed at is not a files-directory/1 record: the path cannot continue there.
-        // `from` itself is not a folder: the path never started.
+        // `from` has no record at this block: it may be newer than the block, so read again.
+        if (v.status === "NO_RECORD" && i === 0)
+          return {
+            ok: true,
+            value: { status: "INVALID", segment: 0, reason: noRecord(basis) },
+          };
+        // The folder segment i-1 pointed at is not a files-directory/1 record (nor any record at this block, though an
+        // entry read at the same block names it): the path cannot continue there. `from` itself is not a folder: the
+        // path never started.
         if (v.status === "NOT_A_FOLDER" && i === 0)
           return {
             ok: true,
@@ -1551,7 +1577,7 @@ export async function resolvePath(
               ),
             },
           };
-        if (v.status === "NOT_A_FOLDER")
+        if (v.status === "NOT_A_FOLDER" || v.status === "NO_RECORD")
           return {
             ok: true,
             value: { status: "NOT_A_FOLDER", segment: i - 1, chain: chain.slice(0, i) },
