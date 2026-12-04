@@ -134,7 +134,9 @@ export interface Efs {
   /**
    * Forget the read floor, and ignore the saves the journal has offered so far as floors on this instance: for a
    * dev chain that was reset or rewound (`anvil_reset`, `evm_revert`), where every endpoint is now below a block
-   * this client read and reads stay BEHIND. Never needed on a live chain; a new client starts with no floor.
+   * this client read and reads stay BEHIND. It also starts the record cache over on this client: no record body
+   * cached before it is read again here, and the chain's genesis-block hash is read again. Never needed on a live
+   * chain; a new client starts with no floor.
    */
   resetReadFloor(): void;
   /**
@@ -312,7 +314,10 @@ export function createEfs(config: EfsConfig): Efs {
     // hash only, so a new block (or another endpoint) is verified again in full.
     at: (policy = "latest", o) => pinDeployment(pool, deployment, policy, o, pins),
     readFloor: () => floor.snapshot(),
-    resetReadFloor: () => floor.reset(),
+    resetReadFloor: () => {
+      floor.reset();
+      cache.records.reset();
+    },
     onCaughtUp: (listener, o) => floor.onCaughtUp(listener, o),
     _internal: { pool, fetch: config.fetch, onRequest: config.onRequest, cache, schedule: {} },
   };

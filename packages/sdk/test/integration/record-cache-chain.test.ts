@@ -163,6 +163,30 @@ describe("the app's record cache is keyed by the chain it was filled on", () => 
     expect(c.stats.genesisReads).toBe(1);
   }, 60_000);
 
+  it("resetReadFloor forgets the key: the next read checks the chain again and takes no record from before", async () => {
+    const big = deploymentA.seed.files.find((f) => f.name === "big.bin")?.subjectId as SubjectId;
+    for (const supplied of [true, false]) {
+      const c = counting(deploymentA.genesis.blockNumber);
+      const efs = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment: deploymentA,
+        fetch: c.fetch,
+        ...(supplied ? { cache: { bytes: memoryByteStore() } } : {}),
+      });
+      const o = await openFile(efs, { kind: "file", subject: big });
+      if (o.status !== "PRESENT") throw new Error(o.status);
+      expect((await readBytes(efs, o.file)).grade).toBe("VERIFIED");
+      const warm = c.stats.records;
+      expect((await readBytes(efs, o.file)).grade).toBe("VERIFIED");
+      expect(c.stats.records).toBe(warm); // from the cache
+      // A dev chain was reset or rewound: the app starts over on this client.
+      efs.resetReadFloor();
+      expect((await readBytes(efs, o.file)).grade).toBe("VERIFIED");
+      expect(c.stats.records).toBeGreaterThan(warm); // read again, never from before the reset
+      expect(c.stats.genesisReads).toBe(supplied ? 2 : 0);
+    }
+  }, 60_000);
+
   it("a document without genesis.blockNumber never puts records in the app's store", async () => {
     const keys: string[] = [];
     const store = {

@@ -34,34 +34,60 @@ type RecordOut = readonly [
 const BATCH = 16;
 
 /**
- * Where verified record bodies are kept, and how they are keyed.
- * - `scope` null: the client's own in-memory store, keyed by (chain id, ledger, id). It lives only as long as the
- *   client, so it never outlives the chain it was filled on.
- * - `scope` a block hash: a store the app supplied (it may persist across a reset of a dev chain, which keeps its chain
- *   id and deterministic ledger address). Keyed by (chain id, ledger, the hash of the block at the deployment's
- *   genesis.blockNumber, id), so another chain's records never answer here (an incomplete upload must stay visible).
- * - `scope` undefined: no store for this read (the hash could not be read yet).
+ * Where verified record bodies are kept, and how they are keyed. `scope` gives the words mixed into the key:
+ * - none (`[]`): the client's own in-memory store, keyed by (chain id, ledger, id).
+ * - the hash of the block at the deployment's genesis.blockNumber: a store the app supplied (it may persist across a
+ *   reset of a dev chain, which keeps its chain id and deterministic ledger address), so another chain's records never
+ *   answer here (an incomplete upload must stay visible).
+ * - undefined: no store for this read (that hash could not be read yet).
+ * `reset` (from efs.resetReadFloor) starts a new epoch on this client: a word drawn at random joins the key, so no
+ * entry from before the reset is read on this client again, and the genesis-block hash is read again.
  */
 export interface RecordCache {
   store: ByteStore;
-  scope(s: Session): Promise<Hex | null | undefined>;
+  scope(s: Session): Promise<readonly Hex[] | undefined>;
+  reset(): void;
 }
 
+/** A fresh word for this client's epoch after a reset: it need only differ from every earlier one, never be secret. */
+let epochs = 0;
+const epochWord = (): Hex => {
+  const c = (globalThis as { crypto?: { getRandomValues(a: Uint8Array): Uint8Array } }).crypto;
+  const b = new Uint8Array(32);
+  if (c) c.getRandomValues(b);
+  else for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+  epochs += 1;
+  return keccak256(
+    encodeAbiParameters(
+      [{ type: "bytes32" }, { type: "uint256" }],
+      [bytesToHex(b), BigInt(epochs)],
+    ),
+  );
+};
+
 /** The client's own in-memory record cache. */
-export const ownRecordCache = (store: ByteStore): RecordCache => ({
-  store,
-  scope: async () => null,
-});
+export function ownRecordCache(store: ByteStore): RecordCache {
+  let epoch: Hex | undefined;
+  return {
+    store,
+    scope: async () => (epoch ? [epoch] : []),
+    reset: () => {
+      epoch = epochWord();
+    },
+  };
+}
 
 /**
  * A record cache in a store the app supplied, keyed by the hash of the block at `genesisBlock`. The hash is read once
- * per client (a failed read is tried again on the next read; meanwhile that read uses no store).
+ * per client, and again after a reset (a failed read is tried again on the next read; meanwhile that read uses no
+ * store).
  */
 export function chainScopedRecordCache(store: ByteStore, genesisBlock: bigint): RecordCache {
   let hash: Promise<Hex | undefined> | undefined;
+  let epoch: Hex | undefined;
   return {
     store,
-    scope: (s) => {
+    scope: async (s) => {
       if (!hash) {
         const read = getBlock(s, genesisBlock).then(
           (b) => (b.ok ? lower(b.value.hash) : undefined),
@@ -72,31 +98,34 @@ export function chainScopedRecordCache(store: ByteStore, genesisBlock: bigint): 
           if (h === undefined && hash === read) hash = undefined;
         });
       }
-      return hash;
+      const h = await hash;
+      return h === undefined ? undefined : epoch ? [h, epoch] : [h];
+    },
+    reset: () => {
+      hash = undefined;
+      epoch = epochWord();
     },
   };
 }
 
 /**
- * The cache key of a record on one ledger. Scoped to the chain and ledger (and, in a store the app supplied, the
- * chain's genesis-block hash), so an entry is only ever a record this ledger itself returned as PRESENT (and records
- * are never removed): a body cached from another deployment can never make a file read here when this ledger lacks
- * its records.
+ * The cache key of a record on one ledger. Scoped to the chain and ledger (and to the `scope` words: the chain's
+ * genesis-block hash in a store the app supplied, this client's epoch after a reset), so an entry is only ever a
+ * record this ledger itself returned as PRESENT (and records are never removed): a body cached from another
+ * deployment can never make a file read here when this ledger lacks its records.
  */
-const recordKey = (d: DeploymentInfo, id: Hex, scope: Hex | null): Hex =>
-  scope === null
-    ? keccak256(
-        encodeAbiParameters(
-          [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }],
-          [BigInt(d.chainId), d.ledger, id],
-        ),
-      )
-    : keccak256(
-        encodeAbiParameters(
-          [{ type: "uint256" }, { type: "address" }, { type: "bytes32" }, { type: "bytes32" }],
-          [BigInt(d.chainId), d.ledger, scope, id],
-        ),
-      );
+const recordKey = (d: DeploymentInfo, id: Hex, scope: readonly Hex[]): Hex =>
+  keccak256(
+    encodeAbiParameters(
+      [
+        { type: "uint256" },
+        { type: "address" },
+        ...scope.map(() => ({ type: "bytes32" as const })),
+        { type: "bytes32" },
+      ],
+      [BigInt(d.chainId), d.ledger, ...scope, id],
+    ),
+  );
 
 /**
  * A present record's cache entry: typeId (32 bytes) ‖ body. The record id commits to both, so an entry is checked
@@ -106,7 +135,7 @@ async function fromCache(
   cache: ByteStore | undefined,
   d: DeploymentInfo,
   id: Hex,
-  scope: Hex | null,
+  scope: readonly Hex[],
 ): Promise<LedgerRecord | undefined> {
   if (!cache) return undefined;
   const raw = await cacheGet(() => cache.get(recordKey(d, id, scope)));
@@ -126,7 +155,7 @@ export async function readRecords(
 ): Promise<Step<LedgerRecord[]>> {
   const scope = records ? await records.scope(s) : undefined;
   const cache = scope === undefined ? undefined : records?.store;
-  const key: Hex | null = scope ?? null;
+  const key: readonly Hex[] = scope ?? [];
   const found = new Map<string, LedgerRecord>();
   for (const id of ids) {
     const hit = await fromCache(cache, d, id, key);

@@ -79,6 +79,10 @@ depend on anything in this repository yet.
   - the retry is "transient", and the reason names the gateway's origin as what failed, not the file;
   - the client remembers that origin as a bad gateway: per client instance, in memory only, bounded and expiring;
   - a retry starts at the next location, in the same order `readBytes` uses.
+- **A rewound dev chain keeps the record cache's key.** A store the app supplies is keyed by the hash of the block
+  at the deployment's `genesis.blockNumber`. An `evm_revert` to a point after that block leaves the hash unchanged,
+  so a new client with that store reads records the rewind removed. `resetReadFloor()` starts the cache over on the
+  client that calls it; clearing the store covers every client.
 - **The read floor guards against lag, not lies.** Endpoints are trusted for chain state. A chain shorter than the
   floor (a reset or rewound dev chain) stays BEHIND until `resetReadFloor()` or a reload.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release

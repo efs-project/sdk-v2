@@ -876,7 +876,12 @@ nothing to storage. The persistent store, like the journal, creates no database 
     keeps its chain id and deterministic ledger address, so without it the old chain's records would answer on the
     new one, and an upload the new chain never saw would read as complete. Until that hash is read, a read uses no
     store. A document that names no `genesis.blockNumber` keeps records in the client's memory only.
-  - **The default in-memory store** lives only as long as the client, so it stays keyed by chain id and ledger.
+  - **The default in-memory store** stays keyed by chain id and ledger.
+  - **`efs.resetReadFloor()`** also starts the record cache over on that client, in either store: a word drawn at
+    random joins the key, so nothing cached before it is read again there, and the genesis-block hash is read again.
+  - **A rewind keeps the key:** a chain rewound (`evm_revert`) to a point after its deployment block has the same
+    hash at that block. A new client with the app's store then reads records the rewind removed. Clear the app's
+    store after a rewind, or reset the floor on the client that saw it.
 - **External content** is cached by sha256 and checked against the digest and size on every read. A hit makes no
   request, so no gateway policy is involved: nobody learns anything from it. The PM ruled on this (#19).
   Consequences: bytes allowed once with `allowOrigins` are reused by the same client without asking, and with a
