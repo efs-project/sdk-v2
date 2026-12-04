@@ -910,7 +910,11 @@ waive the ledger's check. The deadline is the basis block's timestamp + `deadlin
 block more than `CLOCK_SKEW_SECONDS` (900) ahead of this device's clock fails over, so an endpoint can never stretch a
 signed deadline past the device's clock + 900 s + the window. A basis in the past only shortens the deadline, which is
 safe: the send fails E_EXPIRED and the part is planned again. The deadline is not taken from the device's clock, so a
-plan's calldata is deterministic (transcript replay and the same-plan resend depend on it).
+plan's calldata is deterministic (transcript replay and the same-plan resend depend on it). A number signed from an
+endpoint's answer (this timestamp; at a send, the gas estimate, the base fee and tip, and a local account's pending
+nonce) is read only as a JSON-RPC quantity, "0x" and hex digits: "" is never 0, a decimal "12" is never twelve, and "0x" or
+null never throws. Anything else is the endpoint's fault (`RPC_ERROR`, `retry: "transient"`) and the next endpoint
+is tried; for the tip alone it counts as no answer (1 gwei).
 
 **Journal (`@efs/sdk/web/journal`, `@efs/sdk/node`):**
 - The lock key is `(chainId, realmId, deploymentId, account)`. The lock is taken *before* an attempt is created, and the journal is re-read once it is held.

@@ -21,6 +21,14 @@ export function isWord(value: unknown): value is Hex {
 export function isAddress(value: unknown): value is Address {
   return typeof value === "string" && ADDRESS.test(value);
 }
+/**
+ * A JSON-RPC quantity as a bigint: "0x" and at least one hex digit, else undefined. Never a throw and never a guess:
+ * "" is not 0 and "12" is not twelve. A number a send or a plan signs is read only through here, and a reply that
+ * isn't one is the endpoint's fault.
+ */
+export function quantityOf(value: unknown): bigint | undefined {
+  return typeof value === "string" && /^0x[0-9a-fA-F]+$/.test(value) ? BigInt(value) : undefined;
+}
 /** Lowercase canonical form of a hex string (ids are compared and stored lowercase). */
 export function lower<T extends Hex>(value: T): T {
   return value.toLowerCase() as T;

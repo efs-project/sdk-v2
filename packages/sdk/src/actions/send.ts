@@ -7,7 +7,7 @@ import { onEndpoint, type PoolResult, type Step } from "../chain/pool.js";
 import type { Eip1193Like, RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
-import { type Address, type Hex, lower } from "../core/hex.js";
+import { type Address, type Hex, lower, quantityOf } from "../core/hex.js";
 import { errorAbi } from "../generated/abis.js";
 import { ERROR_CATALOG } from "../generated/errors.js";
 import { planGasLimit } from "./gaslimit.js";
@@ -373,7 +373,17 @@ export async function estimate(
       const out = await s.request("eth_estimateGas", [
         { from: plan.account, to: plan.ledger, data: plan.calldata },
       ]);
-      if (out.ok) return { ok: true, value: { gas: BigInt(out.result as Hex) } };
+      if (out.ok) {
+        // Only a quantity: "" is not 0 gas, and "0x" never throws out of the pool. Else the next endpoint.
+        const gas = quantityOf(out.result);
+        return gas === undefined
+          ? {
+              ok: false,
+              retryElsewhere: true,
+              reason: reason("RPC_ERROR", "transient", "eth_estimateGas answered no quantity"),
+            }
+          : { ok: true, value: { gas } };
+      }
       if (out.kind === "rpc") {
         const rev = decodeRevert(revertData(out));
         if (rev) return { ok: true, value: { revert: rev } };
@@ -421,10 +431,6 @@ const DEFAULT_TIP = 1_000_000_000n;
 
 /** The fees a send uses (feesOf), with FIXED_FEE_CHANGED when the block's fixed fee is not the document's. */
 type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notice?: Reason };
-
-/** A JSON-RPC quantity as a bigint: "0x" and at least one hex digit, else undefined (never a throw, never a guess). */
-const quantityOf = (x: unknown): bigint | undefined =>
-  typeof x === "string" && /^0x[0-9a-fA-F]+$/.test(x) ? BigInt(x) : undefined;
 
 /**
  * The fees from one endpoint's answers to eth_getBlockByNumber("latest") and eth_maxPriorityFeePerGas. Never
@@ -710,10 +716,21 @@ export async function sendPlan(
               retryElsewhere: true,
               reason: reason("RPC_UNAVAILABLE", "transient"),
             };
+          // The nonce signed, so only a quantity a number holds exactly: "" is never nonce 0 (the node would answer
+          // "nonce too low", and the send would read as one a node saw). Else the next endpoint.
+          const nonce = quantityOf(n.result);
+          if (nonce === undefined || nonce > BigInt(Number.MAX_SAFE_INTEGER))
+            return {
+              ok: false,
+              retryElsewhere: true,
+              reason: reason(
+                "RPC_ERROR",
+                "transient",
+                "the account's pending nonce is not a quantity",
+              ),
+            };
           const f = feesFrom(efs, block, tip);
-          return f.ok
-            ? { ok: true, value: { nonce: Number(BigInt(n.result as Hex)), ...f.value } }
-            : f;
+          return f.ok ? { ok: true, value: { nonce: Number(nonce), ...f.value } } : f;
         },
         o,
       );

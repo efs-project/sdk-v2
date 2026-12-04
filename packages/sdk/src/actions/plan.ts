@@ -7,7 +7,7 @@ import { callsAt } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, reason } from "../core/errors.js";
-import { type Address, type Hex, lower } from "../core/hex.js";
+import { type Address, type Hex, lower, quantityOf } from "../core/hex.js";
 import { ingressAbi, ledgerAbi } from "../generated/abis.js";
 import { keyPrincipal, nativeIntentDigest } from "../protocol/keys.js";
 import { EMPTY_GUARD, encodeGuard, guardGrid, guardOver, type PartGuardHead } from "./guard.js";
@@ -239,7 +239,14 @@ export async function planPublication(
     async (s) => {
       const block = await s.request("eth_getBlockByHash", [basis.blockHash, false]);
       if (!block.ok) return { ok: false, retryElsewhere: true, reason: block.reason };
-      const timestamp = BigInt((block.result as { timestamp: Hex }).timestamp);
+      // The deadline is signed from it: only a quantity ("" is never 1970). Else the next endpoint.
+      const timestamp = quantityOf((block.result as { timestamp?: unknown } | null)?.timestamp);
+      if (timestamp === undefined)
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason("RPC_ERROR", "transient", "the basis block carries no timestamp"),
+        };
       const outs = await callsAt(s, basis.blockHash, [
         {
           to: d.ledger,
