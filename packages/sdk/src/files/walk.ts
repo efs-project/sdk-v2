@@ -83,7 +83,10 @@ export type FolderAll =
     }
   | {
       kind: "efs.folderAll";
-      /** The first page was not PRESENT: its own status and reason (ABSENT_PROVEN is never "an empty folder"). */
+      /**
+       * The first page was not PRESENT: its own status and reason (ABSENT_PROVEN is never "an empty folder"). Or it
+       * came back with the caller's own `cursor` as its `next`: UNKNOWN, RPC_ERROR transient (retry from that cursor).
+       */
       status: "ABSENT_PROVEN" | "UNKNOWN" | "INVALID";
       folder: ParentRef;
       reason: Reason;
@@ -144,7 +147,7 @@ export async function* walkFolder(
  * is the cursor it was read from is dropped and stops the walk the same way (RPC_ERROR, transient). A later page whose
  * cursor went stale (BASIS_STALE, after-replan) is UNKNOWN with that reason and no `next`: no cursor would ever read
  * on, so list again from the start. So "every page was read" is "no `next` and no `reason`". A first page that is not
- * PRESENT is the answer, with its own status.
+ * PRESENT is the answer, with its own status; a first page that repeats the caller's `cursor` is UNKNOWN.
  */
 export async function listFolderAll(
   efs: Efs,
@@ -191,6 +194,16 @@ export async function listFolderAll(
     }
     // Its rows are read again from `cursor` once an endpoint moves on: keeping them now would repeat them.
     if (repeatsCursor(page, cursor)) {
+      // On the first page (the caller's own cursor) nothing was gathered: UNKNOWN, retry from that cursor.
+      if (!first)
+        return {
+          kind: "efs.folderAll",
+          status: "UNKNOWN",
+          folder: page.folder,
+          reason: stuck(),
+          basis: page.basis,
+          evidence: { attempts, requests },
+        };
       failed = stuck();
       break;
     }

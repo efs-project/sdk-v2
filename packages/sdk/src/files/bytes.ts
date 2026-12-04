@@ -375,7 +375,6 @@ export function openResult(v: RevisionOpen, basis: Basis, evidence: Evidence): O
       };
 }
 
-/** @internal What one revision resolves to: the opened file, or why it cannot be opened. */
 /**
  * @internal The reasons resolveRevision gives a revision whose record decoded but whose DESCRIPTOR this SDK can't open
  * (encrypted content, a malformed or unknown descriptor): hash-checked data the chain admitted, never a reply's fault.
@@ -387,6 +386,7 @@ const refusedDescriptor = (r: Reason): Reason => {
   return r;
 };
 
+/** @internal What one revision resolves to: the opened file, or why it cannot be opened. */
 export type RevisionOpen =
   | { status: "PRESENT"; file: OpenedFile }
   | { status: "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID"; reason?: Reason };
@@ -615,7 +615,9 @@ export interface BytesOpts extends CallOpts {
   /**
    * When the revision's own location fails, read the digest list and try other locations of the same bytes (default
    * true): a few batched RPC reads (the list, each entry's admission, publisher and record) and then those locations,
-   * within six timeouts in all. False: the revision's own location only.
+   * within six timeouts in all. False: the revision's own location only. The list is used whole or not at all: an
+   * entry no endpoint reads right (an admitted record every endpoint calls absent) leaves no other location to try
+   * (a FAILED "digest-list" attempt), never a guess at a shorter list.
    */
   otherLocations?: boolean;
 }

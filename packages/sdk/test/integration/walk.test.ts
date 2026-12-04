@@ -230,5 +230,16 @@ describe("walkFolder and listFolderAll", () => {
       }
       expect(pages.map((p) => p.status)).toEqual(["PRESENT", "UNKNOWN"]);
     });
+
+    it("hands back the caller's own cursor on the first page: UNKNOWN, never a crash", async () => {
+      const { first, liar } = await secondPage((page, cont) => ({ ...page, next: cont }));
+      const from = first.next as NonNullable<typeof first.next>;
+      const all = await listFolderAll(liar, home, { lens, limit: 2, cursor: from });
+      expect(all).toMatchObject({
+        kind: "efs.folderAll",
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR", retry: "transient" },
+      });
+    });
   });
 });
