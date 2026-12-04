@@ -715,7 +715,10 @@ as written, with no percent-decoding. An empty name (`"a//b"`, a trailing "/") o
 - **`from`** defaults to the Realm's root folder (`deployment.root`).
 - **The Lens.** With no `lens`, the path is resolved and the file opened under the client's default Lens, exactly as
   resolvePath and openFile do on their own. readPath has no default of its own, so when the default changes (an
-  Everyone Lens, for example), it changes there, in one place.
+  Everyone Lens, for example), it changes there, in one place. When the file's own location fails, the other
+  locations `readBytes` tries are ordered by the client's default Lens, as `readBytes` always orders them, not by
+  `lens`.
+- **`maxBytes`** reaches `readBytes`: a larger file is `UNAVAILABLE` `TOO_LARGE` at `stage: "bytes"`, never read.
 - **`readText`** decodes the verified bytes as UTF-8 with a fatal decoder, after removing one leading byte order mark
   (EF BB BF; a second stays in the text): `VERIFIED { text }`, or `NOT_TEXT` (`stage: "decode"`, with the bytes),
   never replacement characters.
@@ -865,13 +868,20 @@ against the file's length and sha256:
   publisher and record), then those locations. `otherLocations: false` (BytesOpts) reads the revision's own location
   only.
 - **Listing them (F2):** `otherLocations(efs, file, { lens?, atLeast? })` reads the same list as its own read, for
-  an app that shows "also at": PRESENT with `locations` (each `{ location, publisher, onLedger?, stranger? }`) in the
-  order a whole-file read tries them, under `lens` (default: the client's default Lens, the one `readBytes` orders
-  by), with `coverage`, `basis` and `evidence`. The file's own locations are left out. `coverage` has FolderCoverage's
-  shape: COMPLETE; PARTIAL with `why` INDEX_PARTIAL (the index cannot vouch for the whole list) or LIMIT (more than
-  `MAX_SIBLINGS` entries; there is no `next`); or UNKNOWN with a `reason` (the index does not vouch yet). **Not
-  COMPLETE never means "no other location."** INVALID: the deployment keeps no digest list. UNKNOWN: no endpoint
-  gave a reply that reads. Pass `atLeast` (a save's `visibleAt`) to read your own `planAddLocation` back.
+  an app that shows "also at": PRESENT with `locations` (each `{ location, publisher, onLedger?, stranger?,
+  withdrawn? }`) in the order a whole-file read tries them, under `lens` (default: the client's default Lens, the one
+  `readBytes` orders by), with `coverage`, `basis` and `evidence`. Not listed: the file's own locations, a location an
+  outside author published that is not a carrier locator, and a record no read could use (encrypted, remote-only,
+  another length). A location whose every publication was withdrawn is listed last with `withdrawn: true`, only
+  because a whole-file read may still try it. `coverage` has FolderCoverage's shape: COMPLETE; PARTIAL with `why`
+  INDEX_PARTIAL (the index cannot vouch for the whole list) or LIMIT (more than `MAX_SIBLINGS` entries: the oldest 16
+  and the newest 16 are read; there is no `next`); or UNKNOWN with a `reason` (the index does not vouch yet). The
+  index's word comes first: a list it does not vouch for is UNKNOWN or INDEX_PARTIAL, however long. **Not COMPLETE
+  never means "no other location."** The statuses: PRESENT; INVALID when the deployment keeps no digest list (or every
+  endpoint names another live index); UNKNOWN when the deployment isn't verified or no endpoint gave a reply that
+  keeps the chain's rules. An endpoint that drops or swaps an entry (an admitted record it calls absent, a record of
+  another digest) is skipped for the next: never a shorter list. Pass `atLeast` (a save's `visibleAt`) to read your
+  own `planAddLocation` back.
 
 Every location still goes through the gateway policy. A file whose descriptor is a remote-only `files-content/1`
 (no location of its own) is read the same way. `planAddLocation` publishes another location (below).

@@ -56,7 +56,7 @@ counted as v1 not having the feature.
 |---|---|---|---|---|
 | External content | `mirrors: string[]` with the bytes; the SDK hashed them | `ExternalContent {locator, length, sha256}`, one locator per revision | PARTIAL | S |
 | Add a location later | `mirrors.add` | `planAddLocation` (files/location.ts) | SAME | – |
-| List a file's locations | `mirrors.list(dataUID, { lens })` | `otherLocations` (files/siblings.ts): the digest list in the order a read tries it, each with its publisher, with coverage | SAME | – |
+| List a file's locations | `mirrors.list(dataUID, { lens })` | `otherLocations` (files/siblings.ts): the digest list in the order a read tries it under a Lens, each with its publisher (`stranger` outside the Lens, `withdrawn` last), with coverage; at most the oldest and newest 16 of a longer list (LIMIT) | SAME | – |
 | Remove a location | `mirrors.remove` (revoke) | none; `ACTION.WITHDRAW` exists and is priced, but no planner uses it | MISSING | M |
 | Check a location before publishing | parsed only | fetched and checked (length, sha256); LOCATION_UNVERIFIED; `checkRetrieval` | V2-ONLY | – |
 | Schemes | ipfs, ar, bzz, https, http, data, web3, magnet, and any custom scheme (ADR-0056); 8,192 B | https, http, ipfs, ar, bzz, data, web3; canonical spelling; 2,048 B | PARTIAL (no ruling found) | L |
@@ -75,7 +75,7 @@ counted as v1 not having the feature.
 | Metadata without bytes | `locate`, `info`, `exists` | `openFile`, `lookupEntry` | SAME | – |
 | Folder listing | `fs.list` → iterator, `byPage`, `toArray` | `listFolder` (one page, ≤ 64); `walkFolder` (every page) and `listFolderAll` (bounded) in files/walk.ts | SAME | – |
 | Look up one name | `exists`, `locate` | `lookupEntry` (the Lens's choice, every candidate, `conflict`) | SAME | – |
-| Path resolution | from the root, opt-in symlinks | `resolvePath` (each segment's author), `openPath`, `openHome`, `folderNames` | PARTIAL (no default root) | S |
+| Path resolution | from the root, opt-in symlinks | `resolvePath` from an explicit parent (each segment's author), `readPath` from the Realm root, `openPath`, `openHome`, `folderNames` | PARTIAL (no symlinks) | S |
 | Default Lens | `opts.lens` → config → the wallet → the system account | `o.lens ?? efs.lens.default` (the document's `defaultLensPrincipals`) | SAME | – |
 | Mine first, place | build it yourself | `efs.lens.mineFirst`, `efs.lens.place` | V2-ONLY | – |
 | An explicit Lens | `lens(addrs)` up to 20; `identity('x.eth')` | `efs.lens.from(...)` up to 64; no ENS | PARTIAL | M |
@@ -138,11 +138,12 @@ counted as v1 not having the feature.
 
 **S, SDK only:**
 1. **Built.** **Read by path in one call:** `readText` / `readJson` / `readPath` from `efs.deployment.root`, returning results, not throwing.
-2. **Built.** **Walk a folder:** an async iterator and a bounded `toArray` over `listFolder`, paging on while coverage is PARTIAL.
+2. **Built.** **Walk a folder:** an async iterator and a bounded `toArray` over `listFolder`, paging on while a page has `next`.
 3. **Built.** **One stance at (topic, thing):** `tagAt(place, thing, {lens})`, the deciding author and each Lens author's number.
    This is what an "is this nsfw under my Lens?" check needs.
-4. **Built.** **`efs.capabilities` says false for features that ship:** `tags` and `homes` are hard-coded false (client.ts).
-   Nothing reads them today (client-v2 doesn't); they should be derived from the document or removed.
+4. **Built.** **`efs.capabilities` from the document:** `tags` is true when the document names the three topic readers,
+   `homes` is true (every files deployment), and `properties`, `lists` and `web3Gateway` stay false, each until its gap
+   ships. They were hard-coded false; nothing read them (client-v2 doesn't).
 5. **Several locations in one save, and external content from bytes:** `locators: string[]`, and a form that computes
    length and sha256 itself.
 6. **Account capabilities:** EOA, smart or 7702 by `getCode`, with the EIP-5792 capabilities.

@@ -45,7 +45,7 @@ export const PURPOSES = {
   "head": "0x2aff50c30ebccff5d8992943840917312d756200f3a504ececd8a3265ed547ee",
   /** A folder entry: `BIND(FOLDER, parent directory record or home, keccak(name) → file subject or directory record)`. */
   "folder": "0x8316732a0c2362b6d10c2442783a1b6b974d8647b23379f9dee65b576fa4afcf",
-  /** A tag: `BIND(TAG, topic, role = thing → thing)` with a strength; "not this" is the same position with target 0. */
+  /** A tag: `BIND(TAG, place (a topic id or homeId(address)), role = thing → thing)` with a strength; "not this" is the same position with target 0. */
   "tag": "0x0c188a98152f479eeaea5b4d414383b83c66920c872f6eac8d681113dd6f65db",
   /** A property, one value per author per key: `BIND(PROPERTY, subject, key → value)`. Labels use it (`label:<lang>` keys). */
   "property": "0x2f6e2c067a273babd6f052511fa0fbbefd946138147520281191a783c01d2243",

@@ -182,7 +182,7 @@ const files = {};
     [
       "tag",
       purposes.TAG,
-      'A tag: `BIND(TAG, topic, role = thing → thing)` with a strength; "not this" is the same position with target 0.',
+      'A tag: `BIND(TAG, place (a topic id or homeId(address)), role = thing → thing)` with a strength; "not this" is the same position with target 0.',
     ],
     [
       "property",

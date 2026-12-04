@@ -93,8 +93,8 @@ export function subjectId(creator: PrincipalId, salt: Hex): SubjectId {
 }
 /**
  * A position's key: a purpose (`PURPOSES`), the subject it is about and the role within it. A folder entry's is
- * (`PURPOSES.folder`, the folder's record id or the home's principal, keccak256 of the name's bytes). Each author
- * binds at most one value at a position. The Keys.sol derivation.
+ * (`PURPOSES.folder`, the folder's record id or the home's address left-padded to 32 bytes (homeId), keccak256 of the
+ * name's bytes). Each author binds at most one value at a position. The Keys.sol derivation.
  */
 export function positionKey(purpose: Hex, subject: Hex, role: Hex): Hex {
   return k([W, W, W, W], [DOMAINS.position, purpose, subject, role]);
