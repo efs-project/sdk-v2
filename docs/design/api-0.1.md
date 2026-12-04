@@ -496,9 +496,17 @@ chunks), `maxBytes` (the buffering cap for external files) and `signal`.
   and `unverifiedChunks` in `@efs/sdk/files` is the iterator form. External bytes are emitted as they arrive, before
   they can be verified, and `result` (which never rejects) settles to VERIFIED or MISMATCH once the whole body has
   been read. A MISMATCH also errors the stream. Fail-over to the next location happens only before the first byte.
-  Whole files only. Nothing is buffered, so `maxBytes` does not apply. `gateways.timeoutMs` bounds the time to the
-  headers and the idle time between chunks. Ledger layouts are verified per chunk and settle VERIFIED. Verified
-  seeking into IPFS content will come from per-block CID verification, never from unverified ranges.
+  Whole files only. An https or content-addressed answer is streamed as it arrives, whatever the file's size, with
+  three exceptions, each read whole and verified before any byte is emitted, within `gateways.maxBytes`:
+  - an id that can serve other bytes later (bzz://);
+  - a web3:// location;
+  - an answer whose declared length differs from the file's (a compressed answer, say).
+
+  Over the cap, the first two are skipped (an over-cap web3 location is TOO_LARGE before any request, so it never
+  redirects). An answer whose length differs is tried last, after every other location, and then streamed.
+  `gateways.timeoutMs` bounds the time to the headers and the idle time between chunks. Ledger layouts are verified
+  per chunk and settle VERIFIED. Verified seeking into IPFS content will come from per-block CID verification, never
+  from unverified ranges.
 
 /** A name as text (encoded to UTF-8 as given; the SDK never re-normalizes it) or as exact bytes. */
 export type NameInput = string | Uint8Array;

@@ -3,6 +3,7 @@
 // own RPC, chunk by chunk, verified against the file's sha256 like any external location.
 import { readFileSync } from "node:fs";
 import { describe, expect, inject, it } from "vitest";
+import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Hex, RecordId, SubjectId } from "../../src/core/hex.ts";
 import { type OpenedFile, openFile, readBytes } from "../../src/files/bytes.ts";
@@ -138,5 +139,104 @@ describe("web3:// reads (fixture gateway)", () => {
     for await (const p of u) m += p.length;
     expect(m).toBe(20_000);
     expect((await u.result).grade).toBe("VERIFIED");
+  });
+});
+
+// A web3 location over the client's cap is TOO_LARGE before any request, so it never redirects: a redirect target is
+// only ever queued for a file within the cap, and a gateway is only deferred (tried last) over it. The seed's
+// remote.txt answers 307 to a web3 address with no contract; the https gateways are fakes on this client's fetch.
+describe("web3 redirects and a deferred gateway (one queue)", () => {
+  const TEXT = new TextEncoder().encode("Meeting at 10:00.\n"); // readme.txt's bytes, so its claim verifies
+  /** Fake https gateways (per URL, the Content-Length they declare); everything else goes to the fixture's RPC. */
+  const withGateways = (declared: Record<string, number>, maxBytes?: bigint) => {
+    const fetched: string[] = [];
+    const fetchImpl: FetchLike = async (url, init) => {
+      if (!url.startsWith("https://")) {
+        const res = await fetch(url, init as RequestInit);
+        const text = await res.text();
+        return {
+          ok: res.ok,
+          status: res.status,
+          headers: res.headers,
+          text: async () => text,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      }
+      fetched.push(url);
+      const length = declared[url];
+      if (length === undefined)
+        return {
+          ok: false,
+          status: 404,
+          headers: { get: () => null },
+          text: async () => "",
+          arrayBuffer: async () => new ArrayBuffer(0),
+        };
+      const parts = [TEXT.slice(0, 8), TEXT.slice(8)];
+      let i = 0;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (n: string) => (n === "content-length" ? String(length) : null) },
+        text: async () => "",
+        arrayBuffer: async () => new ArrayBuffer(0),
+        body: {
+          getReader: () => ({
+            read: async () =>
+              i < parts.length ? { done: false, value: parts[i++] } : { done: true },
+            cancel: async () => {},
+          }),
+        },
+      };
+    };
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: fetchImpl,
+      cache: { bytes: noBytes },
+      gateways: {
+        allowSchemes: ["web3", "https"],
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+      },
+    });
+    return { client, fetched };
+  };
+  const A = "https://a.example/f";
+  const B = "https://b.example/f";
+  const file = (...https: string[]): OpenedFile => ({
+    ...at(`${SEED_URL}docs/remote.txt`, "readme.txt"),
+    locations: [
+      { scheme: "web3", uri: `${SEED_URL}docs/remote.txt` },
+      ...https.map((uri) => ({ scheme: "https", uri })),
+    ],
+  });
+  const run = async (efs: ReturnType<typeof withGateways>["client"], f: OpenedFile) => {
+    const u = unverifiedChunks(efs, f);
+    const got: Uint8Array[] = [];
+    for await (const p of u) got.push(p);
+    return { bytes: new TextDecoder().decode(Buffer.concat(got)), result: await u.result };
+  };
+
+  it("within the cap: the redirect is followed in place, and an unlike length is read whole, not deferred", async () => {
+    const g = withGateways({ [A]: 7, [B]: TEXT.length });
+    const { bytes, result } = await run(g.client, file(A, B));
+    expect(bytes).toBe("Meeting at 10:00.\n");
+    expect(result.grade).toBe("VERIFIED");
+    expect(result.attempts.map((a) => a.outcome)).toEqual(["REDIRECTED", "FAILED", "VERIFIED"]);
+    expect(g.fetched).toEqual([A]);
+  });
+
+  it("over the cap: the web3 location is TOO_LARGE and never followed; the unlike gateway is tried last", async () => {
+    const g = withGateways({ [A]: 7, [B]: TEXT.length }, 8n);
+    const { bytes, result } = await run(g.client, file(A, B));
+    expect(bytes).toBe("Meeting at 10:00.\n");
+    expect(result.attempts.map((a) => a.outcome)).toEqual(["TOO_LARGE", "FAILED", "VERIFIED"]);
+    expect(g.fetched).toEqual([A, B]);
+    // With no other gateway, the deferred one is streamed last and verifies.
+    const only = withGateways({ [A]: 7 }, 8n);
+    const last = await run(only.client, file(A));
+    expect(last.bytes).toBe("Meeting at 10:00.\n");
+    expect(last.result.attempts.map((a) => a.outcome)).toEqual(["TOO_LARGE", "FAILED", "VERIFIED"]);
+    expect(only.fetched).toEqual([A, A]);
   });
 });
