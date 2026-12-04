@@ -249,6 +249,8 @@ export async function planEditFile(
   const asked = askedMediaType(input.mediaType);
   const me = lower(writer.principal) as PrincipalId;
   const lens = input.lens ?? efs.lens.default;
+  if (uniquePrincipals(lens.principals).length > 64)
+    throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
   const content = input.content;
   checkContent(content);
   const maxParts = o.maxParts ?? 64;

@@ -23,6 +23,7 @@ import {
   headSnapshotHash,
   type PartGuardHead,
 } from "../actions/guard.js";
+import { decodeRevert } from "../actions/send.js";
 import type { PlannedAction } from "../actions/split.js";
 import type { CallRequest } from "../chain/basis.js";
 import type { Step } from "../chain/pool.js";
@@ -80,8 +81,14 @@ export function readTerm(h: HeadRead): GuardTerm {
   return Number(h.targetKind) !== 0 ? "twoWords" : "oneWord";
 }
 
-/** The most heads one headSnapshots call answers (n·m ≤ maxReadCount; one principal per call here). */
-export const SNAPSHOT_CHUNK = 256;
+/**
+ * The most positions one headSnapshots call over `principals` principals takes: LedgerViews refuses more than
+ * limits.maxReadSetPositions positions (E_READSET_SHAPE 2) and more than limits.maxReadCount heads in all (5).
+ */
+export function snapshotChunk(d: DeploymentInfo, principals: number): number {
+  const byCount = Math.floor(d.limits.maxReadCount / Math.max(1, principals));
+  return Math.max(1, Math.min(d.limits.maxReadSetPositions, byCount));
+}
 
 /** LedgerViews.headSnapshots(ledger, principals, positions): position-major snapshots and stored targets. */
 export function headSnapshotsCall(
@@ -99,17 +106,37 @@ export function headSnapshotsCall(
   };
 }
 
-/** A headSnapshots reply of `count` heads, or the endpoint's fault (fail over). */
+/** Revert data inside a JSON-RPC error's `data` (nodes nest it differently). */
+const revertDataOf = (d: unknown): unknown =>
+  typeof d === "string" ? d : (d as { data?: unknown } | undefined)?.data;
+
+/** A headSnapshots reply of `count` heads, or the endpoint's fault (fail over), or the reader's bound (no failover). */
 export function decodeHeadSnapshots(
   out: RpcOutcome | undefined,
   count: number,
 ): Step<{ snapshots: readonly Hex[]; targets: readonly Hex[] }> {
-  if (!out?.ok)
+  if (!out?.ok) {
+    // The reader refusing the read-set's shape is its bound, not a bad node: every endpoint answers the same.
+    const rev = out?.kind === "rpc" ? decodeRevert(revertDataOf(out.data)) : null;
+    if (rev?.error === "E_READSET_SHAPE")
+      return {
+        ok: false,
+        retryElsewhere: false,
+        reason: {
+          ...reason(
+            "LIMIT_EXCEEDED",
+            "never",
+            `headSnapshots refused ${count} heads in one call (E_READSET_SHAPE ${String(rev.args?.[0] ?? "?")})`,
+          ),
+          revert: rev,
+        },
+      };
     return {
       ok: false,
       retryElsewhere: true,
       reason: out ? out.reason : reason("RPC_UNAVAILABLE", "transient"),
     };
+  }
   let snapshots: readonly Hex[];
   let targets: readonly Hex[];
   try {

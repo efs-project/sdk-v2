@@ -128,6 +128,7 @@ export async function fileNames(
   if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
     throw misuse(`scan is 1 to ${MAX_SCAN}`);
   const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const d = efs.deployment;
   const family = d.index.backlinkFamily;
   const none: Evidence = { attempts: [], requests: 0 };

@@ -70,7 +70,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
-  SNAPSHOT_CHUNK,
+  snapshotChunk,
   withGuard,
 } from "./guardheads.js";
 import { type RetrievalCheck, unverifiedLocation } from "./location.js";
@@ -331,7 +331,7 @@ async function readSeen(
   const headSubjects = o.subjectHeads === false ? [] : subjects;
   const headPositions = headSubjects.map((x) => lower(positionKey(PURPOSES.head, x, ZERO_WORD)));
   const snapChunks = o.snapshots
-    ? chunks([...uniquePlaces.map((p) => lower(p.position)), ...headPositions], SNAPSHOT_CHUNK)
+    ? chunks([...uniquePlaces.map((p) => lower(p.position)), ...headPositions], snapshotChunk(d, 1))
     : [];
   calls.push(...snapChunks.map((c) => headSnapshotsCall(d, [me], c)));
   if (calls.length === 0)

@@ -264,7 +264,7 @@ export interface FolderRef { kind: "folder"; recordId: RecordId }              /
 export interface FileRef { kind: "file"; subject: SubjectId }                  // a stable file identity
 export interface RevisionRef { kind: "revision"; recordId: RecordId; file: SubjectId }
 
-export interface Lens { principals: readonly PrincipalId[] }                    // ordered, ≤ 64
+export interface Lens { principals: readonly PrincipalId[] }                    // ordered, ≤ 64 (more: MISUSE)
 export type LensInput = Lens | readonly (PrincipalId | Address)[] | "default";
 
 export interface CallOpts { signal?: AbortSignal }
@@ -987,7 +987,9 @@ target too, so an endpoint's false head report reverts instead of turning a revi
   position's role for a removed TAG, SAME or BROADER head; for a removed FOLDER, HEAD or PROPERTY head its stored last
   bound target, from `LedgerViews.headSnapshots` `targets`, read in the same batch at the same basis. The same call's
   `snapshots` are a **consistency check**: each is compared with the computed hash and a difference fails over to the
-  next endpoint before any review is shown. A snapshot is never an expected value.
+  next endpoint before any review is shown. A snapshot is never an expected value. The snapshots are read in calls of
+  at most `limits.maxReadSetPositions` (128) positions; a call the reader refuses for its shape (`E_READSET_SHAPE`) is
+  `UNKNOWN` with `LIMIT_EXCEEDED` (`retry: "never"`), never a bad node.
 - **A restore** binds the target it hashed: the head's stored last bound target (no depth limit), its kind the head's
   own `targetKind`. Unguarded, the binding's history (`historyAt`, as `listRemoved` shows it) must name the same
   target too, else the plan fails over; a history past the walk's bound refuses HISTORY_UNKNOWN as before.

@@ -230,6 +230,7 @@ export async function fileVersions(
     (p) => lower(p) as PrincipalId,
   );
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
+  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const limit = o.limit ?? MAX_VERSIONS_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VERSIONS_PAGE)
     throw misuse(`limit must be 1 to ${MAX_VERSIONS_PAGE}`);

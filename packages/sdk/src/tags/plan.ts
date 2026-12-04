@@ -37,8 +37,8 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
-  SNAPSHOT_CHUNK,
   type Snapshot,
+  snapshotChunk,
   writtenTerm,
 } from "../files/guardheads.js";
 import { checkedGasSetup, type GasOpts } from "../files/plan.js";
@@ -412,8 +412,8 @@ async function plan(
       // The guard's consistency check, in the same batch: the endpoint's own snapshots of your heads here.
       const snapIdx: { at: number; from: number; count: number }[] = [];
       if (guard.on)
-        for (let k = 0; k < positions.length; k += SNAPSHOT_CHUNK) {
-          const chunk = positions.slice(k, k + SNAPSHOT_CHUNK);
+        for (let k = 0, n = snapshotChunk(d, 1); k < positions.length; k += n) {
+          const chunk = positions.slice(k, k + n);
           snapIdx.push({
             at: calls.push(headSnapshotsCall(d, [me], chunk)) - 1,
             from: k,

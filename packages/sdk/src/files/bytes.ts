@@ -568,6 +568,8 @@ export async function openFile(
   target: FileRef | RevisionRef,
   o: ReadOpts = {},
 ): Promise<OpenResult> {
+  if (o.lens && uniquePrincipals(o.lens.principals).length > 64)
+    throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED") {

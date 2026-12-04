@@ -106,6 +106,64 @@ type Edge = {
 };
 
 /**
+ * @internal Each id's topic kind (word page or path record), from LedgerViews.records in calls of at most
+ * limits.maxReadIds ids, all in one batch at the basis. The validator admits a first SAME or BROADER only between
+ * topics, so a record that is not one is the endpoint's fault (fail over). A call the reader refuses as too large is
+ * its bound, not a bad node: LIMIT_EXCEEDED, never, with no failover.
+ */
+async function topicKinds(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  ids: readonly Hex[],
+  what: "SAME" | "BROADER",
+): Promise<Step<Map<Hex, "word" | "path">>> {
+  const d = ctx.efs.deployment;
+  const t = topicTypesOf(d);
+  const kinds = new Map<Hex, "word" | "path">();
+  if (!ids.length) return { ok: true, value: kinds };
+  const bound = d.limits.maxReadIds;
+  const parts: (readonly Hex[])[] = [];
+  for (let k = 0; k < ids.length; k += bound) parts.push(ids.slice(k, k + bound));
+  ctx.requests += parts.length;
+  const outs = await callsIn(
+    s,
+    basis.blockHash,
+    parts.map((part) => callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, part])),
+  );
+  for (const [k, part] of parts.entries()) {
+    const rec = decoded<[readonly number[], readonly { typeId: Hex }[]]>(
+      ledgerViewsAbi,
+      "records",
+      outs[k],
+    );
+    if (!rec.ok) return rec;
+    if (rec.value[0].some((x) => chainStatus(x) === "LIMIT_EXCEEDED"))
+      return {
+        ok: false,
+        retryElsewhere: false,
+        reason: reason(
+          "LIMIT_EXCEEDED",
+          "never",
+          `records refused ${part.length} ids in one call (the deployment document's limits.maxReadIds is ${bound})`,
+        ),
+      };
+    if (rec.value[0].length !== part.length || rec.value[1].length !== part.length)
+      return badReply("records (one per id)");
+    for (const [i, x] of part.entries()) {
+      const type = lower((rec.value[1][i] as { typeId: Hex }).typeId);
+      if (
+        chainStatus(rec.value[0][i] as number) !== "PRESENT" ||
+        (type !== t.word && type !== t.path)
+      )
+        return badReply(`records (a ${what} end that is not a topic)`);
+      kinds.set(x, type === t.word ? "word" : "path");
+    }
+  }
+  return { ok: true, value: kinds };
+}
+
+/**
  * @internal Every SAME (or BROADER) edge the Lens keeps at these topics, on one endpoint at the basis, from both
  * sides. `complete` is false when the index does not vouch for a list; `truncated` when one held more than `scan`.
  */
@@ -321,6 +379,7 @@ export async function topicSynonyms(
   const t = topicTypesOf(d);
   const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
+  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const maxHops = o.maxHops ?? MAX_HOPS;
   const maxTopics = o.maxTopics ?? MAX_TOPICS;
   const scan = o.scan ?? MAX_SCAN;
@@ -368,29 +427,9 @@ export async function topicSynonyms(
       const kinds = new Map<Hex, "word" | "path">();
       const kindOf = async (ids: readonly Hex[]): Promise<Step<null>> => {
         const want = [...new Set(ids)].filter((x) => !kinds.has(x));
-        if (!want.length) return { ok: true, value: null };
-        ctx.requests += 1;
-        const [out] = await callsIn(s, basis.blockHash, [
-          callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, want]),
-        ]);
-        const rec = decoded<[readonly number[], readonly { typeId: Hex }[]]>(
-          ledgerViewsAbi,
-          "records",
-          out,
-        );
-        if (!rec.ok) return rec;
-        if (rec.value[0].length !== want.length || rec.value[1].length !== want.length)
-          return badReply("records (one per id)");
-        for (const [i, x] of want.entries()) {
-          const type = lower((rec.value[1][i] as { typeId: Hex }).typeId);
-          // The validator admits a first SAME only between topics: anything else is a reply to refuse.
-          if (
-            chainStatus(rec.value[0][i] as number) !== "PRESENT" ||
-            (type !== t.word && type !== t.path)
-          )
-            return badReply("records (a SAME end that is not a topic)");
-          kinds.set(x, type === t.word ? "word" : "path");
-        }
+        const got = await topicKinds(ctx, s, basis, want, "SAME");
+        if (!got.ok) return got;
+        for (const [x, kind] of got.value) kinds.set(x, kind);
         return { ok: true, value: null };
       };
       /** Breadth first from `start`, `wordsOnly` keeping word page ↔ word page edges. */
@@ -584,6 +623,7 @@ export async function topicBroader(
   const t = topicTypesOf(d);
   const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
+  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const scan = o.scan ?? MAX_SCAN;
   if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
     throw misuse(`scan is 1 to ${MAX_SCAN}`);
@@ -622,30 +662,9 @@ export async function topicBroader(
       if (!e.ok) return e;
       // Each other end's kind (word page or path record): the validator admits a first BROADER only between topics.
       const others = [...new Set(e.value.edges.map((x) => x.to))];
-      const kinds = new Map<Hex, "word" | "path">();
-      if (others.length) {
-        ctx.requests += 1;
-        const [out] = await callsIn(s, basis.blockHash, [
-          callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, others]),
-        ]);
-        const rec = decoded<[readonly number[], readonly { typeId: Hex }[]]>(
-          ledgerViewsAbi,
-          "records",
-          out,
-        );
-        if (!rec.ok) return rec;
-        if (rec.value[0].length !== others.length || rec.value[1].length !== others.length)
-          return badReply("records (one per id)");
-        for (const [i, x] of others.entries()) {
-          const type = lower((rec.value[1][i] as { typeId: Hex }).typeId);
-          if (
-            chainStatus(rec.value[0][i] as number) !== "PRESENT" ||
-            (type !== t.word && type !== t.path)
-          )
-            return badReply("records (a BROADER end that is not a topic)");
-          kinds.set(x, type === t.word ? "word" : "path");
-        }
-      }
+      const got = await topicKinds(ctx, s, basis, others, "BROADER");
+      if (!got.ok) return got;
+      const kinds = got.value;
       const row = (x: Edge): Related => ({
         id: x.to as TopicId,
         kind: kinds.get(x.to) as "word" | "path",
