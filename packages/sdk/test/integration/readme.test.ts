@@ -68,6 +68,11 @@ describe("planReadme and findReadme", () => {
   });
 
   it("a second planReadme in the same place is NAME_TAKEN_MINE, and plans nothing", async () => {
+    // Self-contained: make the first README unless an earlier test already did.
+    const first = await planReadme(efs, w, { folder: home, content: text, lens });
+    if (first.status === "PLANNED")
+      expect((await w.runSequence(first.parts)).state).toBe("COMPLETE");
+    else expect(first).toMatchObject({ refused: [{ code: "NAME_TAKEN_MINE" }] });
     const again = await planReadme(efs, w, { folder: home, content: text, lens });
     expect(again).toMatchObject({ status: "REFUSED", refused: [{ code: "NAME_TAKEN_MINE" }] });
   });

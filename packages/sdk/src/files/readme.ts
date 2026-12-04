@@ -27,7 +27,9 @@ const asciiLower = (s: string) =>
  * as written (no Unicode folding). Null: none on these rows; with one page of a listing, keep reading for more.
  *
  * Pure: it reads nothing. Pass a listing's rows (listFolder, listFolderAll), under the Lens the person sees the
- * folder through: whose README shows is whose entry that Lens shows at the name.
+ * folder through: whose README shows is whose entry that Lens shows at the name. On part of a listing, a case variant
+ * (readme.md) found here can lose to an exact README.md on a page not read yet; to ask for README.md alone in one
+ * read, use lookupEntry with that name.
  */
 export function findReadme(rows: readonly FolderRow[]): FolderRow | null {
   let folded: FolderRow | null = null;

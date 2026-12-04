@@ -141,7 +141,17 @@ describe("readPath, readText and readJson", () => {
     expect([...raw.bytes]).toEqual([...BOM, ...BOM, ...utf8("hi")]);
     const t = await readText(efs, "bom.txt", mine);
     if (t.status !== "VERIFIED") throw new Error(t.status);
-    expect(t.text).toBe("﻿hi");
+    expect(t.text).toBe("\uFEFFhi");
+  });
+
+  it("maxBytes reaches readBytes: a file over it is TOO_LARGE at stage bytes, never read", async () => {
+    const r = await readPath(efs, "bom.txt", { ...mine, maxBytes: 4n });
+    expect(r).toMatchObject({
+      stage: "bytes",
+      status: "UNAVAILABLE",
+      read: { reason: { code: "TOO_LARGE" } },
+    });
+    expect((await readPath(efs, "bom.txt", { ...mine, maxBytes: 8n })).status).toBe("VERIFIED");
   });
 
   it("readText: bytes that are not UTF-8 are NOT_TEXT (stage decode), never replacement characters", async () => {

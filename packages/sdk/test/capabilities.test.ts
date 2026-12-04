@@ -32,4 +32,12 @@ describe("efs.capabilities", () => {
     expect(efs.capabilities.tags).toBe(false);
     expect(efs.capabilities.homes).toBe(true);
   });
+
+  it("one topic reader missing is enough: no tags", () => {
+    for (const reader of ["topicMineReader", "topicEveryoneReader", "topicLookupReader"]) {
+      const partial = structuredClone(doc);
+      delete partial.readers[reader];
+      expect(createEfs({ rpcs, deployment: partial }).capabilities.tags, reader).toBe(false);
+    }
+  });
 });

@@ -106,7 +106,8 @@ function namesOf(path: PathInput): string[] {
  * The Lens: with no `o.lens`, the path is resolved and the file opened under the client's default Lens, exactly as
  * resolvePath and openFile do on their own. readPath adds no default of its own, so when the default changes (an
  * Everyone Lens, for example), it changes there, in one place. The file is opened at a block no older than the one the
- * path was resolved at.
+ * path was resolved at. When the file's own location fails, the other locations readBytes tries (otherLocations) are
+ * ordered by the client's default Lens, as readBytes always orders them, not by `o.lens`.
  *
  * Names are split on "/" and taken as written: no percent-decoding, so a name is exactly the files-name/3 name.
  */
