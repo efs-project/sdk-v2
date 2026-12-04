@@ -245,6 +245,30 @@ export interface CallOpts {
   atLeast?: { blockNumber: bigint; blockHash?: Hex };
 }
 
+/**
+ * `p`, unless the caller's signal fires first: then the caller's own ABORTED. For a promise shared between callers,
+ * which runs on no caller's signal: one caller's abort must never become every later caller's answer.
+ */
+export function untilAborted<T>(p: Promise<T>, signal: AbortSignalLike | undefined): Promise<T> {
+  if (!signal) return p;
+  const fault = () => new EfsFault("ABORTED", "aborted by the caller", { cause: signal.reason });
+  if (signal.aborted) return Promise.reject(fault());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(fault());
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
 /** Throw the caller's own abort reason (an AbortError) if the signal has fired. */
 export function throwIfAborted(signal: AbortSignalLike | undefined): void {
   if (signal?.aborted) {

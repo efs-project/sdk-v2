@@ -3,7 +3,13 @@
 // if that endpoint fails, the whole read restarts on the next endpoint at a fresh basis. Results are never
 // stitched across endpoints or bases. Every endpoint is checked against the expected chain id before first use.
 
-import { type CallOpts, type Reason, reason, throwIfAborted } from "../core/errors.js";
+import {
+  type CallOpts,
+  type Reason,
+  reason,
+  throwIfAborted,
+  untilAborted,
+} from "../core/errors.js";
 import type { Hex } from "../core/hex.js";
 import { ReadFloor } from "./floor.js";
 import type { RpcOutcome, RpcPort, RpcRequest } from "./rpc.js";
@@ -48,8 +54,11 @@ export interface Pool {
   readonly chainId: number;
   readonly ports: readonly RpcPort[];
   readonly timeoutMs: number;
-  /** Per-endpoint chain check results, cached for this pool's lifetime. */
-  readonly checked: Map<string, Promise<Reason | null>>;
+  /**
+   * Per-endpoint chain check results, cached for this pool's lifetime. Keyed by the endpoint itself, never its label:
+   * two endpoints on one origin (paths naming different chains) or two providers labelled alike are each checked.
+   */
+  readonly checked: Map<RpcPort, Promise<Reason | null>>;
   /** The read floor of the Efs instance that owns this pool (chain/floor.ts). */
   readonly floor: ReadFloor;
 }
@@ -73,30 +82,37 @@ export interface Session {
 }
 
 function checkChain(pool: Pool, port: RpcPort, o: CallOpts): Promise<Reason | null> {
-  let pending = pool.checked.get(port.label);
+  let pending = pool.checked.get(port);
   if (!pending) {
-    pending = port
-      .send([{ method: "eth_chainId", params: [] }], {
-        timeoutMs: pool.timeoutMs,
-        ...(o.signal ? { signal: o.signal } : {}),
-      })
-      .then(([out]) => {
-        if (!out?.ok) {
-          pool.checked.delete(port.label); // transient: check again next time
-          return out ? out.reason : reason("RPC_UNAVAILABLE", "transient");
-        }
-        const got = Number.parseInt(String(out.result), 16);
-        return got === pool.chainId
-          ? null
-          : reason(
-              "CHAIN_MISMATCH",
-              "never",
-              `endpoint serves chain ${got}, deployment is on ${pool.chainId}`,
-            );
-      });
-    pool.checked.set(port.label, pending);
+    // Shared by every read on this endpoint, so it runs on its own timeout and no caller's signal (each caller waits
+    // on it with its own, below). A check that fails or throws is forgotten, so the next read checks again: a cached
+    // rejection made every later read on the pool throw ABORTED after one read was cancelled mid-check.
+    const p: Promise<Reason | null> = port
+      .send([{ method: "eth_chainId", params: [] }], { timeoutMs: pool.timeoutMs })
+      .then(
+        ([out]) => {
+          if (!out?.ok) {
+            if (pool.checked.get(port) === p) pool.checked.delete(port); // transient: check again next time
+            return out ? out.reason : reason("RPC_UNAVAILABLE", "transient");
+          }
+          const got = Number.parseInt(String(out.result), 16);
+          return got === pool.chainId
+            ? null
+            : reason(
+                "CHAIN_MISMATCH",
+                "never",
+                `endpoint serves chain ${got}, deployment is on ${pool.chainId}`,
+              );
+        },
+        (e: unknown) => {
+          if (pool.checked.get(port) === p) pool.checked.delete(port);
+          throw e;
+        },
+      );
+    pool.checked.set(port, p);
+    pending = p;
   }
-  return pending;
+  return untilAborted(pending, o.signal);
 }
 
 export type PoolResult<T> =

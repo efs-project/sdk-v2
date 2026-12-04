@@ -9,7 +9,7 @@ import { type Basis, type BasisPolicy, createPool, type Pool } from "./chain/poo
 import { type FetchLike, type RequestEvent, type RpcEndpoint, toPort } from "./chain/rpc.js";
 import { CARRIERS } from "./content/carriers.js";
 import { normalizeGateway } from "./content/locator.js";
-import { type CallOpts, EfsFault } from "./core/errors.js";
+import { type CallOpts, EfsFault, untilAborted } from "./core/errors.js";
 import { type Address, type Hex, isAddress, isWord, lower, type PrincipalId } from "./core/hex.js";
 import {
   type DeploymentInfo,
@@ -243,14 +243,29 @@ export function createEfs(config: EfsConfig): Efs {
   const cache = { bytes: config.cache?.bytes ?? memoryByteStore() };
   const pins = new PinMemory();
   let pinned: Promise<PinResult> | undefined;
-  const pin = (o?: CallOpts): Promise<PinResult> => {
+  const pin = (o: CallOpts = {}): Promise<PinResult> => {
     if (!pinned) {
-      pinned = pinDeployment(pool, deployment, "latest", o, pins).then((r) => {
-        if (r.status !== "VERIFIED") pinned = undefined; // not cached: a later call tries again
-        return r;
-      });
+      // Shared by every caller, so it runs on no caller's signal (each waits on it with its own); a result that is
+      // not VERIFIED, or a throw, is not cached, so a later call tries again.
+      const p: Promise<PinResult> = pinDeployment(
+        pool,
+        deployment,
+        "latest",
+        o.atLeast ? { atLeast: o.atLeast } : {},
+        pins,
+      ).then(
+        (r) => {
+          if (r.status !== "VERIFIED" && pinned === p) pinned = undefined;
+          return r;
+        },
+        (e: unknown) => {
+          if (pinned === p) pinned = undefined;
+          throw e;
+        },
+      );
+      pinned = p;
     }
-    return pinned;
+    return untilAborted(pinned, o.signal);
   };
   const efs: Efs = {
     deployment,
