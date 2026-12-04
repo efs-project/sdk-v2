@@ -95,12 +95,13 @@ export type SequenceEvent =
    */
   | { kind: "wallet-answer"; parts: readonly number[]; reason: WalletAnswerReason }
   /**
-   * Something the app should fix that did not stop the save (a send's SUBMITTED `notices`), once per save and code on
-   * this writer, on the first part (0-based) that met it. FIXED_FEE_CHANGED: the chain's base fee is not the one its
-   * deployment document states (above or below); the save went on at the chain's. Say "This network's fee changed.
-   * Writes still work; the app's network settings need updating."; the figures are in `reason.detail`.
-   * TIP_OVER_CEILING: the node's tip was over the ceiling, and the save used 1 gwei instead; show `reason.detail`
-   * ("the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei"), the figures are in `reason.tip`.
+   * Something the app should fix that did not stop the save (the `notices` of a send that is SUBMITTED, or AMBIGUOUS
+   * and so may land), once per save and code on this writer, on the first part (0-based) that met it.
+   * FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states (above or below); the save
+   * went on at the chain's. Say "This network's fee changed. Writes still work; the app's network settings need
+   * updating."; the figures are in `reason.detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and the
+   * save used 1 gwei instead; show `reason.detail` ("the node suggested 250 gwei; over the 100 gwei ceiling, using 1
+   * gwei"), the figures are in `reason.tip`.
    */
   | { kind: "notice"; parts: readonly number[]; reason: Reason };
 
@@ -787,7 +788,8 @@ export function sequenceOps(d: Deps) {
 
   /**
    * Report a send that came back AMBIGUOUS after the wallet or node answered (a "wallet-answer"), before the settle
-   * wait; and each of a SUBMITTED send's notices (a "notice"), the first time this save meets its code.
+   * wait; and each notice of a send that may have gone out (SUBMITTED or AMBIGUOUS), the first time this save meets
+   * its code (a "notice").
    */
   const answered = (
     o: SequenceOpts,
@@ -796,12 +798,14 @@ export function sequenceOps(d: Deps) {
     mode: "batch" | "sequential",
     sent: { status: string; reason?: Reason; notices?: readonly Reason[] },
   ): void => {
-    for (const note of sent.status === "SUBMITTED" ? (sent.notices ?? []) : []) {
+    const mayBeOut = sent.status === "SUBMITTED" || sent.status === "AMBIGUOUS";
+    for (const note of mayBeOut ? (sent.notices ?? []) : []) {
       const key = `${r.sequenceId}:${note.code}`;
       if (!o.onProgress || noticed.has(key)) continue;
       if (noticed.size >= NOTICED_MAX) noticed.clear();
       noticed.add(key);
-      tell(o, () => snapshot(r, { mode }, "SUBMITTED"), { kind: "notice", parts, reason: note });
+      const stage = sent.status === "SUBMITTED" ? "SUBMITTED" : "SUBMISSION_POSSIBLE";
+      tell(o, () => snapshot(r, { mode }, stage), { kind: "notice", parts, reason: note });
     }
     const why = walletAnswer(sent);
     if (!o.onProgress || !why) return;

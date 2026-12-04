@@ -3,7 +3,8 @@
 // (eth_maxPriorityFeePerGas: a local account's send on any chain, a wallet's on a fixed-fee chain), a tip over
 // TIP_CEILING (100 gwei, or the caller's SendOpts.tipCeiling) counts as no answer: 1 gwei. The swap is never silent:
 // the SUBMITTED result carries a TIP_OVER_CEILING notice ("the node suggested X; over the ceiling, using 1 gwei", with
-// the three figures in `tip`), and a save reports it as a "notice" progress event. A fixed-fee chain's node answers 0
+// the three figures in `tip`), and so does an AMBIGUOUS one (the transaction may land with the swapped tip); a save
+// reports it as a "notice" progress event. A fixed-fee chain's node answers 0
 // (Humanode does), which stays 0. Whatever the ceiling, fees that would put maxFeePerGas over 2^256 − 1 are refused
 // before anything is signed or asked (NOT_SENT, RPC_ERROR, tried on the next endpoint first). The endpoint's latest
 // block and tip are rewritten to known figures (rewrittenReplies); a recording wallet answers a made-up hash, and a
@@ -22,6 +23,7 @@ import {
 import { fixedFeeChanged } from "../../src/actions/send.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
+import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 import { rewrittenReplies } from "./tamper.ts";
@@ -63,17 +65,23 @@ const overCeiling = (detail: string, suggested: bigint, ceiling: bigint, used: b
 /**
  * A client whose document states `fixed` as its fixed base fee (or none), and whose endpoint reports `base` as the
  * latest block's base fee and `tip` as eth_maxPriorityFeePerGas (each as given when set, else the fixture's own; the
- * tip "error": it doesn't answer). `first`: an endpoint tried before this one.
+ * tip "error": it doesn't answer). `tips`: the tip answered at each read in turn, the last one after that. `loseRaw`:
+ * eth_sendRawTransaction fails in transport (its response lost). `refuseRaw`: the node answers it with this error, the
+ * transaction never passed on. `first`: an endpoint tried before this one.
  */
 function client(o: {
   fixed?: bigint;
   base?: bigint;
   tip?: bigint | "error";
+  tips?: readonly bigint[];
+  loseRaw?: boolean;
+  refuseRaw?: string;
   first?: {
     provider: { request(a: { method: string; params?: unknown }): Promise<unknown> };
     label: string;
   };
 }): Efs {
+  let tipReads = 0;
   const rewrite = rewrittenReplies((method, params, result) => {
     if (
       method === "eth_getBlockByNumber" &&
@@ -83,6 +91,8 @@ function client(o: {
       typeof result === "object"
     )
       return { result: { ...result, baseFeePerGas: toHex(o.base) } };
+    if (method === "eth_maxPriorityFeePerGas" && o.tips?.length)
+      return { result: toHex(o.tips[Math.min(tipReads++, o.tips.length - 1)] as bigint) };
     if (method === "eth_maxPriorityFeePerGas" && o.tip !== undefined)
       return o.tip === "error"
         ? { error: { code: -32601, message: "the method eth_maxPriorityFeePerGas does not exist" } }
@@ -95,12 +105,36 @@ function client(o: {
       o.fixed === undefined
         ? deployment
         : { ...deployment, chain: { ...deployment.chain, baseFee: { fixed: String(o.fixed) } } },
-    fetch: rewrite,
+    fetch: async (url, init) => {
+      if (o.loseRaw && String(init.body ?? "").includes("eth_sendRawTransaction"))
+        throw new TypeError("fetch failed: connection reset");
+      const req = JSON.parse(String(init.body ?? "null")) as
+        | { id?: unknown; method?: string }
+        | unknown[];
+      if (o.refuseRaw && !Array.isArray(req) && req?.method === "eth_sendRawTransaction") {
+        const body = JSON.stringify({
+          jsonrpc: "2.0",
+          id: req.id,
+          error: { code: -32000, message: o.refuseRaw },
+        });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: async () => body,
+          arrayBuffer: async () => new TextEncoder().encode(body).buffer as ArrayBuffer,
+        };
+      }
+      return rewrite(url, init);
+    },
   });
 }
 
-/** A wallet that records each eth_sendTransaction request and answers a made-up hash: nothing is signed or sent. */
-function recordingWallet() {
+/**
+ * A wallet that records each eth_sendTransaction request and answers a made-up hash: nothing is signed or sent. `lose`:
+ * it throws after recording instead, as a wallet whose answer was lost after it may have sent.
+ */
+function recordingWallet(lose = false) {
   const asked: Record<string, string>[] = [];
   return {
     asked,
@@ -109,6 +143,7 @@ function recordingWallet() {
         if (method === "eth_accounts" || method === "eth_requestAccounts") return [ME];
         if (method === "eth_sendTransaction") {
           asked.push((params as [Record<string, string>])[0]);
+          if (lose) throw new Error("the wallet's answer was lost");
           return keccak256(toHex(`tip-ceiling-${asked.length}-${Date.now()}-${Math.random()}`));
         }
         return rpc(method, params ?? []);
@@ -140,9 +175,13 @@ function chunkPart(e: Efs) {
 }
 
 /** Plan one publication and send it through a recording wallet: the result, the requests, the journal. */
-async function viaWallet(efs: Efs, o?: SendOpts) {
-  const wallet = recordingWallet();
-  const journal = memoryJournal();
+async function viaWallet(
+  efs: Efs,
+  o?: SendOpts,
+  w: { lose?: boolean; journal?: ReturnType<typeof memoryJournal> } = {},
+) {
+  const wallet = recordingWallet(w.lose);
+  const journal = w.journal ?? memoryJournal();
   const writer = await createWriter(efs, {
     authorizer: { kind: "eip1193", profile: "direct", provider: wallet.provider, account: ME },
     journal,
@@ -490,5 +529,116 @@ describe("maxFeePerGas over 2^256 − 1 is refused unsent, whatever the ceiling"
     );
     expect(sent).toMatchObject({ status: "SUBMITTED" });
     expect(asked[0]).toMatchObject({ maxFeePerGas: toHex(HUMANODE + 7n) });
+  });
+});
+
+// The transaction may land with the swapped tip whenever the send may have gone out, so an AMBIGUOUS result says so
+// too, and a save reports it before it checks the ledger.
+describe("an AMBIGUOUS send carries the notice", () => {
+  const notice250 = overCeiling(
+    "the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei",
+    250n * GWEI,
+    TIP_CEILING,
+    GWEI,
+  );
+
+  it("a local account's lost eth_sendRawTransaction: AMBIGUOUS RESPONSE_LOST, with the notice", async () => {
+    const { sent } = await viaLocal(client({ tip: 250n * GWEI, loseRaw: true }));
+    expect(sent).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "RESPONSE_LOST" },
+      notices: [notice250],
+    });
+  });
+
+  it("a local account's send the node refuses for funds: AMBIGUOUS INSUFFICIENT_FUNDS, with the notice", async () => {
+    const { sent, nonceMoved } = await viaLocal(
+      client({ tip: 250n * GWEI, refuseRaw: "insufficient funds for gas * price + value" }),
+    );
+    expect(nonceMoved).toBe(false);
+    expect(sent).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "INSUFFICIENT_FUNDS" },
+      notices: [notice250],
+    });
+  });
+
+  it("a wallet's lost answer after the fee read: AMBIGUOUS, with the notice", async () => {
+    const { sent, asked } = await viaWallet(
+      client({ fixed: HUMANODE, base: HUMANODE, tip: 250n * GWEI }),
+      undefined,
+      { lose: true },
+    );
+    expect(asked).toHaveLength(1);
+    expect(sent).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "RESPONSE_LOST" },
+      notices: [notice250],
+    });
+  });
+
+  it("a journal that fails after the wallet was asked: AMBIGUOUS JOURNAL_UNAVAILABLE, with the notice", async () => {
+    const inner = memoryJournal();
+    const journal = {
+      ...inner,
+      async withLock<T>(lock: string, wait: boolean | number, fn: () => Promise<T>) {
+        await inner.withLock(lock, wait, fn);
+        throw new EfsFault("JOURNAL_UNAVAILABLE", "the lock could not be released");
+      },
+    };
+    const { sent, asked } = await viaWallet(
+      client({ fixed: HUMANODE, base: HUMANODE, tip: 250n * GWEI }),
+      undefined,
+      { journal },
+    );
+    expect(asked).toHaveLength(1);
+    expect(sent).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "JOURNAL_UNAVAILABLE" },
+      notices: [notice250],
+    });
+  });
+
+  it("a wallet's refusal sends nothing: NOT_SENT carries no notice", async () => {
+    const efs = client({ fixed: HUMANODE, base: HUMANODE, tip: 250n * GWEI });
+    const writer = await createWriter(efs, {
+      authorizer: {
+        kind: "eip1193",
+        profile: "direct",
+        account: ME,
+        provider: {
+          async request({ method, params }: { method: string; params?: unknown[] }) {
+            if (method === "eth_accounts") return [ME];
+            if (method === "eth_sendTransaction")
+              throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+            return rpc(method, params ?? []);
+          },
+        },
+      },
+      journal: memoryJournal(),
+    });
+    const planned = await writer.planActions(chunkPart(efs));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const sent = await writer.send(planned.plan);
+    expect(sent).toMatchObject({ status: "NOT_SENT", reason: { code: "USER_REJECTED" } });
+    expect("notices" in sent).toBe(false);
+  });
+
+  it("a save reports it as a notice event beside the wallet-answer", async () => {
+    const efs = client({ tip: 250n * GWEI, loseRaw: true });
+    const writer = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: LOCAL },
+      journal: memoryJournal(),
+    });
+    const events: SequenceEvent[] = [];
+    const r = await writer.runSequence([chunkPart(efs)], {
+      settleMs: 0,
+      onProgress: (_p, e) => events.push(e),
+    });
+    expect(r.state).not.toBe("COMPLETE");
+    expect(events.filter((e) => e.kind === "notice" || e.kind === "wallet-answer")).toMatchObject([
+      { kind: "notice", parts: [0], reason: notice250 },
+      { kind: "wallet-answer", parts: [0], reason: { code: "RESPONSE_LOST" } },
+    ]);
   });
 });

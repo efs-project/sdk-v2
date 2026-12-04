@@ -498,6 +498,10 @@ type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notices: Reaso
 const noticesOf = (f: Fees): { notice?: Reason; notices?: readonly Reason[] } =>
   f.notices[0] ? { notice: f.notices[0], notices: f.notices } : {};
 
+/** An AMBIGUOUS result's notices: the transaction may land at the fees they describe. None: no field. */
+const noticesField = (n: readonly Reason[]): { notices?: readonly Reason[] } =>
+  n.length ? { notices: n } : {};
+
 /**
  * The fees from one endpoint's answers to eth_getBlockByNumber("latest") and eth_maxPriorityFeePerGas. Never
  * eth_feeHistory: on a fixed-fee chain it can predict below the fee (Humanode's predicts 625,000 gwei against a fixed
@@ -626,6 +630,9 @@ export async function sendPlan(
   // Set just before the first call that might broadcast. A journal fault before it means nothing was sent; after it
   // the outcome is AMBIGUOUS (the durable SUBMISSION_POSSIBLE record makes a re-send safe and reconcile decides).
   let mayHaveBroadcast = false;
+  // The notices of the fees this send read (feesFrom): an AMBIGUOUS answer carries them too, since the transaction
+  // may land at those fees (a swapped tip included).
+  let feeNotices: readonly Reason[] = [];
   let got: SendResult | "BUSY";
   try {
     got = await journal.withLock(lock, o.waitForLock ?? false, async (): Promise<SendResult> => {
@@ -728,6 +735,7 @@ export async function sendPlan(
         const fees = await walletFees(efs, o);
         if (fees && !fees.ok)
           return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: fees.reason };
+        feeNotices = fees?.value.notices ?? [];
         record = stamp(record, "SUBMISSION_POSSIBLE");
         await journal.put(record); // write-ahead: from here on, a crash or lost response is AMBIGUOUS
         mayHaveBroadcast = true;
@@ -771,7 +779,13 @@ export async function sendPlan(
             await bestEffort(
               journal.put(fundsRefusal(record, how.ambiguous.detail ?? "insufficient funds")),
             );
-          return { kind: "efs.send", status: "AMBIGUOUS", planId: plan.id, reason: how.ambiguous };
+          return {
+            kind: "efs.send",
+            status: "AMBIGUOUS",
+            planId: plan.id,
+            reason: how.ambiguous,
+            ...noticesField(feeNotices),
+          };
         }
       }
 
@@ -823,6 +837,7 @@ export async function sendPlan(
           planId: plan.id,
           reason: fees.ok ? reason("RPC_ERROR", "transient", "no gas estimate") : fees.reason,
         };
+      feeNotices = fees.value.notices;
       const signed = await account.signTransaction({
         type: "eip1559",
         chainId: plan.chainId,
@@ -861,7 +876,13 @@ export async function sendPlan(
         if (FUNDS_WORDS.test(said) && !NODE_SAW_WORDS.test(said) && !lostAnEndpoint) {
           const why = insufficientFunds(gas);
           await bestEffort(journal.put(fundsRefusal(record, why.detail ?? "insufficient funds")));
-          return { kind: "efs.send", status: "AMBIGUOUS", planId: plan.id, reason: why };
+          return {
+            kind: "efs.send",
+            status: "AMBIGUOUS",
+            planId: plan.id,
+            reason: why,
+            ...noticesField(feeNotices),
+          };
         }
         return {
           kind: "efs.send",
@@ -872,6 +893,7 @@ export async function sendPlan(
             "after-reconcile",
             sent.reason.detail ?? sent.reason.code,
           ),
+          ...noticesField(feeNotices),
         };
       }
       await bestEffort(journal.put(stamp(record, "SUBMITTED")));
@@ -891,6 +913,7 @@ export async function sendPlan(
           status: "AMBIGUOUS",
           planId: plan.id,
           reason: reason("JOURNAL_UNAVAILABLE", "after-reconcile", e.message),
+          ...noticesField(feeNotices),
         }
       : { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: journalDown(e) };
   }

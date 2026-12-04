@@ -114,7 +114,17 @@ export type SendResult =
        */
       gas?: { estimate: bigint; cap: bigint; suggestedParts: number };
     }
-  | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason }
+  | {
+      kind: "efs.send";
+      status: "AMBIGUOUS";
+      planId: Hex;
+      reason: Reason;
+      /**
+       * The notices of the fees this send was signed or asked with, as on SUBMITTED (FIXED_FEE_CHANGED,
+       * TIP_OVER_CEILING): the transaction may still land at those fees. Absent when there are none.
+       */
+      notices?: readonly Reason[];
+    }
   /**
    * The ledger refuses this plan as it stands (its simulation reverts; `revert` says with what, e.g. E_CAS when the
    * file's HEAD moved): plan again from fresh state. A wallet on another chain or account is NOT_SENT
