@@ -94,6 +94,16 @@ describe("orderSiblings", () => {
       true,
       false,
     ]);
+    // Only the withdrawn one says so; the others carry no `withdrawn` at all.
+    expect(got.map((x) => ("withdrawn" in x ? x.withdrawn : "none"))).toEqual([
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      "none",
+      true,
+    ]);
   });
 
   it("a stranger is followed only through the app's gateways: never https, http, data or web3", () => {

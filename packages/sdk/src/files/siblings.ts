@@ -11,10 +11,12 @@
 //     oldest first, and a location whose every publication was withdrawn (occurrences 0) last;
 //   - from an author outside the Lens only a carrier locator (ipfs://, ar://, bzz://) is followed, resolved through the
 //     app's own gateways: never an https:, http:, data: or web3:// one;
-//   - at most MAX_SIBLINGS list entries are read, from the list's start;
+//   - at most MAX_SIBLINGS list entries are read: all of them, or the oldest and the newest MAX_SIBLINGS / 2;
 //   - every location still goes through the client's gateway policy.
 // Only whole-file reads use these (readBytes, readRange of an external file, fileChunks); unverifiedChunks never does.
 // A list that cannot be read, or that the index does not vouch for, is "no more to try", never "no other location".
+// An entry an endpoint drops or swaps (an admitted record it calls absent, a record of another digest) is that
+// endpoint's fault: the read moves to the next endpoint, never returns a shorter list.
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -42,6 +44,8 @@ export interface Sibling {
   ledger?: { layout: "chunk" | "span"; root: RecordId };
   /** Published by an author outside the Lens (and not the file's author): no redirect off its gateway is followed. */
   stranger?: true;
+  /** Every publication of its record was withdrawn (occurrences 0): it is tried last. */
+  withdrawn?: true;
 }
 
 /** @internal One digest-list record that could serve the file's bytes, before ordering. */
@@ -93,6 +97,7 @@ export function orderSiblings(
       loc: { ...r.c.loc, other: { publisher: r.c.publisher } },
       ...(r.c.ledger ? { ledger: r.c.ledger } : {}),
       ...(r.stranger && !r.c.ledger ? { stranger: true as const } : {}),
+      ...(r.c.withdrawn ? { withdrawn: true as const } : {}),
     });
   }
   return out;
@@ -141,6 +146,12 @@ const badReply = (what: string): Step<never> => ({
   ok: false,
   retryElsewhere: true,
   reason: reason("RPC_ERROR", "transient", `${what} did not decode`),
+});
+/** A reply that decodes but contradicts the chain's rules: the endpoint's fault, so the read moves on. */
+const wrongReply = (what: string): Step<never> => ({
+  ok: false,
+  retryElsewhere: true,
+  reason: reason("RPC_ERROR", "transient", what),
 });
 function decoded<T>(
   abi: readonly unknown[],
@@ -237,7 +248,8 @@ async function readDigestList(
   const externalType = d.typeIds["files-external/1"];
 
   let requests = 0;
-  let wrongIndex = false;
+  // The reason an endpoint gave when its live index was not the deployment's: INVALID only when it is the last word.
+  let wrongIndex: Reason | undefined;
   const r = await onEndpoint<{
     siblings: Sibling[];
     note?: string;
@@ -266,16 +278,13 @@ async function readDigestList(
       const ix = decoded<Hex>(ledgerAbi, "index", ixOut);
       if (!ix.ok) return ix;
       if (lower(ix.value) !== indexAddr) {
-        wrongIndex = true;
-        return {
-          ok: false,
-          retryElsewhere: false,
-          reason: reason(
-            "UNSUPPORTED_PROFILE",
-            "never",
-            "the live index is not the one the deployment names",
-          ),
-        };
+        // One endpoint's word: the next may say otherwise (a node behind, a node lying).
+        wrongIndex = reason(
+          "UNSUPPORTED_PROFILE",
+          "never",
+          "the live index is not the one the deployment names",
+        );
+        return { ok: false, retryElsewhere: true, reason: wrongIndex };
       }
       const head = decoded<[number, bigint, bigint, bigint, boolean]>(
         indexAbi,
@@ -368,6 +377,9 @@ async function readDigestList(
       if (!headers.ok) return headers;
       if (headers.value[0].length !== n || headers.value[1].length !== n)
         return badReply("records (one header per id)");
+      // Every entry is an admitted record, so every header is PRESENT.
+      if (headers.value[0].some((st) => chainStatus(st) !== "PRESENT"))
+        return wrongReply("records: an admitted record's header is not PRESENT");
       const publishers: Hex[] = [];
       for (const out of evOut) {
         const ev = decoded<[number, { principalId: Hex }]>(ledgerReadsAbi, "evidence", out);
@@ -383,7 +395,10 @@ async function readDigestList(
       for (let k = 0; k < n; k++) {
         const id = ids[k] as Hex;
         const rec = bodies.value[k];
-        if (own.has(id) || rec?.status !== "PRESENT" || !rec.body) continue;
+        if (own.has(id)) continue;
+        // An admitted record is always there to read: an endpoint that says otherwise is wrong, never a shorter list.
+        if (rec?.status !== "PRESENT" || !rec.body)
+          return wrongReply("record: an admitted record the endpoint calls absent");
         const base = {
           at: k,
           publisher: publishers[k] as PrincipalId,
@@ -391,13 +406,15 @@ async function readDigestList(
         };
         if (contentType && lower(rec.typeId) === lower(contentType)) {
           const c = decodeContent(rec.body);
+          // The index files a record under its own body's sha256 word: another digest here is the endpoint's.
+          if (c && lower(c.sha256) !== lower(file.sha256))
+            return wrongReply("digest list: an entry whose record has another sha256");
           if (
             c?.cipher !== 0n ||
             c.length !== file.size ||
-            lower(c.sha256) !== lower(file.sha256) ||
             (c.carrier !== CARRIER.span && c.carrier !== CARRIER.inlineChunk)
           )
-            continue; // another file with this digest, or a remote-only descriptor: nowhere to read
+            continue; // encrypted, another length, or a remote-only descriptor: nowhere to read
           candidates.push({
             ...base,
             loc: { scheme: "ledger", descriptor: id as RecordId },
@@ -410,7 +427,9 @@ async function readDigestList(
         }
         if (externalType && lower(rec.typeId) === lower(externalType)) {
           const e = decodeExternal(rec.body);
-          if (!e || e.length !== file.size || lower(e.sha256) !== lower(file.sha256)) continue;
+          if (e && lower(e.sha256) !== lower(file.sha256))
+            return wrongReply("digest list: an entry whose record has another sha256");
+          if (!e || e.length !== file.size) continue; // a body 0.1 can't read, or another length: nowhere to read
           candidates.push({ ...base, loc: externalLocation(e.locator, id as RecordId) });
         }
         // Any other Type is never filed in this list: ignored, never trusted.
@@ -432,7 +451,13 @@ async function readDigestList(
   };
   return r.ok
     ? { ok: true, ...r.value, basis: pin.basis, evidence }
-    : { ok: false, invalid: wrongIndex, reason: r.reason, basis: pin.basis, evidence };
+    : {
+        ok: false,
+        invalid: wrongIndex !== undefined && r.reason === wrongIndex,
+        reason: r.reason,
+        basis: pin.basis,
+        evidence,
+      };
 }
 
 /**
@@ -443,7 +468,8 @@ export type OtherLocationsCoverage =
   | { state: "COMPLETE" }
   /**
    * INDEX_PARTIAL: the index cannot vouch that its list holds every location (the locations listed are real). LIMIT:
-   * the list holds more than one read scans (MAX_SIBLINGS: its oldest and newest halves are read); there is no `next`.
+   * the list holds more than MAX_SIBLINGS entries, and one read scans its oldest 16 and newest 16; there is no `next`.
+   * The index's own word comes first: a list it does not vouch for is UNKNOWN or INDEX_PARTIAL, however long.
    */
   | { state: "PARTIAL"; why: "INDEX_PARTIAL" | "LIMIT" }
   /** The index does not vouch for the list yet: the locations listed are real, but "that's all" is not known. */
@@ -484,6 +510,11 @@ export interface OtherLocation {
    * bzz://) is listed, and a read follows no redirect off its gateway.
    */
   stranger?: true;
+  /**
+   * Every publication of this location's record was withdrawn. It is still listed, last, only because a whole-file
+   * read may still try it (the bytes are checked before anything is returned).
+   */
+  withdrawn?: true;
 }
 
 /** What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. */
@@ -520,9 +551,14 @@ export type OtherLocations =
  * (`stranger`). The Lens: with no `o.lens`, the client's default Lens, which is the one readBytes orders by, so the
  * list is exactly what readBytes would try.
  *
- * Not COMPLETE never means "no other location": the index may not vouch for the list (INDEX_PARTIAL, UNKNOWN), or it
- * may hold more than one read scans (LIMIT, MAX_SIBLINGS entries). One call reads the list at one block; pass
- * `atLeast` to read your own planAddLocation back.
+ * Not listed: the file's own locations, a location an outside author published that is not a carrier locator, and a
+ * record no read could use (encrypted, remote-only, another length, or a body 0.1 can't read). A location whose
+ * every publication was withdrawn is listed last, marked `withdrawn`, only because a whole-file read may still try it.
+ *
+ * Not COMPLETE never means "no other location": the index may not vouch for the list (UNKNOWN, INDEX_PARTIAL), or it
+ * may hold more than one read scans (LIMIT: the oldest and the newest MAX_SIBLINGS / 2 entries are read). One call
+ * reads the list at one block; pass `atLeast` to read your own planAddLocation back. An endpoint that drops or swaps
+ * an entry is skipped for the next, and with none left the read is UNKNOWN: never a shorter list.
  */
 export async function otherLocations(
   efs: Efs,
@@ -547,6 +583,7 @@ export async function otherLocations(
       publisher: x.loc.other?.publisher as PrincipalId,
       ...(x.ledger ? { onLedger: x.ledger } : {}),
       ...(x.stranger ? { stranger: true as const } : {}),
+      ...(x.withdrawn ? { withdrawn: true as const } : {}),
     })),
     coverage: siblingCoverage(r.coverage, r.count),
     basis: r.basis,
