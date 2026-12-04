@@ -329,17 +329,23 @@ describe("the fee answers' shapes: only hex quantities count", () => {
       maxFeePerGas: HUMANODE + ONE_GWEI,
       maxPriorityFeePerGas: ONE_GWEI,
     });
-    // A malformed base fee on a fixed-fee chain: nothing is signed.
+    // A malformed base fee on a fixed-fee chain: nothing is signed. The detail is the base fee's, so a NOT_SENT for
+    // another reason (no gas estimate is RPC_ERROR too) can't pass for it.
+    const noBaseFee = {
+      status: "NOT_SENT",
+      reason: {
+        code: "RPC_ERROR",
+        retry: "transient",
+        detail: "the latest block carries no base fee",
+      },
+    };
     const count = signed.length;
     expect(
       await sendLocal(client({ fixed: HUMANODE, base: { raw: "" }, tip: 7n }).efs),
-    ).toMatchObject({ status: "NOT_SENT", reason: { code: "RPC_ERROR" } });
+    ).toMatchObject(noBaseFee);
     expect(signed).toHaveLength(count);
     // On a moving-fee chain too: an unreadable base fee is a fault, never 0 (that would sign the tip alone).
-    expect(await sendLocal(client({ base: { raw: "" }, tip: 7n }).efs)).toMatchObject({
-      status: "NOT_SENT",
-      reason: { code: "RPC_ERROR" },
-    });
+    expect(await sendLocal(client({ base: { raw: "" }, tip: 7n }).efs)).toMatchObject(noBaseFee);
     expect(signed).toHaveLength(count);
   });
 });
