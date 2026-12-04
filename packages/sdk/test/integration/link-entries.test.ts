@@ -218,6 +218,11 @@ describe("planLinkEntries (fixture)", () => {
       }),
     );
     expect(linked.review).toMatchObject({ records: 0, entries: [{ visibleInLens: true }] });
+    // The save is a link, not a restore: it points at another file than the one removed.
+    expect((await journal.getSequence(linked.sequenceId))?.effect).toEqual({
+      kind: "files.link",
+      entries: [{ folder: shelf.directory, name: "swap.txt", target: file.subject }],
+    });
     expect(await shown(shelf, "swap.txt")).toEqual({ author: A, target: file });
     expect(other.review.file).not.toEqual(file);
   });

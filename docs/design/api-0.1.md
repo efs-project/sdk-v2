@@ -1681,7 +1681,8 @@ is never a filter that matches nothing, which a scan from the start would report
   version saved through any entry shows in all, and removing one entry removes only that one. Files only: a
   `FolderRef` target is MISUSE (a folder in two places could end up below itself; move it instead), and there is no
   `via`. Your own removed or hidden entry at the name is replaced, as `planCreateFile` does. Refused:
-  `FOLDER_ABSENT`, `NAME_TAKEN_MINE`, `TARGET_ABSENT` (the file's subject was never created on this chain). Review
+  `FOLDER_ABSENT`, `NAME_TAKEN_MINE`, `TARGET_ABSENT` (the subject was never created on this chain; existing is all
+  the chain checks, so a subject no author in a Lens has a version of links too and lists as kind `other`). Review
   kind `"efs.linkReview"`: per entry `target`, the Lens view, and `alsoPlaced` (the live placements that already point
   at the file, by anyone, from the index's backlink count; null when the index can't vouch). A batch publishes a new
   name record once, however many folders share it. Effect `files.link`.

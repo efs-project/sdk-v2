@@ -264,7 +264,14 @@ async function readSeen(
   places: readonly Place[],
   recordIds: readonly Hex[],
   subjects: readonly Hex[] = [],
-  o: { snapshots?: boolean } = {},
+  o: {
+    snapshots?: boolean;
+    /**
+     * With `snapshots`, also your HEAD at each subject (a file this plan creates, so its HEAD bind is guarded). Default
+     * true; false for a plan that writes no HEAD there (a link: its subjects only need to exist).
+     */
+    subjectHeads?: boolean;
+  } = {},
 ): Promise<Step<Seen>> {
   const d = ctx.efs.deployment;
   const uniquePlaces = [...new Map(places.map((p) => [p.position, p])).values()];
@@ -306,7 +313,8 @@ async function readSeen(
   ];
   // The guard's reads, in the same batch: your heads' snapshots and stored targets at every place, and at HEAD of
   // each subject asked about (a file this plan creates: never stated before).
-  const headPositions = subjects.map((x) => lower(positionKey(PURPOSES.head, x, ZERO_WORD)));
+  const headSubjects = o.subjectHeads === false ? [] : subjects;
+  const headPositions = headSubjects.map((x) => lower(positionKey(PURPOSES.head, x, ZERO_WORD)));
   const snapChunks = o.snapshots
     ? chunks([...uniquePlaces.map((p) => lower(p.position)), ...headPositions], SNAPSHOT_CHUNK)
     : [];
@@ -429,7 +437,7 @@ async function readSeen(
       purpose: PURPOSES.folder as Hex,
       role: p.role,
     })),
-    ...subjects.map((_, i) => ({
+    ...headSubjects.map((_, i) => ({
       position: headPositions[i] as Hex,
       head: UNSET_HEAD,
       purpose: PURPOSES.head as Hex,
@@ -445,7 +453,7 @@ async function readSeen(
       // a subject already created has a HEAD this read didn't take: the planner refuses it, and nothing is guarded
       if (
         h.purpose === PURPOSES.head &&
-        created.get(lower(subjects[at - uniquePlaces.length] as Hex))
+        created.get(lower(headSubjects[at - uniquePlaces.length] as Hex))
       )
         continue;
       const v = consistentSnapshot(
@@ -2464,8 +2472,9 @@ export interface LinkReview extends FolderReviewBase {
  * it is (the name record when missing, then the FOLDER bind; nothing is released). It is the same file in every
  * place: a version saved through any of them shows in all, and removing one entry removes only that one. Your own
  * removed or hidden entry at the name is replaced, as planCreateFile does. Refused: FOLDER_ABSENT, NAME_TAKEN_MINE
- * (your own entry holds the name) and TARGET_ABSENT (the file's subject was never created on this chain); the plan
- * refuses as a whole and lists every refusal by `index`. MISUSE: no entries, a target that is not
+ * (your own entry holds the name) and TARGET_ABSENT (the subject was never created on this chain); the plan refuses
+ * as a whole and lists every refusal by `index`. Existing is all the chain checks: a subject that no author in a Lens
+ * has a version of links too, and that Lens lists it as kind "other". MISUSE: no entries, a target that is not
  * `{ kind: "file", subject }`, or the same entry listed twice. Effect `files.link`.
  */
 export async function planLinkEntries(
@@ -2502,8 +2511,10 @@ export async function planLinkEntries(
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
+    // Each target only needs to exist (a created subject): no HEAD is written, so none is guarded.
     const r = await readSeen(ctx, s, basis, me, principals, places, ids, subjects, {
       snapshots: guard.on,
+      subjectHeads: false,
     });
     if (!r.ok) return r;
     const seen = r.value;
