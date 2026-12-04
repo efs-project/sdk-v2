@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { startFixtureChain } from "@efs/fixture";
 import { createEfs } from "@efs/sdk";
 import { createWriter, memoryJournal } from "@efs/sdk/actions";
-import { openFile, planEditFile, readBytes } from "@efs/sdk/files";
+import { openFile, planEditFile, readBytes, revisionOf } from "@efs/sdk/files";
 
 const chain = await startFixtureChain({ ttlSeconds: 300 });
 try {
@@ -24,7 +24,7 @@ try {
   assert.equal(opened.status, "PRESENT");
   const edit = await planEditFile(efs, writer, {
     file,
-    base: { kind: "revision", recordId: opened.file.revision },
+    base: revisionOf(opened.file),
     content: new TextEncoder().encode("edited by a packed consumer\n"),
   });
   assert.equal(edit.status, "PLANNED");

@@ -336,6 +336,13 @@ when the save is PARTIAL. **never:** nothing will.
 person's click. A wallet decline is `USER_REJECTED` with `retry: "transient"`: the plan is still good, and they may
 approve it next time. Map by `code` first, then use `retry` for codes the UI does not name.
 
+**Refs are checked before anything is read.** A call that takes a `FileRef`, a `RevisionRef` or an `OpenedFile` throws
+MISUSE when given another shape, with a sentence naming the argument, what it expected and what it got: never a
+TypeError from inside a read. The usual slips are a bare id where a ref goes (`fileVersions(efs, subject)`: write `{
+kind: "file", subject }`), an open result where its `file` goes (`readBytes(efs, result)`: pass `result.file`), and an
+opened file's revision id where a `RevisionRef` goes (`planEditFile`'s `base`, `revisionHistory`'s `from`):
+`revisionOf(opened)` in `@efs/sdk/files` makes the `RevisionRef` of an `OpenedFile`.
+
 ## 4. Names, paths, links
 
 ```ts
@@ -564,7 +571,8 @@ links from one revision back to the file's first, newest first, every revision r
 - **A parent 0.1 can't open stops the page.** A parent that exists but whose descriptor 0.1 can't read (encrypted
   content, a descriptor Type this client doesn't know) is the data's: the page ends there, PARTIAL "UNREADABLE" with
   that `revision` and its `reason` (retry "never"). The revisions listed are real; older ones are not read.
-- `max` outside 1 to `MAX_HISTORY_PAGE`, or not a whole number, is MISUSE.
+- `revisionOf(opened)` makes the start from an `OpenedFile`. A start that is not a `RevisionRef` (a bare revision id,
+  an open result) is MISUSE, as is `max` outside 1 to `MAX_HISTORY_PAGE`, or not a whole number.
 - The start revision itself answers as `openFile` would: `ABSENT_PROVEN` when no record has the id, `INVALID` when it
   is not a revision of `file`, `UNKNOWN` when the deployment isn't verified or the reads failed.
 
@@ -1474,7 +1482,9 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
 `planEditFile(efs, writer, { file, base, content, lens?, mediaType? }, opts?)` in `@efs/sdk/files` plans a new revision
 of an existing file, opened by object link. It touches only the file and its HEAD: no name, folder or path, so it
 does not wait on the tags-vs-directories ruling. Planning reads the chain at one basis and never calls the wallet
-(only `writer.principal` is used).
+(only `writer.principal` is used). `file` is a `FileRef` and `base` a `RevisionRef`, the revision the person was
+editing: `revisionOf(opened)` makes it from the `OpenedFile` they opened (`OpenedFile.revision` is only its id, and
+passing that, or the open result, is MISUSE). `lens` is the Lens they opened the file under.
 
 ```ts
 type EditPlanResult =
@@ -2100,6 +2110,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `readText` | function | readPath, then the bytes as UTF-8 text: VERIFIED with `text`, or NOT_TEXT (stage "decode", with the bytes) when they are not valid UTF-8 (never decoded with replacement characters). |
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
 | `revisionHistory` | function | A file's revision history from `from`: that revision, then the revision it was edited from (OpenedFile.parent), and so on to the file's first revision, newest first, every one read at one block (one pin, one endpoint), up to `max`. |
+| `revisionOf` | function | The RevisionRef of an opened file's revision: what planEditFile takes as `base` and revisionHistory as `from`, and what openFile opens to read that exact revision again. |
 | `unverifiedChunks` | function | Stream a whole file, emitting external bytes before they can be verified. |
 | `walkFolder` | function | Every page of a folder's listing under a Lens, in order: the first from `o.cursor` (or the start), then each page's `next`. |
 | `AddLocationInput` | interface |  |

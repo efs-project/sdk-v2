@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { startFixtureChain } from "@efs/fixture";
 import { createEfs } from "@efs/sdk";
 import { createWriter, openJournal } from "@efs/sdk/actions";
-import { openFile, planEditFile, readBytes } from "@efs/sdk/files";
+import { openFile, planEditFile, readBytes, revisionOf } from "@efs/sdk/files";
 import { fileJournal } from "@efs/sdk/node";
 import { describeOpen, describePin, describeSave, describeThrow } from "./copy.mjs";
 
@@ -92,7 +92,7 @@ try {
   });
   const edit = await planEditFile(efs, writer, {
     file,
-    base: { kind: "revision", recordId: opened.file.revision },
+    base: revisionOf(opened.file),
     content: text("Hello from the getting-started guide.\n"),
   });
   assert.equal(edit.status, "PLANNED"); // or BASE_CHANGED (reopen), UNCHANGED (nothing to save), TOO_LARGE, UNKNOWN
@@ -122,7 +122,7 @@ try {
   await rpc("evm_setAutomine", [false]);
   const again = await planEditFile(efs, writer, {
     file,
-    base: { kind: "revision", recordId: after.file.revision },
+    base: revisionOf(after.file),
     content: text("Saved even though the wallet's answer was lost.\n"),
   });
   assert.equal(again.status, "PLANNED");

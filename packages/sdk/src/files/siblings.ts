@@ -31,6 +31,7 @@ import { type Hex, lower, type PrincipalId, type RecordId, ZERO_WORD } from "../
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { chainStatus, strictlyIncreasing } from "../protocol/status.js";
 import type { Evidence, Location, OpenedFile, ReadOpts } from "./bytes.js";
+import { openedOf } from "./refs.js";
 
 /** The most digest-list entries one read scans for other locations. */
 export const MAX_SIBLINGS = 32;
@@ -570,14 +571,17 @@ export type OtherLocations =
  * may hold more than one read scans (LIMIT: the oldest and the newest MAX_SIBLINGS / 2 entries are read). One call
  * reads the list at one block; pass `atLeast` to read your own planAddLocation back. An endpoint that drops or swaps
  * an entry is skipped for the next, and with none left the read is UNKNOWN: never a shorter list.
+ *
+ * MISUSE: `file` not an OpenedFile (pass an open result's `file`, not the result).
  */
 export async function otherLocations(
   efs: Efs,
   file: OpenedFile,
   o: ReadOpts = {},
 ): Promise<OtherLocations> {
+  const opened = openedOf(file, "file");
   const { lens, ...call } = o;
-  const r = await readDigestList(efs, file, call, lens ?? efs.lens.default);
+  const r = await readDigestList(efs, opened, call, lens ?? efs.lens.default);
   if (!r.ok)
     return {
       kind: "efs.otherLocations",

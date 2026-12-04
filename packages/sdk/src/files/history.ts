@@ -7,7 +7,7 @@ import type { Basis } from "../chain/pool.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { lower, type RecordId, type SubjectId } from "../core/hex.js";
+import type { RecordId, SubjectId } from "../core/hex.js";
 import {
   type Ctx,
   descriptorRefusals,
@@ -17,6 +17,7 @@ import {
   type RevisionRef,
   resolveRevision,
 } from "./bytes.js";
+import { revisionRefOf } from "./refs.js";
 
 /**
  * The largest `max` revisionHistory accepts (MISUSE above; default 32): a bound per call, not on the history; pass
@@ -97,13 +98,17 @@ type Walk =
  * A parent that exists but that 0.1 can't open (its descriptor is encrypted content, or of a Type this client doesn't
  * know) is the data's, not the endpoint's: the page ends there, PARTIAL "UNREADABLE" with that revision and its reason.
  *
- * MISUSE: `max` not a whole number from 1 to MAX_HISTORY_PAGE.
+ * `from` is a RevisionRef: revisionOf(opened) makes one from an OpenedFile, and a page's `next` is one.
+ *
+ * MISUSE: `from` not a RevisionRef (a bare id or an open result included), or `max` not a whole number from 1 to
+ * MAX_HISTORY_PAGE.
  */
 export async function revisionHistory(
   efs: Efs,
   from: RevisionRef,
   o: HistoryOpts = {},
 ): Promise<RevisionHistory> {
+  const start = revisionRefOf(from, "from");
   const max = o.max ?? 32;
   if (!Number.isInteger(max) || max < 1 || max > MAX_HISTORY_PAGE)
     throw misuse(`max must be 1 to ${MAX_HISTORY_PAGE}`);
@@ -121,8 +126,8 @@ export async function revisionHistory(
     efs._internal.pool,
     async (s) => {
       const revisions: OpenedFile[] = [];
-      let id: RecordId | undefined = lower(from.recordId) as RecordId;
-      let file: SubjectId | undefined = from.file;
+      let id: RecordId | undefined = start.recordId;
+      let file: SubjectId | undefined = start.file;
       while (id !== undefined && revisions.length < max) {
         const step = await resolveRevision(ctx, s, basis, id, file, null);
         if (!step.ok) return step;

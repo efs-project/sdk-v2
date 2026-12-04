@@ -75,12 +75,16 @@ import {
   publish,
   tooManyBytes,
 } from "./plan.js";
+import { fileRefOf, revisionRefOf } from "./refs.js";
 
 export type { ExternalContent } from "./plan.js";
 
 export interface EditFileInput {
   file: FileRef;
-  /** The revision the person was editing (OpenedFile.revision). It becomes the new revision's parent. */
+  /**
+   * The revision the person was editing, as a RevisionRef: revisionOf(opened) makes one from the OpenedFile they
+   * edited (OpenedFile.revision is only its id). It becomes the new revision's parent.
+   */
   base: RevisionRef;
   content: Uint8Array | ExternalContent;
   /** The Lens the person edited in, for the base check. Default: the client's default Lens. */
@@ -230,6 +234,12 @@ export async function planEditFile(
   input: EditFileInput,
   o: EditFileOpts = {},
 ): Promise<EditPlanResult> {
+  // The arguments' shapes first: a bare id or an open result where a ref goes is MISUSE that says so.
+  const file = fileRefOf(input?.file, "file");
+  const baseRef = revisionRefOf(input?.base, "base");
+  const base = baseRef.recordId;
+  if (baseRef.file && baseRef.file !== file)
+    throw new EfsFault("MISUSE", "base is a revision of another file");
   const d = efs.deployment;
   const t = d.typeIds as Record<string, Hex | undefined>;
   const types = {
@@ -241,10 +251,6 @@ export async function planEditFile(
   };
   for (const [k, v] of Object.entries(types))
     if (!v) throw new EfsFault("MISUSE", `this deployment has no files ${k} Type`);
-  const file = lower(input.file.subject) as SubjectId;
-  const base = lower(input.base.recordId) as RecordId;
-  if (input.base.file && lower(input.base.file) !== file)
-    throw new EfsFault("MISUSE", "base is a revision of another file");
   // A media type the chain would refuse is the caller's mistake: refuse it before anything else is looked up.
   const asked = askedMediaType(input.mediaType);
   const me = lower(writer.principal) as PrincipalId;

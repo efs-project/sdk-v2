@@ -64,7 +64,7 @@ Edit a file you opened (one wallet approval in the common case; never a silent o
 
 ```ts
 import { createWriter } from "@efs/sdk/actions";
-import { planEditFile } from "@efs/sdk/files";
+import { planEditFile, revisionOf } from "@efs/sdk/files";
 import { indexedDbJournal } from "@efs/sdk/web/journal";
 
 const writer = await createWriter(efs, {
@@ -74,7 +74,7 @@ const writer = await createWriter(efs, {
 const lens = efs.lens.mineFirst(writer.account);
 const edit = await planEditFile(efs, writer, {
   file: { kind: "file", subject: opened.file.file },
-  base: { kind: "revision", recordId: opened.file.revision },
+  base: revisionOf(opened.file), // the revision the person was editing
   content: new TextEncoder().encode("new text\n"),
   lens,
 });
