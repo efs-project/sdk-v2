@@ -42,6 +42,8 @@ describe("classifying a measured fresh-slot price", () => {
       { schedule: "shanghai", low: 21_000n, high: 23_000n },
       { schedule: "amsterdam", low: 104_000n, high: 116_000n },
     ];
+    // 22,108: Humanode Testnet 5, and a local `anvil --hardfork shanghai --chain-id 14853 --base-fee 715000000000000`
+    // (anvil 1.8.3, 2026-12-04), where MCOPY is NotActivated.
     expect(matchingSchedules(22_108n, bands)).toEqual(["prague", "shanghai"]);
     expect(matchingSchedules(110_028n, bands)).toEqual(["amsterdam"]);
     expect(matchingSchedules(60_000n, bands)).toEqual([]);

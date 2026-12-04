@@ -50,6 +50,33 @@ describe("chain.baseFee.fixed in the deployment document", () => {
   });
 });
 
+describe("a Humanode document", () => {
+  it("Testnet 5 (chain 14853, Shanghai, fixed fee, no EIP-7825 cap) is accepted as written", () => {
+    // The contracts dev's network deployer writes this chain block (2026-12-04): the cap is the deployer's
+    // --tx-gas-cap (30M by default where no EIP-7825 cap exists), the block 60M.
+    const r = validateDeploymentManifest({
+      ...fixture,
+      chainId: 14853,
+      chain: {
+        hardfork: "shanghai",
+        feeSchedule: "shanghai",
+        txGasCap: 30_000_000,
+        blockGasLimit: 60_000_000,
+        baseFee: { fixed: "715000000000000" },
+      },
+    });
+    expect(r.ok).toBe(true);
+    expect(r.ok && r.deployment.chainId).toBe(14853);
+    expect(r.ok && r.deployment.chain).toEqual({
+      hardfork: "shanghai",
+      feeSchedule: "shanghai",
+      txGasCap: 30_000_000n,
+      blockGasLimit: 60_000_000n,
+      fixedBaseFee: HUMANODE,
+    });
+  });
+});
+
 describe("feesOf: the fees a local account signs with", () => {
   it("a moving base fee: twice the latest plus the tip, room for it to rise", () => {
     expect(feesOf({ baseFee: 10n, priority: 3n })).toEqual({
