@@ -7,7 +7,7 @@
 // answer (never COMMITTED) and that Send again plans anew and commits once. Account 117 of anvil's public development
 // mnemonic.
 import { readFileSync } from "node:fs";
-import { hexToBytes } from "viem";
+import { decodeErrorResult, hexToBytes, type Hex as ViemHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -15,6 +15,7 @@ import { createEfs } from "../../src/client.ts";
 import type { Address, Hex } from "../../src/core/hex.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
+import { ledgerAbi } from "../../src/generated/abis.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -38,15 +39,22 @@ async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
 
 type Receipt = { status: string; gasUsed: string; transactionHash: string };
 type Tx = { input: string; gas: string };
+const latestTimestamp = async () =>
+  BigInt(
+    ((await rpc("eth_getBlockByNumber", ["latest", false])) as { timestamp: string }).timestamp,
+  );
+
 /**
- * A wallet over the fixture node. With `holdMs`, the prompt "sits open" that long in real time before the wallet
- * broadcasts, as it does for a person who answers late. The chain's clock is never moved: the fixture chain is shared by
- * every file in a run, the suite's other clock shifts already add up to most of the planner's 900 s skew allowance, and
- * a late part needs only a short window (`deadlineSeconds`) to miss.
+ * A wallet over the fixture node. With `holdFor` seconds, the prompt "sits open" while the chain moves on: blocks are
+ * mined until the latest one is more than `holdFor` seconds past the one the prompt opened at, so the block that
+ * includes the part is past any deadline planned `holdFor` seconds from then. The chain's clock is never warped
+ * (evm_increaseTime): the fixture chain is shared by every file in a run, and the suite's other warps already use most
+ * of the planner's 900 s skew allowance. Mining a few blocks moves it a few seconds at most, whatever anvil's timestamp
+ * rule, so the test needs no wall-clock wait.
  */
 function wallet() {
   const w = {
-    holdMs: 0,
+    holdFor: 0,
     hashes: [] as string[],
     provider: {
       async request({ method, params }: { method: string; params?: unknown[] }): Promise<unknown> {
@@ -54,7 +62,10 @@ function wallet() {
         if (method === "wallet_getCapabilities")
           throw Object.assign(new Error("method not found"), { code: -32601 });
         if (method === "eth_sendTransaction") {
-          if (w.holdMs > 0) await new Promise((ok) => setTimeout(ok, w.holdMs));
+          if (w.holdFor > 0) {
+            const opened = await latestTimestamp();
+            while ((await latestTimestamp()) <= opened + BigInt(w.holdFor)) await rpc("evm_mine");
+          }
           const hash = (await rpc(method, params ?? [])) as string;
           w.hashes.push(hash);
           return hash;
@@ -106,19 +117,19 @@ const content = (label: string, size: number) => {
 };
 
 /**
- * Plan one file's save and send its single part: in time (the default 900 s window), or late (a 3 s window, the prompt
- * held open 4.5 s, so the block that includes it is past the deadline).
+ * Plan one file's save and send its single part: in time (the default 900 s window), or late (a 3 s window, and the
+ * prompt held open until the chain is more than 3 s past where it opened, so the block that includes it is past the
+ * deadline).
  */
 async function sendOne(name: string, size: number, late: boolean) {
   const p = await planCreateFile(efs, writer, { folder: home, name, content: content(name, size) });
   if (p.status !== "PLANNED") throw new Error(p.status);
   expect(p.parts).toHaveLength(1);
   const parts = late ? p.parts.map((part) => ({ ...part, deadlineSeconds: 3 })) : p.parts;
-  if (late) await rpc("evm_mine"); // a fresh basis block: its timestamp is now, so the deadline is now + 3 s
-  w.holdMs = late ? 4_500 : 0;
+  w.holdFor = late ? 3 : 0;
   const from = w.hashes.length;
   const r = await writer.runSequence(parts, { settleMs: 200, pollMs: 50 });
-  w.holdMs = 0;
+  w.holdFor = 0;
   const hash = w.hashes[from];
   if (hash === undefined) throw new Error(`no send: ${r.state} ${r.reason?.code}`);
   const receipt = await receiptOf(hash);
@@ -151,6 +162,14 @@ describe("a part broadcast past its deadline (fixture)", () => {
       // gasUsed = max(intrinsic + execution, the EIP-7623 floor): when the floor binds, execution is under it.
       const floorBinds = burned === BigInt(late.calldata.floor);
       const execution = burned - BigInt(late.calldata.standard);
+      // The revert is the kernel's E_EXPIRED (its trace's output), not some other early failure.
+      const trace = (await rpc("debug_traceTransaction", [
+        late.receipt.transactionHash,
+        { tracer: "callTracer" },
+      ])) as { output?: string };
+      expect(
+        decodeErrorResult({ abi: ledgerAbi, data: (trace.output ?? "0x") as ViemHex }).errorName,
+      ).toBe("E_EXPIRED");
       console.info(
         JSON.stringify({
           part: label,
@@ -167,10 +186,10 @@ describe("a part broadcast past its deadline (fixture)", () => {
           sdk: { state: late.r.state, reason: late.r.reason?.code },
         }),
       );
-      // Refused before any storage write: the calldata's own price, plus decoding and hashing.
-      // When the EIP-7623 floor binds (a big part), it costs exactly its calldata floor; otherwise execution stays small.
-      if (floorBinds) expect(burned).toBe(BigInt(late.calldata.floor));
-      else expect(execution).toBeLessThan(150_000n);
+      // Refused before any storage write: the calldata's own price (or its EIP-7623 floor), plus decoding and hashing.
+      expect(burned).toBeLessThanOrEqual(
+        BigInt(Math.max(late.calldata.floor, late.calldata.standard + 150_000)),
+      );
       expect(burned).toBeLessThan(ok.gasUsed);
       // Mined and reverted, but not final: the SDK says nothing is proven yet (a reorg could still change it).
       expect(late.r).toMatchObject({
@@ -188,7 +207,9 @@ describe("a part broadcast past its deadline (fixture)", () => {
       });
 
       // Send again: the person's click plans it anew, in time, and it commits once.
+      const sent = w.hashes.length;
       const again = await writer.resume(late.r.sequenceId, { pollMs: 50 });
+      expect(w.hashes.length - sent).toBe(1); // one new transaction, not a part counted twice
       console.info(
         JSON.stringify({ part: label, sendAgain: again.state, reason: again.reason?.code }),
       );
