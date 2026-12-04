@@ -133,6 +133,8 @@ export type {
   RemovedRow,
 } from "./removed.js";
 export { listRemoved } from "./removed.js";
+export type { OtherLocation, OtherLocations, OtherLocationsCoverage } from "./siblings.js";
+export { MAX_SIBLINGS, otherLocations } from "./siblings.js";
 export type { FileChunks, StreamFailure, StreamOpts } from "./stream.js";
 export { fileChunks } from "./stream.js";
 export type { UnverifiedChunks, UnverifiedOpts, UnverifiedResult } from "./unverified.js";

@@ -17,7 +17,7 @@ vi.mock("../src/files/siblings.ts", async (original) => {
   const real = await original<typeof import("../src/files/siblings.ts")>();
   return { ...real, digestSiblings: async () => stub.result };
 });
-const { orderSiblings } = await import("../src/files/siblings.ts");
+const { MAX_SIBLINGS, orderSiblings, siblingCoverage } = await import("../src/files/siblings.ts");
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -123,6 +123,30 @@ describe("orderSiblings", () => {
     );
     expect(where(got)).toEqual([`bzz://${REF}/`]);
     expect(got[0]?.stranger).toBeUndefined(); // the author's copy of it won
+  });
+});
+
+describe("siblingCoverage", () => {
+  it("COMPLETE only when the index vouches for the list and every entry was read", () => {
+    expect(siblingCoverage(3, 0)).toEqual({ state: "COMPLETE" });
+    expect(siblingCoverage(3, MAX_SIBLINGS)).toEqual({ state: "COMPLETE" });
+  });
+
+  it("more entries than one read scans: PARTIAL LIMIT", () => {
+    expect(siblingCoverage(3, MAX_SIBLINGS + 1)).toEqual({ state: "PARTIAL", why: "LIMIT" });
+  });
+
+  it("the index's own word comes first: INDEX_PARTIAL, or UNKNOWN when it does not vouch at all", () => {
+    expect(siblingCoverage(2, 1)).toEqual({ state: "PARTIAL", why: "INDEX_PARTIAL" });
+    expect(siblingCoverage(2, MAX_SIBLINGS + 1)).toEqual({
+      state: "PARTIAL",
+      why: "INDEX_PARTIAL",
+    });
+    expect(siblingCoverage(0, 1)).toEqual({ state: "PARTIAL", why: "INDEX_PARTIAL" });
+    expect(siblingCoverage(1, MAX_SIBLINGS + 1)).toMatchObject({
+      state: "UNKNOWN",
+      reason: { code: "NOT_YET_DECIDABLE", retry: "transient" },
+    });
   });
 });
 

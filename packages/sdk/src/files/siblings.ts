@@ -17,9 +17,9 @@
 // A list that cannot be read, or that the index does not vouch for, is "no more to try", never "no other location".
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
-import { onEndpoint, type Session, type Step } from "../chain/pool.js";
+import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import type { Efs } from "../client.js";
+import type { Efs, Lens } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import { CARRIER, decodeContent, decodeExternal } from "../content/codec.js";
 import { checkLocator } from "../content/locator.js";
@@ -28,7 +28,7 @@ import { type CallOpts, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, type RecordId, ZERO_WORD } from "../core/hex.js";
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { chainStatus, strictlyIncreasing } from "../protocol/status.js";
-import type { Location, OpenedFile } from "./bytes.js";
+import type { Evidence, Location, OpenedFile, ReadOpts } from "./bytes.js";
 
 /** The most digest-list entries one read scans for other locations. */
 export const MAX_SIBLINGS = 32;
@@ -167,6 +167,27 @@ function decoded<T>(
   }
 }
 
+/** The digest list as one read saw it: the ordered siblings, and what the index said about the list. */
+type DigestList =
+  | {
+      ok: true;
+      siblings: Sibling[];
+      note?: string;
+      /** The index's Coverage of the list (3 COMPLETE), and how many entries it lists. */
+      coverage: number;
+      count: number;
+      basis: Basis;
+      evidence: Evidence;
+    }
+  | {
+      ok: false;
+      /** The deployment has no digest list to read (no list, or not the index it names): never a read's fault. */
+      invalid: boolean;
+      reason: Reason;
+      basis?: Basis;
+      evidence: Evidence;
+    };
+
 /**
  * Other locations of `file`'s bytes from the digest list, in the order a whole-file read tries them (see the module
  * comment). The file's own descriptors are left out, and so is a location already among them (compared as written,
@@ -177,32 +198,66 @@ export async function digestSiblings(
   file: OpenedFile,
   o: CallOpts = {},
 ): Promise<SiblingsResult> {
+  const r = await readDigestList(efs, file, o, efs.lens.default);
+  if (!r.ok) return { ok: false, reason: r.reason };
+  return { ok: true, siblings: r.siblings, ...(r.note ? { note: r.note } : {}) };
+}
+
+async function readDigestList(
+  efs: Efs,
+  file: OpenedFile,
+  o: CallOpts,
+  lensOf: Lens,
+): Promise<DigestList> {
   const d = efs.deployment;
   const family = d.index.digestFamily;
   const indexAddr = d.index.address;
   if (!family || !indexAddr)
     return {
       ok: false,
+      invalid: true,
       reason: reason("UNSUPPORTED_PROFILE", "never", "the deployment keeps no digest list"),
+      evidence: { attempts: [], requests: 0 },
     };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
       ok: false,
+      invalid: false,
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      evidence: pin.evidence,
     };
   const at = pin.basis.blockHash;
   const value = digestValue(file.sha256);
   const own = new Set(file.locations.flatMap((l) => (l.descriptor ? [lower(l.descriptor)] : [])));
   const ownUris = new Set(file.locations.flatMap((l) => (l.uri ? [l.uri] : [])));
   const author = file.author ? lower(file.author) : null;
-  const lens = efs.lens.default.principals.map((p) => lower(p));
+  const lens = lensOf.principals.map((p) => lower(p));
   const contentType = d.typeIds["files-content/1"];
   const externalType = d.typeIds["files-external/1"];
 
-  const r = await onEndpoint<{ siblings: Sibling[]; note?: string }>(
+  let requests = 0;
+  let wrongIndex = false;
+  const r = await onEndpoint<{
+    siblings: Sibling[];
+    note?: string;
+    coverage: number;
+    count: number;
+  }>(
     efs._internal.pool,
-    async (s: Session) => {
+    async (raw: Session) => {
+      // Every eth_call this read sends, counted for its evidence (cached record bodies send none).
+      const s: Session = {
+        ...raw,
+        send: (rq) => {
+          requests += rq.length;
+          return raw.send(rq);
+        },
+        request: (method, params) => {
+          requests += 1;
+          return raw.request(method, params);
+        },
+      };
       // 1. The live index, and the list's head.
       const [ixOut, headOut] = await callsAt(s, at, [
         callOf(d.ledger, ledgerAbi, "index", []),
@@ -210,7 +265,8 @@ export async function digestSiblings(
       ]);
       const ix = decoded<Hex>(ledgerAbi, "index", ixOut);
       if (!ix.ok) return ix;
-      if (lower(ix.value) !== indexAddr)
+      if (lower(ix.value) !== indexAddr) {
+        wrongIndex = true;
         return {
           ok: false,
           retryElsewhere: false,
@@ -220,6 +276,7 @@ export async function digestSiblings(
             "the live index is not the one the deployment names",
           ),
         };
+      }
       const head = decoded<[number, bigint, bigint, bigint, boolean]>(
         indexAbi,
         "postingHeadOf",
@@ -247,7 +304,8 @@ export async function digestSiblings(
         );
       const note = notes.length ? { note: notes.join("; ") } : {};
       const n = Math.min(count, MAX_SIBLINGS);
-      if (n === 0) return { ok: true, value: { siblings: [], ...note } };
+      const listed = { coverage: Number(coverage), count };
+      if (n === 0) return { ok: true, value: { siblings: [], ...listed, ...note } };
 
       // 2. Those entries (admission ordinals, oldest first).
       const slicesOut = await callsAt(
@@ -359,10 +417,139 @@ export async function digestSiblings(
       }
       return {
         ok: true,
-        value: { siblings: orderSiblings(candidates, { author, lens, ownUris }), ...note },
+        value: {
+          siblings: orderSiblings(candidates, { author, lens, ownUris }),
+          ...listed,
+          ...note,
+        },
       };
     },
     o,
   );
-  return r.ok ? { ok: true, ...r.value } : { ok: false, reason: r.reason };
+  const evidence: Evidence = {
+    attempts: [...pin.evidence.attempts, ...r.attempts],
+    requests: pin.evidence.requests + requests,
+  };
+  return r.ok
+    ? { ok: true, ...r.value, basis: pin.basis, evidence }
+    : { ok: false, invalid: wrongIndex, reason: r.reason, basis: pin.basis, evidence };
+}
+
+/**
+ * How much of the digest list otherLocations vouches for, in FolderCoverage's shape. Not COMPLETE never means "no
+ * other location": the locations listed are real, and there may be more.
+ */
+export type OtherLocationsCoverage =
+  | { state: "COMPLETE" }
+  /**
+   * INDEX_PARTIAL: the index cannot vouch that its list holds every location (the locations listed are real). LIMIT:
+   * the list holds more than one read scans (MAX_SIBLINGS: its oldest and newest halves are read); there is no `next`.
+   */
+  | { state: "PARTIAL"; why: "INDEX_PARTIAL" | "LIMIT" }
+  /** The index does not vouch for the list yet: the locations listed are real, but "that's all" is not known. */
+  | { state: "UNKNOWN"; reason: Reason };
+
+/**
+ * @internal The coverage of one digest-list read: the index's own word first (Coverage: 1 UNKNOWN, 3 COMPLETE, any
+ * other PARTIAL, as a folder listing reads it), then the bound on what one read scans.
+ */
+export function siblingCoverage(coverage: number, listed: number): OtherLocationsCoverage {
+  if (coverage === 1)
+    return {
+      state: "UNKNOWN",
+      reason: reason(
+        "NOT_YET_DECIDABLE",
+        "transient",
+        "the index does not vouch for this digest list yet",
+      ),
+    };
+  if (coverage !== COMPLETE) return { state: "PARTIAL", why: "INDEX_PARTIAL" };
+  if (listed > MAX_SIBLINGS) return { state: "PARTIAL", why: "LIMIT" };
+  return { state: "COMPLETE" };
+}
+
+/** One other location of a file's bytes, as otherLocations lists it. */
+export interface OtherLocation {
+  /**
+   * Where, as a read reports it: its scheme, its descriptor, and its uri (absent when it may never be shown: an
+   * encrypted Swarm reference carries its key). `other.publisher` repeats `publisher`.
+   */
+  location: Location;
+  /** Who published this location's record (its first admission's principal). */
+  publisher: PrincipalId;
+  /** An on-chain copy (files-content/1), read through the client's own RPC: its layout and root. */
+  onLedger?: { layout: "chunk" | "span"; root: RecordId };
+  /**
+   * Published by an author outside the Lens (and not the file's author): only a carrier locator (ipfs://, ar://,
+   * bzz://) is listed, and a read follows no redirect off its gateway.
+   */
+  stranger?: true;
+}
+
+/** What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. */
+export type OtherLocations =
+  | {
+      kind: "efs.otherLocations";
+      status: "PRESENT";
+      /** In the order a whole-file read tries them. Empty is "none listed", and COMPLETE only says it of the list. */
+      locations: readonly OtherLocation[];
+      coverage: OtherLocationsCoverage;
+      basis: Basis;
+      evidence: Evidence;
+    }
+  | {
+      kind: "efs.otherLocations";
+      /**
+       * INVALID: the deployment keeps no digest list (or its live index is not the one it names). UNKNOWN: the
+       * deployment isn't verified, or no endpoint gave a reply that reads.
+       */
+      status: "UNKNOWN" | "INVALID";
+      reason: Reason;
+      basis?: Basis;
+      evidence: Evidence;
+    };
+
+/**
+ * A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for
+ * these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published
+ * each. The file's own locations are left out. A location is only where the bytes may be: a read still checks them
+ * against the file's length and sha256 before returning anything.
+ *
+ * The order (see the module comment): on-chain copies, the file's author, the Lens in Lens order, then anyone else,
+ * each oldest first, anything withdrawn last. From an author outside the Lens only a carrier locator is listed
+ * (`stranger`). The Lens: with no `o.lens`, the client's default Lens, which is the one readBytes orders by, so the
+ * list is exactly what readBytes would try.
+ *
+ * Not COMPLETE never means "no other location": the index may not vouch for the list (INDEX_PARTIAL, UNKNOWN), or it
+ * may hold more than one read scans (LIMIT, MAX_SIBLINGS entries). One call reads the list at one block; pass
+ * `atLeast` to read your own planAddLocation back.
+ */
+export async function otherLocations(
+  efs: Efs,
+  file: OpenedFile,
+  o: ReadOpts = {},
+): Promise<OtherLocations> {
+  const { lens, ...call } = o;
+  const r = await readDigestList(efs, file, call, lens ?? efs.lens.default);
+  if (!r.ok)
+    return {
+      kind: "efs.otherLocations",
+      status: r.invalid ? "INVALID" : "UNKNOWN",
+      reason: r.reason,
+      ...(r.basis ? { basis: r.basis } : {}),
+      evidence: r.evidence,
+    };
+  return {
+    kind: "efs.otherLocations",
+    status: "PRESENT",
+    locations: r.siblings.map((x) => ({
+      location: x.loc,
+      publisher: x.loc.other?.publisher as PrincipalId,
+      ...(x.ledger ? { onLedger: x.ledger } : {}),
+      ...(x.stranger ? { stranger: true as const } : {}),
+    })),
+    coverage: siblingCoverage(r.coverage, r.count),
+    basis: r.basis,
+    evidence: r.evidence,
+  };
 }

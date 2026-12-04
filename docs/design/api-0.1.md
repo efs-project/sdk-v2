@@ -858,6 +858,14 @@ against the file's length and sha256:
 - **Cost:** only when the own location fails, a few batched RPC reads (the list, then each entry's admission,
   publisher and record), then those locations. `otherLocations: false` (BytesOpts) reads the revision's own location
   only.
+- **Listing them (F2):** `otherLocations(efs, file, { lens?, atLeast? })` reads the same list as its own read, for
+  an app that shows "also at": PRESENT with `locations` (each `{ location, publisher, onLedger?, stranger? }`) in the
+  order a whole-file read tries them, under `lens` (default: the client's default Lens, the one `readBytes` orders
+  by), with `coverage`, `basis` and `evidence`. The file's own locations are left out. `coverage` has FolderCoverage's
+  shape: COMPLETE; PARTIAL with `why` INDEX_PARTIAL (the index cannot vouch for the whole list) or LIMIT (more than
+  `MAX_SIBLINGS` entries; there is no `next`); or UNKNOWN with a `reason` (the index does not vouch yet). **Not
+  COMPLETE never means "no other location."** INVALID: the deployment keeps no digest list. UNKNOWN: no endpoint
+  gave a reply that reads. Pass `atLeast` (a save's `visibleAt`) to read your own `planAddLocation` back.
 
 Every location still goes through the gateway policy. A file whose descriptor is a remote-only `files-content/1`
 (no location of its own) is read the same way. `planAddLocation` publishes another location (below).
@@ -2100,12 +2108,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_FOLDER_ALL_ROWS` | const | The most rows one listFolderAll call gathers (`maxRows`; default 1,000): a bound per call, not on the listing; pass `next` to continue. |
 | `MAX_HISTORY_PAGE` | const | The most revisions one revisionHistory call may read (`max`; default 32): a bound per call, not on the history; pass `next` to continue. |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
+| `MAX_SIBLINGS` | const | The most digest-list entries one read scans for other locations. |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
 | `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |
 | `openFile` | function | Resolve a file's HEAD revision under the Lens, then its content layout. |
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
 | `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
+| `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
 | `planCreateFile` | function | Plan a new file `name` in `folder`: one review, one prompt in the common case (large content splits into parts, the finish kept in one publication so the file appears whole). |
 | `planCreateFolder` | function | Plan a new, empty folder `name` in `folder`. |
@@ -2193,6 +2203,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OpenedFile` | interface |  |
 | `OpenPathOpts` | interface |  |
 | `OpenResult` | type |  |
+| `OtherLocation` | interface | One other location of a file's bytes, as otherLocations lists it. |
+| `OtherLocations` | type | What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. |
+| `OtherLocationsCoverage` | type | How much of the digest list otherLocations vouches for, in FolderCoverage's shape. |
 | `ParentRef` | type | Where entries live: a folder (a files-directory/1 record) or a home (an address). |
 | `PathInput` | type | A path: "/a/b.txt" or "a/b.txt" (names split on "/", taken as written), or the names themselves. |
 | `PathOpen` | type |  |
