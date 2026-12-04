@@ -34,6 +34,7 @@ import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState, strictlyIncreasing } from "../protocol/status.js";
 import { type Ctx, decodeHead, type Evidence, type FileRef, headCall } from "./bytes.js";
 import { decodeCreator, subjectInfoCall } from "./folders.js";
+import { fileRefOf } from "./refs.js";
 
 const callOf = (
   to: Hex,
@@ -219,13 +220,16 @@ const lensKey = (ps: readonly PrincipalId[]): string => ps.join(",");
  * public tier, read at one block. "N versions" is `public.live`, never `count`. Pass the Lens the file was opened
  * under (FileVersionsOpts.lens). ABSENT_PROVEN when the subject was never created; UNKNOWN when the deployment is not
  * verified, every endpoint is behind, or the reads fail.
+ *
+ * MISUSE: `file` not a FileRef (a bare subject id goes in as `{ kind: "file", subject }`), an empty Lens, a `limit`
+ * outside 1 to MAX_VERSIONS_PAGE, or a cursor for another file, Lens or includeRemoved setting.
  */
 export async function fileVersions(
   efs: Efs,
   file: FileRef,
   o: FileVersionsOpts = {},
 ): Promise<FileVersionsResult> {
-  const subject = lower(file.subject) as SubjectId;
+  const subject = fileRefOf(file, "file");
   const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals).map(
     (p) => lower(p) as PrincipalId,
   );

@@ -36,7 +36,7 @@ const writer = await createWriter(efs, {
   authorizer: { kind: "eip1193", profile: "direct", provider: wallet, account }, // pass the account you show
   journal: indexedDbJournal(), // browser; fileJournal(dir) in Node
 });
-const edit = await planEditFile(efs, writer, { file, base: { kind: "revision", recordId: opened.file.revision }, content });
+const edit = await planEditFile(efs, writer, { file, base: revisionOf(opened.file), content }); // the revision you opened
 // PLANNED | BASE_CHANGED (reopen) | UNCHANGED (nothing to save) | TOO_LARGE | LOCATION_UNVERIFIED | UNKNOWN.
 // Planning never calls the wallet.
 edit.review; // prompts, size, gas per part, guard, visibleInLens (warn before Send when false)
