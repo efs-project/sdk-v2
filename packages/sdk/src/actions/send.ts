@@ -10,7 +10,7 @@ import {
   type PoolResult,
   type Step,
 } from "../chain/pool.js";
-import type { Eip1193Like, RpcOutcome } from "../chain/rpc.js";
+import { type Eip1193Like, type RpcOutcome, throttled } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
 import { type Address, type Hex, lower, quantityOf } from "../core/hex.js";
@@ -368,6 +368,12 @@ function revertData(e: { data?: unknown }): unknown {
 
 type Estimate = { gas: bigint } | { revert: RevertInfo };
 
+/** The message of a JSON-RPC error a wallet wraps in `data` (MetaMask: -32603 "Internal JSON-RPC error."). */
+const wrappedMessage = (d: unknown): string | undefined =>
+  d !== null && typeof d === "object" && typeof (d as { message?: unknown }).message === "string"
+    ? (d as { message: string }).message
+    : undefined;
+
 /**
  * An endpoint's own eth_estimateGas cap (Geth and reth's --rpc.gascap, default 50M), read from its refusal: "gas
  * required exceeds: 50000000" (Geth 1.17) or "gas required exceeds allowance (50000000)" (older Geth). Else undefined.
@@ -413,9 +419,17 @@ export async function estimate(
       if (out.kind === "rpc") {
         const rev = decodeRevert(revertData(out));
         if (rev) return { ok: true, value: { revert: rev } };
-        // The endpoint's own cap, not the call's fault (PM 2026-12-05): the next endpoint may have none.
-        const cap = rpcGasCapOf(out.message);
-        if (cap !== undefined)
+        // The endpoint's own cap, not the call's fault (PM 2026-12-05): the next endpoint may have none. Read from the
+        // node's error, or from the one a wallet wraps in `data` (-32603 "Internal JSON-RPC error."). Geth names its
+        // search ceiling, the lowest of the block gas limit, --rpc.gascap and the per-transaction cap: only a number
+        // between the chain's two limits is an endpoint's own; at either, every endpoint would refuse the same.
+        const cap = rpcGasCapOf(out.message) ?? rpcGasCapOf(wrappedMessage(out.data));
+        const chain = efs.deployment.chain;
+        if (
+          cap !== undefined &&
+          cap > txGasCapOf(efs.deployment) &&
+          (chain?.blockGasLimit == null || cap < chain.blockGasLimit)
+        )
           return {
             ok: false,
             retryElsewhere: true,
@@ -429,7 +443,12 @@ export async function estimate(
             },
           };
       }
-      return { ok: false, retryElsewhere: out.kind === "transport", reason: out.reason };
+      // a rate or quota limit is the endpoint's "not now": the next endpoint, as a read does
+      return {
+        ok: false,
+        retryElsewhere: out.kind === "transport" || throttled(out),
+        reason: out.reason,
+      };
     },
     o,
   );

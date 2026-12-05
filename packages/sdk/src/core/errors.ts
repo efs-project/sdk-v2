@@ -36,7 +36,9 @@ export interface Reason {
   /**
    * On RPC_ERROR: every endpoint that answered refused eth_estimateGas for its own gas cap (Geth and reth's
    * --rpc.gascap, 50M by default), and this is the lowest cap seen. The part needs more; an endpoint without that
-   * cap can estimate it. Parsed from that refusal only.
+   * cap can estimate it. Parsed from that refusal only, and only a number between the chain's per-transaction cap and
+   * its block gas limit (at either, it is the chain's own ceiling). Retry stays "transient": a load-balanced endpoint
+   * can answer from an uncapped backend next time (publicnode's did, 5 times in 8 at 78M).
    */
   rpcGasCap?: bigint;
   /**

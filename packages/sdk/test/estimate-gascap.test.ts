@@ -37,9 +37,13 @@ const plan = {
   ledger: "0x00000000000000000000000000000000000000b2",
   calldata: "0x",
 } as unknown as Parameters<typeof estimate>[1];
+const chain = { txGasCap: 16_777_216n, blockGasLimit: 60_000_000n };
 const run = (...ports: ReturnType<typeof endpoint>[]) =>
   estimate(
-    { _internal: { pool: createPool(1, ports, 200) } } as unknown as Parameters<typeof estimate>[0],
+    {
+      _internal: { pool: createPool(1, ports, 200) },
+      deployment: { chain },
+    } as unknown as Parameters<typeof estimate>[0],
     plan,
   );
 
@@ -95,6 +99,43 @@ describe("an endpoint's eth_estimateGas cap", () => {
     );
     expect("unknown" in r).toBe(true);
     expect(r).not.toHaveProperty("rpcGasCap");
+  });
+
+  it("the chain's own ceiling is no endpoint cap: at the block gas limit or the per-transaction cap, no rpcGasCap", async () => {
+    // review of 780e78d: Geth reports its search ceiling, the lowest of the block gas limit, --rpc.gascap and EIP-7825
+    for (const n of [60_000_000n, 70_000_000n, 16_777_216n]) {
+      const r = await run(
+        endpoint("https://a.test", capped(`gas required exceeds allowance (${n})`)),
+        endpoint("https://b.test", capped(`gas required exceeds allowance (${n})`)),
+      );
+      expect(r, String(n)).not.toHaveProperty("rpcGasCap");
+      expect(r.attempts, String(n)).toHaveLength(1); // no failover: every endpoint would say the same
+    }
+  });
+
+  it("a wallet-wrapped refusal (MetaMask: -32603 with the node's error in data) is read too", async () => {
+    const r = await run(
+      endpoint("https://a.test", {
+        error: {
+          code: -32603,
+          message: "Internal JSON-RPC error.",
+          data: { code: -32003, message: "out of gas: gas required exceeds: 50000000" },
+        },
+      }),
+      endpoint("https://b.test", { result: "0x5208" }),
+    );
+    expect(r).toMatchObject({ gas: 21_000n });
+    expect(r.attempts[0]).toMatchObject({ outcome: "FAILED", reason: { rpcGasCap: 50_000_000n } });
+  });
+
+  it("a rate-limited endpoint fails over, as a read does", async () => {
+    const r = await run(
+      endpoint("https://a.test", capped("out of gas: gas required exceeds: 50000000")),
+      endpoint("https://b.test", { error: { code: -32005, message: "rate limit exceeded" } }),
+      endpoint("https://c.test", { result: "0x5208" }),
+    );
+    expect(r).toMatchObject({ gas: 21_000n });
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["FAILED", "FAILED", "OK"]);
   });
 
   it("a revert with data is still the call's answer, never failed over", async () => {
