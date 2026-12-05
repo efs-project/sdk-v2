@@ -101,6 +101,11 @@ export interface Lens {
 export interface LensTools {
   readonly default: Lens;
   from(input: readonly (PrincipalId | Address)[]): Lens;
+  /**
+   * `me` first, then `base` without `me`. `base` defaults to the client's default Lens, not to the Lens a file was
+   * opened in: to edit what a view shows with your own version first, pass the view's Lens as `base` and open and edit
+   * under the result.
+   */
   mineFirst(me: Address | PrincipalId, base?: Lens): Lens;
   /**
    * The Lens for viewing a place (a folder or a home; later a topic): the reader first, then the place's owner
