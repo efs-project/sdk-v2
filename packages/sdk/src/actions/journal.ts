@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The attempt journal: durable before its promise resolves. Every write records SUBMISSION_POSSIBLE before the wallet
 // call that might broadcast, so a crash or a lost response can never leave an attempt that looks safe to re-send.
-import { misuse } from "../core/errors.js";
+import { misuse, type Reason } from "../core/errors.js";
 import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
@@ -56,6 +56,12 @@ export interface AttemptRecord {
    * as a sequence part's.
    */
   committedAt?: BlockRef;
+  /**
+   * The notices of the fees this attempt was signed or asked with (TIP_OVER_CEILING, FIXED_FEE_CHANGED), written with
+   * its write-ahead record and replaced when it is sent again: sending a SUBMITTED attempt again returns them. Absent
+   * when there were none, and on records from SDKs before it (no notices).
+   */
+  notices?: readonly Reason[];
   /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).
@@ -136,6 +142,13 @@ export interface SequencePart {
    * deadline, without a reorg (EXPIRED). Cleared when it is planned again.
    */
   expired?: true;
+  /**
+   * The notices of the fees its current attempt was signed or asked with: that attempt record's `notices`, copied each
+   * time the save reads the attempt, so a save with no onProgress, or resumed in another process, still has them.
+   * Cleared when the part is planned again or its attempt never went out (NOT_SENT). Absent when there are none, and
+   * on records from SDKs before it.
+   */
+  notices?: readonly Reason[];
 }
 
 /**
@@ -341,6 +354,15 @@ export function memoryJournal(): Journal {
     withLock: localLocks(),
   };
 }
+
+/**
+ * @internal A stored record's notices: its entries that are notices (a string `code`); none when the field is absent
+ * (a record from an SDK before it) or damaged.
+ */
+export const storedNotices = (x: unknown): readonly Reason[] =>
+  Array.isArray(x)
+    ? x.filter((n): n is Reason => typeof (n as { code?: unknown } | null)?.code === "string")
+    : [];
 
 /** True for a stage that ends an attempt (COMMITTED, NOT_COMMITTED_PROVEN, NOT_SENT); see isSettled for finality. */
 export const isResolved = (stage: AttemptStage): boolean => RESOLVED.has(stage);

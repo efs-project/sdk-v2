@@ -11,7 +11,13 @@ import { type Address, type Hex, lower, quantityOf } from "../core/hex.js";
 import { errorAbi } from "../generated/abis.js";
 import { ERROR_CATALOG } from "../generated/errors.js";
 import { planGasLimit } from "./gaslimit.js";
-import { type AttemptRecord, type AttemptStage, type Journal, lockKey } from "./journal.js";
+import {
+  type AttemptRecord,
+  type AttemptStage,
+  type Journal,
+  lockKey,
+  storedNotices,
+} from "./journal.js";
 import { actionsHash, checkPlan } from "./plan.js";
 import { scheduleCheck } from "./schedule.js";
 import { txGasCapOf } from "./split.js";
@@ -495,8 +501,19 @@ export function tipOverCeiling(suggested: bigint, ceiling: bigint, used: bigint)
 type Fees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint; notices: Reason[] };
 
 /** A SUBMITTED result's notice fields: the first, and all of them, or neither when there are none. */
-const noticesOf = (f: Fees): { notice?: Reason; notices?: readonly Reason[] } =>
-  f.notices[0] ? { notice: f.notices[0], notices: f.notices } : {};
+const noticesOf = (n: readonly Reason[]): { notice?: Reason; notices?: readonly Reason[] } =>
+  n[0] ? { notice: n[0], notices: n } : {};
+
+/**
+ * The attempt with the notices of the fees it is signed or asked with, replacing any it held (a send again after a
+ * funds refusal reads the fees anew); none: no field.
+ */
+const withNotices = (r: AttemptRecord, n: readonly Reason[]): AttemptRecord => {
+  const next: AttemptRecord = { ...r };
+  if (n.length) next.notices = n;
+  else delete next.notices;
+  return next;
+};
 
 /** An AMBIGUOUS result's notices: the transaction may land at the fees they describe. None: no field. */
 const noticesField = (n: readonly Reason[]): { notices?: readonly Reason[] } =>
@@ -642,8 +659,15 @@ export async function sendPlan(
       const resending =
         prior !== undefined && fundsResendable(prior) && (await resendWindow(efs, prior.plan, o));
       if (prior && prior.stage !== "PLANNED" && prior.stage !== "NOT_SENT" && !resending) {
+        // Already SUBMITTED: the same answer, with the notices its fees were journaled with.
         return prior.txHash && prior.stage === "SUBMITTED"
-          ? { kind: "efs.send", status: "SUBMITTED", planId: plan.id, txHash: prior.txHash }
+          ? {
+              kind: "efs.send",
+              status: "SUBMITTED",
+              planId: plan.id,
+              txHash: prior.txHash,
+              ...noticesOf(storedNotices(prior.notices)),
+            }
           : {
               kind: "efs.send",
               status: "AMBIGUOUS",
@@ -736,7 +760,7 @@ export async function sendPlan(
         if (fees && !fees.ok)
           return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: fees.reason };
         feeNotices = fees?.value.notices ?? [];
-        record = stamp(record, "SUBMISSION_POSSIBLE");
+        record = withNotices(stamp(record, "SUBMISSION_POSSIBLE"), feeNotices);
         await journal.put(record); // write-ahead: from here on, a crash or lost response is AMBIGUOUS
         mayHaveBroadcast = true;
         notify(o.onWalletRequest);
@@ -762,7 +786,7 @@ export async function sendPlan(
             status: "SUBMITTED",
             planId: plan.id,
             txHash: hash,
-            ...(fees ? noticesOf(fees.value) : {}),
+            ...noticesOf(feeNotices),
           };
         } catch (e) {
           const how = classifyWalletError(e, "eth_sendTransaction", gas);
@@ -850,7 +874,7 @@ export async function sendPlan(
         value: 0n,
       });
       const txHash = keccak256(signed);
-      record = { ...stamp(record, "SUBMISSION_POSSIBLE"), txHash };
+      record = { ...withNotices(stamp(record, "SUBMISSION_POSSIBLE"), feeNotices), txHash };
       await journal.put(record);
       mayHaveBroadcast = true;
       // Set when an endpoint failed in transport: it may have received and broadcast the signed transaction before
@@ -902,7 +926,7 @@ export async function sendPlan(
         status: "SUBMITTED",
         planId: plan.id,
         txHash,
-        ...noticesOf(fees.value),
+        ...noticesOf(feeNotices),
       };
     });
   } catch (e) {

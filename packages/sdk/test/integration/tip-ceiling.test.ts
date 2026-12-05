@@ -4,17 +4,22 @@
 // TIP_CEILING (100 gwei, or the caller's SendOpts.tipCeiling) counts as no answer: 1 gwei. The swap is never silent:
 // the SUBMITTED result carries a TIP_OVER_CEILING notice ("the node suggested X; over the ceiling, using 1 gwei", with
 // the three figures in `tip`), and so does an AMBIGUOUS one (the transaction may land with the swapped tip); a save
-// reports it as a "notice" progress event, once per save and figures. A fixed-fee chain's node answers 0
+// reports it as a "notice" progress event, once per save and figures. The notices are journaled with the attempt
+// and copied to the save's part, so a save with no listener, a save resumed in a new process, and a send again of a
+// SUBMITTED attempt still have them; a record from before has none. A fixed-fee chain's node answers 0
 // (Humanode does), which stays 0. Whatever the ceiling, fees that would put maxFeePerGas over 2^256 − 1 are refused
 // before anything is signed or asked (NOT_SENT, RPC_ERROR, tried on the next endpoint first). The endpoint's latest
 // block and tip are rewritten to known figures (rewrittenReplies); a recording wallet answers a made-up hash, and a
 // local account sends for real on the fixture. Account 116 of anvil's public development mnemonic.
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import {
   createWriter,
+  type Journal,
   memoryJournal,
   type SendOpts,
   type SequenceEvent,
@@ -26,6 +31,7 @@ import { encode } from "../../src/content/codec.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { ACTION } from "../../src/generated/constants.ts";
+import { fileJournal } from "../../src/node/journal.ts";
 import { rewrittenReplies } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -174,7 +180,7 @@ function chunkPart(e: Efs) {
   };
 }
 
-/** Plan one publication and send it through a recording wallet: the result, the requests, the journal. */
+/** Plan one publication and send it through a recording wallet: the result, the requests, the journal, the writer. */
 async function viaWallet(
   efs: Efs,
   o?: SendOpts,
@@ -189,7 +195,14 @@ async function viaWallet(
   const planned = await writer.planActions(chunkPart(efs));
   if (planned.status !== "PLANNED") throw new Error(planned.status);
   const sent = await writer.send(planned.plan, o);
-  return { sent, asked: wallet.asked, journal, planId: planned.plan.id };
+  return {
+    sent,
+    asked: wallet.asked,
+    journal,
+    planId: planned.plan.id,
+    writer,
+    plan: planned.plan,
+  };
 }
 
 async function mined(hash: Hex): Promise<void> {
@@ -672,5 +685,285 @@ describe("a save's notice events, by figures", () => {
 
   it("the same suggestion on every part: one event", async () => {
     expect(await save([250n * GWEI])).toEqual([{ parts: [0], suggested: 250n * GWEI }]);
+  });
+});
+
+// The notices are journaled (PM ruling, 2026-12-04): with the attempt's write-ahead record (replaced when it is sent
+// again) and on the save's part, so they outlive the onProgress event. The new-process cases use a file journal: a
+// new client and writer over the same directory, the records read back from disk.
+describe("the notices are journaled", () => {
+  const notice = (gwei: bigint) =>
+    overCeiling(
+      `the node suggested ${gwei.toLocaleString("en-US")} gwei; over the 100 gwei ceiling, using 1 gwei`,
+      gwei * GWEI,
+      TIP_CEILING,
+      GWEI,
+    );
+  const local = { kind: "local", profile: "direct", account: LOCAL } as const;
+  const directory = () => mkdtempSync(join(tmpdir(), "efs-tip-ceiling-"));
+
+  /**
+   * A two-part save whose process stops right after part 1 is SUBMITTED: its attempt is on disk, the save's record
+   * still as it was before the send (no notices on the part). Its directory and id.
+   */
+  async function stoppedAfterPartOne(): Promise<{ dir: string; id: Hex }> {
+    const dir = directory();
+    const disk = fileJournal(dir);
+    let stopped = false;
+    const journal: Journal = {
+      ...disk,
+      async put(record) {
+        await disk.put(record);
+        if (record.stage === "SUBMITTED") stopped = true;
+      },
+      async putSequence(record) {
+        if (stopped) throw new EfsFault("JOURNAL_UNAVAILABLE", "the process stopped");
+        await disk.putSequence(record);
+      },
+    };
+    const efs = client({ tip: 250n * GWEI });
+    const writer = await createWriter(efs, { authorizer: local, journal });
+    await expect(
+      writer.runSequence([chunkPart(efs), chunkPart(efs)], { pollMs: 50 }),
+    ).rejects.toThrow();
+    const [open] = await fileJournal(dir).openSequences();
+    if (!open) throw new Error("no open save");
+    const part = open.parts[0];
+    if (!part?.planId) throw new Error("part 1 was not sent");
+    expect(part.notices).toBeUndefined();
+    expect((await fileJournal(dir).get(part.planId))?.notices).toEqual([notice(250n)]);
+    return { dir, id: open.sequenceId };
+  }
+
+  /** Every stored record as an SDK before journaled notices wrote it: no `notices` field anywhere. */
+  async function withoutNotices(dir: string, planIds: readonly Hex[], id?: Hex): Promise<void> {
+    const j = fileJournal(dir);
+    for (const planId of planIds) {
+      const a = await j.get(planId);
+      if (!a) continue;
+      delete a.notices;
+      await j.put(a);
+    }
+    const r = id ? await j.getSequence(id) : undefined;
+    if (r) await j.putSequence({ ...r, parts: r.parts.map(({ notices: _, ...part }) => part) });
+  }
+
+  it("a save with no onProgress: its record's parts carry what each send met", async () => {
+    const efs = client({ tips: [250n * GWEI, 5n * GWEI, 5_000n * GWEI] });
+    const journal = memoryJournal();
+    const writer = await createWriter(efs, { authorizer: local, journal });
+    const r = await writer.runSequence([chunkPart(efs), chunkPart(efs), chunkPart(efs)], {
+      pollMs: 50,
+    });
+    expect(r).toMatchObject({ state: "COMPLETE", committed: 3 });
+    const parts = (await journal.getSequence(r.sequenceId))?.parts ?? [];
+    expect(parts.map((p) => p.notices)).toEqual([[notice(250n)], undefined, [notice(5_000n)]]);
+  });
+
+  it("a save resumed in a new process: a part sent before the stop has its notice, from its attempt", async () => {
+    const { dir, id } = await stoppedAfterPartOne();
+    const efs = client({ tip: 5_000n * GWEI });
+    const writer = await createWriter(efs, { authorizer: local, journal: fileJournal(dir) });
+    expect(await writer.resume(id, { pollMs: 50 })).toMatchObject({
+      state: "COMPLETE",
+      committed: 2,
+    });
+    const parts = (await fileJournal(dir).getSequence(id))?.parts ?? [];
+    expect(parts.map((p) => p.notices)).toEqual([[notice(250n)], [notice(5_000n)]]);
+  });
+
+  it("sending a SUBMITTED attempt again, from a new process: SUBMITTED with the notices journaled with it", async () => {
+    const dir = directory();
+    const efs = client({ tip: 250n * GWEI });
+    const first = await createWriter(efs, { authorizer: local, journal: fileJournal(dir) });
+    const planned = await first.planActions(chunkPart(efs));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const sent = await first.send(planned.plan);
+    if (sent.status !== "SUBMITTED") throw new Error(sent.status);
+    await mined(sent.txHash);
+    // The new process's node suggests another tip: the answer is the journaled one, nothing read or sent again.
+    const again = await (
+      await createWriter(client({ tip: 5_000n * GWEI }), {
+        authorizer: local,
+        journal: fileJournal(dir),
+      })
+    ).send(planned.plan);
+    expect(again).toEqual({
+      kind: "efs.send",
+      status: "SUBMITTED",
+      planId: planned.plan.id,
+      txHash: sent.txHash,
+      notice: notice(250n),
+      notices: [notice(250n)],
+    });
+  });
+
+  it("a wallet's SUBMITTED attempt sent again: the wallet is not asked, the notices are the journaled ones", async () => {
+    const { sent, asked, writer, plan } = await viaWallet(
+      client({ fixed: HUMANODE, base: HUMANODE, tip: 250n * GWEI }),
+    );
+    expect(sent).toMatchObject({ status: "SUBMITTED", notices: [notice(250n)] });
+    const again = await writer.send(plan);
+    expect(asked).toHaveLength(1);
+    expect(again).toEqual(sent);
+  });
+
+  it("an attempt sent again after a funds refusal is journaled with the new send's notices, none included", async () => {
+    const journal = memoryJournal();
+    const efs = client({
+      tip: 250n * GWEI,
+      refuseRaw: "insufficient funds for gas * price + value",
+    });
+    const first = await createWriter(efs, { authorizer: local, journal });
+    const planned = await first.planActions(chunkPart(efs));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    expect(await first.send(planned.plan)).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "INSUFFICIENT_FUNDS" },
+      notices: [notice(250n)],
+    });
+    // Funded, and the node's tip is under the ceiling now: the send again meets no notice, so none is kept.
+    const second = await createWriter(client({ tip: 5n * GWEI }), { authorizer: local, journal });
+    const sent = await second.send(planned.plan);
+    if (sent.status !== "SUBMITTED") throw new Error(sent.status);
+    expect("notices" in sent).toBe(false);
+    await mined(sent.txHash);
+    expect((await journal.get(planned.plan.id))?.notices).toBeUndefined();
+    expect(await second.send(planned.plan)).toEqual({
+      kind: "efs.send",
+      status: "SUBMITTED",
+      planId: planned.plan.id,
+      txHash: sent.txHash,
+    });
+  });
+
+  it("a part whose attempt never went out has none: a send again the wallet refuses clears them", async () => {
+    const journal = memoryJournal();
+    const efs = client({ fixed: HUMANODE, base: HUMANODE, tip: 250n * GWEI });
+    const refusing = (refusal: Error) =>
+      ({
+        kind: "eip1193",
+        profile: "direct",
+        account: ME,
+        provider: {
+          async request({ method, params }: { method: string; params?: unknown[] }) {
+            if (method === "eth_accounts") return [ME];
+            if (method === "eth_sendTransaction") throw refusal;
+            return rpc(method, params ?? []);
+          },
+        },
+      }) as const;
+    const poor = await createWriter(efs, {
+      authorizer: refusing(
+        Object.assign(new Error("insufficient funds for gas * price + value"), { code: -32000 }),
+      ),
+      journal,
+    });
+    const r = await poor.runSequence([chunkPart(efs)], { settleMs: 0 });
+    expect(r).toMatchObject({ state: "IN_FLIGHT", reason: { code: "INSUFFICIENT_FUNDS" } });
+    expect((await journal.getSequence(r.sequenceId))?.parts[0]?.notices).toEqual([notice(250n)]);
+    // Sent again (the same plan, after a funds refusal), and refused before signing: nothing of it can land.
+    const declining = await createWriter(efs, {
+      authorizer: refusing(Object.assign(new Error("User rejected the request."), { code: 4001 })),
+      journal,
+    });
+    expect(await declining.resume(r.sequenceId)).toMatchObject({
+      state: "NOT_STARTED",
+      reason: { code: "USER_REJECTED" },
+    });
+    const part = (await journal.getSequence(r.sequenceId))?.parts[0];
+    expect(part?.planId).toBeUndefined();
+    expect(part?.notices).toBeUndefined();
+  });
+
+  it("a part planned again drops its earlier attempt's notices before it is sent", async () => {
+    const inner = memoryJournal();
+    const stored: { planId: Hex | undefined; expired: true | undefined; notices: unknown }[] = [];
+    const journal: Journal = {
+      ...inner,
+      async putSequence(record) {
+        const p = record.parts[0];
+        stored.push({ planId: p?.planId, expired: p?.expired, notices: p?.notices });
+        await inner.putSequence(record);
+      },
+    };
+    // Part 1's raw transaction never reaches the node: AMBIGUOUS, with the notice.
+    const efs = client({ tip: 250n * GWEI, loseRaw: true });
+    const writer = await createWriter(efs, { authorizer: local, journal });
+    const r = await writer.runSequence([chunkPart(efs)], { settleMs: 0 });
+    expect(r).toMatchObject({ state: "IN_FLIGHT", reason: { code: "RESPONSE_LOST" } });
+    const sent = (await inner.getSequence(r.sequenceId))?.parts[0];
+    const first = sent?.planId;
+    if (!first) throw new Error("part 1 was not sent");
+    expect(sent?.notices).toEqual([notice(250n)]);
+    // Proven not committed past its deadline, as reconcile records it (the chain's clock is shared: not warped here).
+    const attempt = await inner.get(first);
+    if (!attempt) throw new Error("no attempt");
+    await inner.put({
+      ...attempt,
+      stage: "NOT_COMMITTED_PROVEN",
+      history: [...attempt.history, { stage: "NOT_COMMITTED_PROVEN", at: Date.now() }],
+    });
+    stored.length = 0;
+    // A block one second later, as past a deadline: the new plan's deadline (its basis block's timestamp + the window),
+    // so its id, differs from the proven one's. anvil may mine a block at its parent's timestamp.
+    const latest = (await rpc("eth_getBlockByNumber", ["latest", false])) as { timestamp: Hex };
+    await rpc("evm_mine", [Number(BigInt(latest.timestamp) + 1n)]);
+    // Send again (the person's click): a new plan, under the ceiling this time.
+    const again = await createWriter(client({ tip: 5n * GWEI }), { authorizer: local, journal });
+    expect(await again.resume(r.sequenceId, { pollMs: 50 })).toMatchObject({
+      state: "COMPLETE",
+      committed: 1,
+    });
+    // EXPIRED keeps what its attempt met (why it may not have landed); the new plan never carries it.
+    expect(stored).toContainEqual({ planId: undefined, expired: true, notices: [notice(250n)] });
+    const replanned = stored.filter((x) => x.planId !== undefined);
+    expect(replanned.length).toBeGreaterThan(0);
+    for (const x of replanned) {
+      expect(x.planId).not.toBe(first);
+      expect(x.notices).toBeUndefined();
+    }
+  });
+
+  it("records written before notices were journaled: a SUBMITTED attempt and a save resume cleanly, with none", async () => {
+    // A SUBMITTED attempt from before: sent again, SUBMITTED with no notice.
+    const dir = directory();
+    const efs = client({ tip: 250n * GWEI });
+    const first = await createWriter(efs, { authorizer: local, journal: fileJournal(dir) });
+    const planned = await first.planActions(chunkPart(efs));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const sent = await first.send(planned.plan);
+    if (sent.status !== "SUBMITTED") throw new Error(sent.status);
+    await mined(sent.txHash);
+    await withoutNotices(dir, [planned.plan.id]);
+    const later = await createWriter(client({ tip: 5n * GWEI }), {
+      authorizer: local,
+      journal: fileJournal(dir),
+    });
+    expect(await later.send(planned.plan)).toEqual({
+      kind: "efs.send",
+      status: "SUBMITTED",
+      planId: planned.plan.id,
+      txHash: sent.txHash,
+    });
+
+    // A save from before, stopped after part 1: resumed by a new process, it completes with no notices.
+    const stopped = await stoppedAfterPartOne();
+    const open = await fileJournal(stopped.dir).getSequence(stopped.id);
+    await withoutNotices(
+      stopped.dir,
+      (open?.parts ?? []).flatMap((p) => (p.planId ? [p.planId] : [])),
+      stopped.id,
+    );
+    const resumed = await createWriter(client({ tip: 5n * GWEI }), {
+      authorizer: local,
+      journal: fileJournal(stopped.dir),
+    });
+    expect(await resumed.resume(stopped.id, { pollMs: 50 })).toMatchObject({
+      state: "COMPLETE",
+      committed: 2,
+    });
+    const parts = (await fileJournal(stopped.dir).getSequence(stopped.id))?.parts ?? [];
+    expect(parts.map((p) => p.notices)).toEqual([undefined, undefined]);
   });
 });

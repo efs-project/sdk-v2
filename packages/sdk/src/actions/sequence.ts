@@ -38,6 +38,7 @@ import {
   type SequencePart,
   type SequenceRecord,
   type SequenceState,
+  storedNotices,
 } from "./journal.js";
 import { actionsHash, type PlanInput } from "./plan.js";
 import { waitForReceipt } from "./receipt.js";
@@ -686,9 +687,18 @@ function sequenceCore(efs: Efs, journal: Journal) {
         if (p.committed && p.final !== false) continue; // committed at a finalized block: settled
         const attempt = await journal.get(p.planId);
         if (!attempt || attempt.stage === "PLANNED" || attempt.stage === "NOT_SENT") {
-          if (!p.committed) delete p.planId; // never broadcast: safe to plan again
+          // Never broadcast: safe to plan again, and nothing it was asked with can land.
+          if (!p.committed) {
+            delete p.planId;
+            delete p.notices;
+          }
           continue;
         }
+        // The notices of the fees its attempt went with (journaled with the write-ahead, replaced when it is sent
+        // again): kept on the part, so a save with no onProgress, or resumed in another process, still has them.
+        const notices = storedNotices(attempt.notices);
+        if (notices.length) p.notices = notices;
+        else delete p.notices;
         if (attempt.stage === "NOT_COMMITTED_PROVEN") {
           // Committed here: a reorg dropped it. Sent and never committed: it expired. Either way, never "not sent".
           if (p.committed) p.reorged = true;
@@ -996,6 +1006,7 @@ export function sequenceOps(d: Deps) {
         delete (parts[i] as SequencePart).checkedAt;
         delete (parts[i] as SequencePart).reorged; // sent again: a new attempt, not the reorged one
         delete (parts[i] as SequencePart).expired;
+        delete (parts[i] as SequencePart).notices;
       });
       r = await save(
         { ...r, parts },
@@ -1143,6 +1154,7 @@ export function sequenceOps(d: Deps) {
       delete (parts[i] as SequencePart).checkedAt;
       delete (parts[i] as SequencePart).reorged; // sent again: a new attempt, not the reorged one
       delete (parts[i] as SequencePart).expired;
+      delete (parts[i] as SequencePart).notices;
       r = await save({ ...r, parts }, `sending part ${i + 1} of ${r.parts.length}`);
       const sent = await sendPlan(
         efs,
