@@ -927,7 +927,14 @@ export interface Review {
   kind: "efs.review";
   effects: readonly EffectView[];
   prompts: number;                        // the wallet prompts this profile needs
-  gas: { estimate: bigint; floor: bigint; schedule: string };
+  gas: {
+    estimate: bigint | null;              // eth_estimateGas on the exact call; null when it failed
+    floor: bigint | null;                 // the kernel floor's visible gas (V); null with no floor in the gas model
+    limit: GasLimit | null;               // the limit the send will ask the wallet for (planGasLimit on this estimate):
+                                          // { ok: true, gas }, or ok: false with suggestedParts; null with no estimate.
+                                          // The send estimates again: show it as "about". Over txGasCapOf(deployment),
+                                          // a wallet that caps the limit would cut it.
+  };
   fee?: { maxFeePerGas: bigint; totalWei: bigint };
   wouldRevert: RevertInfo | null;         // the simulated revert, if the plan would fail now (error? is the vendored
                                           // name; absent for an unknown selector, where 0.0 said "unknown")

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { keccak256, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, inject, it } from "vitest";
+import { planGasLimit } from "../../src/actions/gaslimit.ts";
 import {
   ACTION,
   createWriter,
@@ -98,9 +99,31 @@ describe("write lifecycle (fixture)", () => {
     expect(review.gas.floor).toBeGreaterThan(0n);
     expect(review.gas.floor).toBeLessThanOrEqual(16_777_216n);
     expect(review.gas.estimate).toBeLessThanOrEqual(16_777_216n);
+    // The gas limit the wallet will be asked for (planGasLimit on the review's own estimate): the client shows it when
+    // it is over txGasCapOf(deployment), so a wallet that cuts the limit is visible (PM 2026-12-05).
+    expect(review.gas.limit).toEqual(
+      planGasLimit(efs.deployment, planned.plan, review.gas.estimate as bigint),
+    );
+    expect(review.gas.limit).toMatchObject({ ok: true });
     const run = await w.run(planned.plan);
     expect(run.send.status).toBe("SUBMITTED");
     expect(run.reconcile?.outcome).toBe("COMMITTED");
+    // On the same state the send's own estimate is the review's: the limit it signs is the one the review showed.
+    if (run.send.status === "SUBMITTED" && review.gas.limit?.ok) {
+      const tx = (await (
+        await fetch(fixture.rpcUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "eth_getTransactionByHash",
+            params: [run.send.txHash],
+          }),
+        })
+      ).json()) as { result: { gas: string } };
+      expect(BigInt(tx.result.gas)).toBe(review.gas.limit.gas);
+    }
     const opened = await openFile(
       efs,
       { kind: "file", subject: recipe.file },

@@ -194,6 +194,24 @@ describe("the node's gas estimate", () => {
     expect(attempt).toBeUndefined();
   });
 
+  it("no estimate: the review shows no gas limit (null), never a guess", async () => {
+    const r = recorder();
+    const journal = memoryJournal();
+    const planner = await createWriter(createEfs({ rpcs: [fixture.rpcUrl], deployment }), {
+      authorizer: { kind: "local", profile: "direct", account: r.account },
+      journal,
+    });
+    const lying = on(liar("eth_estimateGas", () => ""));
+    const planned = await planner.planActions(chunkPart(lying));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const writer = await createWriter(lying, {
+      authorizer: { kind: "local", profile: "direct", account: r.account },
+      journal,
+    });
+    const review = await writer.review(planned.plan);
+    expect(review.gas).toMatchObject({ estimate: null, limit: null });
+  });
+
   it("the next endpoint's estimate sets the limit", async () => {
     const { sent, asked } = await sendLocal(
       on(

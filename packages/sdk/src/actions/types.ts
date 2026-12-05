@@ -2,6 +2,7 @@
 import type { Basis } from "../chain/pool.js";
 import type { Reason, RevertInfo } from "../core/errors.js";
 import type { Address, Hex, PrincipalId } from "../core/hex.js";
+import type { GasLimit } from "./gaslimit.js";
 
 /** One ledger action (contracts src/interfaces/Actions.sol), as plain data. */
 export interface ActionData {
@@ -77,9 +78,13 @@ export interface Review {
   /**
    * `estimate`: eth_estimateGas on the exact call (null when it failed). `floor`: the visible gas the kernel's floor
    * needs (V of the planning rule), priced from the actions alone with every bind taken as a first statement (an upper
-   * bound); null when the deployment's gas model has no floor.
+   * bound); null when the deployment's gas model has no floor. `limit`: the gas limit the send will ask the wallet
+   * for (or sign), from this estimate by the deployment's rule (planGasLimit): `{ ok: true, gas }`, or `ok: false`
+   * with `suggestedParts` when the publication can't fit one transaction; null when there is no estimate. The send
+   * estimates again, so the limit it signs can differ slightly: show it as "about". Over txGasCapOf(deployment), a
+   * wallet that caps the limit at the cap would cut it.
    */
-  gas: { estimate: bigint | null; floor: bigint | null };
+  gas: { estimate: bigint | null; floor: bigint | null; limit: GasLimit | null };
   /** The simulated call reverted: the plan would fail as it stands (e.g. E_CAS, a stale precondition), else null. */
   wouldRevert: RevertInfo | null;
   stale: boolean;

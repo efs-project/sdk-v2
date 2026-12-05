@@ -4,6 +4,7 @@ import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault } from "../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { keyPrincipal } from "../protocol/keys.js";
+import { planGasLimit } from "./gaslimit.js";
 import { type GuardMode, headsOfGuardBytes } from "./guard.js";
 import { type AttemptRecord, type Journal, lockKey } from "./journal.js";
 import { type PlanInput, planPublication } from "./plan.js";
@@ -165,7 +166,11 @@ export async function createWriter(
         kind: "efs.review",
         effects: plan.effects,
         prompts: 1,
-        gas: { estimate: "gas" in est ? est.gas : null, floor: floorOf(efs, plan) },
+        gas: {
+          estimate: "gas" in est ? est.gas : null,
+          floor: floorOf(efs, plan),
+          limit: "gas" in est ? planGasLimit(efs.deployment, plan, est.gas) : null,
+        },
         wouldRevert: "revert" in est ? est.revert : null,
         stale,
         atomic: true,
