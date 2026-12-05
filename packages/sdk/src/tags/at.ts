@@ -41,7 +41,11 @@ export type TagAt =
       applies: boolean;
       /** The first Lens author with a stance, and their number (≥ 0 a yes; ≤ −1 "not this"). Null: no Lens stance. */
       decider: { author: PrincipalId; number: number } | null;
-      /** Every Lens author's stance, in Lens order: their number, or null with none (never stated, or taken back). */
+      /**
+       * Every Lens author's stance, in Lens order: their number, or null with none (never stated, or taken back). Each
+       * `author` (and the decider's) is a PrincipalId: addressOf(author) gives a key principal's address back,
+       * efs.lens.principalOf(address) makes one, and efs.lens.displayOf(author) is what to show.
+       */
       authors: readonly { author: PrincipalId; number: number | null }[];
       basis: Basis;
       evidence: Evidence;

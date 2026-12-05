@@ -7,7 +7,7 @@ import { callsAt } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, reason } from "../core/errors.js";
-import { type Address, type Hex, lower, quantityOf } from "../core/hex.js";
+import { type Address, type Hex, isAddress, lower, quantityOf } from "../core/hex.js";
 import { ingressAbi, ledgerAbi } from "../generated/abis.js";
 import { keyPrincipal, nativeIntentDigest } from "../protocol/keys.js";
 import { EMPTY_GUARD, encodeGuard, guardGrid, guardOver, type PartGuardHead } from "./guard.js";
@@ -74,7 +74,9 @@ export function checkPlan(efs: Efs, plan: Plan): void {
   if (plan.chainId !== d.chainId) wrong.push("chain id");
   if (lower(plan.ledger) !== lower(d.ledger)) wrong.push("ledger");
   if (lower(plan.realmId) !== lower(d.realmId)) wrong.push("realm");
-  if (lower(plan.principal) !== lower(keyPrincipal(lower(plan.account)))) wrong.push("principal");
+  // A damaged account is RECORD_DAMAGED like any other field, never keyPrincipal's MISUSE.
+  if (!isAddress(plan.account) || lower(plan.principal) !== keyPrincipal(plan.account))
+    wrong.push("principal");
   if (ZERO.test(plan.executionSet) || ZERO.test(plan.acceptanceProfile))
     wrong.push("an unbound expectation (0)");
   if (plan.actions.length !== plan.bodies.length) wrong.push("bodies");

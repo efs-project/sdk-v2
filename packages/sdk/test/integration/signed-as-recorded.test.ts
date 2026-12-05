@@ -98,7 +98,7 @@ beforeAll(async () => {
 });
 
 describe("a plan is signed only as the publication it names (sendPlan)", () => {
-  it("altered calldata, actions, id or an unbound expectation is RECORD_DAMAGED, and no wallet is asked", async () => {
+  it("altered calldata, actions, id, account or an unbound expectation is RECORD_DAMAGED, and no wallet is asked", async () => {
     const w = wallet();
     const { writer } = await writerFor(w);
     const planned = await writer.planActions(chunkPart());
@@ -112,6 +112,8 @@ describe("a plan is signed only as the publication it names (sendPlan)", () => {
       id: { ...plan, id: flip(plan.id) },
       profile: { ...plan, acceptanceProfile: ZERO_WORD },
       nonce: { ...plan, nonce: plan.nonce + 1n },
+      // Not a 20-byte address: RECORD_DAMAGED like any other field, never keyPrincipal's MISUSE.
+      account: { ...plan, account: "0x1234" as Hex },
     };
     for (const [what, p] of Object.entries(altered))
       await expect(writer.send(p), what).rejects.toMatchObject({ code: "RECORD_DAMAGED" });
