@@ -13,7 +13,7 @@ import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import { badReply, callOf, decoded } from "./plan.js";
+import { badReply, callOf, decoded, type TagTarget, thingOf } from "./plan.js";
 import { placeId, type TopicPlace } from "./read.js";
 import { numberOf } from "./topics.js";
 
@@ -29,7 +29,7 @@ export type TagAt =
   | {
       kind: "efs.tagAt";
       status: "PRESENT";
-      /** The place's id, the thing, and their TAG position. */
+      /** The place's id, the thing's word (a target given as a ref becomes its id), and their TAG position. */
       place: Hex;
       thing: Hex;
       position: Hex;
@@ -73,18 +73,27 @@ type RawHead = { state: number; strength: number; target: Hex };
  * writes, and a yes that names this thing as its target. One that does not is the endpoint's fault: the read moves
  * to the next endpoint, and is UNKNOWN when none gives one.
  *
- * MISUSE (thrown, never a status): a thing that is not 32 bytes of hex, an empty Lens, or a Lens of more than 64
- * authors, as in the other tag reads.
+ * The thing: 32 bytes of hex (an id, or a padded address), or a target as planTag takes it, which becomes the same
+ * word planTag files it under: a FileRef its subject, a RevisionRef its record id, a FolderRef its directory, a topic
+ * its id, an address its padded address. So `tagAt(efs, topic, { kind: "file", subject })` reads what planTag with
+ * that target wrote.
+ *
+ * MISUSE (thrown, never a status): a thing that is neither, an empty Lens, or a Lens of more than 64 authors, as in
+ * the other tag reads.
  */
 export async function tagAt(
   efs: Efs,
   place: TopicPlace,
-  thing: Hex,
+  thing: Hex | TagTarget,
   o: TagAtOpts = {},
 ): Promise<TagAt> {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(thing ?? ""))
-    throw misuse("a thing is 32 bytes of hex (an id, or a padded address)");
-  const asked = lower(thing);
+  let asked: Hex;
+  if (thing !== null && typeof thing === "object") asked = thingOf(thing, "the thing").thing;
+  else if (typeof thing === "string" && /^0x[0-9a-fA-F]{64}$/.test(thing)) asked = lower(thing);
+  else
+    throw misuse(
+      "a thing is 32 bytes of hex (an id, or a padded address), or a target as planTag takes it: a FileRef, RevisionRef, FolderRef, { kind: 'topic', id } or { kind: 'address', address }",
+    );
   const { id } = placeId(efs, place, o.fold);
   const lensList = uniquePrincipals((o.lens ?? efs.lens.default).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");

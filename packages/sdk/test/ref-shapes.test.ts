@@ -27,7 +27,7 @@ import {
   unverifiedChunks,
 } from "../src/files/index.ts";
 import { link } from "../src/names/links.ts";
-import { authorCount } from "../src/tags/index.ts";
+import { authorCount, tagAt } from "../src/tags/index.ts";
 import { streamFile, streamUnverified } from "../src/web/stream.ts";
 
 const deployment = JSON.parse(
@@ -251,5 +251,32 @@ describe("the other entry points that take a ref, an opened file or a path: MISU
     expect(await readBytes(efs, opened)).toMatchObject({ grade: "VERIFIED" }); // inline: no read at all
     expect(await readPath(efs, "a/b")).toMatchObject({ status: "UNKNOWN" });
     expect(await authorCount(efs, ["a"], SUBJECT)).toMatchObject({ status: "UNKNOWN" });
+  });
+});
+
+describe("tagAt's thing: 32 bytes of hex, or a target as planTag takes it (dogfood G3)", () => {
+  it.each([
+    ["a FileRef", fileRef],
+    ["a RevisionRef", { kind: "revision", recordId: REVISION, file: SUBJECT }],
+    ["a FolderRef", { kind: "folder", directory: REVISION }],
+    ["a topic", { kind: "topic", id: REVISION }],
+    ["an address", { kind: "address", address: `0x${"61".repeat(20)}` }],
+    ["hex", SUBJECT],
+  ])("%s goes on to read (UNKNOWN here: the RPC is unreachable)", async (_name, thing) => {
+    expect(await tagAt(efs, ["a"], thing as never)).toMatchObject({ status: "UNKNOWN" });
+  });
+
+  it.each([
+    ["a short id", "0x12", /^a thing is 32 bytes of hex .* or a target as planTag takes it/],
+    ["undefined", undefined, /^a thing is 32 bytes of hex/],
+    ["an OpenResult", result, /^the thing is not a file, revision, folder, topic or address/],
+    ["a FileRef without a subject", { kind: "file" }, /^the thing: a file's subject is 32 bytes/],
+    [
+      "an address that is not 20 bytes",
+      { kind: "address", address: "0x12" },
+      /a home is a 20-byte/,
+    ],
+  ])("%s is MISUSE before any read", async (_name, thing, message) => {
+    expect((await misuseOf(() => tagAt(efs, ["a"], thing as never))).message).toMatch(message);
   });
 });

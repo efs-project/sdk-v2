@@ -3,7 +3,8 @@
 // position in one call and applies the tag Lens law (tags-0.1 §5.1): the first Lens author with a stance decides, a
 // yes (applies, with their number) or a "not this" (does not apply, with their negative number); RELEASED and UNSET
 // fall through. No Lens stance is `applies: false, decider: null`: nobody in the Lens says, which is not the crowd
-// saying no. Accounts 87 and 88 of anvil's public development mnemonic.
+// saying no. Accounts 87 and 88 of anvil's public development mnemonic; 610 (used by no other test file) for the thing
+// given as a target.
 import { readFileSync } from "node:fs";
 import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -11,6 +12,8 @@ import { beforeAll, describe, expect, expectTypeOf, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId } from "../../src/core/hex.ts";
+import { planCreateFile } from "../../src/files/entries.ts";
+import type { FileRef, RevisionRef } from "../../src/files/index.ts";
 import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { authorCount, homeId, planDeny, planTag, planUntag, tagAt } from "../../src/tags/index.ts";
 import { sel, tamperedCalls } from "./tamper.ts";
@@ -201,6 +204,65 @@ describe("tagAt", () => {
       { code: "MISUSE" },
     );
     await expect(tagAt(efs, topic, "0x1234" as Hex)).rejects.toMatchObject({ code: "MISUSE" });
+  });
+
+  describe("the thing as a target, as planTag takes it (dogfood G3)", () => {
+    const refTopic = ["tagat-refs"];
+    const carol = mnemonicToAccount(MN, { addressIndex: 610 });
+    let C: PrincipalId;
+    let file: FileRef;
+    let revision: RevisionRef;
+    /** A result without its basis and evidence: what the two forms must agree on. */
+    const answer = (r: Awaited<ReturnType<typeof tagAt>>) => {
+      const { basis: _b, evidence: _e, ...rest } = r as typeof r & { basis?: unknown };
+      return rest;
+    };
+
+    beforeAll(async () => {
+      const wc = await writer(carol);
+      C = wc.principal;
+      const made = (await planCreateFile(efs, wc, {
+        folder: { kind: "home", address: carol.address.toLowerCase() as Address },
+        name: "tag-at-target.txt",
+        content: new TextEncoder().encode("tagged by its FileRef\n"),
+      })) as { status: string; parts?: unknown[]; review?: { file: FileRef; revision: Hex } };
+      await run(wc, Promise.resolve(made));
+      file = made.review?.file as FileRef;
+      revision = { kind: "revision", recordId: made.review?.revision as Hex, file: file.subject };
+      await run(wc, planTag(efs, wc, { topic: refTopic, targets: [file], number: 3 }));
+      await run(wc, planDeny(efs, wc, { topic: refTopic, targets: [revision], number: -2 }));
+    }, 120_000);
+
+    it("a FileRef and its subject id give the same answer", async () => {
+      const byRef = await tagAt(efs, refTopic, file, lens(C));
+      expect(byRef).toMatchObject({
+        status: "PRESENT",
+        thing: file.subject,
+        applies: true,
+        decider: { author: C, number: 3 },
+      });
+      expect(answer(byRef)).toEqual(answer(await tagAt(efs, refTopic, file.subject, lens(C))));
+    });
+
+    it("a RevisionRef and its record id give the same answer", async () => {
+      const byRef = await tagAt(efs, refTopic, revision, lens(C));
+      expect(byRef).toMatchObject({
+        status: "PRESENT",
+        applies: false,
+        decider: { author: C, number: -2 },
+      });
+      expect(answer(byRef)).toEqual(answer(await tagAt(efs, refTopic, revision.recordId, lens(C))));
+    });
+
+    it("an address target and its padded address give the same answer", async () => {
+      const byRef = await tagAt(efs, topic, { kind: "address", address: addr(1) }, lens(A, B));
+      expect(byRef).toMatchObject({
+        status: "PRESENT",
+        applies: true,
+        decider: { author: A, number: 5 },
+      });
+      expect(answer(byRef)).toEqual(answer(await tagAt(efs, topic, thing(1), lens(A, B))));
+    });
   });
 
   it("not PRESENT is only ever UNKNOWN", async () => {

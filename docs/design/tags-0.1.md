@@ -82,7 +82,9 @@
 >   place across pages; each place checked to name the thing, each head reply checked against the Lens law, and a
 >   deciding yes checked to name the thing. `tagsOf` stays the unfiltered list;
 > - `tagAt(place, thing, { lens })`: one (place, thing) under a Lens ("is this nsfw under my Lens?"): every Lens
->   author's head at the TAG position in one call at one block, by the same law. `applies` with the deciding author's
+>   author's head at the TAG position in one call at one block, by the same law. The thing is 32 bytes of hex or a
+>   target as `planTag` takes it (a FileRef, RevisionRef, FolderRef, topic or address), mapped to the same word
+>   `planTag` files it under, so a file tagged by its FileRef is read by the same FileRef. `applies` with the deciding author's
 >   `decider: { author, number }`, and every Lens author's `number` (null with no stance) in Lens order. `applies:
 >   false, decider: null` means no Lens author has a stance, not that the crowd says no (`authorCount` has the crowd's
 >   yeses). With no `lens`, the client's default Lens, as every tag read; an empty Lens is MISUSE, as there. So an
