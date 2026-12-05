@@ -175,11 +175,18 @@ export const planUntag = (
   o: TagPlanOpts = {},
 ): Promise<TagPlanResult> => plan(efs, writer, input, "untag", o);
 
-/** The thing's word for a target, and what proves it exists. */
-function thingOf(t: TagTarget, i: number): { thing: Hex; proof: "subject" | "record" | "address" } {
+/**
+ * @internal The thing's word for a target, and what proves it exists (tagAt takes the same mapping). `at` names the
+ * target in a MISUSE ("target 2", "the thing"), with `details` attached.
+ */
+export function thingOf(
+  t: TagTarget,
+  at: string,
+  details?: Record<string, unknown>,
+): { thing: Hex; proof: "subject" | "record" | "address" } {
   const word = (h: unknown, what: string): Hex => {
     if (typeof h !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(h))
-      throw misuse(`target ${i}: ${what} is 32 bytes of hex`, { index: i });
+      throw misuse(`${at}: ${what} is 32 bytes of hex`, details);
     return lower(h as Hex);
   };
   switch (t?.kind) {
@@ -194,7 +201,7 @@ function thingOf(t: TagTarget, i: number): { thing: Hex; proof: "subject" | "rec
     case "address":
       return { thing: homeId(t.address), proof: "address" };
     default:
-      throw misuse(`target ${i} is not a file, revision, folder, topic or address`, { index: i });
+      throw misuse(`${at} is not a file, revision, folder, topic or address`, details);
   }
 }
 
@@ -323,7 +330,10 @@ async function plan(
   // Every word's page, so a tag on an existing topic republishes nothing.
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
   const ancestors = ids.slice(0, -1);
-  const things = input.targets.map((x, i) => ({ target: x, ...thingOf(x, i) }));
+  const things = input.targets.map((x, i) => ({
+    target: x,
+    ...thingOf(x, `target ${i}`, { index: i }),
+  }));
   if (new Set(things.map((x) => x.thing)).size !== things.length)
     throw misuse("the same target is listed twice");
   const positions = things.map((x) => lower(positionKey(PURPOSES.tag, placeId, x.thing)));
