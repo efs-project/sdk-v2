@@ -87,7 +87,10 @@ export interface EditFileInput {
    */
   base: RevisionRef;
   content: Uint8Array | ExternalContent;
-  /** The Lens the person edited in, for the base check. Default: the client's default Lens. */
+  /**
+   * The Lens the person opened the file in, for the base check: `base` must be the HEAD under it. Default: the client's
+   * default Lens. Under any other Lens HEAD may be another revision, and the plan is BASE_CHANGED.
+   */
   lens?: Lens;
   /**
    * The media type to declare, e.g. "image/png" or "text/html; charset=utf-8". The type and subtype are lowercased and
@@ -168,7 +171,10 @@ export interface EditReview {
   /**
    * Whether the edited Lens will show this edit once it lands. False when the Lens leaves the author out, or puts an
    * author who already bound this file's HEAD before them: the save still succeeds, but that view keeps showing the
-   * other revision (efs.lens.mineFirst(account) puts the author first).
+   * other revision. To show the author's own version first, open the file AND plan the edit under
+   * efs.lens.mineFirst(account, lens), where `lens` is the Lens the view uses: mineFirst(account) alone wraps the
+   * client's default Lens, and an edit planned under a Lens other than the one the file was opened in checks its base
+   * against that Lens's HEAD, which can be another revision (BASE_CHANGED).
    */
   visibleInLens: boolean;
 }

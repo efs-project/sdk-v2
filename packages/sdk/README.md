@@ -71,7 +71,9 @@ const writer = await createWriter(efs, {
   authorizer: { kind: "eip1193", profile: "direct", provider: window.ethereum },
   journal: indexedDbJournal(),
 });
-const lens = efs.lens.mineFirst(writer.account);
+// The Lens the file was opened under (the default, above): the base check reads HEAD there. To show the person's own
+// version first, open AND edit under one efs.lens.mineFirst(writer.account, thatLens), never mineFirst alone.
+const lens = efs.lens.default;
 const edit = await planEditFile(efs, writer, {
   file: { kind: "file", subject: opened.file.file },
   base: revisionOf(opened.file), // the revision the person was editing

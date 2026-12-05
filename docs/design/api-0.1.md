@@ -136,7 +136,7 @@ export interface Capabilities { tags: boolean; properties: boolean; lists: boole
 export interface LensTools {
   readonly default: Lens;                                     // from the manifest (defaultLensPrincipals)
   from(input: readonly (PrincipalId | Address)[]): Lens;      // addresses become EOA principals; dedupe; ≤ 64
-  mineFirst(me: Address | PrincipalId, base?: Lens): Lens;    // [me, ...default without me]
+  mineFirst(me: Address | PrincipalId, base?: Lens): Lens;    // [me, ...base without me]; base: the default Lens
   principalOf(account: Address): PrincipalId;                 // EOA/7702 rule (keyPrincipal); contract principals need code (async variant below)
   principalOfAccount(account: Address, o?: CallOpts): Promise<PrincipalId>;
   // What a person should see for a principal (pure, no reads): a key principal is { kind: "address", address }
@@ -1608,7 +1608,10 @@ type EditPlanResult =
   fixed-fee chain),
   `gas { perPart, schedule }`, `records`, `expectedRevision`, `guard` and `visibleInLens`. `visibleInLens` is false
   when the edited Lens leaves the author out, or puts an earlier author of this HEAD first: the save still lands,
-  but that view keeps showing the other revision (`efs.lens.mineFirst(account)` puts the author first).
+  but that view keeps showing the other revision. To show the author's own version first, open the file and plan
+  the edit under the same `efs.lens.mineFirst(account, lens)`, where `lens` is the Lens the view uses.
+  `mineFirst(account)` alone wraps the client's default Lens, and an edit planned under a Lens other than the one the
+  file was opened in checks `base` against that Lens's HEAD, which can be another revision: BASE_CHANGED.
 - **Effects:** every part carries one `files.edit` effect with the same facts as strings (`mediaType` only when one is
   declared), plus `part`, `parts` and
   `stage` (`content` stores bytes only; `finish` moves HEAD), so a resumed save can still describe itself.
