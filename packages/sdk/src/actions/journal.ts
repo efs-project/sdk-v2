@@ -356,13 +356,21 @@ export function memoryJournal(): Journal {
 }
 
 /**
- * @internal A stored record's notices: its entries that are notices (a string `code`); none when the field is absent
- * (a record from an SDK before it) or damaged.
+ * @internal A stored record's notices: its entries that are notices (a string `code`, and a `tip`, when present, with
+ * all three figures bigints); none when the field is absent (a record from an SDK before it) or damaged.
  */
 export const storedNotices = (x: unknown): readonly Reason[] =>
-  Array.isArray(x)
-    ? x.filter((n): n is Reason => typeof (n as { code?: unknown } | null)?.code === "string")
-    : [];
+  Array.isArray(x) ? x.filter(isStoredNotice) : [];
+
+const isStoredNotice = (n: unknown): n is Reason => {
+  if (typeof (n as { code?: unknown } | null)?.code !== "string") return false;
+  const tip = (n as { tip?: unknown }).tip;
+  if (tip === undefined) return true;
+  const t = tip as { suggested?: unknown; ceiling?: unknown; used?: unknown } | null;
+  return (
+    typeof t?.suggested === "bigint" && typeof t.ceiling === "bigint" && typeof t.used === "bigint"
+  );
+};
 
 /** True for a stage that ends an attempt (COMMITTED, NOT_COMMITTED_PROVEN, NOT_SENT); see isSettled for finality. */
 export const isResolved = (stage: AttemptStage): boolean => RESOLVED.has(stage);
