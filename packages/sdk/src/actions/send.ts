@@ -362,6 +362,13 @@ function revertData(e: { data?: unknown }): unknown {
 
 type Estimate = { gas: bigint } | { revert: RevertInfo };
 
+/**
+ * eth_estimateGas waits at least this long, whatever the client's read timeout (PM 2026-12-05): a 16 KiB part executes
+ * ~60M gas, and a busy endpoint may take longer than a read to estimate it. Measured on the Sepolia rehearsal fork:
+ * 0.25-1.4 s warm; 23-31 s on the first touch of a part's fresh slots (the fork fetching each from its upstream).
+ */
+export const ESTIMATE_TIMEOUT_MS = 30_000;
+
 export async function estimate(
   efs: Efs,
   plan: Plan,
@@ -370,9 +377,11 @@ export async function estimate(
   const r = await onEndpoint<Estimate>(
     efs._internal.pool,
     async (s) => {
-      const out = await s.request("eth_estimateGas", [
-        { from: plan.account, to: plan.ledger, data: plan.calldata },
-      ]);
+      const out = await s.request(
+        "eth_estimateGas",
+        [{ from: plan.account, to: plan.ledger, data: plan.calldata }],
+        { timeoutMs: Math.max(efs._internal.pool.timeoutMs, ESTIMATE_TIMEOUT_MS) },
+      );
       if (out.ok) {
         // Only a quantity: "" is not 0 gas, and "0x" never throws out of the pool. Else the next endpoint.
         const gas = quantityOf(out.result);

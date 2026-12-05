@@ -89,7 +89,12 @@ export interface Session {
   readonly port: RpcPort;
   readonly chainId: number;
   send(requests: readonly RpcRequest[]): Promise<RpcOutcome[]>;
-  request(method: string, params: readonly unknown[]): Promise<RpcOutcome>;
+  /** `o.timeoutMs` replaces the pool's timeout for this one request (eth_estimateGas waits longer than a read). */
+  request(
+    method: string,
+    params: readonly unknown[],
+    o?: { timeoutMs: number },
+  ): Promise<RpcOutcome>;
 }
 
 function checkChain(pool: Pool, port: RpcPort, o: CallOpts): Promise<Reason | null> {
@@ -168,8 +173,10 @@ export async function onEndpoint<T>(
       port,
       chainId: pool.chainId,
       send: (requests) => port.send(requests, call),
-      request: async (method, params) =>
-        (await port.send([{ method, params }], call))[0] as RpcOutcome,
+      request: async (method, params, t) =>
+        (
+          await port.send([{ method, params }], t ? { ...call, timeoutMs: t.timeoutMs } : call)
+        )[0] as RpcOutcome,
     };
     const step = await read(session);
     if (step.ok) {

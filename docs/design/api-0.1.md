@@ -97,7 +97,7 @@ export interface GatewayConfig {
   allowInsecureHttp?: boolean;  // plain http locations (a named gateway on a private host never needs it)
   allowPrivateHosts?: boolean;  // locations naming private hosts (a named gateway never needs it)
   maxBytes?: bigint;            // per file (default 50 MiB)
-  timeoutMs?: number;           // per attempt (default 10 000)
+  timeoutMs?: number;           // per RPC attempt (default 10 000); eth_estimateGas waits at least 30 s
 }
 
 export interface Efs {

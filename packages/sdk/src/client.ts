@@ -63,6 +63,7 @@ export interface EfsConfig {
   gateways?: GatewayConfig;
   onRequest?: (event: RequestEvent) => void;
   fetch?: FetchLike;
+  /** Per-RPC-attempt timeout in milliseconds (default 10 000). eth_estimateGas waits at least 30 s whatever this is. */
   timeoutMs?: number;
   /**
    * The byte cache (verified record bodies and external content). The default is in memory only, so nothing is
