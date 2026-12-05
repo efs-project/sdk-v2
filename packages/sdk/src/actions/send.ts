@@ -368,6 +368,17 @@ function revertData(e: { data?: unknown }): unknown {
 
 type Estimate = { gas: bigint } | { revert: RevertInfo };
 
+/**
+ * A send with no estimate: RPC_ERROR, the estimate's own answer in the detail (a timeout, a node's refusal), and
+ * rpcGasCap when every endpoint that answered caps eth_estimateGas below what this part needs (the lowest cap).
+ */
+function noEstimate(est: { unknown: string; rpcGasCap?: bigint }): Reason {
+  return {
+    ...reason("RPC_ERROR", "transient", `no gas estimate: ${est.unknown}`),
+    ...(est.rpcGasCap !== undefined ? { rpcGasCap: est.rpcGasCap } : {}),
+  };
+}
+
 /** The message of a JSON-RPC error a wallet wraps in `data` (MetaMask: -32603 "Internal JSON-RPC error."). */
 const wrappedMessage = (d: unknown): string | undefined =>
   d !== null && typeof d === "object" && typeof (d as { message?: unknown }).message === "string"
@@ -685,6 +696,10 @@ export async function sendPlan(
         };
       }
       const gas = limit?.ok ? limit.gas : undefined;
+      // No estimate: nothing is sent, the journal untouched, and a wallet is never handed a send without a gas limit
+      // to estimate through its own RPC, which has neither the failover nor the cap handling (PM 2026-12-05).
+      if (gas === undefined && "unknown" in est)
+        return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: noEstimate(est) };
       let record: AttemptRecord =
         resending && prior
           ? stamp(prior, "SUBMISSION_POSSIBLE", "sent again after a funds refusal")
@@ -813,20 +828,7 @@ export async function sendPlan(
           kind: "efs.send",
           status: "NOT_SENT",
           planId: plan.id,
-          // the estimate's own answer rides in the detail (a timeout, a node's refusal), never a bare "no gas estimate"
-          reason: fees.ok
-            ? {
-                ...reason(
-                  "RPC_ERROR",
-                  "transient",
-                  "unknown" in est ? `no gas estimate: ${est.unknown}` : "no gas estimate",
-                ),
-                // every endpoint that answered caps eth_estimateGas below what this part needs (the lowest cap)
-                ...("rpcGasCap" in est && est.rpcGasCap !== undefined
-                  ? { rpcGasCap: est.rpcGasCap }
-                  : {}),
-              }
-            : fees.reason,
+          reason: fees.ok ? reason("RPC_ERROR", "transient", "no gas estimate") : fees.reason,
         };
       const signed = await account.signTransaction({
         type: "eip1559",

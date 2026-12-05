@@ -69,6 +69,8 @@ function client(o: {
   base?: bigint | "none" | Raw;
   tip?: bigint | "error" | Raw;
   failFeeRead?: boolean;
+  /** "capped": every eth_estimateGas refused as publicnode refuses one over its --rpc.gascap (no revert data); 25M, under the fixture's 30M block. */
+  estimate?: "capped";
   first?: {
     provider: { request(a: { method: string; params?: unknown }): Promise<unknown> };
     label: string;
@@ -93,6 +95,8 @@ function client(o: {
             : { ...rest, baseFeePerGas: isRaw(o.base) ? o.base.raw : toHex(o.base) },
       };
     }
+    if (method === "eth_estimateGas" && o.estimate === "capped")
+      return { error: { code: -32003, message: "out of gas: gas required exceeds: 25000000" } };
     if (method === "eth_maxPriorityFeePerGas" && o.tip !== undefined)
       return o.tip === "error"
         ? {
@@ -363,6 +367,19 @@ describe("the fee answers' shapes: only hex quantities count", () => {
     // On a moving-fee chain too: an unreadable base fee is a fault, never 0 (that would sign the tip alone).
     expect(await sendLocal(client({ base: { raw: "" }, tip: 7n }).efs)).toMatchObject(noBaseFee);
     expect(signed).toHaveLength(count);
+  });
+});
+
+describe("no gas estimate: the wallet is never asked to guess (PM 2026-12-05)", () => {
+  it("every endpoint capped: NOT_SENT with rpcGasCap; no wallet request, the journal untouched", async () => {
+    const { efs } = client({ estimate: "capped" });
+    const { sent, asked, journal, planId } = await sendThroughWallet(efs);
+    expect(sent).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "RPC_ERROR", retry: "transient", rpcGasCap: 25_000_000n },
+    });
+    expect(asked).toEqual([]);
+    expect(await journal.get(planId)).toBeUndefined();
   });
 });
 
