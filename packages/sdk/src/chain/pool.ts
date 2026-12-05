@@ -130,6 +130,14 @@ export type PoolResult<T> =
   | { ok: true; value: T; endpoint: string; attempts: Attempt[] }
   | { ok: false; reason: Reason; attempts: Attempt[] };
 
+/** Failures before an endpoint answered the read: they say nothing about the read itself. */
+const NOT_REACHED: ReadonlySet<string> = new Set([
+  "CHAIN_MISMATCH",
+  "RPC_UNAVAILABLE",
+  "BASIS_STALE",
+  "BEHIND",
+]);
+
 /** Run `read` on the first healthy endpoint; on a retryable failure, restart it on the next one. */
 export async function onEndpoint<T>(
   pool: Pool,
@@ -174,9 +182,15 @@ export async function onEndpoint<T>(
     last = step.reason;
     if (!step.retryElsewhere) break;
   }
-  // The document's limits are wrong only if every endpoint refused within them; otherwise the refusal was one
-  // endpoint's fault, and the read is UNKNOWN as any read that no endpoint answered.
-  if (last.code === "LIMITS_MISMATCH" && attempts.some((a) => a.reason?.code !== "LIMITS_MISMATCH"))
+  // The document's limits are wrong only if every endpoint that answered the read refused within them, and at least
+  // one did. An endpoint on the wrong chain, unreachable, timed out or without the block never reached the read, so it
+  // counts neither way (v1 SDK dev review of 584cfc8, F1; PM ruling 2026-12-05). One that answered otherwise makes a
+  // refusal that endpoint's fault: the read is UNKNOWN as any read that no endpoint answered.
+  const answered = attempts.filter((a) => a.reason && !NOT_REACHED.has(a.reason.code));
+  const refused = answered.filter((a) => a.reason?.code === "LIMITS_MISMATCH");
+  if (refused.length > 0 && refused.length === answered.length)
+    last = refused[refused.length - 1]?.reason as Reason;
+  else if (last.code === "LIMITS_MISMATCH")
     last = reason(
       "RPC_ERROR",
       "transient",

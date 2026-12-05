@@ -94,8 +94,9 @@ depend on anything in this repository yet.
   not `limits.maxLensPrincipals`, and readers throw it in two spellings; the tag reads' `READ_IDS`, openFile's Lens
   reader and planEditFile's key reads chunk at 64, not `limits.maxReadIds`; planEditFile's guard set is sized by
   `maxReadSetPrincipals` alone; and the document accepts 0 for `maxReadSetPositions` and `maxReadCount`. All match the
-  current reader. A Realm whose document states other numbers needs these read from it first (v1 SDK dev review of
-  the read-bound audit, 2026-12-04).
+  current reader. A document with `maxReadIds` below 64 is refused at load, so the 64-id chunks stay within it; a
+  Realm whose document states other numbers needs these read from it first (v1 SDK dev review of the read-bound audit,
+  2026-12-04; the floor, PM 2026-12-05).
 - **Two spellings of one fetch.** `https://h` and `https://h/`, and `web3://a:1` and `web3://a:1/`, fetch the same
   thing but are two canonical locators, so two records (contracts gateway hunt S-3, 2026-12-04). A candidate rule for
   the pre-freeze list: write an empty path as "/" (or refuse one form), in the SDK and in the on-chain locator rule

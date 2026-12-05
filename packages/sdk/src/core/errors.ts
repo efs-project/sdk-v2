@@ -98,9 +98,10 @@ export type ReasonCode =
   | "REORGED"
   | "LIMIT_EXCEEDED"
   /**
-   * Every endpoint refused, for its size, a read the deployment document's limits allow: the document's limits don't
-   * match this chain. Sending less won't help; the document needs fixing. (One endpoint alone refusing such a read is
-   * that endpoint's fault: the read moves to the next.)
+   * Every endpoint that answered (at least one) refused, for its size, a read the deployment document's limits allow:
+   * the document's limits don't match this chain. Sending less won't help; the document needs fixing. (One endpoint
+   * refusing while another answers is that endpoint's fault: the read moves on. Wrong-chain and unreachable endpoints
+   * never answered, and count neither way.)
    */
   | "LIMITS_MISMATCH"
   | "NOT_VERIFIED_DEPLOYMENT"

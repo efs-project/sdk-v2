@@ -129,7 +129,7 @@ export interface ProtocolLimits {
   maxReadSetPrincipals: number;      // 64: the read-set guard's principals
   maxReadSetPositions: number;       // 128: its positions
   maxReadCount: number;              // 256: principals × positions
-  maxReadIds: number;                // 64: ids one reader call takes (over it, the call is refused whole)
+  maxReadIds: number;                // 64: ids one reader call takes (over it, the call is refused whole); < 64 refused
 }
 export interface Capabilities { tags: boolean; properties: boolean; lists: boolean; homes: boolean; web3Gateway: boolean }
 
@@ -307,7 +307,7 @@ export interface WalletMismatch {
 }
 export type ReasonCode =
   | "RPC_UNAVAILABLE" | "RPC_ERROR" | "BASIS_STALE" | "REORGED" | "LIMIT_EXCEEDED"
-  | "LIMITS_MISMATCH"           // every endpoint refused, for its size, a read within the document's limits: retry never
+  | "LIMITS_MISMATCH"           // every endpoint that answered refused, for its size, a read within the document's limits
   | "NOT_VERIFIED_DEPLOYMENT" | "UNSUPPORTED_PROFILE" | "GATEWAY_UNAVAILABLE" | "DIGEST_MISMATCH"
   | "POLICY_BLOCKED" | "INVALID_RESUME_TOKEN" | "TOO_LARGE" | "CHAIN_MISMATCH"
   | "JOURNAL_UNAVAILABLE" | "OVER_TX_GAS_CAP" | "STALE" | "WALLET_MISMATCH" | "USER_REJECTED" | "BUSY"
@@ -504,8 +504,11 @@ tier. The result has four parts:
     `includeRemoved` is set (removed versions can lie further back) or the list moved since the first page.
   - A page reads its entries' heads in calls of at most `limits.maxReadIds` (64) entries, in one batch at the one
     block. Those calls are within the deployment document's limits, so an endpoint that refuses one for its size is
-    at fault and the read moves to the next endpoint. If every endpoint refuses, the document's limits don't match
-    the chain: the read is `UNKNOWN` with `LIMITS_MISMATCH` (`retry: "never"`), after one attempt per endpoint.
+    at fault and the read moves to the next endpoint. If every endpoint that answered the read refuses (at least
+    one; an endpoint on the wrong chain, unreachable or without the block never answered it), the document's limits
+    don't match the chain: the read is `UNKNOWN` with `LIMITS_MISMATCH` (`retry: "never"`), after one attempt per
+    endpoint. With one endpoint, "never" means that endpoint never will. A document whose `maxReadIds` is below 64
+    is refused at createEfs (this SDK reads some lists in fixed chunks of 64).
   - `changed`: the list's `count` or `live` differs from the first page's (the cursor carries them): the scan
     carries on, and the view can offer a refresh. A remove and a restore that cancel out are not seen.
   - The cursor also carries the lowest entry the pages so far returned (`lowest`): a later page's entries must all

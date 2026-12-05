@@ -26,7 +26,7 @@ export interface ProtocolLimits {
   maxReadCount: number;
   /**
    * The most ids, entries or keys one reader call takes (Limits.maxReadIds, 64 on the fixture). A call over it is
-   * refused whole (LIMIT_EXCEEDED on every row), so readers chunk at it.
+   * refused whole (LIMIT_EXCEEDED on every row), so readers chunk at it. At least 64: a document below is refused.
    */
   maxReadIds: number;
 }
@@ -161,6 +161,8 @@ const obj = (v: unknown): Obj | undefined =>
 
 /** EIP-7825's per-transaction gas cap, for a `chain` block that does not state one. */
 const TX_GAS_CAP_DEFAULT = 16_777_216n;
+/** The least limits.maxReadIds SDK 0.1 accepts: some reads go in fixed chunks of 64 ids. */
+const MIN_READ_IDS = 64;
 /** The chunk payload size of canonical chunking (efs/chunking/1): 8,192-byte bodies minus the 32-byte sha256. */
 const SPAN_CHUNK_BYTES = 8160;
 /** Bytes a files-root/1 inline body spends before the file bytes (abi.encode(file, form)). */
@@ -254,6 +256,15 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       return 1;
     }
     return v;
+  };
+  // SDK 0.1 reads some id lists in fixed chunks of 64 (records, heads, the Lens reader): a reader that takes fewer
+  // would refuse them on every endpoint as a transient fault, so a document below 64 is refused here (PM, 2026-12-05;
+  // lifting it means sizing those chunks by the document).
+  const readIds = (v: unknown): number => {
+    const n = atLeastOne("limits.maxReadIds", v);
+    if (typeof v === "number" && Number.isSafeInteger(v) && v >= 1 && v < MIN_READ_IDS)
+      problems.push(`limits.maxReadIds is ${v}; this SDK needs at least ${MIN_READ_IDS}`);
+    return n;
   };
   const readers = obj(d["readers"]) ?? {};
   // A field only newer documents carry: absent is null; present but malformed is a problem, never a silent null.
@@ -418,7 +429,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       maxReadSetPrincipals: num("limits.maxReadSetPrincipals", limits["maxReadSetPrincipals"]),
       maxReadSetPositions: num("limits.maxReadSetPositions", limits["maxReadSetPositions"]),
       maxReadCount: num("limits.maxReadCount", limits["maxReadCount"]),
-      maxReadIds: atLeastOne("limits.maxReadIds", limits["maxReadIds"]),
+      maxReadIds: readIds(limits["maxReadIds"]),
     },
     kernelFloor: kernelFloorOf(indexDoc, limits, problems),
     executionSet: word("activation.executionSet", activation["executionSet"]),

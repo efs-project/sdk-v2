@@ -301,8 +301,8 @@ export function endpointFault(code: number): Reason | null {
 }
 
 /**
- * @internal Status of a reader reply, as a refusal for anything but PRESENT. Callers ask endpointFault() first, so in
- * practice only BASIS_STALE and UNKNOWN reach it.
+ * @internal Status of a reader reply, as a refusal for anything but PRESENT. Callers ask endpointFault() first, so
+ * only BASIS_STALE and UNKNOWN reach it (LIMIT_EXCEEDED and UNSUPPORTED are endpoint faults that fail over).
  */
 export function refusal(code: number): { status: "UNKNOWN" | "INVALID"; reason: Reason } | null {
   const st = chainStatus(code);
@@ -317,16 +317,7 @@ export function refusal(code: number): { status: "UNKNOWN" | "INVALID"; reason: 
       status: "UNKNOWN",
       reason: reason("NOT_YET_DECIDABLE", "transient", "the index can't vouch for this list yet"),
     };
-  if (st === "LIMIT_EXCEEDED")
-    return {
-      status: "INVALID",
-      reason: reason("LIMIT_EXCEEDED", "never", "the reader refused the query's size (the Lens?)"),
-    };
-  if (st === "UNSUPPORTED")
-    return {
-      status: "INVALID",
-      reason: reason("UNSUPPORTED_PROFILE", "never", "the reader does not serve this index"),
-    };
+  // Anything else is endpointFault's, which every caller asks first: a guard, never reached.
   return {
     status: "INVALID",
     reason: reason("UNSUPPORTED_PROFILE", "never", `the reader answered ${st}`),

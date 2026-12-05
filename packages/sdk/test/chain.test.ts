@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { describe, expect, it, vi } from "vitest";
-import { createPool, limitsRefused, onEndpoint } from "../src/chain/pool.ts";
+import { createPool, limitsRefused, onEndpoint, type Session } from "../src/chain/pool.ts";
 import {
   endpointOrigin,
   type FetchLike,
@@ -86,23 +86,59 @@ describe("endpoint pool", () => {
     expect(r).toMatchObject({ ok: false, reason: { code: "LIMITS_MISMATCH", retry: "never" } });
     expect(r.attempts).toHaveLength(2);
   });
-  it("one endpoint's refusal and another's failure end as an endpoint fault, not LIMITS_MISMATCH", async () => {
+  // Only an endpoint that answered the read can contradict a refusal (v1 SDK dev review of 584cfc8, F1): one on the
+  // wrong chain, unreachable or down never reached it, so it never turns a real mismatch into a transient fault.
+  const read = (refusing: readonly string[]) => async (s: Session) => {
+    if (refusing.includes(s.port.label))
+      return limitsRefused("refused within the document's limits");
+    const out = await s.request("eth_blockNumber", []);
+    return out.ok
+      ? { ok: true as const, value: "x" }
+      : { ok: false as const, retryElsewhere: true, reason: out.reason };
+  };
+  it("an endpoint that never reached the read does not hide a mismatch", async () => {
     for (const ports of [
-      [fakePort("a", 1, true), fakePort("b", 1)],
-      [fakePort("b", 1), fakePort("a", 1, true)],
-      [fakePort("w", 5), fakePort("b", 1)],
+      [fakePort("w", 5), fakePort("b", 1), fakePort("c", 1)], // the wrong chain first
+      [fakePort("a", 1, true), fakePort("b", 1), fakePort("c", 1)], // one dead, two honest that agree
+      [fakePort("a", 1, true), fakePort("b", 1)], // down first
+      [fakePort("b", 1), fakePort("a", 1, true)], // down last
     ]) {
-      const pool = createPool(1, ports);
-      const r = await onEndpoint(pool, async (s) => {
-        if (s.port.label === "b") return limitsRefused("refused within the document's limits");
-        const out = await s.request("eth_blockNumber", []);
-        return out.ok
-          ? { ok: true, value: "x" }
-          : { ok: false, retryElsewhere: true, reason: out.reason };
+      const r = await onEndpoint(createPool(1, ports), read(["b", "c"]));
+      expect(r, ports.map((p) => p.label).join()).toMatchObject({
+        ok: false,
+        reason: { code: "LIMITS_MISMATCH", retry: "never" },
       });
+    }
+  });
+  it("an endpoint that answered the read otherwise makes the refusal one endpoint's fault", async () => {
+    const bad = (label: string): RpcPort => ({
+      label,
+      async send(requests) {
+        return requests.map((r) =>
+          r.method === "eth_chainId"
+            ? { ok: true, result: "0x1" }
+            : {
+                ok: false,
+                kind: "rpc",
+                code: -32000,
+                message: "bad",
+                reason: { code: "RPC_ERROR", retry: "transient" },
+              },
+        ) as never;
+      },
+    });
+    for (const ports of [
+      [bad("x"), fakePort("b", 1)],
+      [fakePort("b", 1), bad("x")],
+    ]) {
+      const r = await onEndpoint(createPool(1, ports), read(["b"]));
       expect(r.ok).toBe(false);
       expect(!r.ok && r.reason.code, ports.map((p) => p.label).join()).not.toBe("LIMITS_MISMATCH");
     }
+  });
+  it("no endpoint reached the read: the transport's reason, not LIMITS_MISMATCH", async () => {
+    const r = await onEndpoint(createPool(1, [fakePort("a", 1, true), fakePort("w", 5)]), read([]));
+    expect(!r.ok && r.reason.code).not.toBe("LIMITS_MISMATCH");
   });
 });
 

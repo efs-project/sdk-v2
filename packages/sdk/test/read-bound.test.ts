@@ -18,8 +18,17 @@ describe("limits.maxReadIds", () => {
   it("is read from the document", () => {
     const r = validateDeploymentManifest(fixture);
     expect(r.ok && r.deployment.limits.maxReadIds).toBe(64);
-    const other = withBound(32);
-    expect(other.ok && other.deployment.limits.maxReadIds).toBe(32);
+    const other = withBound(128);
+    expect(other.ok && other.deployment.limits.maxReadIds).toBe(128);
+  });
+
+  it("below 64 is refused, naming the field: SDK 0.1's fixed 64-id chunks need at least that (PM, 2026-12-05)", () => {
+    for (const v of [1, 32, 63]) {
+      const r = withBound(v);
+      expect(r.ok, String(v)).toBe(false);
+      expect(!r.ok && r.problems.join("\n"), String(v)).toMatch(/limits\.maxReadIds .*at least 64/);
+    }
+    expect(withBound(64).ok).toBe(true);
   });
 
   it("absent, zero or not a positive integer is a problem", () => {
