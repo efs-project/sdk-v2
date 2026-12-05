@@ -1102,12 +1102,16 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     with the swapped tip), `detail` "the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei" (gwei with
     thousands separators; from 10^12 gwei in round figures, "about 5.79e+67 gwei") and
     `tip { suggested, ceiling, used }` in wei. A save reports it as a "notice" progress event, once per save and
-    figures: a part that meets 5,000 gwei after one met 250 is reported again. The swap is reported at send time, not in
-    the review (PM, 2026-12-04), for three reasons: a planner's review is built before any fee is read; the send reads
-    the tip again right before it signs or asks, so a review could name a swap that doesn't happen and miss one that
-    does; and where a wallet signs, its own confirmation shows the fee it is asked for, the real one. A tip at the
-    ceiling is used as given. A fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is used. When a send
-    meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
+    figures: a part that meets 5,000 gwei after one met 250 is reported again. The notices are journaled too (PM,
+    2026-12-04): with the attempt's write-ahead record, and on the save's part (`SequencePart.notices`, the
+    SequenceRecord the app's journal holds), so a save with no onProgress, or resumed in another process, still has
+    them, and sending a SUBMITTED attempt again returns SUBMITTED with them. A record written before has none
+    (journal-storage.md). The swap is reported at send time, not in the review (PM, 2026-12-04), for three reasons: a
+    planner's review is built before any fee is read; the send reads the tip again right before it signs or asks, so a
+    review could name a swap that doesn't happen and miss one that does; and where a wallet signs, its own confirmation
+    shows the fee it is asked for, the real one. A tip at the ceiling is used as given. A fixed-fee chain is unchanged:
+    Humanode's node answers 0, and 0 is used. When a send meets both notices, `notices` holds both (FIXED_FEE_CHANGED
+    first) and `notice` is the first.
   - **maxFeePerGas fits one word.** Whatever the ceiling, a base fee and tip that would put maxFeePerGas over
     2^256 − 1 wei (twice a moving base fee, plus the tip) are refused before anything is signed or asked: an
     endpoint fault, tried on the next endpoint first, else NOT_SENT `RPC_ERROR` (`retry: "transient"`), the journal

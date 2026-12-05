@@ -36,6 +36,7 @@ interface AttemptRecord {
   publication?: bigint;       // set at COMMITTED
   final?: boolean;            // on COMMITTED: false until the admission is at a finalized block (absent: final)
   committedAt?: { blockNumber: bigint; blockHash: Hex }; // on COMMITTED: the block reconcile first saw it at (BlockRef)
+  notices?: Reason[];         // the fees' notices (TIP_OVER_CEILING, FIXED_FEE_CHANGED), from the write-ahead on
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite
 }
@@ -50,6 +51,11 @@ from before 0.1 had it) can move it back. A `final` attempt is never moved back.
 `SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is never sent again,
 only reconciled.
 
+`notices` (EFS SDK 0.1, from 2026-12-04) are the notices of the fees the attempt was signed or asked with, a `Reason`
+each with its `tip` figures as tagged bigints. They are written with the write-ahead record and replaced when the same
+plan is sent again after a funds refusal (absent when that send met none). Sending a `SUBMITTED` attempt again returns
+them. A record without the field (written before it) has no notices.
+
 The lock key is `efs:<chainId>:<realmId>:<ledger>:<account>`, all lowercase, from `lockKey(plan)`.
 
 ## The sequence record (`efs-sdk-sequence/1`)
@@ -62,7 +68,7 @@ interface SequenceRecord {
   sequenceId: Hex;
   lock: string;               // the account's lock key
   chainId: number; realmId: Hex; ledger: Address; account: Address;
-  parts: { actions, bodies, effects, planId?: Hex, committed?: boolean, publication?: bigint }[];
+  parts: { actions, bodies, effects, planId?: Hex, committed?: boolean, publication?: bigint, notices?: Reason[] }[];
   partsHash?: Hex;            // keccak256 of the parts' content as the SDK last set them (0.1; absent before)
   state: "NOT_STARTED" | "IN_FLIGHT" | "PARTIAL" | "COMPLETE" | "ABANDONED";
   batchMax?: number;          // most parts per wallet request, lowered after a failed batch (1: part by part)
@@ -72,7 +78,10 @@ interface SequenceRecord {
 ```
 
 A part's `planId` is set only while it is planned or in flight, and each part's attempt record is the exactly-once
-authority. COMPLETE and ABANDONED are closed, so `openSequences` never returns them.
+authority. A part's `notices` are its current attempt's, copied each time the save reads that attempt, so a save with
+no `onProgress`, or resumed in another process, still has them; they are cleared when the part is planned again or
+its attempt never went out, and a part without the field (written before it) has none. They are per attempt, so
+`partsHash` never covers them. COMPLETE and ABANDONED are closed, so `openSequences` never returns them.
 
 `partsHash` covers each part's actions, bodies, effects, units, gas figures, split depth and deadline window (never the
 per-attempt fields), set at `runSequence` and at a re-split. Resume refuses parts that don't hash to it (RECORD_DAMAGED,

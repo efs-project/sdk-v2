@@ -105,7 +105,11 @@ export type SendResult =
        * show `detail`, the figures are in `tip`.
        */
       notice?: Reason;
-      /** Every notice this send met, in that order (FIXED_FEE_CHANGED first). Set whenever `notice` is. */
+      /**
+       * Every notice this send met, in that order (FIXED_FEE_CHANGED first). Set whenever `notice` is. Sending an
+       * attempt that is already SUBMITTED again returns the ones journaled with it (none for a record written before
+       * notices were journaled).
+       */
       notices?: readonly Reason[];
     }
   | {
