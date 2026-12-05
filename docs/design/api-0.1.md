@@ -136,7 +136,7 @@ export interface Capabilities { tags: boolean; properties: boolean; lists: boole
 export interface LensTools {
   readonly default: Lens;                                     // from the manifest (defaultLensPrincipals)
   from(input: readonly (PrincipalId | Address)[]): Lens;      // addresses become EOA principals; dedupe; ≤ 64
-  mineFirst(me: Address | PrincipalId, base?: Lens): Lens;    // [me, ...base without me]; base: the default Lens
+  mineFirst(me: Address | PrincipalId, base?: LensInput): Lens; // [me, ...base without me]; base: the default Lens
   principalOf(account: Address): PrincipalId;                 // EOA/7702 rule (keyPrincipal); contract principals need code (async variant below)
   principalOfAccount(account: Address, o?: CallOpts): Promise<PrincipalId>;
   // What a person should see for a principal (pure, no reads): a key principal is { kind: "address", address }
@@ -272,6 +272,10 @@ export interface RevisionRef { kind: "revision"; recordId: RecordId; file: Subje
 
 export interface Lens { principals: readonly PrincipalId[] }                    // ordered, ≤ 64 (more: MISUSE)
 export type LensInput = Lens | readonly (PrincipalId | Address)[] | "default";
+// Every LensInput taker (the reads' and planners' `lens`, efs.lens.mineFirst / place and openHome / openPath's `base`)
+// reads an array as efs.lens.from does and "default" (or leaving it out) as the client's default Lens. Any other
+// shape is MISUSE naming the argument (`lens`, `lens[i]`, `lens.principals[i]`, `base`) before any request; more than
+// 64 principals is MISUSE at the read, as for a Lens.
 
 export interface CallOpts { signal?: AbortSignal }
 export interface ReadOpts extends CallOpts { lens?: LensInput }
@@ -2065,6 +2069,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Hex` | type | A lowercase-or-mixed 0x-prefixed hex string. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
 | `Lens` | interface |  |
+| `LensInput` | type | What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one: each once, in order), or "default" (the client's default Lens, as leaving it out is). |
 | `LensTools` | interface |  |
 | `LinkParse` | type |  |
 | `LinkRule` | type |  |

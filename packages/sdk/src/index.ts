@@ -12,7 +12,15 @@ export { memoryByteStore } from "./cache/stores.js";
 export type { CaughtUp, FloorBlock, ReadFloors } from "./chain/floor.js";
 export type { Attempt, Basis, BasisPolicy } from "./chain/pool.js";
 export type { Eip1193Like, FetchLike, RequestEvent, RpcEndpoint } from "./chain/rpc.js";
-export type { Capabilities, Efs, EfsConfig, GatewayConfig, Lens, LensTools } from "./client.js";
+export type {
+  Capabilities,
+  Efs,
+  EfsConfig,
+  GatewayConfig,
+  Lens,
+  LensInput,
+  LensTools,
+} from "./client.js";
 export { createEfs } from "./client.js";
 export type { LocatorRule } from "./content/carriers.js";
 export type { LocatorCheck } from "./content/locator.js";

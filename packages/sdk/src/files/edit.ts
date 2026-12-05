@@ -29,7 +29,7 @@ import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
@@ -91,7 +91,7 @@ export interface EditFileInput {
    * The Lens the person opened the file in, for the base check: `base` must be the HEAD under it. Default: the client's
    * default Lens. Under any other Lens HEAD may be another revision, and the plan is BASE_CHANGED.
    */
-  lens?: Lens;
+  lens?: LensInput;
   /**
    * The media type to declare, e.g. "image/png" or "text/html; charset=utf-8". The type and subtype are lowercased and
    * the parameters kept as given; a string the chain would refuse throws MISUSE before anything is read, so it is
@@ -260,7 +260,7 @@ export async function planEditFile(
   // A media type the chain would refuse is the caller's mistake: refuse it before anything else is looked up.
   const asked = askedMediaType(input.mediaType);
   const me = lower(writer.principal) as PrincipalId;
-  const lens = input.lens ?? efs.lens.default;
+  const lens = lensArg(efs, input.lens);
   if (uniquePrincipals(lens.principals).length > 64)
     throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
   const content = input.content;

@@ -99,6 +99,13 @@ export interface Lens {
   principals: readonly PrincipalId[];
 }
 
+/**
+ * What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one:
+ * each once, in order), or "default" (the client's default Lens, as leaving it out is). Anything else is MISUSE naming
+ * the argument, before any read.
+ */
+export type LensInput = Lens | readonly (PrincipalId | Address)[] | "default";
+
 export interface LensTools {
   readonly default: Lens;
   from(input: readonly (PrincipalId | Address)[]): Lens;
@@ -107,7 +114,7 @@ export interface LensTools {
    * opened in: to edit what a view shows with your own version first, pass the view's Lens as `base` and open and edit
    * under the result.
    */
-  mineFirst(me: Address | PrincipalId, base?: Lens): Lens;
+  mineFirst(me: Address | PrincipalId, base?: LensInput): Lens;
   /**
    * The Lens for viewing a place (a folder or a home; later a topic): the reader first, then the place's owner
    * (FolderRef.owner, or HomeRef.owner: the address's author identity as of a read, from openHome or a listing), then
@@ -118,7 +125,7 @@ export interface LensTools {
   place(o: {
     reader?: Address | PrincipalId;
     owner?: Address | PrincipalId | null;
-    base?: Lens;
+    base?: LensInput;
   }): Lens;
   /**
    * An account's key principal (keyPrincipal): its address padded to 32 bytes, the id results carry as an `author`.
@@ -190,6 +197,50 @@ const toPrincipal = (x: PrincipalId | Address): PrincipalId => {
   throw new EfsFault("MISUSE", `not an address or principal id: ${String(x).slice(0, 20)}`);
 };
 
+/** A Lens object's principal: a 32-byte id, never an address (efs.lens.from turns addresses into key principals). */
+const isPrincipalWord = (x: unknown): x is PrincipalId => typeof x === "string" && isWord(x);
+
+/**
+ * @internal A LensInput as a Lens (LensInput), or MISUSE naming `arg`: undefined and "default" are `def`; an array is
+ * read as efs.lens.from reads one (addresses or principal ids, each once, in order); a Lens must hold principal ids.
+ * How many principals a read takes is the read's own check (a Lens over 64 is MISUSE there), so it is not checked here.
+ */
+export function resolveLens(input: unknown, def: Lens, arg = "lens"): Lens {
+  if (input === undefined || input === "default") return def;
+  if (Array.isArray(input)) {
+    const seen = new Set<string>();
+    const out: PrincipalId[] = [];
+    input.forEach((x: unknown, i) => {
+      let p: PrincipalId;
+      try {
+        p = toPrincipal(x as PrincipalId);
+      } catch {
+        throw new EfsFault("MISUSE", `${arg}[${i}] is not an address or principal id`);
+      }
+      if (seen.has(p)) return;
+      seen.add(p);
+      out.push(p);
+    });
+    return { principals: out };
+  }
+  const ps =
+    input !== null && typeof input === "object"
+      ? (input as { principals?: unknown }).principals
+      : undefined;
+  if (!Array.isArray(ps))
+    throw new EfsFault(
+      "MISUSE",
+      `${arg} is not a Lens, an array of addresses or principal ids, or "default"`,
+    );
+  const bad = ps.findIndex((p) => !isPrincipalWord(p));
+  if (bad >= 0) throw new EfsFault("MISUSE", `${arg}.principals[${bad}] is not a principal id`);
+  return input as Lens;
+}
+
+/** @internal resolveLens against this client's default Lens. */
+export const lensArg = (efs: { lens: LensTools }, input: unknown, arg = "lens"): Lens =>
+  resolveLens(input, efs.lens.default, arg);
+
 function lensTools(defaultLens: readonly PrincipalId[], max: number, realmOrigin: Hex): LensTools {
   const make = (ps: readonly PrincipalId[]): Lens => {
     const seen = new Set<string>();
@@ -207,12 +258,12 @@ function lensTools(defaultLens: readonly PrincipalId[], max: number, realmOrigin
   return {
     default: base,
     from: (input) => make(input.map(toPrincipal)),
-    mineFirst: (me, b = base) => make([toPrincipal(me), ...b.principals]),
-    place: ({ reader, owner, base: b = base }) =>
+    mineFirst: (me, b) => make([toPrincipal(me), ...resolveLens(b, base, "base").principals]),
+    place: ({ reader, owner, base: b }) =>
       make([
         ...(reader !== undefined ? [toPrincipal(reader)] : []),
         ...(owner !== undefined && owner !== null ? [toPrincipal(owner)] : []),
-        ...b.principals,
+        ...resolveLens(b, base, "base").principals,
       ]),
     principalOf: keyPrincipal,
     displayOf: (principal, o = {}) => principalDisplay(principal, realmOrigin, o.contracts ?? []),

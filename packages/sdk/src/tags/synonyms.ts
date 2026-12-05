@@ -10,7 +10,7 @@
 // position: the first Lens author with a stance there decides (BOUND: the same, MASKED: not), whoever filed the entry.
 // At most 4 hops, cycle-safe, at most 16 topics, at most 16 newest entries per list; a view that hit a bound says so.
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, hexToBytes, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
@@ -37,7 +37,7 @@ const MAX_TOPICS = 16;
 const MAX_SCAN = 16;
 
 export interface SynonymOpts extends CallOpts {
-  lens?: Lens;
+  lens?: LensInput;
   fold?: FoldStep;
   /** Hops from the topic, 1 to 4 (default 4). */
   maxHops?: number;
@@ -372,7 +372,7 @@ export async function topicSynonyms(
 ): Promise<SynonymsResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
-  const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
   if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const maxHops = o.maxHops ?? MAX_HOPS;
@@ -612,11 +612,11 @@ export type BroaderResult =
 export async function topicBroader(
   efs: Efs,
   topic: readonly string[] | { kind: "topic"; id: Hex },
-  o: CallOpts & { lens?: Lens; fold?: FoldStep; scan?: number } = {},
+  o: CallOpts & { lens?: LensInput; fold?: FoldStep; scan?: number } = {},
 ): Promise<BroaderResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
-  const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
   if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const scan = o.scan ?? MAX_SCAN;

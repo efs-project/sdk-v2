@@ -2,7 +2,7 @@
 // One stance at (place, thing) under a Lens (v1 parity gap #3): "is this nsfw under my Lens?". Every Lens author's head
 // at the TAG position, in one call at one block, under the tag Lens law (tags-0.1 §5.1).
 import { type Basis, onEndpoint } from "../chain/pool.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
@@ -19,7 +19,7 @@ import { numberOf } from "./topics.js";
 
 /** tagAt's options: the Lens (default: the client's default Lens, as the other tag reads) and the word fold. */
 export interface TagAtOpts extends CallOpts {
-  lens?: Lens;
+  lens?: LensInput;
   /** Folds each typed word of a place given as words (default foldWord, as the other tag reads). */
   fold?: FoldStep;
 }
@@ -99,7 +99,7 @@ export async function tagAt(
       "a thing is 32 bytes of hex (an id, or a padded address), or a target as planTag takes it: a FileRef, RevisionRef, FolderRef, { kind: 'topic', id } or { kind: 'address', address }",
     );
   const { id } = placeId(efs, place, o.fold);
-  const lensList = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
   if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
   const position = lower(positionKey(PURPOSES.tag, id, asked));

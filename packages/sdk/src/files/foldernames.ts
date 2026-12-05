@@ -19,7 +19,7 @@
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { CallRequest } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -52,7 +52,7 @@ export interface FolderNameInput {
 }
 export interface FolderNamesOpts extends CallOpts {
   /** The Lens for rule 3 (default: the client's default Lens). Never a principal outside it. */
-  lens?: Lens;
+  lens?: LensInput;
   /** The newest backlink entries read per folder, 1 to 16 (default 16). */
   scan?: number;
 }
@@ -130,7 +130,7 @@ export async function folderNames(
   const scan = o.scan ?? MAX_SCAN;
   if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
     throw misuse(`scan is 1 to ${MAX_SCAN}`);
-  const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const d = efs.deployment;
   const family = d.index.backlinkFamily;

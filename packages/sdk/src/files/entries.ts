@@ -30,7 +30,7 @@ import {
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
 import { recordCall } from "../content/records.js";
@@ -600,8 +600,8 @@ const targetOf = (h: RawHead): EntryTarget =>
   h.targetKind === TARGET_RECORD
     ? { kind: "folder", directory: lower(h.target) as RecordId }
     : { kind: "file", subject: lower(h.target) as SubjectId };
-const lensPrincipals = (efs: Efs, lens: Lens | undefined): PrincipalId[] => {
-  const ps = uniquePrincipals((lens ?? efs.lens.default).principals);
+const lensPrincipals = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
+  const ps = uniquePrincipals(lensArg(efs, lens).principals);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
   if (ps.length > READ_CHUNK) throw misuse(`a Lens names at most ${READ_CHUNK} principals`);
   return ps;
@@ -810,7 +810,7 @@ export interface CreateFileInput {
    */
   mediaType?: string;
   /** The Lens the person sees the folder through, for the review's LensView. Default: the client's default Lens. */
-  lens?: Lens;
+  lens?: LensInput;
   /** The CREATE salt (default: 32 random bytes). The new file's subject is subjectId(writer, salt). */
   salt?: Hex;
 }
@@ -1004,7 +1004,7 @@ export interface CreateFolderInput {
   /** The parent: a folder, or a home (anyone's address). */
   folder: ParentRef;
   name: string;
-  lens?: Lens;
+  lens?: LensInput;
   /** The folder record's salt (default: 32 random bytes, never zero); its id is recordId(files-directory/1, (writer, salt)). */
   salt?: Hex;
 }
@@ -1223,7 +1223,7 @@ export interface MoveInput {
 }
 export interface MoveEntriesInput {
   moves: readonly MoveInput[];
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface MoveReviewItem extends LensView {
   from: EntryRef;
@@ -1496,7 +1496,7 @@ export interface RemoveEntriesInput {
    * author. The chain lets anyone mask their own position; offering hide only to a place's owner is an app rule.
    */
   hide?: boolean;
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface RemoveReviewItem {
   entry: EntryRef;
@@ -1593,7 +1593,7 @@ export async function planRemoveEntries(
 
 export interface UnhideEntriesInput {
   entries: readonly EntryRef[];
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface UnhideReviewItem {
   entry: EntryRef;
@@ -1726,7 +1726,7 @@ const HIDE_NOTICE =
 
 export interface HideEntriesInput {
   entries: readonly EntryRef[];
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface HideReviewItem {
   entry: EntryRef;
@@ -1831,7 +1831,7 @@ export interface OtherEntryInput {
   name: string;
   /** The CREATE salt (default: 32 random bytes). The subject is subjectId(writer, salt). */
   salt?: Hex;
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface OtherEntryReview extends FolderReviewBase {
   kind: "efs.otherEntryReview";
@@ -1941,7 +1941,7 @@ export interface FolderEntryInput {
   name: string;
   /** The existing folder the entry points at (its directory record). */
   target: FolderRef;
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface FolderEntryReview extends FolderReviewBase, LensView {
   kind: "efs.folderEntryReview";
@@ -2050,7 +2050,7 @@ export async function planFolderEntry(
 export interface LoneHideInput {
   folder: ParentRef;
   name: string;
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface LoneHideReview extends FolderReviewBase {
   kind: "efs.loneHideReview";
@@ -2304,7 +2304,7 @@ export interface RestoreEntriesInput {
    * removed).
    */
   entries: readonly (EntryRef & { via?: DestinationPath })[];
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface RestoreReviewItem extends LensView {
   entry: EntryRef;
@@ -2492,7 +2492,7 @@ export interface LinkEntriesInput {
    */
   entries: readonly (EntryRef & { target: FileRef })[];
   /** The Lens for each item's LensView (default: the client's default Lens). */
-  lens?: Lens;
+  lens?: LensInput;
 }
 export interface LinkReviewItem extends LensView {
   entry: EntryRef;

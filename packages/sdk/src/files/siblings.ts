@@ -21,7 +21,7 @@ import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak25
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type Lens, lensArg } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import { CARRIER, decodeContent, decodeExternal } from "../content/codec.js";
 import { canonicalOf, checkLocator } from "../content/locator.js";
@@ -581,7 +581,7 @@ export async function otherLocations(
 ): Promise<OtherLocations> {
   const opened = openedOf(file, "file");
   const { lens, ...call } = o;
-  const r = await readDigestList(efs, opened, call, lens ?? efs.lens.default);
+  const r = await readDigestList(efs, opened, call, lensArg(efs, lens));
   if (!r.ok)
     return {
       kind: "efs.otherLocations",

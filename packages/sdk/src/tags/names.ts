@@ -7,7 +7,7 @@
 // counted, and the next Lens author is tried. A failed read is UNKNOWN, never "no name".
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
@@ -39,7 +39,7 @@ const MAX_SUBJECTS = 64;
 
 export interface NameOpts extends CallOpts {
   /** Whose labels count, in order (default: the client's default Lens). */
-  lens?: Lens;
+  lens?: LensInput;
   /** The reader's languages, most preferred first (BCP 47; lowercased). At least one, at most 8. */
   langs: readonly string[];
   fold?: FoldStep;
@@ -100,8 +100,8 @@ export type TopicNameResult =
       evidence: Evidence;
     };
 
-const lensOf = (efs: Efs, lens: Lens | undefined): PrincipalId[] => {
-  const ps = uniquePrincipals((lens ?? efs.lens.default).principals);
+const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
+  const ps = uniquePrincipals(lensArg(efs, lens).principals);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
   if (ps.length > 64) throw misuse("a Lens names at most 64 principals");
   return ps;

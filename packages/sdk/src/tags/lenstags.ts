@@ -10,7 +10,7 @@
 import { keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
@@ -41,7 +41,7 @@ const SEEN_MAX = 256;
 export interface LensTagsOpts extends CallOpts {
   /** mine: Lens authors' yeses only; everyone (default): those, plus the public tier where no Lens author has a stance. */
   view?: "mine" | "everyone";
-  lens?: Lens;
+  lens?: LensInput;
   /** Rows wanted on this page (default 50). */
   rows?: number;
   /** List entries this page may read at most (default 256). */
@@ -134,7 +134,7 @@ export async function lensTagsOf(
   const lookup = d.readers.topicLookup;
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
-  const lensList = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
   if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
   const sample = o.sample ?? 0;

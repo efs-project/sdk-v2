@@ -17,7 +17,7 @@ import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
 import { decodeRecord, recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -166,7 +166,7 @@ export interface FolderCursor {
 }
 
 export interface ListFolderOpts extends CallOpts {
-  lens?: Lens;
+  lens?: LensInput;
   /**
    * Only these kinds, from the one vocabulary of every view (core/kinds.ts): a kind a folder never holds (revision,
    * topic, address, subject) matches nothing; a string outside it is MISUSE. Rows of other kinds are counted in
@@ -377,8 +377,8 @@ export const checkParent = (p: ParentRef): ParentRef => {
     throw misuse("that id is an address-shaped word: a home is { kind: 'home', address }");
   return { kind: "folder", directory: lower(p.directory) as RecordId };
 };
-const lensOf = (efs: Efs, lens: Lens | undefined): PrincipalId[] => {
-  const ps = uniquePrincipals((lens ?? efs.lens.default).principals);
+const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
+  const ps = uniquePrincipals(lensArg(efs, lens).principals);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
   if (ps.length > 64) throw misuse("a Lens names at most 64 principals");
   return ps;
@@ -1728,7 +1728,7 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
       evidence: none,
     };
   const target = lower(id);
-  if (o.lens && uniquePrincipals(o.lens.principals).length > 64)
+  if (o.lens !== undefined && uniquePrincipals(lensArg(efs, o.lens).principals).length > 64)
     throw misuse("a Lens names at most 64 principals");
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
@@ -1740,7 +1740,7 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
       evidence: pin.evidence,
     };
   const basis = pin.basis;
-  const lens = o.lens ?? efs.lens.default;
+  const lens = lensArg(efs, o.lens);
   type Kind =
     | { kind: "folder"; owner: PrincipalId }
     | { kind: "file"; creator: PrincipalId; open: RevisionOpen }
@@ -1851,7 +1851,7 @@ export interface OpenPathOpts extends Omit<ResolvePathOpts, "lens"> {
   /** Who is reading: first in the default Lens. Leave it out for a reader with no account. */
   reader?: Address | PrincipalId;
   /** What follows the reader and the folder's creator in the default Lens (default: the client's default Lens). */
-  base?: Lens;
+  base?: LensInput;
 }
 
 export type PathOpen =
@@ -1891,10 +1891,12 @@ export type HomeOpen =
 export async function openHome(
   efs: Efs,
   address: Address,
-  o: CallOpts & { reader?: Address | PrincipalId; base?: Lens } = {},
+  o: CallOpts & { reader?: Address | PrincipalId; base?: LensInput } = {},
 ): Promise<HomeOpen> {
   const home = checkParent({ kind: "home", address }) as HomeRef;
-  const { reader, base, ...read } = o;
+  const { reader, base: baseInput, ...read } = o;
+  // Checked before any request: a wrong base is MISUSE naming `base`.
+  const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
   const pin = await efs.at("latest", read);
   if (pin.status !== "VERIFIED")
     return {
@@ -1957,7 +1959,8 @@ export async function openPath(
         ? "openPath: a home link with no names is the home itself: open it with openHome"
         : "openPath: a path link has at least one name (with none, open it with openObject)",
     );
-  const { reader, base, ...read } = o;
+  const { reader, base: baseInput, ...read } = o;
+  const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
   if (link.kind === "home" && link.lens) {
     // The link's own Lens: no owner to read. resolvePath checks the home itself at its first name.
     const lens = link.lens;

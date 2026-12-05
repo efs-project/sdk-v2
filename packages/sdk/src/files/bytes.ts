@@ -7,7 +7,7 @@ import { cacheGet, cachePut } from "../cache/stores.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Attempt, type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import {
   CARRIER,
@@ -157,7 +157,7 @@ export interface ByteRangeResult {
 }
 
 export interface ReadOpts extends CallOpts {
-  lens?: Lens;
+  lens?: LensInput;
 }
 
 /** @internal An unpinned BasisCommit: the reads are pinned by block hash instead. */
@@ -573,7 +573,7 @@ export async function openFile(
   o: ReadOpts = {},
 ): Promise<OpenResult> {
   const t = openTargetOf(target);
-  if (o.lens && uniquePrincipals(o.lens.principals).length > 64)
+  if (o.lens !== undefined && uniquePrincipals(lensArg(efs, o.lens).principals).length > 64)
     throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
@@ -586,7 +586,7 @@ export async function openFile(
     };
   }
   const basis = pin.basis;
-  const lens = o.lens ?? efs.lens.default;
+  const lens = lensArg(efs, o.lens);
   const r = await onEndpoint<RevisionOpen>(
     efs._internal.pool,
     async (s) => {

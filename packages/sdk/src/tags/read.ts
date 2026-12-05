@@ -17,7 +17,7 @@ import { gasPlanFor } from "../actions/split.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type RpcOutcome, throttled } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -127,7 +127,7 @@ export interface TopicItemsOpts extends CallOpts {
   /** Default "everyone". */
   view?: TopicView;
   /** Mine and Everyone: the Lens (default: the client's default Lens). Raw reads none. */
-  lens?: Lens;
+  lens?: LensInput;
   /** Everything below the place too (topics only). */
   below?: boolean;
   /** Rows wanted on this page (default 50). */
@@ -391,7 +391,9 @@ export async function topicItems(
   const d = efs.deployment;
   const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
   if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
-  const lensList = view === "raw" ? [] : uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  // Resolved in every view, so a wrong shape is MISUSE in Raw too; Raw reads no Lens.
+  const resolved = uniquePrincipals(lensArg(efs, o.lens).principals);
+  const lensList = view === "raw" ? [] : resolved;
   if (view !== "raw" && lensList.length === 0) throw misuse("a Lens names at least one principal");
   if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
   const { filter, exact } = kindsQuery(o);

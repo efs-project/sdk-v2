@@ -22,7 +22,7 @@ import { decodeFunctionResult, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
@@ -128,7 +128,7 @@ export interface MergedCursor {
 export interface MergedItemsOpts extends CallOpts {
   /** Default "everyone". Raw has no merged view (no Lens, so no synonyms). */
   view?: "mine" | "everyone";
-  lens?: Lens;
+  lens?: LensInput;
   below?: boolean;
   /** Rows wanted on this page (default 50). */
   rows?: number;
@@ -222,7 +222,7 @@ export async function topicItemsMerged(
   const d = efs.deployment;
   const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
   if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
-  const lensList = uniquePrincipals((o.lens ?? efs.lens.default).principals);
+  const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
   if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
   const { filter, exact } = kindsQuery(o);

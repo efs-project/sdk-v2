@@ -140,7 +140,7 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
   if (found.target.kind !== "file")
     return { kind: "efs.read", status: "NOT_A_FILE", stage: "path", path: found };
   const open = await openFile(efs, found.target, {
-    ...(o.lens ? { lens: o.lens } : {}),
+    ...(o.lens !== undefined ? { lens: o.lens } : {}),
     ...(o.signal ? { signal: o.signal } : {}),
     atLeast: { blockNumber: found.basis.blockNumber },
   });

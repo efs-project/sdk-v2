@@ -16,7 +16,7 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import type { Efs, Lens } from "../client.js";
+import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Hex,
@@ -85,7 +85,7 @@ export interface FileVersionsOpts extends CallOpts {
    * The Lens the file was opened under, the app's fallback Lens included ("you, then its creator, then that Lens"):
    * only then is `decision` what the file view shows. Default: the client's default Lens.
    */
-  lens?: Lens;
+  lens?: LensInput;
   /** Continue the public tier from an earlier result's `public.next` (same file, Lens and includeRemoved). */
   cursor?: FileVersionsCursor;
   /** The most list entries scanned for the public tier in this call (1 to MAX_VERSIONS_PAGE; default the most). */
@@ -234,7 +234,7 @@ export async function fileVersions(
   o: FileVersionsOpts = {},
 ): Promise<FileVersionsResult> {
   const subject = fileRefOf(file, "file");
-  const principals = uniquePrincipals((o.lens ?? efs.lens.default).principals).map(
+  const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(
     (p) => lower(p) as PrincipalId,
   );
   if (principals.length === 0) throw misuse("a Lens names at least one principal");

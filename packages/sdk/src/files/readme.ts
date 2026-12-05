@@ -4,7 +4,7 @@
 // is whose entry the Lens shows at that name, and hiding it is hiding that entry, as for any file.
 
 import type { GuardMode } from "../actions/guard.js";
-import type { Efs, Lens } from "../client.js";
+import type { Efs, LensInput } from "../client.js";
 import type { PrincipalId } from "../core/hex.js";
 import {
   type CreateFileInput,
@@ -47,7 +47,7 @@ export interface ReadmeInput {
   folder: ParentRef;
   content: CreateFileInput["content"];
   /** As in planCreateFile: the Lens for the review's LensView (default: the client's default Lens). */
-  lens?: Lens;
+  lens?: LensInput;
 }
 
 /**
@@ -69,7 +69,7 @@ export function planReadme(
       folder: input.folder,
       name: README_NAME,
       content: input.content,
-      ...(input.lens ? { lens: input.lens } : {}),
+      ...(input.lens !== undefined ? { lens: input.lens } : {}),
     },
     o,
   );
