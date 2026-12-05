@@ -739,7 +739,14 @@ export async function sendPlan(
           kind: "efs.send",
           status: "NOT_SENT",
           planId: plan.id,
-          reason: fees.ok ? reason("RPC_ERROR", "transient", "no gas estimate") : fees.reason,
+          // the estimate's own answer rides in the detail (a timeout, a node's refusal), never a bare "no gas estimate"
+          reason: fees.ok
+            ? reason(
+                "RPC_ERROR",
+                "transient",
+                "unknown" in est ? `no gas estimate: ${est.unknown}` : "no gas estimate",
+              )
+            : fees.reason,
         };
       const signed = await account.signTransaction({
         type: "eip1559",

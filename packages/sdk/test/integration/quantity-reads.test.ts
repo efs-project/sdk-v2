@@ -149,12 +149,17 @@ describe("the account's pending nonce (a local account's send)", () => {
 });
 
 describe("the node's gas estimate", () => {
-  it("not a quantity: no estimate (a local account's send is NOT_SENT); never a throw", async () => {
+  it("not a quantity: no estimate (a local account's send is NOT_SENT, naming why); never a throw", async () => {
     for (const raw of MALFORMED) {
       const { sent, asked, attempt } = await sendLocal(on(liar("eth_estimateGas", () => raw)));
       expect(sent, JSON.stringify(raw)).toMatchObject({
         status: "NOT_SENT",
-        reason: { code: "RPC_ERROR", retry: "transient", detail: "no gas estimate" },
+        // the endpoint's own refusal rides in the detail: a bare "no gas estimate" hid what the node said
+        reason: {
+          code: "RPC_ERROR",
+          retry: "transient",
+          detail: "no gas estimate: eth_estimateGas answered no quantity",
+        },
       });
       expect(asked, JSON.stringify(raw)).toEqual([]);
       expect(attempt, JSON.stringify(raw)).toBeUndefined();
