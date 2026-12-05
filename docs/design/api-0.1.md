@@ -1098,23 +1098,23 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
   - **The tip ceiling** (PM, 2026-12-04). Wherever the SDK takes the node's tip (a local account on any chain, a wallet
     on a fixed-fee chain), it takes at most `TIP_CEILING`, 100 gwei, or `SendOpts.tipCeiling` (a positive bigint of wei,
     else MISUSE; also on runSequence and resume, checked before anything is sent). A tip over it is offered the ceiling
-    instead (PM, R1(a), 2026-12-05), never 1 gwei: a chain with a minimum tip (one that refuses a tip under, say, 30 gwei)
-    still takes the ceiling, where 1 gwei would never go through. A tip at or under the ceiling is used as the node
-    asked: the SDK never signs below what the node asks unless it asks over the ceiling. No answer stays 1 gwei, or the
-    ceiling when that is lower. The swap is never silent: the SUBMITTED result carries a TIP_OVER_CEILING notice, and so
-    does an AMBIGUOUS one (the transaction may still land with the swapped tip), `detail` "the node asked 250 gwei;
-    offered the 100 gwei ceiling" (gwei with thousands separators; from 10^12 gwei in round figures, "about 5.79e+67
-    gwei") and `tip { suggested, ceiling, used }` in wei (`used` is the ceiling). A save reports it as a "notice"
-    progress event, once per save and figures: a part that meets 5,000 gwei after one met 250 is reported again. The
-    notices are journaled too (PM, 2026-12-04): with the attempt's write-ahead record, and on the save's part
+    instead (PM, R1(a), 2026-12-05), never 1 gwei: a chain with a minimum tip (one that refuses a tip under, say, 30
+    gwei) still takes the ceiling, where 1 gwei would never go through. A tip at or under the ceiling is used as the
+    node asked: the SDK never signs below what the node asks unless it asks over the ceiling. No answer stays 1 gwei, or
+    the ceiling when that is lower. The swap is never silent: the SUBMITTED result carries a TIP_OVER_CEILING notice,
+    and so does an AMBIGUOUS one (the transaction may still land with the swapped tip), `detail` "the node asked 250
+    gwei; offered the 100 gwei ceiling" (gwei with thousands separators; from 10^12 gwei in round figures, "about
+    5.79e+67 gwei") and `tip { suggested, ceiling, used }` in wei (`used` is the ceiling). A save reports it as a
+    "notice" progress event, once per save and figures: a part that meets 5,000 gwei after one met 250 is reported
+    again. The notices are journaled too (PM, 2026-12-04): with the attempt's write-ahead record, and on the save's part
     (`SequencePart.notices`, the SequenceRecord the app's journal holds), so a save with no onProgress, or resumed in
-    another process, still has them, and sending a SUBMITTED attempt again returns SUBMITTED with them. A record written
-    before has none (journal-storage.md). The swap is reported at send time, not in the review (PM, 2026-12-04), for
-    three reasons: a planner's review is built before any fee is read; the send reads the tip again right before it
-    signs or asks, so a review could name a swap that doesn't happen and miss one that does; and where a wallet signs,
-    its own confirmation shows the fee it is asked for, the real one. A fixed-fee chain is unchanged: Humanode's node
-    answers 0, and 0 is used. When a send meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and
-    `notice` is the first.
+    another process, still has them, on its parts and in its result (`SequenceProgress.notices`, read from that record),
+    and sending a SUBMITTED attempt again returns SUBMITTED with them. A record written before has none
+    (journal-storage.md). The swap is reported at send time, not in the review (PM, 2026-12-04), for three reasons: a
+    planner's review is built before any fee is read; the send reads the tip again right before it signs or asks, so a
+    review could name a swap that doesn't happen and miss one that does; and where a wallet signs, its own confirmation
+    shows the fee it is asked for, the real one. A fixed-fee chain is unchanged: Humanode's node answers 0, and 0 is
+    used. When a send meets both notices, `notices` holds both (FIXED_FEE_CHANGED first) and `notice` is the first.
   - **maxFeePerGas fits one word.** Whatever the ceiling, a base fee and tip that would put maxFeePerGas over
     2^256 − 1 wei (twice a moving base fee, plus the tip) are refused before anything is signed or asked: an
     endpoint fault, tried on the next endpoint first, else NOT_SENT `RPC_ERROR` (`retry: "transient"`), the journal
@@ -1334,14 +1334,14 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
 - **Part by part otherwise:** each part is planned just before it is sent and sent only after the previous one
   committed. The EFS native nonce is inside the intent, and the wallet assigns only the transaction nonce, so a
   native-nonce gap cannot happen.
-- **The record:** the sequence record (`efs-sdk-sequence/1`, journal storage v2) holds every part, and `partsHash`,
-  the hash of their content (actions, bodies, effects, units, gas figures, split depth, deadline window) as the SDK
-  last set them: resume refuses parts that don't hash to it (RECORD_DAMAGED, nothing sent). A record written before the
-  field resumes as before. Before any wallet request, `send` and an atomic batch re-derive each plan's calldata and
-  digest from its own fields and this deployment (RECORD_DAMAGED if they differ, nothing sent), and a part resent after a
-  funds refusal goes only as the plan it recorded. The result,
-  `SequenceProgress`, gives `state`, `total`, `committed`, `current` (index, plan, attempt stage), `mode` and a
-  `reason`.
+- **The record:** the sequence record (`efs-sdk-sequence/1`, journal storage v2) holds every part, and `partsHash`, the
+  hash of their content (actions, bodies, effects, units, gas figures, split depth, deadline window) as the SDK last set
+  them: resume refuses parts that don't hash to it (RECORD_DAMAGED, nothing sent). A record written before the field
+  resumes as before. Before any wallet request, `send` and an atomic batch re-derive each plan's calldata and digest
+  from its own fields and this deployment (RECORD_DAMAGED if they differ, nothing sent), and a part resent after a funds
+  refusal goes only as the plan it recorded. The result, `SequenceProgress`, gives `state`, `total`, `committed`,
+  `current` (index, plan, attempt stage), `mode`, a `reason` and `notices` (what its sends met, from the same record:
+  its parts' `notices` in part order, each code and figures once; absent when none; PM, R2, 2026-12-05).
 - **The states:** COMPLETE is the only success. PARTIAL means some parts committed and the save stopped. For an
   upload, the file appears only when its last part, the finish, commits. IN_FLIGHT means a part was sent and is not
   decided yet.

@@ -802,7 +802,7 @@ describe("the notices are journaled", () => {
     if (r) await j.putSequence({ ...r, parts: r.parts.map(({ notices: _, ...part }) => part) });
   }
 
-  it("a save with no onProgress: its record's parts carry what each send met", async () => {
+  it("a save with no onProgress: its record's parts carry what each send met, and so does its result", async () => {
     const efs = client({ tips: [250n * GWEI, 5n * GWEI, 250n * GWEI, 5_000n * GWEI] });
     const journal = memoryJournal();
     const writer = await createWriter(efs, { authorizer: local, journal });
@@ -818,6 +818,8 @@ describe("the notices are journaled", () => {
       [notice(250n)],
       [notice(5_000n)],
     ]);
+    // The result reads the same record: each code and figures once, in part order.
+    expect(r.notices).toEqual([notice(250n), notice(5_000n)]);
   });
 
   it("a save resumed in a new process: a part sent before the stop has its notice, from its attempt", async () => {
@@ -828,6 +830,8 @@ describe("the notices are journaled", () => {
     expect(resumed).toMatchObject({ state: "COMPLETE", committed: 2 });
     const parts = (await fileJournal(dir).getSequence(id))?.parts ?? [];
     expect(parts.map((p) => p.notices)).toEqual([[notice(250n)], [notice(5_000n)]]);
+    // The new process's result names the stopped process's notice too: one record, one answer.
+    expect(resumed.notices).toEqual([notice(250n), notice(5_000n)]);
   });
 
   it("sending a SUBMITTED attempt again, from a new process: SUBMITTED with the notices journaled with it", async () => {
@@ -1019,6 +1023,7 @@ describe("the notices are journaled", () => {
     });
     const done = await resumed.resume(stopped.id, { pollMs: 50 });
     expect(done).toMatchObject({ state: "COMPLETE", committed: 2 });
+    expect("notices" in done).toBe(false);
     const parts = (await fileJournal(stopped.dir).getSequence(stopped.id))?.parts ?? [];
     expect(parts.map((p) => p.notices)).toEqual([undefined, undefined]);
   });

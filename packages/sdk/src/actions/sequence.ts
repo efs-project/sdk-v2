@@ -206,6 +206,13 @@ export interface SequenceProgress {
    * hold new saves of that file. Display only, never what resume sends. Absent on saves started before 0.1 had it.
    */
   effect?: SequenceEffect;
+  /**
+   * What the save's sends met that the app should show or fix (TIP_OVER_CEILING, FIXED_FEE_CHANGED; see the "notice"
+   * SequenceEvent): its parts' notices as the journal records them (SequencePart.notices), in part order, each code and
+   * figures once (noticeKey). Read from the record, so a save with no onProgress, or resumed in another process, has
+   * them too. Absent when there are none.
+   */
+  notices?: readonly Reason[];
 }
 
 /**
@@ -567,6 +574,23 @@ async function genesisOf(efs: Efs, o: CallOpts): Promise<Hex | undefined> {
   return floor.genesis;
 }
 
+/**
+ * A save's notices, from its record alone (SequenceProgress.notices): every part's, in part order, each code and figures
+ * once.
+ */
+function saveNotices(r: SequenceRecord): Reason[] {
+  const seen = new Set<string>();
+  const out: Reason[] = [];
+  for (const part of r.parts)
+    for (const n of storedNotices(part.notices)) {
+      const key = noticeKey(n);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(n);
+    }
+  return out;
+}
+
 function sequenceCore(efs: Efs, journal: Journal) {
   const derive = (r: SequenceRecord): SequenceState => {
     if (r.state === "ABANDONED") return "ABANDONED";
@@ -605,6 +629,7 @@ function sequenceCore(efs: Efs, journal: Journal) {
     const part = r.parts[index];
     const known = stage ?? (part && !part.planId ? "NOT_PLANNED" : undefined);
     const why = extra.reason ?? recordReason(r);
+    const notices = saveNotices(r);
     // Parts are admitted in nonce order, so once the last part's block is known, the highest block seen covers all.
     const visible =
       r.state === "COMPLETE" && r.parts[r.parts.length - 1]?.committedAt
@@ -636,6 +661,7 @@ function sequenceCore(efs: Efs, journal: Journal) {
       ...(why ? { reason: why } : {}),
       ...(r.effect ? { effect: r.effect } : {}),
       ...(visible ? { visibleAt: visible } : {}),
+      ...(notices.length ? { notices } : {}),
     };
   };
 
