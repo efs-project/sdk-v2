@@ -940,7 +940,8 @@ export interface Review {
     limit: GasLimit | null;               // the limit the send will ask the wallet for (planGasLimit on this estimate):
                                           // { ok: true, gas }, or ok: false with suggestedParts; null with no estimate.
                                           // The send estimates again: show it as "about". Over txGasCapOf(deployment),
-                                          // a wallet that caps the limit would cut it.
+                                          // a wallet that caps the limit would cut it. To ask only where it could
+                                          // be: limitMayExceedCap(deployment, plan or part), no I/O.
   };
   fee?: { maxFeePerGas: bigint; totalWei: bigint };
   wouldRevert: RevertInfo | null;         // the simulated revert, if the plan would fail now (error? is the vendored
@@ -1061,6 +1062,11 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
   - **The ceiling:** at most 2^32 − 1 and the deployment's `chain.blockGasLimit`. A block includes a transaction only
     while tx.gas is within its state gas still available. Any limit at or above the whole gas runs (state gas spills
     from the reservoir into execution gas); only the margin is lost.
+  - **Could it show?** `limitMayExceedCap(deployment, plan | part)` answers from the planner's figures alone, with
+    no I/O, so a client calls `writer.review` (an eth_estimateGas) only for the parts it flags. False on prague and
+    osaka (clamped), and when the block gas limit is at or under the cap. On amsterdam, taking the estimate as at
+    most the planner's total × 1.15, true when ⌊⌈total × 1.15⌉ × 5 / 4⌋ is over the cap (a total of 11,671,107 or
+    more at 2^24), and true when the plan or part carries no figures.
   - **Refused:** when the execution part is over the cap (the estimate less the planner's state gas, or the planner's
     own execution figure), or when the planner's whole gas can't fit the ceiling.
   - **Why both readings:** a Glamsterdam node's eth_estimateGas counts state gas (measured on Sepolia below), and the
@@ -2289,6 +2295,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `isResolved` | const | True for a stage that ends an attempt (COMMITTED, NOT_COMMITTED_PROVEN, NOT_SENT); see isSettled for finality. |
 | `isSettled` | const | Nothing left to check for this attempt: NOT_SENT, NOT_COMMITTED_PROVEN, or COMMITTED at a finalized block. |
 | `kernelQuote` | function | The kernel's quote (LedgerIngress._foldAndQuote, formula 3), exactly as gas-plan.mjs `quote()` computes it: fresh slots for each new record (with its references and digest specs) and each publish's rewrites; for each BIND, UNBIND or RELEASE the work model's row of its class (classesOf), with the surcharge's row when its purpose is the work model's `surchargePurpose` (the kernel's own test: the words are equal, zero included); every WITHDRAW after the first adds the later row; and the prefix floor and final reserve they price. |
+| `limitMayExceedCap` | function | Whether the gas limit a send signs for this publication could go over txGasCapOf(deployment), decided from the planner's figures alone (no I/O), so a client asks writer.review (an eth_estimateGas) only for the parts it flags. |
 | `localLocks` | function | Locks for this JavaScript context only: callers queue in order, and `wait` is false (BUSY at once if held), true (queue until free) or a number of milliseconds (BUSY if not acquired in time). |
 | `lockKey` | function | The lock key: one submission at a time per (chain, realm, deployment, account). |
 | `MAX_SPLIT_DEPTH` | const | How many times a planned part may be re-split, at most (each level at least doubles its pieces). |

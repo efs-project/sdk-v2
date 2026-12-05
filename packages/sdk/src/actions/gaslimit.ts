@@ -126,6 +126,33 @@ export function reservoirProfile(d: DeploymentInfo): boolean {
   return feeScheduleOf(d)?.schedule.executionGas !== undefined;
 }
 
+/**
+ * Whether the gas limit a send signs for this publication could go over txGasCapOf(deployment), decided from the
+ * planner's figures alone (no I/O), so a client asks writer.review (an eth_estimateGas) only for the parts it flags.
+ * False on a profile without the reservoir (prague, osaka): the limit is clamped at the cap. On a reservoir profile
+ * the limit is max(estimate × 1.25, model total × 1.15) (gasLimitOf); taking the estimate as at most the model's total
+ * with the same margin (the model's error is under 8%), it can pass the cap only when ⌊⌈total × 1.15⌉ × 5 / 4⌋ is over
+ * it: a total of 11,671,107 gas or more at 2^24. True when the publication carries no figures (nothing rules it out);
+ * false when the block gas limit is at or under the cap, since the limit never goes above it. Takes a plan
+ * (`plannedGas`) or a sequence part (`gas`, `total`).
+ */
+export function limitMayExceedCap(
+  d: DeploymentInfo,
+  p: { plannedGas?: { execution: number; total: number }; gas?: number; total?: number },
+): boolean {
+  if (!reservoirProfile(d)) return false;
+  const cap = txGasCapOf(d);
+  if (d.chain?.blockGasLimit != null && d.chain.blockGasLimit <= cap) return false;
+  const figures =
+    p.plannedGas ??
+    (p.gas !== undefined && p.total !== undefined
+      ? { execution: p.gas, total: p.total }
+      : undefined);
+  if (!figures) return true;
+  const total = max(whole(figures.total), whole(figures.execution));
+  return (ceilPercent(total, MARGIN_PERCENT) * 5n) / 4n > cap;
+}
+
 /** gasLimitOf for a plan on this deployment: its profile, its cap and the planner's figures it carries. */
 export const planGasLimit = (
   d: DeploymentInfo,
