@@ -292,6 +292,55 @@ describe("a size refusal of a call within the document's limits (PM ruling, 2026
   });
 });
 
+describe("a rate limit is never a limits refusal (v1 SDK dev, PM 2026-12-05)", () => {
+  // Four endpoints (all the fixture node underneath); each answers the records read with a rate limit. The read is a
+  // real limits-bound one (topicBroader's records), so the decode path runs: RPC_ERROR transient, one attempt each.
+  const RL = ["http://rl1.test", "http://rl2.test", "http://rl3.test", "http://rl4.test"];
+  const sel = toFunctionSelector(
+    getAbiItem({ abi: ledgerViewsAbi, name: "records" }) as AbiFunction,
+  ).slice(2);
+  const limited =
+    (how: "http-429" | "rpc-32005"): FetchLike =>
+    async (url, init) => {
+      const res = await globalThis.fetch(fixture.rpcUrl, init as RequestInit);
+      let text = await res.text();
+      let status = res.status;
+      if (url.startsWith("http://rl") && init.body?.includes(sel)) {
+        if (how === "http-429") {
+          status = 429;
+          text = "rate limited";
+        } else {
+          const asked = JSON.parse(init.body) as unknown;
+          const reqs = [asked].flat() as { id: number; params?: { data?: string }[] }[];
+          const out = ([JSON.parse(text)].flat() as { id: number }[]).map((a) =>
+            reqs.find((q) => q.id === a.id)?.params?.[0]?.data?.slice(2, 10) === sel
+              ? { jsonrpc: "2.0", id: a.id, error: { code: -32005, message: "limit exceeded" } }
+              : a,
+          );
+          text = JSON.stringify(Array.isArray(asked) ? out : out[0]);
+        }
+      }
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: res.headers,
+        text: async () => text,
+        arrayBuffer: async () => new ArrayBuffer(0),
+      };
+    };
+  for (const how of ["http-429", "rpc-32005"] as const)
+    it(`every endpoint rate-limited (${how}): RPC_ERROR transient, one attempt each, never LIMITS_MISMATCH`, async () => {
+      const o = createEfs({ rpcs: RL, deployment, fetch: limited(how) });
+      const r = await topicBroader(o, BROAD, { lens: o.lens.from(AUTHORS.map((a) => a.address)) });
+      expect(r, JSON.stringify(r, big)).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR", retry: "transient" },
+      });
+      expect(failed(r)).toHaveLength(4);
+      expect(new Set(failed(r).map((a) => a.endpoint))).toEqual(new Set(RL));
+    });
+});
+
 describe("a Lens over 64 principals", () => {
   const many = {
     principals: Array.from(

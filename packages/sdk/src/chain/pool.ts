@@ -130,7 +130,10 @@ export type PoolResult<T> =
   | { ok: true; value: T; endpoint: string; attempts: Attempt[] }
   | { ok: false; reason: Reason; attempts: Attempt[] };
 
-/** Failures before an endpoint answered the read: they say nothing about the read itself. */
+/**
+ * Failures that say nothing about the document's limits: before the read was answered (wrong chain, unreachable or
+ * timed out, behind), or an answer at another basis (BASIS_STALE). They count neither way toward LIMITS_MISMATCH.
+ */
 const NOT_REACHED: ReadonlySet<string> = new Set([
   "CHAIN_MISMATCH",
   "RPC_UNAVAILABLE",

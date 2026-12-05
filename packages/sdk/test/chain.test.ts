@@ -137,8 +137,8 @@ describe("endpoint pool", () => {
     }
   });
   it("no endpoint reached the read: the transport's reason, not LIMITS_MISMATCH", async () => {
-    const r = await onEndpoint(createPool(1, [fakePort("a", 1, true), fakePort("w", 5)]), read([]));
-    expect(!r.ok && r.reason.code).not.toBe("LIMITS_MISMATCH");
+    const r = await onEndpoint(createPool(1, [fakePort("w", 5), fakePort("a", 1, true)]), read([]));
+    expect(r).toMatchObject({ ok: false, reason: { code: "RPC_UNAVAILABLE", retry: "transient" } });
   });
 });
 
