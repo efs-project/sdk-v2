@@ -166,6 +166,32 @@ describe("the node's gas estimate", () => {
     }
   });
 
+  // publicnode's refusal, probed read-only on live Sepolia (2026-12-05): its own --rpc.gascap, no revert data
+  const gasCap = () => {
+    throw Object.assign(new Error("out of gas: gas required exceeds: 50000000"), { code: -32003 });
+  };
+
+  it("an endpoint's own gas cap fails over: the next endpoint's estimate sets the limit", async () => {
+    const { sent, asked } = await sendLocal(on(liar("eth_estimateGas", gasCap), true));
+    expect(sent).toBe("recorded, not signed");
+    expect(asked[0]?.gas).toBeGreaterThan(21_000n);
+  });
+
+  it("every endpoint capped: NOT_SENT with rpcGasCap, the capped endpoint named; nothing signed", async () => {
+    const { sent, asked, attempt } = await sendLocal(on(liar("eth_estimateGas", gasCap)));
+    expect(sent).toMatchObject({
+      status: "NOT_SENT",
+      reason: {
+        code: "RPC_ERROR",
+        retry: "transient",
+        rpcGasCap: 50_000_000n,
+        detail: "no gas estimate: liar-eth_estimateGas caps eth_estimateGas at 50000000 gas",
+      },
+    });
+    expect(asked).toEqual([]);
+    expect(attempt).toBeUndefined();
+  });
+
   it("the next endpoint's estimate sets the limit", async () => {
     const { sent, asked } = await sendLocal(
       on(

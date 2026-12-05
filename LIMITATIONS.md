@@ -156,6 +156,14 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
   0.0019 × cap from its tripwire with any guard over about 2,000 bytes counted twice. The shown estimate and the gas
   limit's floor still add the guard's bytes on top. The contracts' generator release removes the ambiguity for actions
   and guards alike: the model will exclude intrinsic gas and calldata, and the SDK will add the real values.
+- **An endpoint that caps eth_estimateGas can't estimate a large part** (probed read-only on live Sepolia, 2026-12-05).
+  Geth and reth refuse estimates over `--rpc.gascap` (50M by default): publicnode (Geth 1.17.9, mixed backends)
+  refuses most estimates over 50M with -32003 "out of gas: gas required exceeds: 50000000"; Alchemy (reth) and
+  Tenderly have no cap to 78M. A 16 KiB part needs ~59M on amsterdam pricing, a span file's tail part ~78M. The
+  estimate fails over to the next endpoint; when every endpoint that answered is capped, the send is NOT_SENT with
+  `rpcGasCap` (the lowest cap). Not built (PM 2026-12-05: signing without a simulation is a step back): sizing the
+  limit from the plan's model when every endpoint is capped. Some publicnode backends also cap eth_call at 2^24
+  (whole gas); the SDK simulates writes only with eth_estimateGas, and its eth_call reads are small.
 
 ## Residual trust
 

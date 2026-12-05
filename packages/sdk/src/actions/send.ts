@@ -3,7 +3,13 @@
 // signs and the SDK broadcasts. Either way the journal records SUBMISSION_POSSIBLE before the call that might
 // broadcast; a lost response is AMBIGUOUS and is settled by reconcile, never by sending again.
 import { decodeErrorResult, keccak256 } from "viem";
-import { onEndpoint, type PoolResult, type Step } from "../chain/pool.js";
+import {
+  type Attempt,
+  NOT_REACHED,
+  onEndpoint,
+  type PoolResult,
+  type Step,
+} from "../chain/pool.js";
 import type { Eip1193Like, RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
@@ -363,6 +369,15 @@ function revertData(e: { data?: unknown }): unknown {
 type Estimate = { gas: bigint } | { revert: RevertInfo };
 
 /**
+ * An endpoint's own eth_estimateGas cap (Geth and reth's --rpc.gascap, default 50M), read from its refusal: "gas
+ * required exceeds: 50000000" (Geth 1.17) or "gas required exceeds allowance (50000000)" (older Geth). Else undefined.
+ */
+export function rpcGasCapOf(message: string | undefined): bigint | undefined {
+  const m = /gas required exceeds(?: allowance)?\s*[:(]?\s*(\d+)/i.exec(message ?? "");
+  return m?.[1] ? BigInt(m[1]) : undefined;
+}
+
+/**
  * eth_estimateGas waits at least this long, whatever the client's read timeout (PM 2026-12-05): a 16 KiB part executes
  * ~60M gas, and a busy endpoint may take longer than a read to estimate it. Measured on the Sepolia rehearsal fork:
  * 0.25-1.4 s warm; 23-31 s on the first touch of a part's fresh slots (the fork fetching each from its upstream).
@@ -373,7 +388,9 @@ export async function estimate(
   efs: Efs,
   plan: Plan,
   o: CallOpts = {},
-): Promise<Estimate | { unknown: string }> {
+): Promise<
+  (Estimate | { unknown: string; rpcGasCap?: bigint }) & { attempts: readonly Attempt[] }
+> {
   const r = await onEndpoint<Estimate>(
     efs._internal.pool,
     async (s) => {
@@ -396,12 +413,41 @@ export async function estimate(
       if (out.kind === "rpc") {
         const rev = decodeRevert(revertData(out));
         if (rev) return { ok: true, value: { revert: rev } };
+        // The endpoint's own cap, not the call's fault (PM 2026-12-05): the next endpoint may have none.
+        const cap = rpcGasCapOf(out.message);
+        if (cap !== undefined)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: {
+              ...reason(
+                "RPC_ERROR",
+                "transient",
+                `${s.port.label} caps eth_estimateGas at ${cap} gas`,
+              ),
+              rpcGasCap: cap,
+            },
+          };
       }
       return { ok: false, retryElsewhere: out.kind === "transport", reason: out.reason };
     },
     o,
   );
-  return r.ok ? r.value : { unknown: r.reason.detail ?? r.reason.code };
+  if (r.ok) return { ...r.value, attempts: r.attempts };
+  // rpcGasCap only when every endpoint that answered refused for its cap (an unreached one counts neither way): the
+  // lowest cap seen, and each capped endpoint named.
+  const answered = r.attempts.filter((a) => a.reason && !NOT_REACHED.has(a.reason.code));
+  const caps = answered.flatMap((a) => (a.reason?.rpcGasCap !== undefined ? [a.reason] : []));
+  if (caps.length > 0 && caps.length === answered.length)
+    return {
+      unknown: caps.map((c) => c.detail).join("; "),
+      rpcGasCap: caps.reduce(
+        (m, c) => ((c.rpcGasCap as bigint) < m ? (c.rpcGasCap as bigint) : m),
+        caps[0]?.rpcGasCap as bigint,
+      ),
+      attempts: r.attempts,
+    };
+  return { unknown: r.reason.detail ?? r.reason.code, attempts: r.attempts };
 }
 
 export { TX_GAS_CAP, txGasCapOf } from "./split.js";
@@ -750,11 +796,17 @@ export async function sendPlan(
           planId: plan.id,
           // the estimate's own answer rides in the detail (a timeout, a node's refusal), never a bare "no gas estimate"
           reason: fees.ok
-            ? reason(
-                "RPC_ERROR",
-                "transient",
-                "unknown" in est ? `no gas estimate: ${est.unknown}` : "no gas estimate",
-              )
+            ? {
+                ...reason(
+                  "RPC_ERROR",
+                  "transient",
+                  "unknown" in est ? `no gas estimate: ${est.unknown}` : "no gas estimate",
+                ),
+                // every endpoint that answered caps eth_estimateGas below what this part needs (the lowest cap)
+                ...("rpcGasCap" in est && est.rpcGasCap !== undefined
+                  ? { rpcGasCap: est.rpcGasCap }
+                  : {}),
+              }
             : fees.reason,
         };
       const signed = await account.signTransaction({

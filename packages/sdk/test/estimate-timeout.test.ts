@@ -40,7 +40,7 @@ describe("eth_estimateGas waits longer than a read", () => {
   it("an estimate slower than the read timeout still answers; a read as slow times out", async () => {
     const pool = createPool(1, [httpPort("https://rpc.example.org", { fetch: slow(150) })], 50);
     const efs = { _internal: { pool } } as unknown as Parameters<typeof estimate>[0];
-    expect(await estimate(efs, plan)).toEqual({ gas: 21_000n });
+    expect(await estimate(efs, plan)).toMatchObject({ gas: 21_000n });
     const read = await onEndpoint(pool, async (s): Promise<Step<unknown>> => {
       const out = await s.request("eth_blockNumber", []);
       return out.ok

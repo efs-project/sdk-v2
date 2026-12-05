@@ -139,7 +139,7 @@ export type PoolResult<T> =
  * Failures that say nothing about the document's limits: before the read was answered (wrong chain, unreachable or
  * timed out, behind), or an answer at another basis (BASIS_STALE). They count neither way toward LIMITS_MISMATCH.
  */
-const NOT_REACHED: ReadonlySet<string> = new Set([
+export const NOT_REACHED: ReadonlySet<string> = new Set([
   "CHAIN_MISMATCH",
   "RPC_UNAVAILABLE",
   "BASIS_STALE",

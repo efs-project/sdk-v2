@@ -34,6 +34,12 @@ export interface Reason {
    */
   gas?: { estimate: bigint; cap: bigint; suggestedParts: number };
   /**
+   * On RPC_ERROR: every endpoint that answered refused eth_estimateGas for its own gas cap (Geth and reth's
+   * --rpc.gascap, 50M by default), and this is the lowest cap seen. The part needs more; an endpoint without that
+   * cap can estimate it. Parsed from that refusal only.
+   */
+  rpcGasCap?: bigint;
+  /**
    * Set on RESPLIT: the wallet approvals the save needed before the cut and needs now, counted as the review counts
    * them (one per part, or the atomic EIP-5792 batches the parts pack into with a wallet that runs calls atomically).
    */

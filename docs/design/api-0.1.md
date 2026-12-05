@@ -294,6 +294,8 @@ export interface Reason {
   served?: readonly { endpoint: string; blockNumber: bigint }[]; // on BEHIND: each endpoint's head
   feeSchedule?: { document: string; chain: string | null; freshSlotGas: bigint }; // the document is not the chain's
   gas?: { estimate: bigint; cap: bigint; suggestedParts: number }; // on OVER_TX_GAS_CAP: how many publications
+  rpcGasCap?: bigint;   // on RPC_ERROR from a send: every endpoint that answered caps eth_estimateGas (--rpc.gascap,
+                        // 50M by default) below what the part needs; the lowest cap seen. Add an uncapped endpoint.
   prompts?: { before: number; now: number }; // on RESPLIT: wallet approvals before the cut and now
   parts?:                                    // on a planner's TOO_LARGE for maxParts: the limit and what it needs
     | { maxParts: number; partsNeeded: number }        // exact: the save was split; with that limit it plans that many
