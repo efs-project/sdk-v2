@@ -114,6 +114,10 @@ export interface LensTools {
     owner?: Address | PrincipalId | null;
     base?: Lens;
   }): Lens;
+  /**
+   * An account's key principal (keyPrincipal): its address padded to 32 bytes, the id results carry as an `author`.
+   * addressOf (`@efs/sdk`) turns a key principal back into its address. MISUSE for anything but a 20-byte address.
+   */
   principalOf(account: Address): PrincipalId;
   /**
    * What a person should see for a principal: a key principal's checksummed address, a contract principal's address

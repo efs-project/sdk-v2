@@ -85,7 +85,8 @@
 >   author's head at the TAG position in one call at one block, by the same law. The thing is 32 bytes of hex or a
 >   target as `planTag` takes it (a FileRef, RevisionRef, FolderRef, topic or address), mapped to the same word
 >   `planTag` files it under, so a file tagged by its FileRef is read by the same FileRef. `applies` with the deciding author's
->   `decider: { author, number }`, and every Lens author's `number` (null with no stance) in Lens order. `applies:
+>   `decider: { author, number }`, and every Lens author's `number` (null with no stance) in Lens order (each `author`
+>   a PrincipalId: `addressOf(author)` gives a key principal's address, `efs.lens.principalOf(address)` makes one). `applies:
 >   false, decider: null` means no Lens author has a stance, not that the crowd says no (`authorCount` has the crowd's
 >   yeses). With no `lens`, the client's default Lens, as every tag read; an empty Lens is MISUSE, as there. So an
 >   Everyone Lens, when ruled, lands where the other tag reads' does. A head reply that breaks the law, or a deciding

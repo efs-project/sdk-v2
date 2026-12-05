@@ -97,7 +97,11 @@ export interface FileVersionsOpts extends CallOpts {
   includeRemoved?: boolean;
 }
 
-/** One author's version. A hidden or removed one carries no revision: its head shows none. */
+/**
+ * One author's version. A hidden or removed one carries no revision: its head shows none. `author` is a PrincipalId:
+ * addressOf(author) gives a key principal's address back, efs.lens.principalOf(address) makes one, and
+ * efs.lens.displayOf(author) is what to show.
+ */
 export type FileVersion =
   | { author: PrincipalId; state: "PRESENT"; revision: RecordId; creator: boolean }
   | { author: PrincipalId; state: "MASKED" | "RELEASED"; creator: boolean };

@@ -137,7 +137,7 @@ export interface LensTools {
   readonly default: Lens;                                     // from the manifest (defaultLensPrincipals)
   from(input: readonly (PrincipalId | Address)[]): Lens;      // addresses become EOA principals; dedupe; ≤ 64
   mineFirst(me: Address | PrincipalId, base?: Lens): Lens;    // [me, ...default without me]
-  principalOf(account: Address): PrincipalId;                 // EOA/7702 rule; contract principals need code (async variant below)
+  principalOf(account: Address): PrincipalId;                 // EOA/7702 rule (keyPrincipal); contract principals need code (async variant below)
   principalOfAccount(account: Address, o?: CallOpts): Promise<PrincipalId>;
   // What a person should see for a principal (pure, no reads): a key principal is { kind: "address", address }
   // (EIP-55: "0xf39F…2266", never the padded "0x0000…2266"); a contract principal is { kind: "contract", address }
@@ -147,6 +147,8 @@ export interface LensTools {
   displayOf(principal: PrincipalId, o?: { contracts?: readonly Address[] }): PrincipalDisplay;
 }
 export function checksumAddress(address: Hex): Address;      // EIP-55
+export function keyPrincipal(account: Address): PrincipalId; // the address padded to 32 bytes; MISUSE for a non-address
+export function addressOf(principal: PrincipalId): Address | null; // a key principal's address (lowercase); null otherwise
 
 export type BasisPolicy = "latest" | "safe" | "finalized";
 
@@ -520,6 +522,10 @@ tier. The result has four parts:
   - The cursor also carries the lowest entry the pages so far returned (`lowest`): a later page's entries must all
     be lower, so an endpoint that serves an entry twice across pages is refused (it would count twice toward
     `total`); every slice must strictly increase.
+- **Authors** here, as in every result, are PrincipalIds: a key principal is its account's address padded to 32
+  bytes. `addressOf(author)` (`@efs/sdk`) gives the address back (null for a contract principal, a hash that can't be
+  reversed), `efs.lens.principalOf(address)` makes one to compare with, and `efs.lens.displayOf(author)` is what to
+  show.
 - **Rows**: `{ author, state: "PRESENT", revision, creator }` for a standing version; with `includeRemoved`, also `{
   author, state: "MASKED" | "RELEASED", creator }` for a version hidden or taken back, with no revision (its head
   names none; no history is read per row). An author who only ever said "not this" (targetKind 0) is never a row.
@@ -1938,6 +1944,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
+| `addressOf` | function | The account of a key principal: the address it pads, lowercase (as every id in a result), or null for a principal that is not a key principal. |
 | `canonicalLocator` | function | The one spelling a writer publishes for a locator (efs/locators/1), or null when a writer may not publish it. |
 | `checkGatewayUrl` | function | Check one gateway entry (for gateways.ipfs, arweave or swarm) as createEfs will, for a settings screen: the normalized URL, or why it is refused (never repeating the entry). |
 | `checkLocator` | function | Whether a writer may publish a files-external/1 locator, by its shape alone: pure, for checking one as it is typed (as checkName is for names), and exactly what the planners refuse. |
@@ -1953,6 +1960,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `fromJson` | function | Parse JSON text produced by `toJson`. |
 | `isPrivateHost` | function | Whether a hostname is one a record's location may not reach unless allowPrivateHosts: pass `new URL(x).hostname`, the canonical form the WHATWG parser (and so fetch) serializes, never raw text (`127.1`, `0x7f.0.0.1` and `[::ffff:7f00:1]` are loopback only once parsed). |
+| `keyPrincipal` | function | Key principal: the account's address left-padded to 32 bytes (lowercase), the author id results carry for an EOA or an exact 23-byte EIP-7702 delegation designator. efs.lens.principalOf is the same; addressOf turns one back. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |

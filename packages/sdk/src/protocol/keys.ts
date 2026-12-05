@@ -3,7 +3,16 @@
 // golden vectors (never hand-typed); tests check every function against those vectors.
 import { encodeAbiParameters, getAddress, keccak256 } from "viem";
 import { misuse } from "../core/errors.js";
-import type { Address, Hex, PrincipalId, RecordId, SubjectId, TypeId } from "../core/hex.js";
+import {
+  type Address,
+  type Hex,
+  isAddress,
+  isWord,
+  type PrincipalId,
+  type RecordId,
+  type SubjectId,
+  type TypeId,
+} from "../core/hex.js";
 import { DOMAINS } from "../generated/domains.js";
 
 const W = { type: "bytes32" } as const;
@@ -13,8 +22,13 @@ const enc = (types: readonly { type: string }[], values: readonly unknown[]): He
 const k = (types: readonly { type: string }[], values: readonly unknown[]): Hex =>
   keccak256(enc(types, values));
 
-/** Key principal: the left-padded address. Applies to EOAs and to exact 23-byte EIP-7702 delegation designators. */
+/**
+ * Key principal: the account's address left-padded to 32 bytes (lowercase), the author id results carry for an EOA
+ * or an exact 23-byte EIP-7702 delegation designator. efs.lens.principalOf is the same; addressOf turns one back.
+ * MISUSE when `account` is not a 20-byte address.
+ */
 export function keyPrincipal(account: Address): PrincipalId {
+  if (!isAddress(account)) throw misuse("an account is a 20-byte address (0x and 40 hex digits)");
   return `0x${"0".repeat(24)}${account.slice(2).toLowerCase()}` as PrincipalId;
 }
 /** Contract principal: depends on the Realm origin, so the same contract is a different author in another Realm. */
@@ -23,6 +37,18 @@ export function contractPrincipal(realmOrigin: Hex, account: Address): Principal
     [W, U, W, { type: "address" }],
     [DOMAINS.principal, 2n, realmOrigin, account],
   ) as PrincipalId;
+}
+/**
+ * The account of a key principal: the address it pads, lowercase (as every id in a result), or null for a principal
+ * that is not a key principal. A contract principal is a hash of the Realm origin and the address, so it has no
+ * address to read back (efs.lens.displayOf matches one against addresses you name); the zero word is no principal.
+ * The inverse of keyPrincipal and efs.lens.principalOf; checksumAddress(address) or efs.lens.displayOf for display.
+ * MISUSE when it is not a 32-byte word.
+ */
+export function addressOf(principal: PrincipalId): Address | null {
+  if (!isWord(principal)) throw misuse("a principal is a 32-byte word (0x and 64 hex digits)");
+  const p = principal.toLowerCase();
+  return /^0x0{24}/.test(p) && !/^0x0{64}$/.test(p) ? (`0x${p.slice(26)}` as Address) : null;
 }
 /**
  * What a person should see for a principal (an author in a Lens, a row's `author`):
@@ -45,11 +71,9 @@ export function principalDisplay(
   realmOrigin: Hex,
   contracts: readonly Address[] = [],
 ): PrincipalDisplay {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(principal ?? ""))
-    throw misuse("a principal is a 32-byte word (0x and 64 hex digits)");
+  const account = addressOf(principal);
+  if (account) return { kind: "address", address: getAddress(account) as Address };
   const p = principal.toLowerCase() as PrincipalId;
-  if (/^0x0{24}/.test(p) && !/^0x0{64}$/.test(p))
-    return { kind: "address", address: getAddress(`0x${p.slice(26)}`) as Address };
   for (const a of contracts)
     if (contractPrincipal(realmOrigin, a).toLowerCase() === p)
       return { kind: "contract", address: getAddress(a) as Address };

@@ -80,7 +80,14 @@ export { checkName, MAX_NAME_BYTES, NAME_PROFILE, normalizeName } from "./names/
 export type { SegmentParse } from "./names/segment.js";
 export { displaySegment, parseSegment, wireSegment } from "./names/segment.js";
 export type { PrincipalDisplay } from "./protocol/keys.js";
-export { positionKey, principalDisplay, recordId, typeId } from "./protocol/keys.js";
+export {
+  addressOf,
+  keyPrincipal,
+  positionKey,
+  principalDisplay,
+  recordId,
+  typeId,
+} from "./protocol/keys.js";
 
 /** EIP-55 checksum form of an address (for display). */
 export function checksumAddress(address: Hex): Address {
