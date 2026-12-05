@@ -167,6 +167,10 @@ export type PinResult =
   | { kind: "efs.pin"; status: "VERIFIED"; basis: Basis; deployment: DeploymentInfo; evidence: Evidence }
   | { kind: "efs.pin"; status: "MISMATCH"; basis: Basis; mismatches: PinMismatch[]; evidence: Evidence }
   | { kind: "efs.pin"; status: "UNKNOWN"; reason: Reason; evidence: Evidence };
+// MISMATCH also when the document's LedgerReads has no code at basis.blockNumber (a wrong network, or a document for a
+// deployment not made yet): every `code: …` row then reads actual "absent", and basis.executionSet is the zero word
+// (nothing was described). Never UNKNOWN: the network answered. Suggested copy: "There's no EFS deployment at this
+// address on <network> (as of block N)", with Check again.
 
 export interface DeploymentInfo {
   chainId: number;

@@ -16,7 +16,7 @@ import {
   type Step,
 } from "../chain/pool.js";
 import { type CallOpts, EfsFault, type Reason, reason, throwIfAborted } from "../core/errors.js";
-import { type Hex, lower } from "../core/hex.js";
+import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { STATUS_VOCABULARY_ID } from "../generated/constants.js";
@@ -190,7 +190,11 @@ export async function pinDeployment(
       }
     // Never older than a block this client has already read, nor than the caller's atLeast: the higher of the two.
     const own = floor.need(policy);
-    const need = !atLeast || (own && own.blockNumber >= atLeast.blockNumber) ? own : atLeast;
+    let need = !atLeast || (own && own.blockNumber >= atLeast.blockNumber) ? own : atLeast;
+    // Nor older than the block the ledger was deployed in: there, an endpoint would answer "no code" because it is
+    // behind the deploy (the usual case on deploy day), never because the deployment is absent (PM, 2026-12-05).
+    if (d.genesisBlock !== undefined && (!need || need.blockNumber < d.genesisBlock))
+      need = { blockNumber: d.genesisBlock };
     if (need && b.number < need.blockNumber) {
       behind.push({ endpoint: s.port.label, blockNumber: b.number });
       heldTo = {
@@ -273,6 +277,23 @@ export async function pinDeployment(
     const failed = outs.find((x) => !x.ok);
     if (failed && !failed.ok) return { ok: false, retryElsewhere: true, reason: failed.reason };
     const [desc, slot, probe] = outs.map((x) => (x.ok ? (x.result as Hex) : "0x")) as Hex[];
+    const mismatches: PinMismatch[] = [];
+    const eq = (what: string, expected: string, actual: string): void => {
+      if (expected.toLowerCase() !== actual.toLowerCase())
+        mismatches.push({ what, expected, actual });
+    };
+    // The code probe first: it decides what a describe() that doesn't decode means.
+    const words = /^0x[0-9a-f]*$/i.test(String(probe)) ? String(probe).slice(2) : "";
+    if (words.length !== (codeAddresses.length + 1) * 64 || !/^0{64}/.test(words))
+      return {
+        ok: false,
+        retryElsewhere: true,
+        reason: reason("RPC_ERROR", "transient", "code hash probe returned the wrong length"),
+      };
+    pinned.forEach((x, i) => {
+      const h = `0x${words.slice((i + 1) * 64, (i + 2) * 64).toLowerCase()}`;
+      eq(`code: ${x.what}`, x.codehash, /^0x0{64}$/.test(h) || h === EMPTY_CODEHASH ? "absent" : h);
+    });
     let described: Describe;
     try {
       described = decodeFunctionResult({
@@ -281,6 +302,32 @@ export async function pinDeployment(
         data: desc as Hex,
       }) as unknown as Describe;
     } catch {
+      // No code at the document's reader here (a wrong network, or a document for a deployment not made yet): that is
+      // a mismatch at this block, never an unreachable network (client dev, 2026-12-05). The basis names the block;
+      // nothing was described, so its execution set is the zero word.
+      if (mismatches.some((m) => m.what === "code: LedgerReads" && m.actual === "absent")) {
+        lastMismatch = {
+          basis: {
+            chainId: d.chainId,
+            blockNumber: block.value.number,
+            blockHash: block.value.hash,
+            timestamp: block.value.timestamp,
+            executionSet: ZERO_WORD,
+            admissions: 0n,
+            endpoint: s.port.label,
+          },
+          mismatches,
+        };
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason(
+            "NOT_VERIFIED_DEPLOYMENT",
+            "never",
+            `no code at the document's LedgerReads (${d.readers.ledgerReads}) at block ${block.value.number}`,
+          ),
+        };
+      }
       // One endpoint's garbled reply: another may answer (only a decoded describe() can be a mismatch).
       return {
         ok: false,
@@ -288,11 +335,6 @@ export async function pinDeployment(
         reason: reason("RPC_ERROR", "transient", "describe() did not decode"),
       };
     }
-    const mismatches: PinMismatch[] = [];
-    const eq = (what: string, expected: string, actual: string): void => {
-      if (expected.toLowerCase() !== actual.toLowerCase())
-        mismatches.push({ what, expected, actual });
-    };
     const implFromSlot = `0x${String(slot).slice(-40)}`;
     eq("realmId", d.realmId, described.realmId);
     eq("acceptedChainId", String(d.chainId), String(described.acceptedChainId));
@@ -306,17 +348,6 @@ export async function pinDeployment(
       d.codehashes.ledgerImplementation,
       described.ledgerImplCodehash,
     );
-    const words = /^0x[0-9a-f]*$/i.test(String(probe)) ? String(probe).slice(2) : "";
-    if (words.length !== (codeAddresses.length + 1) * 64 || !/^0{64}/.test(words))
-      return {
-        ok: false,
-        retryElsewhere: true,
-        reason: reason("RPC_ERROR", "transient", "code hash probe returned the wrong length"),
-      };
-    pinned.forEach((x, i) => {
-      const h = `0x${words.slice((i + 1) * 64, (i + 2) * 64).toLowerCase()}`;
-      eq(`code: ${x.what}`, x.codehash, /^0x0{64}$/.test(h) || h === EMPTY_CODEHASH ? "absent" : h);
-    });
     const basis: Basis = {
       chainId: d.chainId,
       blockNumber: block.value.number,

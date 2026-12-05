@@ -70,6 +70,11 @@ export interface DeploymentInfo {
   chainId: number;
   /** Null for a document without a `chain` block: gas planning then needs an explicit model. */
   chain: ChainFacts | null;
+  /**
+   * The block the ledger was deployed in (genesis.blockNumber), when the document names it: an endpoint whose head is
+   * below it is behind the deploy, never a sign the deployment is absent.
+   */
+  genesisBlock?: bigint;
   realmId: Hex;
   realmOrigin: Hex;
   layoutId: Hex;
@@ -340,9 +345,16 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       };
     }
   }
+  const g = obj(d["genesis"])?.["blockNumber"];
+  let genesisBlock: bigint | undefined;
+  if (typeof g === "number" && Number.isSafeInteger(g) && g >= 0) genesisBlock = BigInt(g);
+  else if (typeof g === "string" && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(g)) genesisBlock = BigInt(g);
+  else if (g !== undefined && g !== null)
+    problems.push("genesis.blockNumber must be a non-negative integer");
   const deployment: DeploymentInfo = {
     chainId: num("chainId", d["chainId"]),
     chain,
+    ...(genesisBlock !== undefined ? { genesisBlock } : {}),
     realmId: word("realmId", d["realmId"]),
     realmOrigin: word("realmOrigin", d["realmOrigin"]),
     layoutId: word("layoutId", d["layoutId"]),
