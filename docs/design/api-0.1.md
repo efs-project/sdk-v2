@@ -947,6 +947,7 @@ export type SendResult =
   | { kind: "efs.send"; status: "NOT_SENT"; planId: Hex; reason: Reason }          // nothing broadcast: see "Wallet errors"
   | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason; notices?: readonly Reason[] }
                                   // lost response or timeout; notices: as on SUBMITTED, since it may still land
+                                  // (sent again while it may: ALREADY_ATTEMPTED, with the journaled notices)
   | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo }
                                                                                    // the ledger refuses the plan (e.g. E_CAS)
   | { kind: "efs.send"; status: "BUSY"; planId: Hex; holder?: Hex };              // the lock is held (another tab)

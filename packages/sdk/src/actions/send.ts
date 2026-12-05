@@ -679,6 +679,10 @@ export async function sendPlan(
                   ? `refused for funds, with under ${RESEND_MARGIN_SECONDS} s left before its deadline: it is not sent again as the same plan; once reconcile proves it never went out (EXPIRED), Send again plans it anew`
                   : `journal stage ${prior.stage}`,
               ),
+              // It may still land with the fees it was sent with: their notices stay with it (tip-ceiling review).
+              ...(prior.stage === "SUBMISSION_POSSIBLE"
+                ? noticesField(storedNotices(prior.notices))
+                : {}),
             };
       }
       // The same publication under another plan, still in flight: nothing is sent, and the wallet is never asked.

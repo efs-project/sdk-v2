@@ -236,6 +236,7 @@ async function viaLocal(efs: Efs, o?: SendOpts) {
     sent,
     tx,
     journal,
+    again: () => writer.send(planned.plan, o),
     planId: planned.plan.id,
     nonceMoved: (await rpc("eth_getTransactionCount", [ME, "pending"])) !== nonce,
   };
@@ -556,10 +557,16 @@ describe("an AMBIGUOUS send carries the notice", () => {
   );
 
   it("a local account's lost eth_sendRawTransaction: AMBIGUOUS RESPONSE_LOST, with the notice", async () => {
-    const { sent } = await viaLocal(client({ tip: 250n * GWEI, loseRaw: true }));
+    const { sent, again } = await viaLocal(client({ tip: 250n * GWEI, loseRaw: true }));
     expect(sent).toMatchObject({
       status: "AMBIGUOUS",
       reason: { code: "RESPONSE_LOST" },
+      notices: [notice250],
+    });
+    // Sent again while it may still land: the same answer's notices, from the journal (tip-ceiling review).
+    expect(await again()).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "ALREADY_ATTEMPTED" },
       notices: [notice250],
     });
   });
