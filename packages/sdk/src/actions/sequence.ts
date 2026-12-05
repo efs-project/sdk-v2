@@ -101,8 +101,8 @@ export type SequenceEvent =
    * met it. FIXED_FEE_CHANGED: the chain's base fee is not the one its deployment document states (above or below);
    * the save went on at the chain's. Say "This network's fee changed. Writes still work; the app's network settings
    * need updating."; the figures are in `reason.detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and
-   * the save used 1 gwei instead; show `reason.detail` ("the node suggested 250 gwei; over the 100 gwei ceiling,
-   * using 1 gwei"), the figures are in `reason.tip`.
+   * the save offered the ceiling instead; show `reason.detail` ("the node asked 250 gwei; offered the 100 gwei
+   * ceiling"), the figures are in `reason.tip`.
    */
   | { kind: "notice"; parts: readonly number[]; reason: Reason };
 

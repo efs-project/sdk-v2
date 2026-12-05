@@ -62,8 +62,8 @@ export interface Reason {
    */
   funds?: { gasLimit: bigint };
   /**
-   * Set on TIP_OVER_CEILING: the tip the node suggested (eth_maxPriorityFeePerGas), the ceiling it was over
-   * (SendOpts.tipCeiling, else TIP_CEILING), and the tip the send used instead, all in wei.
+   * Set on TIP_OVER_CEILING: the tip the node asked (eth_maxPriorityFeePerGas), the ceiling it was over
+   * (SendOpts.tipCeiling, else TIP_CEILING), and the tip the send offered instead (the ceiling), all in wei.
    */
   tip?: { suggested: bigint; ceiling: bigint; used: bigint };
   /** Set on WALLET_MISMATCH: the chain and account the plan needs, and what the wallet is on now. */
@@ -192,9 +192,8 @@ export type ReasonCode =
   | "FIXED_FEE_CHANGED"
   /**
    * A notice, never a failure (SendResult SUBMITTED `notice`, the "notice" SequenceEvent): the node's tip was over the
-   * ceiling (SendOpts.tipCeiling, else TIP_CEILING, 100 gwei), so the send used 1 gwei (or the ceiling, when lower)
-   * instead. `detail` says it ("the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei"); the figures
-   * are in `tip`.
+   * ceiling (SendOpts.tipCeiling, else TIP_CEILING, 100 gwei), so the send offered the ceiling instead. `detail` says
+   * it ("the node asked 250 gwei; offered the 100 gwei ceiling"); the figures are in `tip`.
    */
   | "TIP_OVER_CEILING"
   | (string & Record<never, never>);

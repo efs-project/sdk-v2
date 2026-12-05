@@ -66,8 +66,8 @@ export interface SendOpts extends CallOpts {
 }
 
 /**
- * The highest tip the SDK takes from a node, unless SendOpts.tipCeiling says otherwise: 100 gwei, in wei. A node
- * answering more counts as not answering (1 gwei, or the ceiling when that is lower), and the send says so with a
+ * The highest tip the SDK takes from a node, unless SendOpts.tipCeiling says otherwise: 100 gwei, in wei. When a node
+ * asks more, the send offers the ceiling (never less: a chain with a minimum tip still takes it), and says so with a
  * TIP_OVER_CEILING notice.
  */
 export const TIP_CEILING = 100_000_000_000n;
@@ -538,9 +538,9 @@ export function fixedFeeChanged(block: bigint, stated: bigint): Reason {
 }
 
 /**
- * The tip when the node doesn't answer eth_maxPriorityFeePerGas, or answers over the ceiling: 1 gwei (or the ceiling
- * when that is lower), for a local account and for a wallet on a fixed-fee chain alike. A node's own answer up to the
- * ceiling is used as given, 0 included.
+ * The tip when the node doesn't answer eth_maxPriorityFeePerGas: 1 gwei (or the ceiling when that is lower), for a
+ * local account and for a wallet on a fixed-fee chain alike. A node's own answer up to the ceiling is used as given, 0
+ * included; one over it, the ceiling.
  */
 const DEFAULT_TIP = 1_000_000_000n;
 const GWEI = 1_000_000_000n;
@@ -567,15 +567,15 @@ export function gweiText(wei: bigint): string {
   return `${whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${frac ? `.${frac}` : ""} gwei`;
 }
 
-/** The TIP_OVER_CEILING notice: the node's tip was over the ceiling, and the send used `used` instead. */
-export function tipOverCeiling(suggested: bigint, ceiling: bigint, used: bigint): Reason {
+/** The TIP_OVER_CEILING notice: the node asked `suggested`, over the ceiling, and the send offered the ceiling. */
+export function tipOverCeiling(suggested: bigint, ceiling: bigint): Reason {
   return {
     ...reason(
       "TIP_OVER_CEILING",
       "never",
-      `the node suggested ${gweiText(suggested)}; over the ${gweiText(ceiling)} ceiling, using ${gweiText(used)}`,
+      `the node asked ${gweiText(suggested)}; offered the ${gweiText(ceiling)} ceiling`,
     ),
-    tip: { suggested, ceiling, used },
+    tip: { suggested, ceiling, used: ceiling },
   };
 }
 
@@ -610,9 +610,10 @@ const noticesField = (n: readonly Reason[]): { notices?: readonly Reason[] } =>
  * 715,000). There the block's base fee is the one used: a block without one is an endpoint fault, never a fee of 0
  * (that would sign the tip alone, and call the document stale). Only hex quantities count: a base fee that isn't one
  * is none, and a fault on any chain (an EIP-1559 block that names none, null or absent, counts as 0); a tip that
- * isn't one is no answer (DEFAULT_TIP). A tip over the ceiling (SendOpts.tipCeiling, else TIP_CEILING) counts as no
- * answer too, and says so (TIP_OVER_CEILING); the tip used never exceeds the ceiling. Fees whose maxFeePerGas would
- * not fit one word (over 2^256 - 1) are a fault, whatever the ceiling. A fault tries the next endpoint.
+ * isn't one is no answer (DEFAULT_TIP). A tip over the ceiling (SendOpts.tipCeiling, else TIP_CEILING) is offered the
+ * ceiling instead, never less, and says so (TIP_OVER_CEILING); a tip up to it is used as asked. Fees whose
+ * maxFeePerGas would not fit one word (over 2^256 - 1) are a fault, whatever the ceiling. A fault tries the next
+ * endpoint.
  */
 function feesFrom(
   efs: Efs,
@@ -636,7 +637,8 @@ function feesFrom(
   const fallback = DEFAULT_TIP < ceiling ? DEFAULT_TIP : ceiling;
   const suggested = tip?.ok ? quantityOf(tip.result) : undefined;
   const over = suggested !== undefined && suggested > ceiling;
-  const priority = suggested === undefined || over ? fallback : suggested;
+  // Over the ceiling: the ceiling, never the no-answer fallback (a chain with a minimum tip refuses less than it asks).
+  const priority = suggested === undefined ? fallback : over ? ceiling : suggested;
   const fees = feesOf({ baseFee: base, priority, fixed: stated !== undefined });
   if (fees.maxFeePerGas > MAX_FEE)
     return {
@@ -650,7 +652,7 @@ function feesFrom(
     };
   const notices: Reason[] = [];
   if (stated !== undefined && base !== stated) notices.push(fixedFeeChanged(base, stated));
-  if (over) notices.push(tipOverCeiling(suggested, ceiling, priority));
+  if (over) notices.push(tipOverCeiling(suggested, ceiling));
   return { ok: true, value: { ...fees, notices } };
 }
 

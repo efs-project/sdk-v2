@@ -101,8 +101,8 @@ export type SendResult =
        * Something the app should fix that did not stop the send: the first of `notices`. FIXED_FEE_CHANGED: the
        * chain's base fee is not the one its document states (chain.baseFee.fixed), and the send used the block's.
        * Say "This network's fee changed. Writes still work; the app's network settings need updating."; the figures
-       * are in `detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and the send used 1 gwei instead;
-       * show `detail`, the figures are in `tip`.
+       * are in `detail`. TIP_OVER_CEILING: the node's tip was over the ceiling, and the send offered the ceiling
+       * instead; show `detail`, the figures are in `tip`.
        */
       notice?: Reason;
       /**

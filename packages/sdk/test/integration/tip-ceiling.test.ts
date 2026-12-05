@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The tip ceiling (src/actions/send.ts feesFrom; PM ruling, 2026-12-04). Wherever the SDK reads the node's tip
 // (eth_maxPriorityFeePerGas: a local account's send on any chain, a wallet's on a fixed-fee chain), a tip over
-// TIP_CEILING (100 gwei, or the caller's SendOpts.tipCeiling) counts as no answer: 1 gwei. The swap is never silent:
-// the SUBMITTED result carries a TIP_OVER_CEILING notice ("the node suggested X; over the ceiling, using 1 gwei", with
-// the three figures in `tip`), and so does an AMBIGUOUS one (the transaction may land with the swapped tip); a save
+// TIP_CEILING (100 gwei, or the caller's SendOpts.tipCeiling) is offered the ceiling, never less (PM ruling R1(a),
+// 2026-12-05: a chain with a minimum tip still takes it). The swap is never silent: the SUBMITTED result carries a
+// TIP_OVER_CEILING notice ("the node asked X; offered the 100 gwei ceiling", with the three figures in `tip`, `used`
+// the ceiling), and so does an AMBIGUOUS one (the transaction may land with the swapped tip); a save
 // reports it as a "notice" progress event, once per save and figures. The notices are journaled with the attempt
 // and copied to the save's part, so a save with no listener, a save resumed in a new process, and a send again of a
 // SUBMITTED attempt still have them; a record from before has none. A fixed-fee chain's node answers 0
@@ -14,7 +15,7 @@
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keccak256, toHex } from "viem";
+import { keccak256, parseTransaction, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import {
@@ -60,12 +61,12 @@ beforeAll(async () => {
   await rpc("anvil_setBalance", [ME, toHex(10n ** 24n)]);
 });
 
-/** The TIP_OVER_CEILING notice for these figures, as the send says it. */
-const overCeiling = (detail: string, suggested: bigint, ceiling: bigint, used: bigint) => ({
+/** The TIP_OVER_CEILING notice for these figures, as the send says it: the ceiling is the tip used. */
+const overCeiling = (detail: string, suggested: bigint, ceiling: bigint) => ({
   code: "TIP_OVER_CEILING",
   retry: "never",
   detail,
-  tip: { suggested, ceiling, used },
+  tip: { suggested, ceiling, used: ceiling },
 });
 
 /**
@@ -73,7 +74,8 @@ const overCeiling = (detail: string, suggested: bigint, ceiling: bigint, used: b
  * latest block's base fee and `tip` as eth_maxPriorityFeePerGas (each as given when set, else the fixture's own; the
  * tip "error": it doesn't answer). `tips`: the tip answered at each read in turn, the last one after that. `loseRaw`:
  * eth_sendRawTransaction fails in transport (its response lost). `refuseRaw`: the node answers it with this error, the
- * transaction never passed on. `first`: an endpoint tried before this one.
+ * transaction never passed on. `minTip`: the node refuses a raw transaction whose tip is under it ("transaction
+ * underpriced"), as a chain with a minimum tip does. `first`: an endpoint tried before this one.
  */
 function client(o: {
   fixed?: bigint;
@@ -82,6 +84,7 @@ function client(o: {
   tips?: readonly bigint[];
   loseRaw?: boolean;
   refuseRaw?: string;
+  minTip?: bigint;
   first?: {
     provider: { request(a: { method: string; params?: unknown }): Promise<unknown> };
     label: string;
@@ -114,14 +117,23 @@ function client(o: {
     fetch: async (url, init) => {
       if (o.loseRaw && String(init.body ?? "").includes("eth_sendRawTransaction"))
         throw new TypeError("fetch failed: connection reset");
-      const req = JSON.parse(String(init.body ?? "null")) as
-        | { id?: unknown; method?: string }
-        | unknown[];
-      if (o.refuseRaw && !Array.isArray(req) && req?.method === "eth_sendRawTransaction") {
+      const parsed = JSON.parse(String(init.body ?? "null")) as unknown;
+      const req = (Array.isArray(parsed) ? null : parsed) as {
+        id?: unknown;
+        method?: string;
+        params?: unknown[];
+      } | null;
+      const raw =
+        req?.method === "eth_sendRawTransaction" ? (req.params?.[0] as Hex | undefined) : undefined;
+      const underpriced =
+        o.minTip !== undefined &&
+        raw !== undefined &&
+        (parseTransaction(raw).maxPriorityFeePerGas ?? 0n) < o.minTip;
+      if (underpriced || (o.refuseRaw && raw !== undefined)) {
         const body = JSON.stringify({
           jsonrpc: "2.0",
-          id: req.id,
-          error: { code: -32000, message: o.refuseRaw },
+          id: req?.id,
+          error: { code: -32000, message: underpriced ? "transaction underpriced" : o.refuseRaw },
         });
         return {
           ok: true,
@@ -248,20 +260,19 @@ describe("TIP_CEILING", () => {
   });
 });
 
-describe("a node tip over the ceiling counts as no answer: 1 gwei, and the send says so", () => {
-  it("a wallet on a fixed-fee chain is asked for 1 gwei; the result carries the notice", async () => {
+describe("a node tip over the ceiling is offered the ceiling, and the send says so", () => {
+  it("a wallet on a fixed-fee chain is asked for the ceiling; the result carries the notice", async () => {
     const { sent, asked } = await viaWallet(
       client({ fixed: HUMANODE, base: HUMANODE, tip: 250n * GWEI }),
     );
     expect(asked[0]).toMatchObject({
-      maxFeePerGas: toHex(HUMANODE + GWEI),
-      maxPriorityFeePerGas: toHex(GWEI),
+      maxFeePerGas: toHex(HUMANODE + TIP_CEILING),
+      maxPriorityFeePerGas: toHex(TIP_CEILING),
     });
     const notice = overCeiling(
-      "the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei",
+      "the node asked 250 gwei; offered the 100 gwei ceiling",
       250n * GWEI,
       100n * GWEI,
-      GWEI,
     );
     expect(sent).toMatchObject({ status: "SUBMITTED", notice, notices: [notice] });
   });
@@ -278,25 +289,24 @@ describe("a node tip over the ceiling counts as no answer: 1 gwei, and the send 
     ]);
   });
 
-  it("a local account signs 1 gwei (sent for real); the figures read as a person reads them", async () => {
+  it("a local account signs the ceiling (sent for real); the figures read as a person reads them", async () => {
     const suggested = 1_234_567_500_000_000n; // 1,234,567.5 gwei
     const { sent, tx } = await viaLocal(client({ tip: suggested }));
     expect(sent).toMatchObject({
       status: "SUBMITTED",
       notice: overCeiling(
-        "the node suggested 1,234,567.5 gwei; over the 100 gwei ceiling, using 1 gwei",
+        "the node asked 1,234,567.5 gwei; offered the 100 gwei ceiling",
         suggested,
         TIP_CEILING,
-        GWEI,
       ),
     });
-    expect(BigInt(tx?.maxPriorityFeePerGas ?? 0)).toBe(GWEI);
+    expect(BigInt(tx?.maxPriorityFeePerGas ?? 0)).toBe(TIP_CEILING);
   });
 
   it("a tip wider than any real fee is named in round figures", async () => {
     const { sent } = await viaWallet(client({ fixed: HUMANODE, base: HUMANODE, tip: 2n ** 255n }));
     expect(sent.status === "SUBMITTED" && sent.notice?.detail).toBe(
-      "the node suggested about 5.79e+67 gwei; over the 100 gwei ceiling, using 1 gwei",
+      "the node asked about 5.79e+67 gwei; offered the 100 gwei ceiling",
     );
     expect(sent.status === "SUBMITTED" && sent.notice?.tip?.suggested).toBe(2n ** 255n);
   });
@@ -334,13 +344,57 @@ describe("a node tip over the ceiling counts as no answer: 1 gwei, and the send 
         kind: "notice",
         parts: [0],
         reason: overCeiling(
-          "the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei",
+          "the node asked 250 gwei; offered the 100 gwei ceiling",
           250n * GWEI,
           TIP_CEILING,
-          GWEI,
         ),
       },
     ]);
+  });
+});
+
+// A chain with a minimum tip (PM ruling R1(a), 2026-12-05): its node asks 150 gwei, over the ceiling, and refuses any
+// tip under 30 gwei. Offering 1 gwei there would never go through; the ceiling, 100 gwei, does. Sent for real.
+describe("a chain with a minimum tip still takes the ceiling", () => {
+  const minimum = { tip: 150n * GWEI, minTip: 30n * GWEI };
+
+  it("a local account's send: signed at 100 gwei, committed, with the notice", async () => {
+    const { sent, tx } = await viaLocal(client(minimum));
+    expect(sent).toMatchObject({
+      status: "SUBMITTED",
+      notice: overCeiling(
+        "the node asked 150 gwei; offered the 100 gwei ceiling",
+        150n * GWEI,
+        TIP_CEILING,
+      ),
+    });
+    expect(BigInt(tx?.maxPriorityFeePerGas ?? 0)).toBe(TIP_CEILING);
+  });
+
+  it("a save is not stuck: every part goes at 100 gwei and the save completes", async () => {
+    const efs = client(minimum);
+    const journal = memoryJournal();
+    const writer = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: LOCAL },
+      journal,
+    });
+    const r = await writer.runSequence([chunkPart(efs), chunkPart(efs)], { pollMs: 50 });
+    expect(r).toMatchObject({ state: "COMPLETE", committed: 2 });
+    const parts = (await journal.getSequence(r.sequenceId))?.parts ?? [];
+    for (const part of parts) {
+      const attempt = part.planId ? await journal.get(part.planId) : undefined;
+      const tx = (await rpc("eth_getTransactionByHash", [attempt?.txHash])) as {
+        maxPriorityFeePerGas: Hex;
+      };
+      expect(BigInt(tx.maxPriorityFeePerGas)).toBe(TIP_CEILING);
+    }
+  });
+
+  it("a node asking under the ceiling is never offered less than it asked", async () => {
+    const { sent, tx } = await viaLocal(client({ tip: 40n * GWEI, minTip: 40n * GWEI }));
+    expect(sent).toMatchObject({ status: "SUBMITTED" });
+    expect(sent.status === "SUBMITTED" && sent.notice).toBeUndefined();
+    expect(BigInt(tx?.maxPriorityFeePerGas ?? 0)).toBe(40n * GWEI);
   });
 });
 
@@ -391,12 +445,7 @@ describe("SendOpts.tipCeiling", () => {
     });
     expect(over.asked[0]).toMatchObject({ maxPriorityFeePerGas: toHex(half) });
     expect(over.sent).toMatchObject({
-      notice: overCeiling(
-        "the node suggested 1 gwei; over the 0.5 gwei ceiling, using 0.5 gwei",
-        GWEI,
-        half,
-        half,
-      ),
+      notice: overCeiling("the node asked 1 gwei; offered the 0.5 gwei ceiling", GWEI, half),
     });
     const none = await viaWallet(client({ fixed: HUMANODE, base: HUMANODE, tip: "error" }), {
       tipCeiling: half,
@@ -505,7 +554,7 @@ describe("maxFeePerGas over 2^256 − 1 is refused unsent, whatever the ceiling"
     expect(await journal.get(planId)).toBeUndefined();
   });
 
-  it("a ceiling raised past any tip does not lift it; the default ceiling's swap stays within it", async () => {
+  it("a ceiling raised past any tip does not lift it; the default ceiling's offer stays within it", async () => {
     const tip = MAX_WORD - HUMANODE + 1n; // base + tip = 2^256
     const raised = await viaWallet(client({ fixed: HUMANODE, base: HUMANODE, tip }), {
       tipCeiling: 2n ** 256n,
@@ -517,7 +566,7 @@ describe("maxFeePerGas over 2^256 − 1 is refused unsent, whatever the ceiling"
       status: "SUBMITTED",
       notice: { code: "TIP_OVER_CEILING" },
     });
-    expect(capped.asked[0]).toMatchObject({ maxFeePerGas: toHex(HUMANODE + GWEI) });
+    expect(capped.asked[0]).toMatchObject({ maxFeePerGas: toHex(HUMANODE + TIP_CEILING) });
   });
 
   it("an endpoint whose answers overflow: the next endpoint's are used", async () => {
@@ -550,10 +599,9 @@ describe("maxFeePerGas over 2^256 − 1 is refused unsent, whatever the ceiling"
 // too, and a save reports it before it checks the ledger.
 describe("an AMBIGUOUS send carries the notice", () => {
   const notice250 = overCeiling(
-    "the node suggested 250 gwei; over the 100 gwei ceiling, using 1 gwei",
+    "the node asked 250 gwei; offered the 100 gwei ceiling",
     250n * GWEI,
     TIP_CEILING,
-    GWEI,
   );
 
   it("a local account's lost eth_sendRawTransaction: AMBIGUOUS RESPONSE_LOST, with the notice", async () => {
@@ -701,10 +749,9 @@ describe("a save's notice events, by figures", () => {
 describe("the notices are journaled", () => {
   const notice = (gwei: bigint) =>
     overCeiling(
-      `the node suggested ${gwei.toLocaleString("en-US")} gwei; over the 100 gwei ceiling, using 1 gwei`,
+      `the node asked ${gwei.toLocaleString("en-US")} gwei; offered the 100 gwei ceiling`,
       gwei * GWEI,
       TIP_CEILING,
-      GWEI,
     );
   const local = { kind: "local", profile: "direct", account: LOCAL } as const;
   const directory = () => mkdtempSync(join(tmpdir(), "efs-tip-ceiling-"));
@@ -756,25 +803,29 @@ describe("the notices are journaled", () => {
   }
 
   it("a save with no onProgress: its record's parts carry what each send met", async () => {
-    const efs = client({ tips: [250n * GWEI, 5n * GWEI, 5_000n * GWEI] });
+    const efs = client({ tips: [250n * GWEI, 5n * GWEI, 250n * GWEI, 5_000n * GWEI] });
     const journal = memoryJournal();
     const writer = await createWriter(efs, { authorizer: local, journal });
-    const r = await writer.runSequence([chunkPart(efs), chunkPart(efs), chunkPart(efs)], {
-      pollMs: 50,
-    });
-    expect(r).toMatchObject({ state: "COMPLETE", committed: 3 });
+    const r = await writer.runSequence(
+      [chunkPart(efs), chunkPart(efs), chunkPart(efs), chunkPart(efs)],
+      { pollMs: 50 },
+    );
+    expect(r).toMatchObject({ state: "COMPLETE", committed: 4 });
     const parts = (await journal.getSequence(r.sequenceId))?.parts ?? [];
-    expect(parts.map((p) => p.notices)).toEqual([[notice(250n)], undefined, [notice(5_000n)]]);
+    expect(parts.map((p) => p.notices)).toEqual([
+      [notice(250n)],
+      undefined,
+      [notice(250n)],
+      [notice(5_000n)],
+    ]);
   });
 
   it("a save resumed in a new process: a part sent before the stop has its notice, from its attempt", async () => {
     const { dir, id } = await stoppedAfterPartOne();
     const efs = client({ tip: 5_000n * GWEI });
     const writer = await createWriter(efs, { authorizer: local, journal: fileJournal(dir) });
-    expect(await writer.resume(id, { pollMs: 50 })).toMatchObject({
-      state: "COMPLETE",
-      committed: 2,
-    });
+    const resumed = await writer.resume(id, { pollMs: 50 });
+    expect(resumed).toMatchObject({ state: "COMPLETE", committed: 2 });
     const parts = (await fileJournal(dir).getSequence(id))?.parts ?? [];
     expect(parts.map((p) => p.notices)).toEqual([[notice(250n)], [notice(5_000n)]]);
   });
@@ -966,10 +1017,8 @@ describe("the notices are journaled", () => {
       authorizer: local,
       journal: fileJournal(stopped.dir),
     });
-    expect(await resumed.resume(stopped.id, { pollMs: 50 })).toMatchObject({
-      state: "COMPLETE",
-      committed: 2,
-    });
+    const done = await resumed.resume(stopped.id, { pollMs: 50 });
+    expect(done).toMatchObject({ state: "COMPLETE", committed: 2 });
     const parts = (await fileJournal(stopped.dir).getSequence(stopped.id))?.parts ?? [];
     expect(parts.map((p) => p.notices)).toEqual([undefined, undefined]);
   });

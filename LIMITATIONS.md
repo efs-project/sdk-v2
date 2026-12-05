@@ -90,6 +90,12 @@ depend on anything in this repository yet.
 - **A fixed-fee notice can be lost.** FIXED_FEE_CHANGED (the chain's base fee is not the document's) rides on a send's
   progress; when the wallet then rejects the request, the result carries the rejection and the notice is dropped. A
   follow-up (PM ruling, 2026-12-04).
+- **An underpriced refusal reads as AMBIGUOUS.** When a node refuses a single send with a plain "transaction
+  underpriced" or "priority fee below minimum" (a tip under a chain's minimum), the result is AMBIGUOUS (RESPONSE_LOST
+  for a local account) and reconcile decides, though such a refusal may be a definite NOT_SENT. A follow-up, not built
+  (PM ruling R1(a), 2026-12-05): classify those as NOT_SENT. "replacement transaction underpriced" stays AMBIGUOUS
+  whatever happens: it means a transaction with that nonce exists. The tip ceiling is offered, never 1 gwei, so a
+  minimum up to the ceiling is met.
 - **Some read bounds are the number 64, not the document's.** The Lens cap (MISUSE over 64 principals) is a constant,
   not `limits.maxLensPrincipals`, and readers throw it in two spellings; the tag reads' `READ_IDS`, openFile's Lens
   reader and planEditFile's key reads chunk at 64, not `limits.maxReadIds`; planEditFile's guard set is sized by
