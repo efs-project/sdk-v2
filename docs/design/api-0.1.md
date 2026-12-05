@@ -341,7 +341,9 @@ MISUSE when given another shape, with a sentence naming the argument, what it ex
 TypeError from inside a read. The usual slips are a bare id where a ref goes (`fileVersions(efs, subject)`: write `{
 kind: "file", subject }`), an open result where its `file` goes (`readBytes(efs, result)`: pass `result.file`), and an
 opened file's revision id where a `RevisionRef` goes (`planEditFile`'s `base`, `revisionHistory`'s `from`):
-`revisionOf(opened)` in `@efs/sdk/files` makes the `RevisionRef` of an `OpenedFile`.
+`revisionOf(opened)` in `@efs/sdk/files` makes the `RevisionRef` of an `OpenedFile`. The same holds for `openFile`'s
+target, the byte reads and streams that take an `OpenedFile`, `openPath`'s link (a `PathLink` or `HomeLink`, a
+parse result's `target`) and `readPath`'s path.
 
 ## 4. Names, paths, links
 
@@ -529,7 +531,8 @@ tier. The result has four parts:
 `readPath(efs, path, { from?, lens?, maxSegments?, maxBytes?, allowOrigins?, otherLocations? })` resolves the names
 (`resolvePath`), opens what they name (`openFile`, at a block no older than the path's) and reads its bytes
 (`readBytes`), in one call. `path` is `"/a/b.txt"`, `"a/b.txt"` or `["a", "b.txt"]`: names are split on "/" and taken
-as written, with no percent-decoding. An empty name (`"a//b"`, a trailing "/") or no names is MISUSE.
+as written, with no percent-decoding. A path that is not a string or a list of strings, an empty name (`"a//b"`, a
+trailing "/") or no names is MISUSE.
 
 - **It never throws for what it reads.** The answer is `VERIFIED { bytes, file, path, read }`, or the first step that
   did not succeed, as `stage` with that step's own status and result: `stage: "path"` with resolvePath's status

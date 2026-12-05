@@ -31,6 +31,7 @@ import {
   type OpenedFile,
   spanRange,
 } from "./bytes.js";
+import { openedOf } from "./refs.js";
 
 export interface StreamOpts extends CallOpts {
   /** First byte to emit (default 0). */
@@ -81,6 +82,7 @@ const toHex = (bytes: Uint8Array): Hex => {
  * `streamFile` from `@efs/sdk/web`, which wraps this as a ReadableStream.
  */
 export function fileChunks(efs: Efs, file: OpenedFile, o: StreamOpts = {}): FileChunks {
+  openedOf(file, "file");
   const offset = o.offset ?? 0n;
   if (offset < 0n || (o.length !== undefined && o.length < 0n))
     throw new EfsFault("MISUSE", "offset and length must be non-negative");

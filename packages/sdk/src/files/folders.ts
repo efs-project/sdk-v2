@@ -1412,7 +1412,7 @@ export async function lookupEntry(
   entry: EntryRef,
   o: ReadOpts = {},
 ): Promise<EntryLookup> {
-  const parent = checkParent(entry.folder);
+  const parent = checkParent(entry?.folder);
   const bytes = validName(entry.name);
   const principals = lensOf(efs, o.lens);
   const e: EntryRef = { folder: parent, name: entry.name };
@@ -1947,6 +1947,10 @@ export async function openPath(
   link: PathLink | HomeLink,
   o: OpenPathOpts = {},
 ): Promise<PathOpen> {
+  if ((link?.kind !== "path" && link?.kind !== "home") || !Array.isArray(link.names))
+    throw misuse(
+      "openPath: link is a PathLink or a HomeLink with its names (a parseLink result's `target` when status is 'OK')",
+    );
   if (link.names.length === 0)
     throw misuse(
       link.kind === "home"

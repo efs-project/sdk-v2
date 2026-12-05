@@ -235,6 +235,10 @@ const lensEntry = (p: PrincipalId): string => {
  * writer out finds no entry there (ABSENT_PROVEN: not there under that Lens), though the file exists.
  */
 export function link(target: LinkTarget): string {
+  if (target === null || typeof target !== "object")
+    throw misuse(
+      "link: the target is an object, path, revision, topic or home link, or a FileRef or RevisionRef",
+    );
   if (target.kind === "topic") {
     if (!target.words || target.words.length === 0)
       throw misuse("link: a topic link is built from its folded words");
