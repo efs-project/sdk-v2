@@ -53,6 +53,7 @@ import { clearTimer, setTimer } from "../core/platform.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
+import { openedOf, openTargetOf } from "./refs.js";
 import { digestSiblings, externalLocation } from "./siblings.js";
 import { readWeb3 } from "./web3read.js";
 
@@ -562,12 +563,16 @@ export async function resolveRevision(
   };
 }
 
-/** Resolve a file's HEAD revision under the Lens, then its content layout. */
+/**
+ * Resolve a file's HEAD revision under the Lens, then its content layout. `target` is a FileRef (the HEAD under the
+ * Lens) or a RevisionRef (that revision, as a revision link opens it); anything else is MISUSE before any read.
+ */
 export async function openFile(
   efs: Efs,
   target: FileRef | RevisionRef,
   o: ReadOpts = {},
 ): Promise<OpenResult> {
+  const t = openTargetOf(target);
   if (o.lens && uniquePrincipals(o.lens.principals).length > 64)
     throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
   const pin = await efs.at("latest", o);
@@ -585,12 +590,12 @@ export async function openFile(
   const r = await onEndpoint<RevisionOpen>(
     efs._internal.pool,
     async (s) => {
-      if (target.kind === "file") {
-        const head = await headUnderLens(ctx, s, basis, lens, target.subject);
+      if (t.kind === "file") {
+        const head = await headUnderLens(ctx, s, basis, lens, t.subject);
         if (!head.ok) return head;
-        return openSelected(ctx, s, basis, target.subject, head.value);
+        return openSelected(ctx, s, basis, t.subject, head.value);
       }
-      return resolveRevision(ctx, s, basis, lower(target.recordId), target.file, null);
+      return resolveRevision(ctx, s, basis, t.recordId, t.file, null);
     },
     o,
   );
@@ -1342,6 +1347,7 @@ export async function readRange(
   range: { offset: bigint; length: bigint },
   o: BytesOpts = {},
 ): Promise<ByteRangeResult> {
+  openedOf(file, "file");
   const { offset } = range;
   if (offset < 0n || range.length < 0n)
     throw new EfsFault("MISUSE", "offset and length must be non-negative");
@@ -1467,6 +1473,7 @@ export async function readBytes(
   file: OpenedFile,
   o: BytesOpts = {},
 ): Promise<ByteRangeResult> {
+  openedOf(file, "file");
   const max = o.maxBytes ?? efs.gateways.maxBytes ?? 50n * 1024n * 1024n;
   if (file.size > max) {
     return {

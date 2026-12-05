@@ -1760,13 +1760,18 @@ export function placeCount(
   );
 }
 
-/** A (place, thing) pair's two counts: the authors who ever stated anything there, and how many say yes now. */
+/**
+ * A (place, thing) pair's two counts: the authors who ever stated anything there, and how many say yes now. MISUSE: a
+ * thing that is not 32 bytes of hex (an id, or a padded address).
+ */
 export function authorCount(
   efs: Efs,
   place: TopicPlace,
   thing: Hex,
   o: CallOpts & { fold?: FoldStep } = {},
 ): Promise<CountResult<{ statements: bigint; yes: bigint }>> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(thing ?? ""))
+    throw misuse("a thing is 32 bytes of hex (an id, or a padded address)");
   const { id } = placeId(efs, place, o.fold);
   const position = positionKey(PURPOSES.tag, id, lower(thing));
   return counted(

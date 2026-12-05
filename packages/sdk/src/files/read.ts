@@ -90,6 +90,13 @@ export type JsonRead =
   | (Verified & { text: string; value: unknown });
 
 function namesOf(path: PathInput): string[] {
+  if (
+    typeof path !== "string" &&
+    !(Array.isArray(path) && path.every((n) => typeof n === "string"))
+  )
+    throw misuse(
+      'a path is a string ("docs/readme.txt") or a list of names (["docs", "readme.txt"])',
+    );
   const names =
     typeof path === "string" ? (path.startsWith("/") ? path.slice(1) : path).split("/") : [...path];
   if (names.length === 0 || names.some((n) => n === ""))
@@ -101,7 +108,8 @@ function namesOf(path: PathInput): string[] {
  * Read a file by path in one call: resolvePath from `o.from` (default: the Realm's root folder), openFile on what the
  * path names, then readBytes. Never thrown: the answer is VERIFIED with the bytes, or the first step that did not
  * succeed as `stage` ("path", "open" or "bytes") with that step's own status and result. A path that ends at a folder
- * is NOT_A_FILE (stage "path"). An empty name ("a//b", a trailing "/") or no names is MISUSE.
+ * is NOT_A_FILE (stage "path"). A path that is not a string or a list of strings, an empty name ("a//b", a trailing
+ * "/") or no names is MISUSE.
  *
  * The Lens: with no `o.lens`, the path is resolved and the file opened under the client's default Lens, exactly as
  * resolvePath and openFile do on their own. readPath adds no default of its own, so when the default changes (an

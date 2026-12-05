@@ -44,6 +44,7 @@ import {
   type QueuedLocation,
   web3Label,
 } from "./bytes.js";
+import { openedOf } from "./refs.js";
 import { fileChunks, type StreamFailure } from "./stream.js";
 import { readWeb3 } from "./web3read.js";
 
@@ -92,6 +93,7 @@ export function unverifiedChunks(
   file: OpenedFile,
   o: UnverifiedOpts = {},
 ): UnverifiedChunks {
+  openedOf(file, "file");
   let settle = (_r: UnverifiedResult): void => {};
   const result = new Promise<UnverifiedResult>((r) => {
     settle = r;

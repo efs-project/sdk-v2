@@ -10,12 +10,25 @@ import { EfsFault } from "../src/core/errors.ts";
 import type { Hex, PrincipalId, RecordId, SubjectId } from "../src/core/hex.ts";
 import type { OpenedFile, OpenResult } from "../src/files/index.ts";
 import {
+  fileChunks,
   fileVersions,
+  lookupEntry,
+  openFile,
+  openPath,
   otherLocations,
   planEditFile,
+  readBytes,
+  readJson,
+  readPath,
+  readRange,
+  readText,
   revisionHistory,
   revisionOf,
+  unverifiedChunks,
 } from "../src/files/index.ts";
+import { link } from "../src/names/links.ts";
+import { authorCount } from "../src/tags/index.ts";
+import { streamFile, streamUnverified } from "../src/web/stream.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -139,5 +152,104 @@ describe("revisionOf", () => {
     expect(e.message).toMatch(/^file is an OpenedFile/);
     expect(e.message).toMatch(/got an OpenResult/);
     expect(e.message).toMatch(/pass result\.file/);
+  });
+});
+
+describe("the other entry points that take a ref, an opened file or a path: MISUSE before any read", () => {
+  const range = { offset: 0n, length: 1n };
+  const cases: [string, () => unknown, RegExp][] = [
+    [
+      "openFile, a bare id",
+      () => openFile(efs, SUBJECT as never),
+      /^target is a FileRef .* or a RevisionRef/,
+    ],
+    ["openFile, an OpenResult", () => openFile(efs, result as never), /that file is open already/],
+    [
+      "openFile, a FileRef without a subject",
+      () => openFile(efs, { kind: "file" } as never),
+      /^target is a FileRef/,
+    ],
+    [
+      "openFile, a RevisionRef with a bad id",
+      () => openFile(efs, { kind: "revision", recordId: "0x12" } as never),
+      /^target is a RevisionRef/,
+    ],
+    [
+      "readBytes, an OpenResult",
+      () => readBytes(efs, result as never),
+      /^file is an OpenedFile.*pass result\.file/,
+    ],
+    ["readBytes, a FileRef", () => readBytes(efs, fileRef as never), /open it first \(openFile\)/],
+    ["readBytes, undefined", () => readBytes(efs, undefined as never), /^file is an OpenedFile/],
+    [
+      "unverifiedChunks, undefined",
+      () => unverifiedChunks(efs, undefined as never),
+      /^file is an OpenedFile/,
+    ],
+    [
+      "streamUnverified, undefined",
+      () => streamUnverified(efs, undefined as never),
+      /^file is an OpenedFile/,
+    ],
+    [
+      "readRange, an OpenResult",
+      () => readRange(efs, result as never, range),
+      /^file is an OpenedFile/,
+    ],
+    ["fileChunks, an OpenResult", () => fileChunks(efs, result as never), /^file is an OpenedFile/],
+    [
+      "unverifiedChunks, an OpenResult",
+      () => unverifiedChunks(efs, result as never),
+      /^file is an OpenedFile/,
+    ],
+    ["streamFile, an OpenResult", () => streamFile(efs, result as never), /^file is an OpenedFile/],
+    [
+      "streamUnverified, an OpenResult",
+      () => streamUnverified(efs, result as never),
+      /^file is an OpenedFile/,
+    ],
+    [
+      "openPath, a parseLink result",
+      () => openPath(efs, { status: "OK", target: {} } as never),
+      /^openPath: link is a PathLink or a HomeLink/,
+    ],
+    [
+      "openPath, undefined",
+      () => openPath(efs, undefined as never),
+      /^openPath: link is a PathLink or a HomeLink/,
+    ],
+    ["readPath, a FileRef", () => readPath(efs, fileRef as never), /^a path is a string/],
+    ["readText, undefined", () => readText(efs, undefined as never), /^a path is a string/],
+    [
+      "readJson, a list with a non-string",
+      () => readJson(efs, ["a", 1] as never),
+      /^a path is a string/,
+    ],
+    ["lookupEntry, undefined", () => lookupEntry(efs, undefined as never), /^a folder is/],
+    [
+      "authorCount, a FileRef",
+      () => authorCount(efs, ["a"], fileRef as never),
+      /^a thing is 32 bytes of hex/,
+    ],
+    [
+      "authorCount, a short id",
+      () => authorCount(efs, ["a"], "0x12" as never),
+      /^a thing is 32 bytes of hex/,
+    ],
+    ["link, undefined", () => link(undefined as never), /^link: /],
+  ];
+  it.each(cases)("%s", async (_name, call, message) => {
+    expect((await misuseOf(call)).message).toMatch(message);
+  });
+
+  it("the right shapes still go on (UNKNOWN here: the RPC is unreachable)", async () => {
+    expect(await openFile(efs, fileRef)).toMatchObject({ status: "UNKNOWN" });
+    expect(await openFile(efs, revisionOf(opened))).toMatchObject({ status: "UNKNOWN" });
+    expect(await openFile(efs, { kind: "revision", recordId: REVISION })).toMatchObject({
+      status: "UNKNOWN",
+    });
+    expect(await readBytes(efs, opened)).toMatchObject({ grade: "VERIFIED" }); // inline: no read at all
+    expect(await readPath(efs, "a/b")).toMatchObject({ status: "UNKNOWN" });
+    expect(await authorCount(efs, ["a"], SUBJECT)).toMatchObject({ status: "UNKNOWN" });
   });
 });
