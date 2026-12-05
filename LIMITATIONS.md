@@ -103,6 +103,9 @@ depend on anything in this repository yet.
   current reader. A document with `maxReadIds` below 64 is refused at load, so the 64-id chunks stay within it; a
   Realm whose document states other numbers needs these read from it first (v1 SDK dev review of the read-bound audit,
   2026-12-04; the floor, PM 2026-12-05).
+- **Some tag reads take a thing's word, not a TagTarget.** `tagsOf`, `lensTagsOf` and `authorCount` take the 32-byte
+  word (a subject or record id, or a padded address); `tagAt` takes a TagTarget too. A caller with a FileRef,
+  RevisionRef, FolderRef or address passes its word (PM 2026-12-05: TagTarget on these later).
 - **Two spellings of one fetch.** `https://h` and `https://h/`, and `web3://a:1` and `web3://a:1/`, fetch the same
   thing but are two canonical locators, so two records (contracts gateway hunt S-3, 2026-12-04). A candidate rule for
   the pre-freeze list: write an empty path as "/" (or refuse one form), in the SDK and in the on-chain locator rule
@@ -170,6 +173,9 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
   `rpcGasCap` (the lowest cap). Not built (PM 2026-12-05: signing without a simulation is a step back): sizing the
   limit from the plan's model when every endpoint is capped. Some publicnode backends also cap eth_call at 2^24
   (whole gas); the SDK simulates writes only with eth_estimateGas, and its eth_call reads are small.
+  One edge (review N1, kept for now): an endpoint whose fee-schedule check fails with an RPC error such as a rate
+  limit counts as answered, so a save where that endpoint and capped ones are the only ones left is NOT_SENT without
+  `rpcGasCap`. The send is still refused; only the hint is lost.
 
 ## Residual trust
 
