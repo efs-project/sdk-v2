@@ -18,6 +18,10 @@ depend on anything in this repository yet.
   and topic names; file names in a topic; "same as", "broader", synonym gathering and the merged read.
 
 **Not yet, and known limits:**
+- **First for the next batch: a damaged plan can throw a TypeError** (G1–G5 review, PM 2026-12-05).
+  `checkPlan` (packages/sdk/src/actions/plan.ts:75-76) lower-cases `plan.ledger`, `plan.realmId` and `plan.principal`
+  before it checks they are strings, so a journal record or app-supplied plan with a non-string there throws a
+  TypeError instead of RECORD_DAMAGED. Nothing is sent either way; the account field is already checked first.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, James).** Until it is ruled, the interim `foldWord` trims, joins and lowercases all-ASCII
