@@ -24,8 +24,10 @@ depend on anything in this repository yet.
   TypeError instead of RECORD_DAMAGED. Nothing is sent either way; the account field is already checked first.
 - **`revisionPublisher` costs two chained calls an open** (PM 2026-12-06). The chain has no one read for who
   published a record, so an open reads the first admission's publication, then its evidence (three batched calls a
-  page for `fileVersions` and `revisionHistory`), fresh each time. For the next contracts batch: a periphery
-  `recordPublisher(ledger, ids[])` read would make it one call.
+  page for `fileVersions` and `revisionHistory`), fresh each time. One performance follow-up, two ways: a periphery
+  `recordPublisher(ledger, ids[])` read for the next contracts batch would make it one call; failing that, a cache
+  kept only once final would need a fourth chained read (`LedgerViews.publication`, for the admission block) and
+  reads pinned "finalized" to ever fill. The periphery read makes the cache unnecessary.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, James).** Until it is ruled, the interim `foldWord` trims, joins and lowercases all-ASCII
