@@ -160,6 +160,71 @@ async function resendWindow(efs: Efs, plan: Plan, o: CallOpts): Promise<boolean>
 }
 
 /**
+ * Why a plan is certain to expire if sent now, or null. The ledger refuses a block stamped after the plan's deadline
+ * (E_EXPIRED), and no block can be stamped before real time, so once this device's clock is at the deadline the send
+ * would only spend its fee. The clock only ever refuses: it never moves or extends a signed deadline (that stays the
+ * basis block's timestamp + its window). A device clock far ahead of real time refuses early; one behind can still send
+ * a part that expires (as before). With the clock at the deadline, the head says which case it is: no block since
+ * before the deadline is a stalled chain (CHAIN_STALLED, wait), a newer head means the plan is just old (BASIS_STALE,
+ * plan again). Unread, the send is still refused, never sent on a guess.
+ */
+export function expiryCheck(
+  nowSeconds: bigint,
+  deadline: bigint,
+  head: { number: bigint; timestamp: bigint } | null,
+): Reason | null {
+  if (nowSeconds < deadline) return null;
+  if (head && head.timestamp <= deadline) {
+    const since = Number(nowSeconds - head.timestamp);
+    return {
+      ...reason(
+        "CHAIN_STALLED",
+        "transient",
+        `no block for ${since} s (the latest is ${head.number}): any block that included this part would be past its deadline, so it is not sent`,
+      ),
+      stall: { headBlock: head.number, headTimestamp: head.timestamp, secondsSinceHead: since },
+    };
+  }
+  return reason(
+    "BASIS_STALE",
+    "after-replan",
+    head
+      ? "the plan's deadline has passed while the chain moved on: plan it again"
+      : "the plan's deadline has passed by this device's clock (the latest block could not be read): plan it again",
+  );
+}
+
+/** expiryCheck at this device's clock; the latest block is read only once the clock is at the deadline. */
+export async function expiryRefusal(
+  efs: Efs,
+  deadline: bigint,
+  o: CallOpts,
+): Promise<Reason | null> {
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  if (now < deadline) return null;
+  const r = await onEndpoint<{ number: bigint; timestamp: bigint }>(
+    efs._internal.pool,
+    async (s) => {
+      const out = await s.request("eth_getBlockByNumber", ["latest", false]);
+      const b = out.ok ? (out.result as { number?: unknown; timestamp?: unknown } | null) : null;
+      const q = (x: unknown) =>
+        typeof x === "string" && /^0x[0-9a-fA-F]+$/.test(x) ? BigInt(x) : undefined;
+      const number = q(b?.number);
+      const timestamp = q(b?.timestamp);
+      return number !== undefined && timestamp !== undefined
+        ? { ok: true, value: { number, timestamp } }
+        : {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason("RPC_ERROR", "transient", "no latest block"),
+          };
+    },
+    o,
+  );
+  return expiryCheck(now, deadline, r.ok ? r.value : null);
+}
+
+/**
  * Decode revert data as far as the vendored contracts tables allow: the selector always, the error's name only when
  * the vendored errors table has it, its arguments only when they decode cleanly as that error. Never guesses.
  */
@@ -780,6 +845,11 @@ export async function sendPlan(
       const fee = await scheduleCheck(efs, o);
       if (!fee.ok)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: fee.reason };
+      // A send certain to expire is never signed (a stalled chain, or a plan past its deadline): the estimate can't
+      // tell, since it simulates at the old head's time.
+      const expired = await expiryRefusal(efs, plan.deadline, o);
+      if (expired)
+        return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: expired };
       const est = await estimate(efs, plan, o);
       if ("revert" in est) {
         guardBuiltWrong(plan, est.revert);

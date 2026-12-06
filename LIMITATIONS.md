@@ -22,13 +22,12 @@ depend on anything in this repository yet.
   `checkPlan` (packages/sdk/src/actions/plan.ts:75-76) lower-cases `plan.ledger`, `plan.realmId` and `plan.principal`
   before it checks they are strings, so a journal record or app-supplied plan with a non-string there throws a
   TypeError instead of RECORD_DAMAGED. Nothing is sent either way; the account field is already checked first.
-- **Next after planAdoptRevision: a stalled chain makes every save expire** (client dev / PM 2026-12-06). A part's
-  deadline is the basis block's timestamp + its window (default 15 minutes; actions/plan.ts), so on a chain whose head
-  is older than the window (a stalled network, or a dev dump 54 minutes old) the deadline has passed before the next
-  block is mined: the send is admitted to the mempool, fails on chain with E_EXPIRED and its fee is spent. To build:
-  before signing, refuse NOT_SENT when the head is older than the window, with a reason a client can word as "the
-  network hasn't made a block for N minutes"; and decide between the head's timestamp and a bounded local clock as the
-  deadline's base, choosing whichever never sends a transaction certain to expire.
+- **A stalled chain refuses every save until it makes a block** (client dev / PM 2026-12-06). A part's deadline is its
+  basis block's timestamp + its window, so once this device's clock is past it the send is refused before signing
+  (CHAIN_STALLED, with how long since the last block) instead of paying a fee for E_EXPIRED. Every plan's basis is the
+  old head, so nothing goes until the chain moves (a dev chain with no block interval: mine one). The device's clock
+  only refuses and never moves a signed deadline: a clock far ahead of real time refuses early, one behind can still
+  send a part that expires.
 - **`revisionPublisher` costs two chained calls an open** (PM 2026-12-06). The chain has no one read for who
   published a record, so an open reads the first admission's publication, then its evidence (three batched calls a
   page for `fileVersions` and `revisionHistory`), fresh each time. One performance follow-up, two ways: a periphery

@@ -328,6 +328,7 @@ export type ReasonCode =
   | "WALLET_UNAUTHORIZED" | "WALLET_UNSUPPORTED" | "WALLET_INVALID_PARAMS"        // NOT_SENT
   | "WALLET_DISCONNECTED" | "WALLET_CHAIN_DISCONNECTED" | "INSUFFICIENT_FUNDS"   // AMBIGUOUS
   | "BEHIND"                    // every endpoint behind the read floor or atLeast (floor, served)
+  | "CHAIN_STALLED"             // NOT_SENT: no block since before the plan's deadline (stall: how long since the last)
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin), or too close to its deadline to resend
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
@@ -1054,9 +1055,16 @@ document's (`activation.executionSet`), and only while the chain's (the ledger's
 (otherwise the plan fails over, NOT_VERIFIED_DEPLOYMENT). An acceptance profile of 0 is never signed: a zero would
 waive the ledger's check. The deadline is the basis block's timestamp + `deadlineSeconds` (default 900), and a basis
 block more than `CLOCK_SKEW_SECONDS` (900) ahead of this device's clock fails over, so an endpoint can never stretch a
-signed deadline past the device's clock + 900 s + the window. A basis in the past only shortens the deadline, which is
-safe: the send fails E_EXPIRED and the part is planned again. The deadline is not taken from the device's clock, so a
-plan's calldata is deterministic (transcript replay and the same-plan resend depend on it). A number signed from an
+signed deadline past the device's clock + 900 s + the window. A basis in the past only shortens the deadline. A send
+certain to expire is never signed (`expiryCheck`): once this device's clock is at a plan's deadline (no block can be
+stamped before real time, and the ledger refuses one stamped after it, E_EXPIRED), `send` and `sendBatch` (the earliest
+deadline) are NOT_SENT before the estimate, which can't tell, since it simulates at the old head's time. With no block
+since before the deadline it is `CHAIN_STALLED` (`retry: "transient"`, `reason.stall: { headBlock, headTimestamp,
+secondsSinceHead }`: "the network hasn't made a block for N minutes"; on a dev chain, mine a block); with a newer
+head the plan is just old, `BASIS_STALE` (`retry: "after-replan"`). The clock only refuses: it never moves or extends a
+signed deadline. A device clock far ahead of real time refuses early; one behind can still send a part that expires.
+A stalled chain refuses every save until it makes a block, since every plan's basis is that old head. The deadline
+is not taken from the device's clock, so a plan's calldata is deterministic (transcript replay and the same-plan resend depend on it). A number signed from an
 endpoint's answer (this timestamp; at a send, the gas estimate, the base fee and tip, and a local account's pending
 nonce) is read only as a JSON-RPC quantity, "0x" and one to 64 hex digits: "" is never 0, a decimal "12" is never
 twelve, nothing wider than an EVM word counts, and "0x" or null never throws. Anything else is the endpoint's fault

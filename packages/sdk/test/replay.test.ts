@@ -2,7 +2,7 @@
 // The shipped RPC transcripts replay the real SDK with no chain: every call is answered, every outcome reproduces.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createWriter,
   memoryJournal,
@@ -152,6 +152,23 @@ describe("RPC transcript replay", () => {
  * replayProvider as the wallet), with a journal that outlives the "page reload". This is the client's e2e in small.
  */
 describe("edit-flow transcript replay (RPC and wallet halves)", () => {
+  // A recorded send replays at the time it was recorded: a part's deadline is its basis block's timestamp + 15 minutes,
+  // and a send whose deadline this device's clock has passed is never signed (CHAIN_STALLED / BASIS_STALE). Date.now is
+  // shifted back to just after the transcript's latest block, and keeps running from there.
+  const realNow = Date.now;
+  const loadAt = (n: string) => {
+    const t = load(n);
+    const stamps = [...JSON.stringify(t).matchAll(/"timestamp":"(0x[0-9a-f]+)"/g)].map((m) =>
+      Number(BigInt(m[1] as string)),
+    );
+    if (stamps.length === 0) throw new Error(`${n}: no block timestamps`);
+    const offset = realNow() - (Math.max(...stamps) + 5) * 1000;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() - offset);
+    return t;
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   const session = (fetch: ReturnType<typeof replayFetch>) =>
     createEfs({ rpcs: [RPC], deployment, fetch });
   const edit = async (
@@ -174,7 +191,7 @@ describe("edit-flow transcript replay (RPC and wallet halves)", () => {
   };
 
   it("edit-one-approval: one approval, COMPLETE (confirming), and the new HEAD reads back", async () => {
-    const t = load("edit-one-approval");
+    const t = loadAt("edit-one-approval");
     const fetch = replayFetch(t);
     const wallet = replayProvider(t, { strict: true }); // each wallet answer at most once
     const efs = session(fetch);
@@ -198,7 +215,7 @@ describe("edit-flow transcript replay (RPC and wallet halves)", () => {
   });
 
   it("edit-reload-resume: a lost response and a reload settle from the ledger, never sent twice", async () => {
-    const t = load("edit-reload-resume");
+    const t = loadAt("edit-reload-resume");
     const fetch = replayFetch(t);
     const wallet = replayProvider(t, { strict: true }); // each wallet answer at most once
     const journal = memoryJournal(); // survives the reload, like the client's IndexedDB journal
@@ -232,7 +249,7 @@ describe("edit-flow transcript replay (RPC and wallet halves)", () => {
   });
 
   it("edit-confirming-final: COMPLETE turns final once its block is finalized", async () => {
-    const t = load("edit-confirming-final");
+    const t = loadAt("edit-confirming-final");
     const fetch = replayFetch(t);
     const wallet = replayProvider(t, { strict: true }); // each wallet answer at most once
     const efs = session(fetch);
@@ -254,7 +271,7 @@ describe("edit-flow transcript replay (RPC and wallet halves)", () => {
   it("onProgress changes nothing: the same journal, RPC and wallet calls and outcome, even when it rejects", async () => {
     /** One replayed edit save; every journal, RPC and wallet call is logged by method, in order. */
     const run = async (onProgress?: (p: SequenceProgress, e: SequenceEvent) => void) => {
-      const t = load("edit-one-approval");
+      const t = loadAt("edit-one-approval");
       const calls: string[] = [];
       const f = replayFetch(t);
       const fetch = Object.assign(
@@ -322,7 +339,7 @@ describe("edit-flow transcript replay (RPC and wallet halves)", () => {
   });
 
   it("a strict wallet replay refuses a request made more often than recorded (a second send is a miss)", async () => {
-    const t = load("edit-one-approval");
+    const t = loadAt("edit-one-approval");
     const send = t.wallet?.find((c) => c.method === "eth_sendTransaction");
     if (!send) throw new Error("no recorded send");
     const strict = replayProvider(t, { strict: true });

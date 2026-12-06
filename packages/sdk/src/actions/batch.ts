@@ -15,6 +15,7 @@ import { scheduleCheck } from "./schedule.js";
 import {
   classifyWalletError,
   estimate,
+  expiryRefusal,
   fundsRefusal,
   guardBuiltWrong,
   inFlightTwin,
@@ -123,6 +124,10 @@ export async function sendPlansAsBatch(
         // The document's fee schedule must be the chain's: the planning and the gas limits are set by it.
         const fee = await scheduleCheck(efs, o);
         if (!fee.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: fee.reason };
+        // Nothing certain to expire is signed: the earliest deadline decides (expiryRefusal).
+        const earliest = plans.reduce((m, p) => (p.deadline < m ? p.deadline : m), first.deadline);
+        const expired = await expiryRefusal(efs, earliest, o);
+        if (expired) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: expired };
         // Only the first part can be simulated now: later parts need the earlier nonces used first. The split
         // planned every part under the gas budget.
         const est = await estimate(efs, first, o);

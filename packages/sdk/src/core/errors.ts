@@ -41,6 +41,11 @@ export interface Reason {
    */
   gas?: { estimate: bigint; cap: bigint; suggestedParts: number };
   /**
+   * Set on CHAIN_STALLED: the chain's latest block, its timestamp, and how long ago that was by this device's clock
+   * (seconds).
+   */
+  stall?: { headBlock: bigint; headTimestamp: bigint; secondsSinceHead: number };
+  /**
    * On RPC_ERROR: every endpoint that answered refused eth_estimateGas for its own gas cap (Geth and reth's
    * --rpc.gascap, 50M by default), and this is the lowest cap seen. The part needs more; an endpoint without that
    * cap can estimate it. Parsed from that refusal only, and only a number between the chain's per-transaction cap and
@@ -114,6 +119,12 @@ export type ReasonCode =
   | "RPC_ERROR"
   | "CHAIN_MISMATCH"
   | "BASIS_STALE"
+  /**
+   * NOT_SENT: no block since before the plan's deadline (by this device's clock), so any block that could include it
+   * would be stamped past it (E_EXPIRED) and the fee spent for nothing. `stall` says how long since the last block:
+   * "the network hasn't made a block for N minutes". Wait for the chain (a dev chain: mine a block), then send again.
+   */
+  | "CHAIN_STALLED"
   /** An admission was undone by a reorg; in a save, the part is in flight again and may be re-included. Wait. */
   | "REORGED"
   | "LIMIT_EXCEEDED"
