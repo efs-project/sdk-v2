@@ -131,6 +131,10 @@ describe("RPC transcript replay", () => {
     expect((await readBytes(efs, f, { allowOrigins: ["https://files.example"] })).grade).toBe(
       "VERIFIED",
     );
+    // opened again in the same client (a "Load from", or back to the link): the body from the record cache, its
+    // header read for the publisher (client dev 2026-12-06: this call was missing from the transcript)
+    const again = await opened(efs, t.ids["file"] as string);
+    expect([again.revision, again.revisionPublisher]).toEqual([f.revision, f.revisionPublisher]);
     expect(rpc.replay.misses).toEqual([]);
   });
 

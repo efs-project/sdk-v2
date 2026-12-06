@@ -427,13 +427,14 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
       "open-external-https",
       "openObject(docs/hello.txt, external at a publisher https:// URL) → FILE, its open PRESENT → readBytes with the default policy " +
         "(POLICY_BLOCKED, blockedOrigins [https://files.example], nothing fetched) → readBytes with " +
-        "{ allowOrigins: ['https://files.example'] } → VERIFIED. Route ids.httpsUrl to serve ids.httpsText.",
+        "{ allowOrigins: ['https://files.example'] } → VERIFIED → openObject again (warm record cache). Route ids.httpsUrl to serve ids.httpsText.",
       { file: put.file, httpsUrl: HTTPS_URL, httpsText: "hello from a gateway\n" },
       async (efs, steps) => {
         steps.push(
           "openObject(efs, ids.file)  // FILE; opened = result.open",
           "readBytes(efs, opened.file)  // POLICY_BLOCKED",
           "readBytes(efs, opened.file, { allowOrigins: ['https://files.example'] })  // VERIFIED",
+          "openObject(efs, ids.file)  // FILE again: the revision from the record cache, its header read for revisionPublisher",
         );
         const f = await fileOf(efs, put.file);
         const blocked = await readBytes(efs, f);
@@ -441,6 +442,8 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
         expect(blocked.blockedOrigins).toEqual(["https://files.example"]);
         const once = await readBytes(efs, f, { allowOrigins: ["https://files.example"] });
         expect(once.grade).toBe("VERIFIED");
+        const again = await fileOf(efs, put.file); // warm: the record cache's body, its header read here
+        expect(again.revisionPublisher).toBe(f.revisionPublisher);
       },
       serveHttps,
     );
