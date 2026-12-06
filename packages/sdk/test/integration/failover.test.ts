@@ -132,6 +132,7 @@ describe("web3://: an unusable reply from one endpoint tries the next", () => {
     file: readme.subjectId as SubjectId,
     revision: `0x${"11".repeat(32)}` as RecordId,
     author: null,
+    revisionPublisher: `0x${"0".repeat(64)}` as never,
     size: BigInt(readme.length),
     sha256: readme.sha256 as Hex,
     layout: "external",

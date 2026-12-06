@@ -64,6 +64,7 @@ describe("streamUnverified (browser)", () => {
       file: `0x${"01".repeat(32)}` as SubjectId,
       revision: `0x${"02".repeat(32)}` as RecordId,
       author: null,
+      revisionPublisher: `0x${"0".repeat(64)}` as never,
       size: BigInt(text.length),
       sha256: `0x${digest}`,
       layout: "external",

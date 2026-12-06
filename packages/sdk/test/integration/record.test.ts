@@ -150,6 +150,7 @@ describe.runIf(RECORD)("record fixtures", () => {
       file: subject("remote.txt"),
       revision: `0x${"11".repeat(32)}` as RecordId,
       author: null,
+      revisionPublisher: `0x${"0".repeat(64)}` as never,
       size: BigInt(text.length),
       sha256: sha256(text),
       layout: "external",

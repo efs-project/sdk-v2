@@ -158,6 +158,8 @@ export async function checkRetrieval(
       file: `0x${"0".repeat(64)}` as OpenedFile["file"],
       revision: `0x${"0".repeat(64)}` as RecordId,
       author: null,
+      // a stand-in revision for the fetch only (never returned): no record, so no publisher
+      revisionPublisher: `0x${"0".repeat(64)}` as OpenedFile["revisionPublisher"],
       size: input.length,
       sha256: sha,
       layout: "external",

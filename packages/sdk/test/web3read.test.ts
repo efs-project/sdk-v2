@@ -85,6 +85,7 @@ const file = (size: bigint): OpenedFile => ({
   file: `0x${"01".repeat(32)}` as SubjectId,
   revision: `0x${"02".repeat(32)}` as RecordId,
   author: null,
+  revisionPublisher: `0x${"0".repeat(64)}` as never,
   size,
   sha256: `0x${"cc".repeat(32)}` as Hex,
   layout: "external",

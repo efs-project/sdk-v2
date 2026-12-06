@@ -40,6 +40,7 @@ const openedAt = (locator: string, bytes: Uint8Array): OpenedFile => ({
   file: ZERO as unknown as OpenedFile["file"],
   revision: ZERO,
   author: null,
+  revisionPublisher: `0x${"0".repeat(64)}` as never,
   size: BigInt(bytes.length),
   sha256: sha256(bytes) as Hex,
   layout: "external",

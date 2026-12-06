@@ -3,11 +3,11 @@
 // parent word of a files-child/1 edit) back to the file's first revision, newest first, at one block. One parent chain
 // only: other authors' edits from the same base are siblings, not this revision's history (fileVersions lists every
 // author's version).
-import type { Basis } from "../chain/pool.js";
+import type { Basis, Step } from "../chain/pool.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import type { RecordId, SubjectId } from "../core/hex.js";
+import type { PrincipalId, RecordId, SubjectId } from "../core/hex.js";
 import {
   type Ctx,
   descriptorRefusals,
@@ -17,6 +17,7 @@ import {
   type RevisionRef,
   resolveRevision,
 } from "./bytes.js";
+import { publishersAt } from "./publisher.js";
 import { revisionRefOf } from "./refs.js";
 
 /**
@@ -126,20 +127,44 @@ export async function revisionHistory(
     efs._internal.pool,
     async (s) => {
       const revisions: OpenedFile[] = [];
+      // Every revision's publisher, in one batch at this block (files/publisher.ts): a failed read fails the walk.
+      const published = async (): Promise<Step<OpenedFile[]>> => {
+        const got = await publishersAt(
+          efs,
+          s,
+          basis,
+          revisions.map((v) => ({ id: v.revision })),
+          () => {
+            ctx.requests += 1;
+          },
+        );
+        if (!got.ok) return got;
+        return {
+          ok: true,
+          value: revisions.map((v, i) => ({
+            ...v,
+            revisionPublisher: got.value[i] as PrincipalId,
+          })),
+        };
+      };
       let id: RecordId | undefined = start.recordId;
       let file: SubjectId | undefined = start.file;
       while (id !== undefined && revisions.length < max) {
-        const step = await resolveRevision(ctx, s, basis, id, file, null);
+        // each publisher is read below, all in one batch at this block
+        const step = await resolveRevision(ctx, s, basis, id, file, null, false);
         if (!step.ok) return step;
         const v = step.value;
         if (v.status !== "PRESENT") {
           if (!revisions.length) return { ok: true, value: { first: v } };
           // Hash-checked data the chain admitted, whose descriptor 0.1 can't open: the history stops here, as it is.
-          if (v.status === "INVALID" && v.reason && descriptorRefusals.has(v.reason))
+          if (v.status === "INVALID" && v.reason && descriptorRefusals.has(v.reason)) {
+            const done = await published();
+            if (!done.ok) return done;
             return {
               ok: true,
-              value: { revisions, unreadable: { revision: id, reason: v.reason } },
+              value: { revisions: done.value, unreadable: { revision: id, reason: v.reason } },
             };
+          }
           return {
             ok: false,
             retryElsewhere: true,
@@ -154,7 +179,12 @@ export async function revisionHistory(
         file = v.file.file;
         id = v.file.parent;
       }
-      return { ok: true, value: id === undefined ? { revisions } : { revisions, next: id } };
+      const done = await published();
+      if (!done.ok) return done;
+      return {
+        ok: true,
+        value: id === undefined ? { revisions: done.value } : { revisions: done.value, next: id },
+      };
     },
     o,
   );

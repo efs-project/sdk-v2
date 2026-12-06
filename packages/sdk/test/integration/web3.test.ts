@@ -41,6 +41,7 @@ const at = (uri: string, name: string, over: Partial<OpenedFile> = {}): OpenedFi
   file: seed(name).subjectId as SubjectId,
   revision: `0x${"11".repeat(32)}` as RecordId,
   author: null,
+  revisionPublisher: `0x${"0".repeat(64)}` as never,
   size: BigInt(seed(name).length),
   sha256: seed(name).sha256 as Hex,
   layout: "external",

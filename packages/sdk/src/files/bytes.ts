@@ -53,6 +53,7 @@ import { clearTimer, setTimer } from "../core/platform.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
+import { publishersAt } from "./publisher.js";
 import { openedOf, openTargetOf } from "./refs.js";
 import { digestSiblings, externalLocation } from "./siblings.js";
 import { readWeb3 } from "./web3read.js";
@@ -95,6 +96,13 @@ export interface OpenedFile {
    */
   parent?: RecordId;
   author: PrincipalId | null;
+  /**
+   * The principal that first published this revision record (its first admission's publication), read at the same
+   * block as the rest of the open. Not `author`, which is whose HEAD decided this view (null for a revision opened
+   * directly): after someone adopts another's revision (their HEAD names it, nothing republished) the two differ, and
+   * a reader shows "A's version, chosen by B". Equal for an ordinary edit, and for a revert to your own revision.
+   */
+  revisionPublisher: PrincipalId;
   size: bigint;
   sha256: Hex;
   layout: "inline" | "chunk" | "span" | "external" | "remote";
@@ -400,6 +408,12 @@ export async function resolveRevision(
   revisionId: Hex,
   fileSubject: Hex | undefined,
   author: PrincipalId | null,
+  /**
+   * Read the revision's publisher here (default). False only for a caller that never returns this OpenedFile
+   * (planEditFile reads the base's content) or reads every publisher in one batch afterwards (revisionHistory): the
+   * field is then the zero word until that caller fills it.
+   */
+  readPublisher = true,
 ): Promise<Step<RevisionOpen>> {
   const efs = ctx.efs;
   const rev = await readOne(ctx, s, basis, revisionId);
@@ -457,11 +471,25 @@ export async function resolveRevision(
         ),
       },
     };
+  // Who first published the revision, at this same basis (never a fallback to `author`: a failed read fails the open).
+  const published: Step<PrincipalId[]> = !readPublisher
+    ? { ok: true, value: [ZERO_WORD as PrincipalId] }
+    : await publishersAt(
+        efs,
+        s,
+        basis,
+        [{ id: revisionId, firstAdmission: rev.value.firstAdmission }],
+        () => {
+          ctx.requests += 1;
+        },
+      );
+  if (!published.ok) return published;
   const base = {
     file: lower((fileSubject ?? decoded.file) as Hex) as SubjectId,
     revision: revisionId as RecordId,
     ...(decoded.parent ? { parent: lower(decoded.parent) as RecordId } : {}),
     author,
+    revisionPublisher: published.value[0] as PrincipalId,
   };
   if (decoded.form === "inline") {
     return {

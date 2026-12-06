@@ -572,6 +572,22 @@ trailing "/") or no names is MISUSE.
 - **`readJson`** parses that text (`JSON.parse`): `VERIFIED { text, value }`, `NOT_JSON` (`stage: "decode"`, with the
   text) or `NOT_TEXT`.
 
+### Who published a revision (`revisionPublisher`, 0.1)
+
+Every `OpenedFile`, and every PRESENT row of `fileVersions` (`lens`, `creator`, `public.rows`), carries
+`revisionPublisher`: the principal that first published the revision record, read at the same block as the rest of
+the read. It is not `author`, which is whose HEAD decided the view. The two differ once someone adopts another's
+revision (their HEAD names it, nothing is republished): show "A's version, chosen by B". They are equal for an
+ordinary edit and for a revert to your own revision.
+
+- **Cost:** the chain has no one read for it: the record header's first admission, then that admission's publication
+  (`LedgerReads.admission`), then its evidence (`LedgerReads.evidence`). An open adds two chained calls (three when the
+  revision's body came from the record cache), `fileVersions` and `revisionHistory` three batched calls per page
+  whatever the row count. It is read fresh every time: 0.1 reads pin `latest`, and a cache kept only once final would
+  never fill.
+- **Never a fallback:** a publisher that can't be read fails the read like any other (`UNKNOWN`, with the reason);
+  the field is never dropped or copied from `author`.
+
 ### A revision's history (`revisionHistory`, 0.1)
 
 `OpenedFile.parent` is the revision an edit was made from (the parent word of a files-child/1 record); a file's first
@@ -580,8 +596,8 @@ links from one revision back to the file's first, newest first, every revision r
 
 - **One parent chain.** It is that revision's line, not the file's whole history: other authors' edits of the same base
   are siblings, not ancestors, and are not listed. `fileVersions` lists every author's version.
-- **`revisions`**: `OpenedFile`s, opened as `openFile` opens a revision link, so `author` is null (a revision record
-  doesn't say who saved it).
+- **`revisions`**: `OpenedFile`s, opened as `openFile` opens a revision link, so `author` is null (no HEAD decided
+  them); each `revisionPublisher` is who first published it, all read in one batch.
 - **`coverage`**: `{ state: "COMPLETE" }` when the walk reached the first revision; `{ state: "PARTIAL", why:
   "MORE_PAGES" }` when it read `max` revisions (default 32, at most `MAX_HISTORY_PAGE`, 100: a bound per call, not on
   the history; pass `next` to continue) and there is an older one, named by `next`, a `RevisionRef` to pass back to

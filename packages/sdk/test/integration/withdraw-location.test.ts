@@ -192,6 +192,7 @@ const fileOf = (bytes: Uint8Array): OpenedFile => ({
   file: ZERO_WORD as OpenedFile["file"],
   revision: ZERO_WORD as OpenedFile["revision"],
   author: null,
+  revisionPublisher: `0x${"0".repeat(64)}` as never,
   size: BigInt(bytes.length),
   sha256: sha256(bytes),
   layout: "inline",

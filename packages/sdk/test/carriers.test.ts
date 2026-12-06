@@ -131,6 +131,7 @@ const file = (uri: string): OpenedFile => ({
   file: `0x${"01".repeat(32)}` as SubjectId,
   revision: `0x${"02".repeat(32)}` as RecordId,
   author: null,
+  revisionPublisher: `0x${"0".repeat(64)}` as never,
   size: BigInt(TEXT.length),
   sha256: sha256(TEXT) as Hex,
   layout: "external",

@@ -22,6 +22,10 @@ depend on anything in this repository yet.
   `checkPlan` (packages/sdk/src/actions/plan.ts:75-76) lower-cases `plan.ledger`, `plan.realmId` and `plan.principal`
   before it checks they are strings, so a journal record or app-supplied plan with a non-string there throws a
   TypeError instead of RECORD_DAMAGED. Nothing is sent either way; the account field is already checked first.
+- **`revisionPublisher` costs two chained calls an open** (PM 2026-12-06). The chain has no one read for who
+  published a record, so an open reads the first admission's publication, then its evidence (three batched calls a
+  page for `fileVersions` and `revisionHistory`), fresh each time. For the next contracts batch: a periphery
+  `recordPublisher(ledger, ids[])` read would make it one call.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, James).** Until it is ruled, the interim `foldWord` trims, joins and lowercases all-ASCII

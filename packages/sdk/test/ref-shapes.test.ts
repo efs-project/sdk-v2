@@ -42,6 +42,7 @@ const opened: OpenedFile = {
   file: SUBJECT,
   revision: REVISION,
   author: null,
+  revisionPublisher: `0x${"0".repeat(64)}` as never,
   size: 3n,
   sha256: `0x${"cc".repeat(32)}` as Hex,
   layout: "inline",

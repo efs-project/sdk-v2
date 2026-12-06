@@ -34,6 +34,7 @@ import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState, strictlyIncreasing } from "../protocol/status.js";
 import { type Ctx, decodeHead, type Evidence, type FileRef, headCall } from "./bytes.js";
 import { decodeCreator, subjectInfoCall } from "./folders.js";
+import { publishersAt } from "./publisher.js";
 import { fileRefOf } from "./refs.js";
 
 const callOf = (
@@ -103,8 +104,27 @@ export interface FileVersionsOpts extends CallOpts {
  * efs.lens.displayOf(author) is what to show.
  */
 export type FileVersion =
-  | { author: PrincipalId; state: "PRESENT"; revision: RecordId; creator: boolean }
+  | {
+      author: PrincipalId;
+      state: "PRESENT";
+      revision: RecordId;
+      /**
+       * The principal that first published `revision`, read at the same block. Differs from `author` when the author
+       * adopted another's revision (their HEAD names it, nothing republished): show "A's version, chosen by B".
+       */
+      revisionPublisher: PrincipalId;
+      creator: boolean;
+    }
   | { author: PrincipalId; state: "MASKED" | "RELEASED"; creator: boolean };
+/** A version before its revision's publisher is read (every row gets one, in one batch, at the read's block). */
+type DraftVersion =
+  | Omit<Extract<FileVersion, { state: "PRESENT" }>, "revisionPublisher">
+  | Exclude<FileVersion, { state: "PRESENT" }>;
+type DraftPublic =
+  | Extract<PublicVersions, { status: "UNKNOWN" }>
+  | (Omit<Extract<PublicVersions, { status: "PRESENT" }>, "rows"> & {
+      rows: readonly DraftVersion[];
+    });
 /** A Lens author's version, with their place in the Lens. */
 export type LensVersion = FileVersion & { lensIndex: number };
 
@@ -207,7 +227,7 @@ function versionOf(
   h: RawHead,
   creator: PrincipalId | null,
   includeRemoved: boolean,
-): FileVersion | null {
+): DraftVersion | null {
   const state = headState(h.state);
   const isCreator = author === creator;
   if (state === "BOUND")
@@ -315,7 +335,7 @@ export async function fileVersions(
         return badReply("headsAt (one head per Lens author)");
       const heads = lensHeads.value[3];
 
-      const lens: LensVersion[] = [];
+      const lens: (DraftVersion & { lensIndex: number })[] = [];
       for (const [i, p] of principals.entries()) {
         const v = versionOf(p, heads[i] as RawHead, creator, includeRemoved);
         if (v) lens.push({ ...v, lensIndex: i });
@@ -350,7 +370,7 @@ export async function fileVersions(
 
       // 2. The creator's head, when the creator is not in the Lens.
       const creatorApart = !principals.includes(creator);
-      let creatorRow: FileVersion | undefined;
+      let creatorRow: DraftVersion | undefined;
       let creatorBound = false;
       if (creatorApart) {
         ctx.requests += 1;
@@ -372,17 +392,43 @@ export async function fileVersions(
       }
 
       // 3. The public tier.
-      const unknown = (why: Reason): PublicVersions => ({ status: "UNKNOWN", reason: why });
-      const done = (pub: PublicVersions): Step<Read> => ({
-        ok: true,
-        value: {
-          absent: false,
-          decision,
-          lens,
-          ...(creatorRow ? { creator: creatorRow } : {}),
-          public: pub,
-        },
-      });
+      const unknown = (why: Reason): DraftPublic => ({ status: "UNKNOWN", reason: why });
+      // Every shown revision's publisher, in one batch at this block (files/publisher.ts); a failed read fails the
+      // whole read (UNKNOWN), never a row without one.
+      const done = async (pub: DraftPublic): Promise<Step<Read>> => {
+        const pubRows = pub.status === "PRESENT" ? pub.rows : [];
+        const all: DraftVersion[] = [...lens, ...(creatorRow ? [creatorRow] : []), ...pubRows];
+        const shown = all.filter((v) => v.state === "PRESENT") as Extract<
+          DraftVersion,
+          { state: "PRESENT" }
+        >[];
+        const unique = [...new Set(shown.map((v) => v.revision))];
+        const got = await publishersAt(
+          efs,
+          s,
+          basis,
+          unique.map((id) => ({ id })),
+          () => {
+            ctx.requests += 1;
+          },
+        );
+        if (!got.ok) return got;
+        const by = new Map(unique.map((id, i) => [id, got.value[i] as PrincipalId]));
+        const fill = <T extends DraftVersion>(v: T): T & FileVersion =>
+          (v.state === "PRESENT"
+            ? { ...v, revisionPublisher: by.get(v.revision) as PrincipalId }
+            : v) as T & FileVersion;
+        return {
+          ok: true,
+          value: {
+            absent: false,
+            decision,
+            lens: lens.map(fill),
+            ...(creatorRow ? { creator: fill(creatorRow) } : {}),
+            public: pub.status === "PRESENT" ? { ...pub, rows: pub.rows.map(fill) } : pub,
+          },
+        };
+      };
       if (!family || !indexAddr)
         return done(
           unknown(
@@ -429,7 +475,7 @@ export async function fileVersions(
       let found = c ? c.found : 0;
       const n = Math.min(limit, start);
       const from = start - n;
-      const rows: FileVersion[] = [];
+      const rows: DraftVersion[] = [];
       let lowest = c?.lowest ?? "";
       if (n > 0) {
         ctx.requests += 1;

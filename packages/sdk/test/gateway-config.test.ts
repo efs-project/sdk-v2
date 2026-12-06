@@ -68,6 +68,7 @@ describe("gateway lists at createEfs", () => {
       file: `0x${"01".repeat(32)}` as SubjectId,
       revision: `0x${"02".repeat(32)}` as RecordId,
       author: null,
+      revisionPublisher: `0x${"0".repeat(64)}` as never,
       size: 1n,
       sha256: sha256(text) as Hex,
       layout: "external",

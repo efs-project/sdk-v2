@@ -340,7 +340,8 @@ export async function planEditFile(
         };
       // Read the base at this basis, always: it must be a revision of this file (the HEAD law; a HEAD bound to another
       // file's revision is refused, never edited), and it gives the media type to keep unless the caller named one.
-      const b = await resolveRevision(ctx, s, basis, base, file, h.author);
+      // (its publisher is not read: only the base's content is used, and it is never returned)
+      const b = await resolveRevision(ctx, s, basis, base, file, h.author, false);
       if (!b.ok) return b;
       if (b.value.status !== "PRESENT")
         return {

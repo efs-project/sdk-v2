@@ -185,6 +185,7 @@ describe("reads with other locations", () => {
     file: `0x${"01".repeat(32)}` as SubjectId,
     revision: `0x${"02".repeat(32)}` as RecordId,
     author: AUTHOR,
+    revisionPublisher: `0x${"0".repeat(64)}` as never,
     size: BigInt(size),
     sha256: sha256(TEXT) as Hex,
     layout: "external",
