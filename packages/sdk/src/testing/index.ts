@@ -15,6 +15,10 @@
  * Write flows also carry a wallet half (`wallet`): the EIP-1193 requests the writer made of the wallet, in order, with
  * the wallet's result or error. `replayProvider(t)` answers them by the same matching rule, so a fake wallet plus
  * `replayFetch(t)` replays a whole edit (plan, approval, send, settle) with no chain and no wallet.
+ * Replays of writes need the consumer's clock at the recording's time: a send is refused before the wallet is asked
+ * once the device's clock is past its plan's deadline (the basis block's timestamp + 15 minutes; CHAIN_STALLED),
+ * so a transcript replayed on the real clock stops sending about 15 minutes after it was recorded. Shift the
+ * consumer's `Date` (not `performance`) to start at the first recorded head's timestamp.
  *
  * A replay whose head moves only with the event that moved it: record with `createRecorder(fetch, provider)` (both
  * halves and the harness's `mark(label)` in one sequence: `seq` on every call, `marks`), and replay with

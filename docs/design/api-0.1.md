@@ -2017,7 +2017,11 @@ order, as `{ method, params, result | error }`. `replayProvider(t)` (`@efs/sdk/t
 matching rule as the RPC half, and throws recorded errors with their `code`. So a page wired to
 `createEfs({ fetch: replayFetch(t) })` and a wallet backed by `replayProvider(t)` replays a whole edit with no chain and
 no wallet, provided it follows `steps` exactly: the same calls in the same order, with the same options. Blocks mined
-between steps are already in the recorded answers. The cases edit `ids.file` (docs/readme.txt) as `ids.account` (the
+between steps are already in the recorded answers. Replays of writes also need the consumer's clock at the recording's time: a send is refused before the
+wallet is asked once the device's clock is past its plan's deadline (the basis block's timestamp + 15 minutes,
+CHAIN_STALLED), so on the real clock a transcript stops sending about 15 minutes after it was recorded. Shift the
+consumer's `Date`, and only `Date`, to start at the first recorded head's timestamp (Playwright's `page.clock` also
+fakes `performance`). The cases edit `ids.file` (docs/readme.txt) as `ids.account` (the
 fixture principal) from `ids.base` to the bytes of `ids.text`, giving `ids.revision`:
 - `edit-one-approval`: open → planEditFile → runSequence → COMPLETE (`final: false`, "Saved · confirming") → the new
   HEAD reads back.
