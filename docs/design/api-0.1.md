@@ -1168,8 +1168,10 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     gas in a reservoir. It measures a fresh, cold `SSTORE` with `GAS` before and after. A measured opcode price is the
     same whether or not a client applies the cap to `eth_call`.
   - **Classification:** within bands of each schedule's price (`FRESH_SLOT_GAS`, from the contracts'
-    `test/vectors/gas-schedules.json`): prague about 22,100, amsterdam about 110,020 (12,100 + 97,920 state gas).
-    Outside every band is no known schedule, never the nearest.
+    `test/vectors/gas-schedules.json`): prague about 22,100, amsterdam about 110,020 (12,100 + 97,920 state gas),
+    shanghai (the shanghai edition) 22,100. Outside every band is no known schedule, never the nearest. A reading
+    that fits several (prague and shanghai) passes for a document naming any of them; a mismatch's `chain` is then
+    the first in the SDK's order (prague), and the detail names them all.
   - **A mismatch:** the planners (UNKNOWN), `planPublication` (REFUSED) and sends (NOT_SENT) refuse with
     `UNSUPPORTED_PROFILE` (`retry: "never"`), naming both (`document: prague, chain: amsterdam`), with
     `reason.feeSchedule: { document, chain, freshSlotGas }`. The measured schedule is never adopted.
@@ -1296,6 +1298,12 @@ the same actions without the count, and plans the same batch).
   refuses (`UNSUPPORTED_PROFILE`) rather than guess when the document has no `chain` block or names a schedule this
   SDK was not generated with. Where the cap counts execution gas only (amsterdam), `model` is the execution-gas fit
   and `model.total` the whole, which must also fit `blockGasLimit`.
+- **Schedules this SDK carries:** prague and amsterdam from the contracts snapshot it is generated from, and shanghai
+  from the shanghai edition: the contracts' Shanghai build (Humanode Testnet 5), vendored from its own commit
+  (`protocol-inputs/editions/shanghai/`, `PROTOCOL_INPUTS.editions`). An edition may add only the schedule it is named
+  after, and only while its ABIs, errors and constants are the main snapshot's; codegen refuses it otherwise. So a
+  Testnet 5 document (`feeSchedule: "shanghai"`, a fixed base fee, a 30M cap) plans like any other: the chain's
+  differences are the document and the schedule, never a branch in a planner.
 - **Order and grouping:** order is kept, so a record is never published after something that references it.
   Consecutive actions sharing a `group` are never split, so a file's finish appears atomically.
 - **Refusals** name the index: a body over the record limit is `LIMIT_EXCEEDED`, and a group too big for any

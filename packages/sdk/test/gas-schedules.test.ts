@@ -8,17 +8,22 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { GAS_SCHEDULES } from "../src/generated/gas.ts";
 
-const vectors = JSON.parse(
-  readFileSync(
-    join(import.meta.dirname, "../../../protocol-inputs/contracts/test/vectors/gas-schedules.json"),
-    "utf8",
-  ),
-) as {
+type Vectors = {
   schedules: Record<
     string,
     { freshSlot: { executionGas: number }; rewriteColdSlot: { executionGas: number } }
   >;
 };
+const vectorsAt = (dir: string) =>
+  JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, "../../../protocol-inputs", dir, "test/vectors/gas-schedules.json"),
+      "utf8",
+    ),
+  ) as Vectors;
+// Each schedule's storage prices from the snapshot it came from: the main one, or the edition named after it.
+const vectors = vectorsAt("contracts");
+const shanghai = vectorsAt("editions/shanghai");
 
 describe("the floor prices are the fee schedules' storage prices", () => {
   const schedules = GAS_SCHEDULES as unknown as Record<
@@ -27,7 +32,7 @@ describe("the floor prices are the fee schedules' storage prices", () => {
   >;
   for (const [name, s] of Object.entries(schedules))
     it(name, () => {
-      const v = vectors.schedules[name];
+      const v = (name === "shanghai" ? shanghai : vectors).schedules[name];
       if (!v) throw new Error(`gas-schedules.json has no ${name}`);
       expect(s.floor?.limits).toMatchObject({
         floorFreshGas: v.freshSlot.executionGas,

@@ -24,8 +24,9 @@ export interface Reason {
   served?: readonly { endpoint: string; blockNumber: bigint }[];
   /**
    * Set when the deployment document's fee schedule does not match the chain (UNSUPPORTED_PROFILE): the document's
-   * schedule, the one the chain's storage pricing matches (null: none this SDK knows), and the measured price of a
-   * fresh storage slot.
+   * schedule, the one the chain's storage pricing matches (null: none this SDK knows; the first in the SDK's order,
+   * the main snapshot's before an edition's, when it matches several, as prague and shanghai price a slot alike: the
+   * detail names them all), and the measured price of a fresh storage slot.
    */
   feeSchedule?: { document: string; chain: string | null; freshSlotGas: bigint };
   /**

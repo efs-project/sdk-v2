@@ -147,5 +147,16 @@
       "tools/gas-plan.mjs": "45d5621bf392719519ed8e911b34c2bf886561a64fcd86e1da39b8508a86b891",
       "vectors/layout.json": "faf24b138bff4c623dafae929f45239458d909812d64ad0a436e5670bb9607e8"
     }
+  },
+  "editions": {
+    "shanghai": {
+      "repo": "https://github.com/efs-project/contracts-v2",
+      "commit": "a00ca2f39806cc4f1d16916ac179c548e15f8ebe",
+      "files": {
+        "gas/model.json": "47b1de60602002ca20e7b47a92abd8742514d198133769769c6a0bec4c5572bd",
+        "release/release.json": "e1fea933a4bde44c094ce2639f22c7230f7aa4474c075874606d782c38c6bb81",
+        "test/vectors/gas-schedules.json": "4912d7ffee41a51de96f4b6b4e36fbcaea2df143e2e9ac21759dca1223568795"
+      }
+    }
   }
 }

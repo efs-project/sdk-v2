@@ -101,7 +101,9 @@ describe("the fee-schedule check", () => {
     expect(p.state.probes).toBe(1); // one call, once: the fixture and `pnpm dev` are not slowed
     const m = efs._internal.schedule.last;
     expect(m?.schedule).toBe("prague");
-    expect(classifySchedule(m?.measured ?? 0n)).toBe("prague");
+    // shanghai prices a fresh slot alike: the reading fits both, and the document (prague) decides
+    expect(classifySchedule(m?.measured ?? 0n)).toBeNull();
+    expect(m?.schedules).toEqual(["prague", "shanghai"]);
     expect(m && m.measured - 8n).toBe(22_100n); // a fresh, cold SSTORE on prague
     expect(Date.now() - started).toBeLessThan(5_000);
   });

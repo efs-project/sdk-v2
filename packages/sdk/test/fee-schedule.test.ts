@@ -23,8 +23,10 @@ import { FRESH_SLOT_GAS } from "../src/generated/gas.ts";
 
 describe("classifying a measured fresh-slot price", () => {
   it("prague's 22,100 and amsterdam's 110,020 (each plus the probe's 8) are their schedules", () => {
-    expect(FRESH_SLOT_GAS).toEqual({ prague: 22_100, amsterdam: 110_020 });
-    expect(classifySchedule(22_108n)).toBe("prague");
+    // shanghai (the shanghai edition) prices a slot as prague does: a 22,108 reading is both, and the document decides
+    expect(FRESH_SLOT_GAS).toEqual({ prague: 22_100, amsterdam: 110_020, shanghai: 22_100 });
+    expect(classifySchedule(22_108n)).toBeNull();
+    expect(matchingSchedules(22_108n)).toEqual(["prague", "shanghai"]);
     expect(classifySchedule(110_028n)).toBe("amsterdam");
     // This probe's own reading on Sepolia (both backends, see the header), and the contracts dev's loop (110,068).
     expect(classifySchedule(110_028n)).toBe("amsterdam");

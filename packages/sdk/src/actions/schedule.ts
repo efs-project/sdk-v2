@@ -146,7 +146,8 @@ export async function checkFeeSchedule(
     m = {
       at: now(),
       measured: r.value,
-      schedule: classifySchedule(r.value),
+      // the first match, in the SDK's order (the main snapshot's schedules before an edition's), when it fits several
+      schedule: matchingSchedules(r.value)[0] ?? null,
       schedules: matchingSchedules(r.value),
     };
     cache.last = m;

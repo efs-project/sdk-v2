@@ -4,5 +4,8 @@
 /** The contracts commit (and, once release pinning starts, the release digest) this SDK build was generated from. */
 export const PROTOCOL_INPUTS = {
   "contractsCommit": "b2b7e2135c9903c7ac96feb776e124ab01b41c08",
-  "releaseDigest": null
+  "releaseDigest": null,
+  "editions": {
+    "shanghai": "a00ca2f39806cc4f1d16916ac179c548e15f8ebe"
+  }
 } as const;
