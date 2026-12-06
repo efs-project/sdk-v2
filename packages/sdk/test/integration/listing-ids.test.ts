@@ -737,10 +737,23 @@ describe("listing ids round-trip (fixture)", () => {
       lensIndex: 0,
     });
     expect(vs.lens).toEqual([
-      { author: pW, state: "PRESENT", revision: inner.revision, creator: true, lensIndex: 0 },
+      {
+        author: pW,
+        state: "PRESENT",
+        revision: inner.revision,
+        revisionPublisher: pW, // each version here is its author's own edit
+        creator: true,
+        lensIndex: 0,
+      },
     ]);
     expect(present(vs.public).rows).toEqual([
-      { author: pV, state: "PRESENT", revision: innerV.revision, creator: false },
+      {
+        author: pV,
+        state: "PRESENT",
+        revision: innerV.revision,
+        revisionPublisher: pV,
+        creator: false,
+      },
     ]);
     for (const [who, rev] of [
       [pW, inner.revision],

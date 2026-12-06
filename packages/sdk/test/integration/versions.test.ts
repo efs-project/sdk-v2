@@ -110,10 +110,12 @@ const saveVersion = async (who: typeof C, text: string) => {
   revisions.set(who.address, mine.file.revision);
 };
 const rev = (who: typeof C) => revisions.get(who.address) as RecordId;
+// every version here is its author's own edit, so its publisher is its author (an adopted one: adopt.test.ts)
 const present = (who: typeof C, creator = false) => ({
   author: p(who),
   state: "PRESENT",
   revision: rev(who),
+  revisionPublisher: p(who),
   creator,
 });
 
