@@ -73,6 +73,9 @@ describe("RPC transcript replay", () => {
     const b = await readBytes(efs, f);
     expect(b.grade).toBe("VERIFIED");
     expect(b.bytes?.length).toBe(Number(f.size));
+    // back to the same link in the same client (client dev 2026-12-06): the warm open's header read is recorded
+    const again = await opened(efs, t.ids["file"] as string);
+    expect([again.revision, again.revisionPublisher]).toEqual([f.revision, f.revisionPublisher]);
     expect(replay.misses).toEqual([]);
   });
 
@@ -80,6 +83,7 @@ describe("RPC transcript replay", () => {
     const t = load("open-absent");
     const { efs, replay } = client(t);
     expect((await openObject(efs, t.ids["file"] as SubjectId)).status).toBe("ABSENT_PROVEN");
+    expect((await openObject(efs, t.ids["file"] as SubjectId)).status).toBe("ABSENT_PROVEN"); // the same link again
     expect(replay.misses).toEqual([]);
   });
 
@@ -106,6 +110,8 @@ describe("RPC transcript replay", () => {
     expect(r.grade).toBe("VERIFIED");
     expect(r.bytes?.length).toBe(20);
     expect((await readBytes(efs, f)).grade).toBe("VERIFIED");
+    const again = await opened(efs, t.ids["file"] as string); // the same link again: the warm open
+    expect([again.revision, again.revisionPublisher]).toEqual([f.revision, f.revisionPublisher]);
     expect(replay.misses).toEqual([]);
   });
 

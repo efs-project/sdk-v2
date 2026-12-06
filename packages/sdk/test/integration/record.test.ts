@@ -336,14 +336,18 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
     };
     await record(
       "open-inline",
-      "openObject(docs/readme.txt) → FILE, its open PRESENT inline, then readBytes → VERIFIED",
+      "openObject(docs/readme.txt) → FILE, its open PRESENT inline, then readBytes → VERIFIED → openObject again " +
+        "(warm record cache)",
       { file: inline },
       async (efs, steps) => {
         steps.push(
           "openObject(efs, ids.file)  // FILE; opened = result.open",
           "readBytes(efs, opened.file)",
+          "openObject(efs, ids.file)  // FILE again: the revision from the record cache, its header read for revisionPublisher",
         );
-        expect((await readBytes(efs, await fileOf(efs, inline))).grade).toBe("VERIFIED");
+        const f = await fileOf(efs, inline);
+        expect((await readBytes(efs, f)).grade).toBe("VERIFIED");
+        expect((await fileOf(efs, inline)).revisionPublisher).toBe(f.revisionPublisher); // warm
       },
     );
     await record(
@@ -371,17 +375,19 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
     await record(
       "open-span",
       "openObject(docs/big.bin, 20,000 bytes, span tree) → FILE, its open PRESENT; readRange(8150, 20) across a " +
-        "chunk edge and readBytes → VERIFIED",
+        "chunk edge and readBytes → VERIFIED → openObject again (warm record cache)",
       { file: span },
       async (efs, steps) => {
         steps.push(
           "openObject(efs, ids.file)  // FILE; opened = result.open",
           "readRange(efs, opened.file, { offset: 8150n, length: 20n })",
           "readBytes(efs, opened.file)",
+          "openObject(efs, ids.file)  // FILE again: the revision from the record cache, its header read for revisionPublisher",
         );
         const f = await fileOf(efs, span);
         expect((await readRange(efs, f, { offset: 8150n, length: 20n })).grade).toBe("VERIFIED");
         expect((await readBytes(efs, f)).grade).toBe("VERIFIED");
+        expect((await fileOf(efs, span)).revisionPublisher).toBe(f.revisionPublisher); // warm
       },
     );
 
