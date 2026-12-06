@@ -10,6 +10,7 @@
       "file": "0xb77c10b50e2745da91a49ed0e29b8d99d985c611eace13656fb442bde9b94065",
       "revision": "0x6ccd600cf21585ebd6a965bdee5352727c39843c09ef410016e8cdc1a48e1eb6",
       "author": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+      "revisionPublisher": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
       "size": {
         "$efs:bigint": "18"
       },
@@ -29,9 +30,9 @@
       "blockNumber": {
         "$efs:bigint": "81"
       },
-      "blockHash": "0x358a0f3dc89ee0123443fbe4de0ac8760519e87f2a9c86b5d24a4bb8c9f572ec",
+      "blockHash": "0xc63cd89c4d4ee5090660cadf2d46524777f00bb0d06141076dff2d5f3ef55e5a",
       "timestamp": {
-        "$efs:bigint": "1796371397"
+        "$efs:bigint": "1796582469"
       },
       "executionSet": "0xbc587f0e8bdade1b5516745f0f8239dd4d03d5de6c91834adbf0239c3c5c3b75",
       "admissions": {
@@ -44,15 +45,15 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 2
+          "ms": 0
         },
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 21
+          "ms": 4
         }
       ],
-      "requests": 3
+      "requests": 5
     }
   }
 }
