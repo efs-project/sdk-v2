@@ -24,11 +24,17 @@ export interface Reason {
   served?: readonly { endpoint: string; blockNumber: bigint }[];
   /**
    * Set when the deployment document's fee schedule does not match the chain (UNSUPPORTED_PROFILE): the document's
-   * schedule, the one the chain's storage pricing matches (null: none this SDK knows; the first in the SDK's order,
-   * the main snapshot's before an edition's, when it matches several, as prague and shanghai price a slot alike: the
-   * detail names them all), and the measured price of a fresh storage slot.
+   * schedule, every schedule the chain's storage pricing matches (`schedules`, in the SDK's order, the main
+   * snapshot's before an edition's; empty: none this SDK knows), and the measured price of a fresh storage slot.
+   * A price can match several (prague and shanghai price a slot alike), so a UI shows the whole list ("prague or
+   * shanghai"), never `chain` alone. `chain` is `schedules[0] ?? null`, kept for older callers.
    */
-  feeSchedule?: { document: string; chain: string | null; freshSlotGas: bigint };
+  feeSchedule?: {
+    document: string;
+    chain: string | null;
+    schedules: readonly string[];
+    freshSlotGas: bigint;
+  };
   /**
    * Set on OVER_TX_GAS_CAP: the estimate, the cap, and how many publications the work needs (so a page can say
    * "split into N"). A save re-splits a part of tag or folder statements itself; this is what it stopped at otherwise.

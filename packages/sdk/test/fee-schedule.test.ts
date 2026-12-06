@@ -71,7 +71,19 @@ describe("classifying a measured fresh-slot price", () => {
       last: { at, measured: 110_028n, schedule: "amsterdam", schedules: ["amsterdam"] },
     };
     const r = await checkFeeSchedule(pool, deployment.deployment, other, {}, () => at);
-    expect(r).toMatchObject({ ok: false, reason: { code: "UNSUPPORTED_PROFILE" } });
+    expect(r).toMatchObject({
+      ok: false,
+      reason: {
+        code: "UNSUPPORTED_PROFILE",
+        feeSchedule: { document: "prague", chain: "amsterdam", schedules: ["amsterdam"] },
+      },
+    });
+    // a price no schedule this SDK knows: chain null, and the list empty (never absent)
+    const none = { last: { at, measured: 60_008n, schedule: null, schedules: [] } };
+    expect(await checkFeeSchedule(pool, deployment.deployment, none, {}, () => at)).toMatchObject({
+      ok: false,
+      reason: { feeSchedule: { document: "prague", chain: null, schedules: [] } },
+    });
   });
 
   it("two schedules' bands overlap only when they price a fresh slot the same", () => {

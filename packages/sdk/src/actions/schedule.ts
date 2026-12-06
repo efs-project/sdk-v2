@@ -165,7 +165,8 @@ export async function checkFeeSchedule(
       ),
       feeSchedule: {
         document: named,
-        chain: m.schedule,
+        chain: m.schedules[0] ?? null,
+        schedules: m.schedules,
         freshSlotGas: m.measured - BigInt(PROBE_OVERHEAD),
       },
     },

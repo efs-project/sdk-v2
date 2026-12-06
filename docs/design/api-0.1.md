@@ -298,7 +298,7 @@ export interface Reason {
   wallet?: WalletMismatch;  // on WALLET_MISMATCH
   floor?: { blockNumber: bigint; blockHash?: Hex };              // on BEHIND: the block the read must reach
   served?: readonly { endpoint: string; blockNumber: bigint }[]; // on BEHIND: each endpoint's head
-  feeSchedule?: { document: string; chain: string | null; freshSlotGas: bigint }; // the document is not the chain's
+  feeSchedule?: { document: string; chain: string | null; schedules: readonly string[]; freshSlotGas: bigint }; // the document is not the chain's
   gas?: { estimate: bigint; cap: bigint; suggestedParts: number }; // on OVER_TX_GAS_CAP: how many publications
   rpcGasCap?: bigint;   // on RPC_ERROR from a send: every endpoint that answered caps eth_estimateGas (--rpc.gascap,
                         // 50M by default) below what the part needs; the lowest cap seen. Add an uncapped endpoint.
@@ -1219,11 +1219,13 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
   - **Classification:** within bands of each schedule's price (`FRESH_SLOT_GAS`, from the contracts'
     `test/vectors/gas-schedules.json`): prague about 22,100, amsterdam about 110,020 (12,100 + 97,920 state gas),
     shanghai (the shanghai edition) 22,100. Outside every band is no known schedule, never the nearest. A reading
-    that fits several (prague and shanghai) passes for a document naming any of them; a mismatch's `chain` is then
-    the first in the SDK's order (prague), and the detail names them all.
+    that fits several (prague and shanghai) passes for a document naming any of them; a mismatch's `schedules` then
+    lists them all in the SDK's order and `chain` is the first (prague).
   - **A mismatch:** the planners (UNKNOWN), `planPublication` (REFUSED) and sends (NOT_SENT) refuse with
     `UNSUPPORTED_PROFILE` (`retry: "never"`), naming both (`document: prague, chain: amsterdam`), with
-    `reason.feeSchedule: { document, chain, freshSlotGas }`. The measured schedule is never adopted.
+    `reason.feeSchedule: { document, chain, schedules, freshSlotGas }`. The measured schedule is never adopted.
+    Show the whole `schedules` list ("this network uses prague or shanghai"), never `chain` alone: one price can fit
+    several schedules. An empty list means none this SDK knows (`chain` null).
   - **When it runs:** on the write path only (planners, `planPublication`, `send`, batches), never on reads.
   - **Caching:** a measurement is kept per client for 10 minutes, so a chain that forks under a long-lived page is
     measured again. A failed probe is UNKNOWN for that call, measured again next time, and never kept.

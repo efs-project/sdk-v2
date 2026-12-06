@@ -115,7 +115,13 @@ describe("the fee-schedule check", () => {
     const why = {
       code: "UNSUPPORTED_PROFILE",
       retry: "never",
-      feeSchedule: { document: "amsterdam", chain: "prague", freshSlotGas: 22_100n },
+      // the chain's price fits prague and shanghai alike: `schedules` names both, for "prague or shanghai"
+      feeSchedule: {
+        document: "amsterdam",
+        chain: "prague",
+        schedules: ["prague", "shanghai"],
+        freshSlotGas: 22_100n,
+      },
     };
     // planPublication (planActions, and every part a save plans)
     const planned = await w.planActions(chunkPart(efs, 3));
