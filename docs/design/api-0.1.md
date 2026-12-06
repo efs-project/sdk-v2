@@ -600,7 +600,8 @@ type AdoptPlanResult =
   your own), `author` (the writer's principal), `expectedRevision`, `previous` (the revision your HEAD shows now; null
   when none, hidden or taken back), `gas { perPart, schedule }` (as an edit's), `chainChecked` and `visibleInLens`
   (false when the Lens leaves you out or an earlier author in it has bound or hidden this HEAD: the save still lands,
-  but that view keeps showing theirs). The part's effect is `files.adopt`.
+  but that view keeps showing theirs; advisory: read at planning and not guarded). The part's effect is `files.adopt`
+  (SequenceEffect `{ kind: "files.adopt", file, revision }`, holding new saves of the file as an edit does).
 - **After it lands:** views through your HEAD read `author` = you and `revisionPublisher` = whoever first published
   the revision.
 
@@ -1914,7 +1915,8 @@ is never a filter that matches nothing, which a scan from the start would report
   entry at the name is not a refusal: the review says what this Lens will show (`visibleInLens`, `shownInstead`,
   `hiddenBy`, and `shownAfter` for the place an entry leaves). Invalid names (checkName) and media types throw MISUSE
   before any read.
-- `SequenceRecord.effect` names the save: `files.create`, `files.createFolder`, `files.move` (its moves),
+- `SequenceRecord.effect` names the save: `files.edit` and `files.adopt` (`file`, `revision`: each holds new saves of
+  that file), `files.create`, `files.createFolder`, `files.move` (its moves),
   `files.remove` (`hide` and its entries), `files.restore`, `files.link` (its entries and their targets),
   `files.unhide` (its entries) or `files.hide` (its entries,
   each with the `author` whose entry it covers when planHideEntries knew it; planLoneHide's have none), each listing

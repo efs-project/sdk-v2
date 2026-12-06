@@ -99,6 +99,8 @@ export interface AdoptReview {
   /**
    * Whether the Lens will show this revision once it lands: the Lens includes you, and no author before you in it has
    * bound or hidden this file's HEAD. False: the save still succeeds, but that view keeps showing the other one.
+   * Advisory: read at planning and never guarded (only your own HEAD is), so a Lens author who states this HEAD
+   * before the save lands can change it. What is written never depends on it.
    */
   visibleInLens: boolean;
 }

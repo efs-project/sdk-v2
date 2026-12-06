@@ -277,7 +277,7 @@ export function partsHashOf(parts: readonly SequencePart[]): Hex {
 const WORD = /^0x[0-9a-fA-F]{64}$/;
 
 /**
- * What a save is for, from its parts' effects: one file edit (every `files.edit` effect names the same file and
+ * What a save is for, from its parts' effects: one file edit or adopt (every `files.edit` or `files.adopt` effect names the same file and
  * revision), one created file or folder, or the entries a move, remove, restore, hide or unhide touches (each listed
  * once). Else undefined: no Files effect, a malformed one, or effects of different kinds (nothing single to name).
  */
@@ -352,6 +352,12 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
         const file = word(e, "file");
         const revision = word(e, "revision");
         return file && revision ? { kind: "files.edit" as const, file, revision } : undefined;
+      });
+    case "files.adopt":
+      return same((e) => {
+        const file = word(e, "file");
+        const revision = word(e, "revision");
+        return file && revision ? { kind: "files.adopt" as const, file, revision } : undefined;
       });
     case "files.create":
       return same((e) => {

@@ -40,6 +40,23 @@ describe("sequenceEffect", () => {
     });
   });
 
+  it("names an adopt (planAdoptRevision's one part) as files.adopt: it holds saves of that file as an edit does", () => {
+    const adopt = (file: string, revision: string): EffectView => ({
+      code: "files.adopt",
+      args: { file, revision, stage: "finish" },
+    });
+    expect(sequenceEffect([part(adopt(FILE, REV))])).toEqual({
+      kind: "files.adopt",
+      file: FILE,
+      revision: REV,
+    });
+    expect(sequenceEffect([part(adopt("readme.txt", REV))])).toBeUndefined();
+    // an adopt and an edit in one save are no single thing to name
+    expect(
+      sequenceEffect([part(adopt(FILE, REV)), part(edit(FILE, REV, "finish"))]),
+    ).toBeUndefined();
+  });
+
   it("is undefined with no edit, a malformed one, or two different edits", () => {
     expect(sequenceEffect([part({ code: "files.put", args: { file: FILE } })])).toBeUndefined();
     expect(sequenceEffect([part(edit("readme.txt", REV, "finish"))])).toBeUndefined();

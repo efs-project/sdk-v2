@@ -163,6 +163,11 @@ export type SequenceEffect =
       /** The revision the edit creates. */
       revision: Hex;
     }
+  /**
+   * Your HEAD on `file` moved to an existing `revision` (planAdoptRevision: nothing published). It holds new saves of
+   * that file as an edit does.
+   */
+  | { kind: "files.adopt"; file: Hex; revision: Hex }
   /** A new file `name` in `folder` (a files-directory/1 record id): the file's subject and first revision. */
   | { kind: "files.create"; folder: Hex; name: string; file: Hex; revision: Hex }
   /** A new folder `name` in `folder`: its directory record id (its permanent link). */

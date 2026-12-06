@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planAdoptRevision } from "../../src/files/adopt.ts";
@@ -109,6 +110,7 @@ describe("planAdoptRevision (fixture)", () => {
     expect(p.parts).toHaveLength(1);
     expect(p.parts[0]?.actions).toHaveLength(1); // the HEAD bind alone: no record published
     expect(p.parts[0]?.effects?.[0]?.code).toBe("files.adopt");
+    expect(sequenceEffect(p.parts)).toEqual({ kind: "files.adopt", file: file.subject, revision });
     // A Lens that puts A first keeps showing A's own HEAD (the same revision, A's version)
     const ab = await planAdoptRevision(efs, wb, { file, revision, lens: { principals: [A, B] } });
     expect(ab.status === "PLANNED" && ab.review.visibleInLens).toBe(false);
@@ -158,6 +160,19 @@ describe("planAdoptRevision (fixture)", () => {
     if (o.status !== "PRESENT") throw new Error(o.status);
     expect([o.file.revision, o.file.author, o.file.revisionPublisher]).toEqual([r2, B, A]);
     expect(new TextDecoder().decode((await readBytes(efs, o.file)).bytes)).toBe("second\n");
+  });
+
+  it("A publishes a newer revision between B's plan and send: B gets exactly the revision B named", async () => {
+    const { file, revision: r1 } = await created(wa, homeOf(ada), `moving-${tag}.txt`, "named\n");
+    const p = await planAdoptRevision(efs, wb, { file, revision: r1, lens: { principals: [B] } });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    const r2 = await edited(wa, file, r1, "newer\n"); // A's HEAD moves on; B's own HEAD (the guarded one) does not
+    expect(await headOf(file, A)).toBe(r2);
+    expect((await wb.runSequence(p.parts)).state).toBe("COMPLETE");
+    const o = await openFile(efs, file, { lens: { principals: [B] } });
+    if (o.status !== "PRESENT") throw new Error(o.status);
+    expect([o.file.revision, o.file.author, o.file.revisionPublisher]).toEqual([r1, B, A]);
+    expect(new TextDecoder().decode((await readBytes(efs, o.file)).bytes)).toBe("named\n");
   });
 
   it("another file's revision, or no record at all, is NOT_A_REVISION: refused before anything is signed", async () => {
