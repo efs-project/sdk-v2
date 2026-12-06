@@ -4,7 +4,8 @@
  * readPath, readText and readJson by path in one call), a
  * revision's history (revisionHistory: its parent chain, newest first), and
  * the edit planner (planEditFile: a new revision of an existing file, for writer.runSequence; revisionOf makes its
- * `base` from the OpenedFile being edited), and normalizeMediaType
+ * `base` from the OpenedFile being edited), planAdoptRevision (make an existing revision, anyone's, your version of the
+ * file: one HEAD bind, nothing published), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
  * Folders and homes (an address as a folder parent, HomeRef): listFolder, lookupEntry and resolvePath read one under
  * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link;
@@ -13,6 +14,13 @@
  * writer.runSequence.
  */
 
+export type {
+  AdoptPlanResult,
+  AdoptReview,
+  AdoptRevisionInput,
+  AdoptRevisionOpts,
+} from "./adopt.js";
+export { planAdoptRevision } from "./adopt.js";
 export type {
   ByteGrade,
   ByteRangeResult,

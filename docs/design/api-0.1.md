@@ -572,6 +572,38 @@ trailing "/") or no names is MISUSE.
 - **`readJson`** parses that text (`JSON.parse`): `VERIFIED { text, value }`, `NOT_JSON` (`stage: "decode"`, with the
   text) or `NOT_TEXT`.
 
+### Adopting a revision (`planAdoptRevision`, 0.1)
+
+`planAdoptRevision(efs, writer, { file, revision, lens? }, opts?)` in `@efs/sdk/files` plans making an existing
+revision of a file your version of it, publishing nothing: one `BIND(HEAD, file, 0 → revision)` with a
+compare-and-swap on your own HEAD binding, in one part. The revision may be anyone's: another author's ("use A's
+version"), or an earlier one of your own (going back); current or not. `revision` is a record id, as a `fileVersions`
+row's `revision`, a `revisionHistory` entry's or an `OpenedFile`'s gives it. `lens` only sets `review.visibleInLens`.
+Planning reads the chain at one basis and never calls the wallet.
+
+```ts
+type AdoptPlanResult =
+  | { status: "PLANNED"; parts: SequencePartInput[]; review: AdoptReview; basis } // one part: runSequence(parts)
+  | { status: "UNCHANGED"; head: RevisionRef; basis }       // your HEAD already names it: nothing to save
+  | { status: "NOT_A_REVISION"; reason; basis }             // no such record, or not a revision of this file
+  | { status: "UNKNOWN"; reason; basis? };                  // the chain could not be read: nothing decided
+```
+- **No protocol change:** the kernel admits the bind when the target record exists, and the files validator's HEAD law
+  when it is a files-root/1 or files-child/1 whose file word is this file; neither asks who published it. Planning
+  checks both first, reading the revision as `openFile` does at the same block as your HEAD, so a record of another
+  file, a record that is no revision, or no record at all is NOT_A_REVISION before anything is signed (`reason.detail`
+  says which; a revision this SDK cannot open, such as encrypted content, is refused the same way).
+- **Never a silent overwrite:** the bind carries your HEAD binding's revision as `expectedRevision`, and a guarding
+  writer also guards your HEAD (`review.chainChecked`); if your HEAD moves first, `runSequence` reports STALE
+  (`E_CAS`, or `E_READSET_STALE` when guarded) and nothing changed: plan again.
+- **`review`:** `file`, `revision`, `revisionPublisher` (who first published it; equal to `author` when you go back to
+  your own), `author` (the writer's principal), `expectedRevision`, `previous` (the revision your HEAD shows now; null
+  when none, hidden or taken back), `gas { perPart, schedule }` (as an edit's), `chainChecked` and `visibleInLens`
+  (false when the Lens leaves you out or an earlier author in it has bound or hidden this HEAD: the save still lands,
+  but that view keeps showing theirs). The part's effect is `files.adopt`.
+- **After it lands:** views through your HEAD read `author` = you and `revisionPublisher` = whoever first published
+  the revision.
+
 ### Who published a revision (`revisionPublisher`, 0.1)
 
 Every `OpenedFile`, and every PRESENT row of `fileVersions` (`lens`, `creator`, `public.rows`), carries
@@ -2191,6 +2223,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
 | `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
+| `planAdoptRevision` | function | Plan making `revision` your version of `file` (one BIND of your HEAD, nothing published), for writer.runSequence. |
 | `planCreateFile` | function | Plan a new file `name` in `folder`: one review, one prompt in the common case (large content splits into parts, the finish kept in one publication so the file appears whole). |
 | `planCreateFolder` | function | Plan a new, empty folder `name` in `folder`. |
 | `planEditFile` | function | Plan an edit of `file` from `base` to `content`, for writer.runSequence. |
@@ -2217,6 +2250,10 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AddLocationOpts` | interface |  |
 | `AddLocationPlanResult` | type |  |
 | `AddLocationReview` | interface |  |
+| `AdoptPlanResult` | type |  |
+| `AdoptReview` | interface | What the review dialog shows. |
+| `AdoptRevisionInput` | interface |  |
+| `AdoptRevisionOpts` | interface |  |
 | `ByteGrade` | type |  |
 | `ByteRangeResult` | interface |  |
 | `BytesOpts` | interface |  |
