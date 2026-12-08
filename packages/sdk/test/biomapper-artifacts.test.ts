@@ -9,8 +9,10 @@ import { toFunctionSelector } from "viem";
 import { describe, expect, it } from "vitest";
 import type { Hex } from "../src/core/hex.ts";
 import {
+  counterKnown,
   eligibilityAbi,
   gatedPollAbi,
+  KNOWN_COUNTERS,
   KNOWN_GATES,
   POLL_DOMAIN,
   pollIdOf,
@@ -75,5 +77,18 @@ describe("the integration matches contracts-v2's GatedPoll artifact", () => {
       (k) => k.codehash === art.contracts["TestGate"]?.runtimeCodeHash?.toLowerCase(),
     );
     expect(test).toMatchObject({ label: "TEST", address: null, chainId: null });
+  });
+
+  it("the counter the SDK lists is the artifact's GatedPoll code", () => {
+    const g = art.contracts["GatedPoll"];
+    expect(KNOWN_COUNTERS).toEqual([
+      expect.objectContaining({
+        address: g.address.toLowerCase(),
+        codehash: g.runtimeCodeHash.toLowerCase(),
+      }),
+    ]);
+    expect(counterKnown(g.runtimeCodeHash)).toBe(true);
+    expect(counterKnown(art.contracts["TestGate"].runtimeCodeHash)).toBe(false);
+    expect(counterKnown(null)).toBe(false);
   });
 });

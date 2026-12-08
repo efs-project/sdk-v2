@@ -138,6 +138,36 @@ export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
   },
 ]);
 
+/**
+ * A counter this SDK vouches for. A poll file names its own counter, and code that is not this one could echo the poll
+ * id and report any counts, so a gate keeps its label only in a poll whose counter has this code hash. Matched by code
+ * hash alone, at any address: GatedPoll has no owner, no upgrade, no immutables and no SELFDESTRUCT, so its code is
+ * the whole promise. `address` is its CREATE2 address (Arachnid's factory), for reference.
+ */
+export interface KnownCounter {
+  address: Address;
+  codehash: Hex;
+  name: string;
+}
+
+/** The counters this SDK vouches for (see KnownCounter). */
+export const KNOWN_COUNTERS: readonly KnownCounter[] = Object.freeze([
+  {
+    address: "0x9011b7c70d4e433251d37be9bde23ae90e4c20e8",
+    codehash: "0x762ca740fd15bd78ebc75ef66de3c3f440cd33ef61f8e33242c5c5c8246571c9",
+    name: "GatedPoll (contracts-v2 integrations/poll)",
+  },
+]);
+
+/** Is this code hash (null: no code) a counter this SDK vouches for. */
+export function counterKnown(
+  codehash: Hex | null,
+  known: readonly KnownCounter[] = KNOWN_COUNTERS,
+): boolean {
+  const h = codehash?.toLowerCase();
+  return h !== undefined && known.some((c) => c.codehash === h);
+}
+
 /** What a poll's gate is, as far as this SDK can vouch. */
 export type GateLabel =
   | { label: "VERIFIED_HUMANS" | "TEST"; kind: GateKind; name: string }

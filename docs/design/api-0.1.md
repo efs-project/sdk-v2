@@ -31,7 +31,7 @@
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
-| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, gate labels (`gateLabel`, `KNOWN_GATES`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
+| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, gate labels (`gateLabel`, `KNOWN_GATES`, `KNOWN_COUNTERS`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
 | `@efs/sdk/node` | `fileJournal`, file-system stores, `serveMockBee` (the mock Bee over HTTP, for tests) (Node condition only) | no |
@@ -1977,15 +1977,19 @@ Biomapper (`test/integrations-boundary.test.ts`).
   id from the same five fields on every vote, so every vote under an id passed that id's gate in that scope.
   Publishing the same bytes as someone else gives another id and an empty tally, and any edit makes a new poll.
 - **`openPoll(efs, FileRef | RevisionRef, o?)`** opens the file, reads its bytes (verified), parses them, recomputes
-  the key, and reads at the open's block the gate's code (and, for a listed gate, its log's code). Every choice must
-  be a revision at that block. It returns PRESENT `{ poll: { file, poll, author, subject, pollId, gate } }`, INVALID
+  the key, and reads at the open's block the gate's code (and, for a listed gate, its log's code; for a counter poll,
+  the counter's code). Every choice must be a revision at that block. It returns PRESENT
+  `{ poll: { file, poll, author, subject, pollId, gate, counter? } }`, INVALID
   with `why`, OTHER_CHAIN (counted on another chain), or the open's own ABSENT_PROVEN, MASKED, CONFLICT or UNKNOWN.
   A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible`, which a log does not
   have.
 - **Gate labels.** `gate.label` is VERIFIED_HUMANS only when the chain, address and code hash are all on
   `KNOWN_GATES` and, for a gate that asks a log, that log's code hash is Humanode's too. Humanode's mock and the test
-  gate are TEST wherever they are. Anything else, and any gate with no code, is CUSTOM. Show VERIFIED_HUMANS as
-  "verified humans", TEST as "test", and CUSTOM as "custom gate".
+  gate are TEST wherever they are. Anything else, and any gate with no code, is CUSTOM. A counter poll names its own
+  counter, and the counts come from it, so its gate keeps that label only when the counter's code hash is on
+  `KNOWN_COUNTERS` (GatedPoll's code, at any address: it has no owner, no upgrade and no immutables); otherwise the
+  gate is CUSTOM and `counter.known` is false. Show VERIFIED_HUMANS as "verified humans", TEST as "test", and CUSTOM
+  as "custom gate".
 - **`pollResult(efs, poll, { voter?, basis? })`** returns the counts, the total and the winner. The winner is the
   most votes; a tie goes to the earliest tied choice; with no votes it is the first choice, and `decidedBy` says
   which of those applied. With `voter` it also returns their vote and their eligibility (ELIGIBLE, NOT_ELIGIBLE or
@@ -2687,6 +2691,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BIOMAPPER_CHAINS` | const | Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). |
 | `biomapperChain` | function | Biomapper's contracts on `chainId`, or undefined where this SDK lists none. |
 | `biomapperLogAbi` | const | The two BiomapperLog reads (IBiomapperLogRead, |
+| `counterKnown` | function | Is this code hash (null: no code) a counter this SDK vouches for. |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
 | `eligibilityAbi` | const | The gate seam (IEligibility). |
 | `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order). |
@@ -2694,6 +2699,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `gateLabel` | function | The label for a gate whose code hash a read returned (null: no code at the address). |
 | `generationOfScope` | function | A scope read back as a generation (a Biomapper gate's scope). |
 | `isUniqueHuman` | function | Is `account` a unique human in `generation`, by Biomapper, at one basis? |
+| `KNOWN_COUNTERS` | const | The counters this SDK vouches for (see KnownCounter). |
 | `KNOWN_GATES` | const | The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. |
 | `logOfGate` | function | The contract a listed gate asks, whose code a label also needs (null: none, or the gate is not listed). |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
@@ -2714,6 +2720,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `GateKind` | type | How a gate asks its question. - `biomapper-log`: the gate is a BiomapperLog itself. |
 | `GateLabel` | type | What a poll's gate is, as far as this SDK can vouch. |
 | `GenerationResult` | type |  |
+| `KnownCounter` | interface | A counter this SDK vouches for. |
 | `KnownGate` | interface | One gate this SDK knows. |
 | `OpenedPoll` | interface | A poll as one read saw it. |
 | `ParsedPoll` | type |  |

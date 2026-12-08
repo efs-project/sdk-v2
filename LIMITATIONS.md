@@ -142,7 +142,10 @@ depend on anything in this repository yet.
   lying endpoint, or a local chain that puts the real code at the real addresses, can show anything, and the
   stand-in at Testnet 5's addresses on a local chain is labelled TEST only because its log's code is the mock's.
 - **Testnet 5's Biomapper gate is listed before it is deployed.** Its address is fixed (CREATE2), so it is on
-  `KNOWN_GATES` already. Until it is deployed there is no code there, and it reads as CUSTOM.
+  `KNOWN_GATES` already. Until it is deployed there is no code there, and it reads as CUSTOM. The same holds for
+  GatedPoll on `KNOWN_COUNTERS`: a counter poll reads CUSTOM until a counter with its code is there.
+- **The listed code hashes are from the contracts dev's build of 2026-12-08, not yet committed.** A rebuilt GatedPoll
+  or gate changes them; `test/biomapper-artifacts.test.ts` fails until the list and the vendored artifact agree.
 - **A vote is not journaled.** It is one plain call outside the EFS write path: no exactly-once record, no resume.
   Sending the same vote twice reverts the second (SameChoice) and its fee is spent. A page should disable voting
   while a vote is in flight, and read the account's vote before offering to send again after AMBIGUOUS or

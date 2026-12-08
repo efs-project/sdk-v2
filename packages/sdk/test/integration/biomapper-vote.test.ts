@@ -194,6 +194,47 @@ describe("a counter poll behind the test gate", () => {
     });
   });
 
+  it("the counter is vouched for by its code: other code there makes any gate CUSTOM", async () => {
+    // A poll file names its own counter. Code that is not GatedPoll's can echo the poll id and report any counts, so
+    // only a counter with GatedPoll's code hash keeps the gate's label (wherever it is deployed: it has no owner).
+    expect(p.counter).toEqual({
+      address: COUNTER,
+      codehash: art.contracts.GatedPoll.runtimeCodeHash.toLowerCase(),
+      known: true,
+    });
+    const FAKE = "0x00000000000000000000000000000000fa6ec0de" as Address;
+    const ELSEWHERE = "0x00000000000000000000000000000000c0de9011" as Address;
+    await rpc("anvil_setCode", [FAKE, art.contracts.TestGate.runtime]);
+    await rpc("anvil_setCode", [ELSEWHERE, art.contracts.GatedPoll.runtime]);
+    const fake = await opened(
+      wc,
+      { ...poll, count: { ...poll.count, counter: FAKE } as PollFile["count"] },
+      "poll-fake-counter.json",
+    );
+    expect(fake.counter).toMatchObject({ address: FAKE, known: false });
+    expect(fake.gate).toEqual({ address: TEST_GATE, codehash: p.gate.codehash, label: "CUSTOM" });
+    const none = await opened(
+      wc,
+      {
+        ...poll,
+        count: {
+          ...poll.count,
+          counter: "0x00000000000000000000000000000000000c0de0",
+        } as PollFile["count"],
+      },
+      "poll-no-counter.json",
+    );
+    expect(none.counter).toMatchObject({ codehash: null, known: false });
+    expect(none.gate.label).toBe("CUSTOM");
+    const moved = await opened(
+      wc,
+      { ...poll, count: { ...poll.count, counter: ELSEWHERE } as PollFile["count"] },
+      "poll-counter-elsewhere.json",
+    );
+    expect(moved.counter).toMatchObject({ address: ELSEWHERE, known: true });
+    expect(moved.gate).toMatchObject({ label: "TEST", kind: "eligibility" });
+  });
+
   it("not let in: NOT_ELIGIBLE before anything is signed; the result says so for the voter", async () => {
     const w = wallet(V1);
     const plan = await planVote(efs, { account: V1, poll: p, choice: 0 });

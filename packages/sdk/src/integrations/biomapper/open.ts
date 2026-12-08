@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Open a poll: the file's revision and who published it, its bytes (verified), the poll they hold, the key recomputed
-// from both, and the gate's label from its code at the same block. A poll whose choices are not revisions at that
+// from both, and the gate's label from its code (and a counter poll's counter's code) at the same block. A poll whose choices are not revisions at that
 // block, or whose bytes are not a poll, is INVALID with the reason: it is never counted.
 import { keccak256 } from "viem";
 import type { Basis } from "../../chain/pool.js";
@@ -20,7 +20,7 @@ import {
   readBytes,
   resolveRevision,
 } from "../../files/bytes.js";
-import { type GateLabel, gateLabel, logOfGate } from "./chains.js";
+import { counterKnown, type GateLabel, gateLabel, logOfGate } from "./chains.js";
 import { MAX_POLL_BYTES, type PollFile, parsePoll, pollIdOf } from "./poll.js";
 
 /** A poll as one read saw it. */
@@ -34,8 +34,13 @@ export interface OpenedPoll {
   subject: Hex;
   /** The tally's id in the counter, recomputed here: never read from anywhere. */
   pollId: Hex;
-  /** The gate, its code hash at the basis (null: no code there), and what this SDK can say about it. */
+  /**
+   * The gate, its code hash at the basis (null: no code there), and what this SDK can say about it. In a counter poll
+   * whose counter is not one this SDK vouches for, the label is CUSTOM whatever the gate: the counts come from there.
+   */
   gate: { address: Address; codehash: Hex | null } & GateLabel;
+  /** A counter poll's counter, its code hash at the basis (null: no code there), and whether this SDK vouches for it. */
+  counter?: { address: Address; codehash: Hex | null; known: boolean };
 }
 
 export type PollOpenResult =
@@ -138,6 +143,7 @@ export async function openPoll(
   // At the open's block: the gate's code (and the log a listed gate asks), and every choice a revision.
   const chainId = efs.deployment.chainId;
   const log = logOfGate(chainId, poll.count.gate);
+  const counter = poll.count.kind === "counter" ? lower(poll.count.counter) : null;
   const ctx: Ctx = { efs, requests: 0 };
   const r = await onEndpoint(
     efs._internal.pool,
@@ -147,6 +153,7 @@ export async function openPoll(
       Step<{
         codehash: Hex | null;
         logCodehash: Hex | null | undefined;
+        counterCodehash: Hex | null | undefined;
         bad: number | null;
         why?: string;
       }>
@@ -156,6 +163,7 @@ export async function openPoll(
       const codes = await s.send([
         { method: "eth_getCode", params: [poll.count.gate, at] },
         ...(log ? [{ method: "eth_getCode", params: [log, at] }] : []),
+        ...(counter ? [{ method: "eth_getCode", params: [counter, at] }] : []),
       ]);
       const hashes: (Hex | null)[] = [];
       for (const code of codes) {
@@ -175,6 +183,7 @@ export async function openPoll(
       }
       const codehash = hashes[0] ?? null;
       const logCodehash = log ? (hashes[1] ?? null) : undefined;
+      const counterCodehash = counter ? (hashes[log ? 2 : 1] ?? null) : undefined;
       const revs = await Promise.all(
         poll.choices.map((c) => resolveRevision(ctx, s, basis, c.target, undefined, null, false)),
       );
@@ -187,9 +196,12 @@ export async function openPoll(
             reason: rv.value.reason ?? reason("RPC_ERROR", "transient"),
           };
         if (rv.value.status !== "PRESENT")
-          return { ok: true, value: { codehash, logCodehash, bad: i, why: rv.value.status } };
+          return {
+            ok: true,
+            value: { codehash, logCodehash, counterCodehash, bad: i, why: rv.value.status },
+          };
       }
-      return { ok: true, value: { codehash, logCodehash, bad: null } };
+      return { ok: true, value: { codehash, logCodehash, counterCodehash, bad: null } };
     },
     o,
   );
@@ -225,11 +237,31 @@ export async function openPoll(
       basis,
       evidence,
     };
-  const gate = { address: poll.count.gate, codehash: r.value.codehash, ...label };
+  const counted =
+    counter === null
+      ? undefined
+      : {
+          address: counter,
+          codehash: r.value.counterCodehash ?? null,
+          known: counterKnown(r.value.counterCodehash ?? null),
+        };
+  const gate = {
+    address: poll.count.gate,
+    codehash: r.value.codehash,
+    ...(counted && !counted.known ? { label: "CUSTOM" as const } : label),
+  };
   return {
     kind,
     status: "PRESENT",
-    poll: { file, poll, author, subject: parsed.subject, pollId, gate },
+    poll: {
+      file,
+      poll,
+      author,
+      subject: parsed.subject,
+      pollId,
+      gate,
+      ...(counted ? { counter: counted } : {}),
+    },
     basis,
     evidence,
   };
