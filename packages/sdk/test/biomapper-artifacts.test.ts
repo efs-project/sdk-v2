@@ -80,15 +80,16 @@ describe("the integration matches contracts-v2's GatedPoll artifact", () => {
   });
 
   it("the counter the SDK lists is the artifact's GatedPoll code", () => {
-    const g = art.contracts["GatedPoll"];
+    const address = art.contracts["GatedPoll"]?.address;
+    const codehash = art.contracts["GatedPoll"]?.runtimeCodeHash;
+    const testGate = art.contracts["TestGate"]?.runtimeCodeHash;
+    if (!address || !codehash || !testGate)
+      throw new Error("the artifact lacks GatedPoll or TestGate");
     expect(KNOWN_COUNTERS).toEqual([
-      expect.objectContaining({
-        address: g.address.toLowerCase(),
-        codehash: g.runtimeCodeHash.toLowerCase(),
-      }),
+      expect.objectContaining({ address: address.toLowerCase(), codehash: codehash.toLowerCase() }),
     ]);
-    expect(counterKnown(g.runtimeCodeHash)).toBe(true);
-    expect(counterKnown(art.contracts["TestGate"].runtimeCodeHash)).toBe(false);
+    expect(counterKnown(codehash)).toBe(true);
+    expect(counterKnown(testGate)).toBe(false);
     expect(counterKnown(null)).toBe(false);
   });
 });
