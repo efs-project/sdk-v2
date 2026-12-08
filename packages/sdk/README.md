@@ -132,6 +132,7 @@ if (edit.status === "BASE_CHANGED") {
 | `@efs/sdk/actions` | `createWriter`: plan, review, send and reconcile writes, exactly once |
 | `@efs/sdk/tags` | topics, tags and homes: `planTag`, `planDeny`, `planUntag`, `planLabel`, `planSame`, `planBroader`, `topicItems`, `tagsOf`, `topicChildren`, `wordPage`, `labelOf`, `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt` (one stance at a place and thing) |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: bytes onto Swarm through the app's own Bee |
+| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `isUniqueHuman`, the poll file, `openPoll`, `pollResult`, `planVote` / `sendVote` (an integration: the rest of the SDK never imports it) |
 | `@efs/sdk/web` | `streamFile` / `streamUnverified` (ReadableStream) |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, the durable write journal for pages and workers |
 | `@efs/sdk/web/cache` | `indexedDbByteStore`, an opt-in persistent cache of verified bytes |

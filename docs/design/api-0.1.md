@@ -31,6 +31,7 @@
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
+| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, gate labels (`gateLabel`, `KNOWN_GATES`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
 | `@efs/sdk/node` | `fileJournal`, file-system stores, `serveMockBee` (the mock Bee over HTTP, for tests) (Node condition only) | no |
@@ -1950,6 +1951,60 @@ that name, and hiding it is hiding that entry, as for any file.
 - `planReadme(efs, w, { folder, content, lens? }, o?)` is `planCreateFile` named README.md, directly in the folder,
   with no media type. Your own README.md there refuses (`NAME_TAKEN_MINE`): edit it with `planEditFile` instead.
 
+### One person, one vote with Biomapper (`@efs/sdk/integrations/biomapper`, 0.1)
+
+James ruled on 2026-12-08 that Biomapper must work from the client with no EFS backend. The demo is a folder
+background chosen by a poll. The design is contracts-v2 `docs/BIOMAPPER-VOTE.md`; the counter and its gates are
+contracts-v2 `integrations/poll`. This is an integration, not the SDK: nothing else imports it, and the core names no
+Biomapper (`test/integrations-boundary.test.ts`).
+
+- **The check.** `currentGeneration(efs, o?)` reads BiomapperLog `generationsHead()`, and
+  `isUniqueHuman(efs, account, generation, o?)` reads `generationBiomapping(account, generation)`: UNIQUE (with the
+  block the account was biomapped in), NOT_UNIQUE (the log answered 0) or UNKNOWN. A failed read, a reply that does
+  not decode, and no contract at the address are all UNKNOWN, never NOT_UNIQUE. Both reads are pinned to one basis
+  by block hash. `o.basis` reuses another read's block, and `o.log` names the log (the default is the one
+  `BIOMAPPER_CHAINS` lists for the client's chain; none listed is MISUSE). A check always names its generation:
+  "unique in the latest" alone would let one person count twice across a generation change.
+- **The poll file** (`efs-poll/1`) is an ordinary EFS file of JSON with `format`, `question`, `choices` (2 to 256
+  `{ label, target }`, each target a revision id) and `count`. `count` is `{ kind: "counter", chainId, counter, gate,
+  scope }`, or `{ kind: "tags", chainId, gate, scope }` for the fallback. Unknown fields are refused.
+  `encodePoll(poll)` writes it and `parsePoll(bytes)` reads it, returning the poll or `{ ok: false, why }`, never a
+  throw. Targets are revisions because a file's HEAD could move after people vote.
+- **The key.** `pollId = keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject))`. Here
+  `author` is the principal that published the poll's revision (`revisionPublisher`, not the HEAD author, who may
+  have adopted it), and `subject` is the keccak256 of the file's exact bytes. `pollIdOf` computes it and matches the
+  contract's own vectors. The id is never written in the file: a reader recomputes it. The counter computes the same
+  id from the same five fields on every vote, so every vote under an id passed that id's gate in that scope.
+  Publishing the same bytes as someone else gives another id and an empty tally, and any edit makes a new poll.
+- **`openPoll(efs, FileRef | RevisionRef, o?)`** opens the file, reads its bytes (verified), parses them, recomputes
+  the key, and reads at the open's block the gate's code (and, for a listed gate, its log's code). Every choice must
+  be a revision at that block. It returns PRESENT `{ poll: { file, poll, author, subject, pollId, gate } }`, INVALID
+  with `why`, OTHER_CHAIN (counted on another chain), or the open's own ABSENT_PROVEN, MASKED, CONFLICT or UNKNOWN.
+  A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible()`, which a log does not
+  have.
+- **Gate labels.** `gate.label` is VERIFIED_HUMANS only when the chain, address and code hash are all on
+  `KNOWN_GATES` and, for a gate that asks a log, that log's code hash is Humanode's too. Humanode's mock and the test
+  gate are TEST wherever they are. Anything else, and any gate with no code, is CUSTOM. Show VERIFIED_HUMANS as
+  "verified humans", TEST as "test", and CUSTOM as "custom gate".
+- **`pollResult(efs, poll, { voter?, basis? })`** returns the counts, the total and the winner. The winner is the
+  most votes; a tie goes to the earliest tied choice; with no votes it is the first choice, and `decidedBy` says
+  which of those applied. With `voter` it also returns their vote and their eligibility (ELIGIBLE, NOT_ELIGIBLE or
+  UNKNOWN), all at one block. A counter poll is one `tally` call, checked against the poll: the counter's id must be
+  the one recomputed here, with a count per choice that adds up to the total, or the result is UNKNOWN. A tags poll
+  answers UNKNOWN (UNSUPPORTED_PROFILE): counting tags is not built yet (LIMITATIONS).
+- **`planVote(efs, { account, poll, choice })`** and **`planRetract(efs, { account, poll })`** plan one plain call to
+  the counter, outside the EFS gas model and its journal. Before anything is signed they read the account's vote and
+  estimate the call. The counter's refusals are named: NOT_ELIGIBLE (the gate does not let the account in) and
+  UNCHANGED (already this vote, or no vote to take back). PLANNED carries the review: `text` ("Vote "Dawn"", "Change
+  your vote from "Dawn" to "Dusk""), `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
+  and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
+  (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.
+- **`sendVote(efs, wallet, plan, { waitMs?, pollMs? })`** checks the EIP-1193 wallet's chain and account (otherwise
+  NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the client's own
+  endpoints. It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
+  wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
+  flight.
+
 ## 8. Errors that do throw
 
 ```ts
@@ -2624,6 +2679,57 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SwarmStampResult` | type | A postage batch as the app's Bee sees it: KNOWN or UNKNOWN. |
 | `UploadToSwarmInput` | interface |  |
 | `UploadToSwarmResult` | type | What an upload did: UPLOADED, REFUSED (a 4xx), UNAVAILABLE (no answer, a timeout, a 5xx or 429) or BAD_ANSWER. |
+
+#### `@efs/sdk/integrations/biomapper`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `BIOMAPPER_CHAINS` | const |  |
+| `biomapperChain` | function | Biomapper's contracts on `chainId`, or undefined where this SDK lists none. |
+| `biomapperLogAbi` | const | The two BiomapperLog reads (IBiomapperLogRead, |
+| `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
+| `eligibilityAbi` | const | The gate seam (IEligibility). |
+| `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order). |
+| `gatedPollAbi` | const | The GatedPoll functions this integration calls (contracts-v2 integrations/poll). |
+| `gateLabel` | function | The label for a gate whose code hash a read returned (null: no code at the address). |
+| `generationOfScope` | function | A scope read back as a generation (a Biomapper gate's scope). |
+| `isUniqueHuman` | function | Is `account` a unique human in `generation`, by Biomapper, at one basis? |
+| `KNOWN_GATES` | const |  |
+| `logOfGate` | function | The contract a listed gate asks, whose code a label also needs (null: none, or the gate is not listed). |
+| `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
+| `MAX_POLL_BYTES` | const | The largest poll file read: a poll is a question and a list of ids. |
+| `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
+| `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why it is not a poll. |
+| `planRetract` | function | Plan taking back the account's vote in a counter poll. |
+| `planVote` | function | Plan a vote for `choice` (an index into the poll's choices) in a counter poll. |
+| `POLL_DOMAIN` | const | keccak256("efs.integrations.GatedPoll.poll/1"): the counter's own domain word. |
+| `POLL_FORMAT` | const |  |
+| `pollIdOf` | function | The poll's id in the counter: keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject)). |
+| `pollResult` | function | The poll's counts, its winner, and (with `voter`) their vote and eligibility, at one basis. |
+| `scopeOfGeneration` | function | A Biomapper generation as a poll's scope: the 32-byte big-endian number. |
+| `sendVote` | function | Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the client's own endpoints. |
+| `BiomapperChain` | interface | Biomapper's contracts on one chain. |
+| `BiomapperOpts` | interface |  |
+| `Eligibility` | type | May this account vote in the poll, at the read's block, by its gate. |
+| `GateKind` | type | How a gate asks its question. - `biomapper-log`: the gate is a BiomapperLog itself. |
+| `GateLabel` | type | What a poll's gate is, as far as this SDK can vouch. |
+| `GenerationResult` | type |  |
+| `KnownGate` | interface | One gate this SDK knows. |
+| `OpenedPoll` | interface | A poll as one read saw it. |
+| `ParsedPoll` | type |  |
+| `PollChoice` | interface |  |
+| `PollCount` | type |  |
+| `PollFile` | interface |  |
+| `PollKeyFields` | interface | The fields of a poll's on-chain key. |
+| `PollOpenResult` | type |  |
+| `PollResult` | type |  |
+| `PollResultOpts` | interface |  |
+| `UniqueHumanResult` | type |  |
+| `VoteOpts` | interface |  |
+| `VotePlan` | interface | A signed-ready plain call. |
+| `VotePlanResult` | type |  |
+| `VoteReview` | interface |  |
+| `VoteSendResult` | type |  |
 
 #### `@efs/sdk/testing`
 

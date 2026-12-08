@@ -130,6 +130,27 @@ depend on anything in this repository yet.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 
+## Biomapper polls (`@efs/sdk/integrations/biomapper`)
+
+- **The tags fallback is not counted yet.** A poll with `count.kind: "tags"` opens, but `pollResult` answers UNKNOWN
+  (UNSUPPORTED_PROFILE). Counting it needs a reader that lists every author's statement on one thing
+  (TopicLookupReader.byName), which the SDK does not wrap yet, and then a Biomapper read per author.
+- **A code hash pins a proxy, not what is behind it.** Humanode's Biomapper contracts are proxies. "Verified humans"
+  says the gate and its log are the listed code at the listed addresses. It cannot see Humanode upgrade the
+  implementation behind the log.
+- **Labels trust the endpoint.** A gate's code is read through the client's own RPC endpoints, like every read. A
+  lying endpoint, or a local chain that puts the real code at the real addresses, can show anything, and the
+  stand-in at Testnet 5's addresses on a local chain is labelled TEST only because its log's code is the mock's.
+- **Testnet 5's Biomapper gate is listed before it is deployed.** Its address is fixed (CREATE2), so it is on
+  `KNOWN_GATES` already. Until it is deployed there is no code there, and it reads as CUSTOM.
+- **A vote is not journaled.** It is one plain call outside the EFS write path: no exactly-once record, no resume.
+  Sending the same vote twice reverts the second (SameChoice) and its fee is spent. A page should disable voting
+  while a vote is in flight, and read the account's vote before offering to send again after AMBIGUOUS or
+  SUBMITTED.
+- **One vote per address, one address per person.** The gate checks the voting account in the poll's generation.
+  Biomapper lets one person map one address per generation, so a poll in an old generation counts the people who
+  were biomapped then, and a person who maps a new address in a later generation cannot vote twice in it.
+
 ## Placeholders
 
 Every file below is an S0 smoke placeholder. Each exists only to prove that the build,
