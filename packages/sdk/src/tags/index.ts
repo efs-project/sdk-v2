@@ -9,6 +9,8 @@
 
 export type { TagAt, TagAtOpts } from "./at.js";
 export { tagAt } from "./at.js";
+export type { ConfigMask, ConfigOpts, ConfigResult, ConfigSource } from "./config.js";
+export { LENS_LIST_KEY, loadConfig, placeRefId, placesUp, VIEW_KEY } from "./config.js";
 export type {
   FileName,
   FileNameInput,
@@ -112,5 +114,3 @@ export {
   untagAction,
   wordPageId,
 } from "./topics.js";
-export type { PlaceView, ViewOpts, ViewResult } from "./view.js";
-export { placeRefId, readView, VIEW_KEY, viewKey } from "./view.js";
