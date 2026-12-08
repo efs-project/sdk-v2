@@ -13,3 +13,17 @@ export type { BiomapperChain, GateKind, GateLabel, KnownGate } from "./chains.js
 export { BIOMAPPER_CHAINS, biomapperChain, gateLabel, KNOWN_GATES } from "./chains.js";
 export type { BiomapperOpts, GenerationResult, UniqueHumanResult } from "./check.js";
 export { biomapperLogAbi, currentGeneration, isUniqueHuman } from "./check.js";
+export type { OpenedPoll, PollOpenResult } from "./open.js";
+export { openPoll } from "./open.js";
+export type { ParsedPoll, PollChoice, PollCount, PollFile, PollKeyFields } from "./poll.js";
+export {
+  encodePoll,
+  generationOfScope,
+  MAX_CHOICES,
+  MAX_POLL_BYTES,
+  POLL_DOMAIN,
+  POLL_FORMAT,
+  parsePoll,
+  pollIdOf,
+  scopeOfGeneration,
+} from "./poll.js";
