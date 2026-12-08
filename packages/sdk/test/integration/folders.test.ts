@@ -15,7 +15,7 @@ import {
   openPath,
   resolvePath,
 } from "../../src/files/folders.ts";
-import { link, parseLink } from "../../src/names/links.ts";
+import { acceptSuggestedLens, link, parseLink, suggestLens } from "../../src/names/links.ts";
 
 type SeedFile = { name: string; subjectId: SubjectId; headRecordId: RecordId };
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -281,15 +281,31 @@ describe("folder reads (fixture)", () => {
     expect(
       await resolvePath(efs, { from: docs, segments: ["readme.txt"] }, { lens: nobody }),
     ).toMatchObject({ status: "ABSENT_PROVEN", segment: 0 });
-    // A Lens the link carries is used as it is: the sharer's view, with no creator added.
-    expect(
-      await openPath(efs, {
+    // A link's suggested view is never used on its own: the default Lens finds the file.
+    const shared = parseLink(
+      link({
         kind: "path",
         folder: docs.directory,
         names: ["readme.txt"],
-        lens: nobody,
+        suggested: suggestLens(nobody),
       }),
-    ).toMatchObject({ status: "ABSENT_PROVEN", segment: 0, lens: nobody });
+    );
+    if (shared.status !== "OK" || shared.target.kind !== "path") throw new Error(shared.status);
+    expect(await openPath(efs, shared.target)).toMatchObject({ status: "PRESENT" });
+    // Once the reader accepts it, the caller passes it: used as it is, with no creator added.
+    const accepted = acceptSuggestedLens(shared.target.suggested as never);
+    expect(await openPath(efs, shared.target, { lens: accepted })).toMatchObject({
+      status: "ABSENT_PROVEN",
+      segment: 0,
+      lens: nobody,
+    });
+    // A Lens with the default Lens's parts, or a link with a Lens of its own, is MISUSE.
+    await expect(
+      openPath(efs, shared.target, { lens: accepted, reader: stranger }),
+    ).rejects.toThrow(/mineFirst/);
+    await expect(openPath(efs, { ...shared.target, lens: nobody } as never)).rejects.toThrow(
+      /never a Lens/,
+    );
   });
 
   it("openPath refuses names below a file id, and says when nothing has the id", async () => {

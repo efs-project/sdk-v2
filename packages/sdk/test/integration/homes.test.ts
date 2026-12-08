@@ -33,7 +33,7 @@ import {
 } from "../../src/files/folders.ts";
 import { listRemoved } from "../../src/files/removed.ts";
 import { filesPageReaderAbi } from "../../src/generated/abis.ts";
-import { link, parseLink } from "../../src/names/links.ts";
+import { acceptSuggestedLens, link, parseLink, suggestLens } from "../../src/names/links.ts";
 import { contractPrincipal, keyPrincipal } from "../../src/protocol/keys.ts";
 import { planOtherEntry, recordingFetch } from "../../src/testing/index.ts";
 import { type Edit, sel, tampered } from "./tamper.ts";
@@ -295,11 +295,19 @@ describe("homes: attaching to someone's address (fixture)", () => {
             String(q.params?.[0]?.data).includes("3b602052"),
         ).length;
     const withLens = parseLink(
-      link({ kind: "home", address: bobAddress, names: ["photos", "cat.jpg"], lens: bobView }),
+      link({
+        kind: "home",
+        address: bobAddress,
+        names: ["photos", "cat.jpg"],
+        suggested: suggestLens(bobView),
+      }),
     );
-    if (withLens.status !== "OK" || withLens.target.kind !== "home")
+    if (withLens.status !== "OK" || withLens.target.kind !== "home" || !withLens.target.suggested)
       throw new Error("no lens link");
-    const given = await openPath(counting, withLens.target);
+    // The reader accepted the sender's view: the caller passes it, and no owner is read.
+    const given = await openPath(counting, withLens.target, {
+      lens: acceptSuggestedLens(withLens.target.suggested),
+    });
     expect(given).toMatchObject({ status: "PRESENT" });
     expect("lens" in given && given.lens).toEqual(bobView);
     expect(probes()).toBe(1);

@@ -43,12 +43,23 @@ import { checkName, decodeScalars, NAME_PROFILE, type NameRule } from "./name.js
 import { parseSegment, wireSegment } from "./segment.js";
 import { checkWord } from "./word.js";
 
+/**
+ * A Lens a link's sender suggested (`?lenses=`; `?lens=` reads too; PM 2026-12-08): the sender's suggested view,
+ * never the reader's own Lens. It is not a Lens, so no read takes it as `{ lens }`: a client shows it as the
+ * sender's view, and only when the reader chooses "use the sender's view" passes `acceptSuggestedLens(suggested)` to
+ * its reads. Never save it as the reader's lens. `sender` holds its principals in the sender's order (precedence),
+ * each once.
+ */
+export interface SuggestedLens {
+  readonly from: "link";
+  readonly lens: { readonly sender: readonly PrincipalId[] };
+}
 /** An object by subject id. Files open from it today; folders will reuse the same form. */
 export interface ObjectLink {
   kind: "object";
   subject: SubjectId;
-  /** The sharer's Lens, when it differs from the route's default. Pass it to reads as `{ lens }`. */
-  lens?: Lens;
+  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  suggested?: SuggestedLens;
 }
 /** One exact revision. */
 export interface RevisionLink {
@@ -63,19 +74,16 @@ export interface TopicLink {
   kind: "topic";
   segments: readonly string[];
   words?: readonly string[];
-  /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the route's default. */
-  lens?: Lens;
+  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  suggested?: SuggestedLens;
 }
 /** A home (an address, lowercase), then folder and file names below it, which keep their case. */
 export interface HomeLink {
   kind: "home";
   address: Address;
   names: readonly string[];
-  /**
-   * The sharer's Lens (`?lenses=`; `?lens=` reads too). Without one, a home opens under the reader, then the address's author identity
-   * (openHome / openPath in `@efs/sdk/files`, the gateway's Keys.principalFor: the address itself for a key account).
-   */
-  lens?: Lens;
+  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  suggested?: SuggestedLens;
 }
 /**
  * A path from a folder named by its id (`~efs/o/<folder>/<name>/…`): that folder's object link, then at least one
@@ -92,8 +100,8 @@ export interface PathLink {
   /** The id the link names, as a folder's record id. Unchecked until a reader opens it. */
   folder: RecordId;
   names: readonly string[];
-  /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the default above. */
-  lens?: Lens;
+  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  suggested?: SuggestedLens;
 }
 /**
  * A shared path (PM 2026-12-08, James's model, version 1; behind `ParseLinkOpts.paths` until it is confirmed): a root
@@ -118,8 +126,8 @@ export interface PlaceLink {
   place?: PlaceRef;
   /** The link read as a file's name (files-name/3, case kept) at its parent path; `parent: null` is the root. */
   name?: { parent: PlaceRef | null; name: string };
-  /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the route's default. */
-  lens?: Lens;
+  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  suggested?: SuggestedLens;
 }
 /** One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. */
 export type FoldStep = (
@@ -285,14 +293,23 @@ const lensEntry = (p: PrincipalId): string => {
 /**
  * The link string for an object or revision. Throws MISUSE for an id that is not 32-byte hex, or a bad Lens.
  *
- * A path link with no `lens` opens under the reader's Lens, then the folder's creator (openPath). So a writer sharing
- * a path into a folder it doesn't own passes a `lens` that names itself: without one, a visitor whose Lens leaves the
- * writer out finds no entry there (ABSENT_PROVEN: not there under that Lens), though the file exists.
+ * A writer suggests its view with `suggested: suggestLens(lens)`. A path link opens under the reader's Lens, then the
+ * folder's creator (openPath), unless the reader accepts the suggestion (acceptSuggestedLens). So a writer sharing a
+ * path into a folder it doesn't own suggests a Lens that names itself: a visitor whose own Lens leaves the writer out
+ * finds no entry there (ABSENT_PROVEN: not there under that Lens) until they accept it. A link target with a `lens`
+ * field is MISUSE: a link carries a suggestion, never a Lens.
  */
 export function link(target: LinkTarget): string {
   if (target === null || typeof target !== "object")
     throw misuse(
       "link: the target is an object, path, revision, topic or home link, or a FileRef or RevisionRef",
+    );
+  if (
+    LENS_KINDS.has(target.kind) &&
+    (target as unknown as Record<string, unknown>)["lens"] !== undefined
+  )
+    throw misuse(
+      "link: a link carries a suggested view, never a Lens: pass suggested: suggestLens(lens)",
     );
   if (target.kind === "topic") {
     if (!target.words || target.words.length === 0)
@@ -304,7 +321,7 @@ export function link(target: LinkTarget): string {
         return wireSegment(utf8Encode(w));
       })
       .join("/");
-    return path + lensQuery(target.lens);
+    return path + lensQuery(target.suggested);
   }
   if (target.kind === "place") {
     if (target.name) {
@@ -312,15 +329,15 @@ export function link(target: LinkTarget): string {
       if (c.status !== "VALID")
         throw misuse(`link: the place link's name is not a ${NAME_PROFILE} name`);
       const parent = target.name.parent === null ? [] : placeWire(target.name.parent);
-      return [...parent, wireSegment(c.bytes)].join("/") + lensQuery(target.lens);
+      return [...parent, wireSegment(c.bytes)].join("/") + lensQuery(target.suggested);
     }
-    if (target.place) return `${placeWire(target.place).join("/")}/${lensQuery(target.lens)}`;
+    if (target.place) return `${placeWire(target.place).join("/")}/${lensQuery(target.suggested)}`;
     throw misuse("link: a place link has a place or a name");
   }
   if (target.kind === "home") {
     if (!ADDRESS.test(target.address)) throw misuse("link: a home is a 20-byte address");
     const names = wireNames(target.names, "home");
-    return [target.address.toLowerCase(), ...names].join("/") + lensQuery(target.lens);
+    return [target.address.toLowerCase(), ...names].join("/") + lensQuery(target.suggested);
   }
   const id =
     target.kind === "revision"
@@ -335,10 +352,12 @@ export function link(target: LinkTarget): string {
     if (target.names.length === 0)
       throw misuse("link: a path link has at least one name (with none, it is an object link)");
     const names = wireNames(target.names, "path");
-    return [`${LINK_PREFIX}/o/${id.toLowerCase()}`, ...names].join("/") + lensQuery(target.lens);
+    return (
+      [`${LINK_PREFIX}/o/${id.toLowerCase()}`, ...names].join("/") + lensQuery(target.suggested)
+    );
   }
   const base = `${LINK_PREFIX}/o/${id.toLowerCase()}`;
-  return base + lensQuery(target.kind === "object" ? target.lens : undefined);
+  return base + lensQuery(target.kind === "object" ? target.suggested : undefined);
 }
 
 /** A place's segments in the canonical wire form: its address, if any, then its folded words. MISUSE for a bad one. */
@@ -369,23 +388,59 @@ function wireNames(names: readonly string[], what: "home" | "path"): string[] {
   });
 }
 
-/** `?lenses=<p>,<p>…` for a Lens (v1's parameter, ADR-0031), or "" for none: 1 to 64 principals, each once. */
-function lensQuery(lens: Lens | undefined): string {
-  if (!lens) return "";
-  const ps = lens.principals;
-  if (ps.length === 0 || ps.length > MAX_LINK_LENS || ps.some((p) => !ID.test(p)))
-    throw misuse(`link: a Lens holds 1 to ${MAX_LINK_LENS} principal ids (0x + 64 hex)`);
-  const entries = ps.map(lensEntry);
-  if (new Set(entries).size !== entries.length)
-    throw misuse("link: a Lens names each principal once");
-  return `?lenses=${entries.join(",")}`;
+/** The link kinds that carry a suggested view. */
+const LENS_KINDS: ReadonlySet<string> = new Set(["object", "path", "topic", "home", "place"]);
+
+/** A suggestion's principals, checked: 1 to 64 principal ids, each once. MISUSE (naming `what`) otherwise. */
+function checkSender(ps: unknown, what: string): readonly PrincipalId[] {
+  if (
+    !Array.isArray(ps) ||
+    ps.length === 0 ||
+    ps.length > MAX_LINK_LENS ||
+    ps.some((p) => typeof p !== "string" || !ID.test(p))
+  )
+    throw misuse(`${what}: a Lens holds 1 to ${MAX_LINK_LENS} principal ids (0x + 64 hex)`);
+  if (new Set(ps.map((p: string) => p.toLowerCase())).size !== ps.length)
+    throw misuse(`${what}: a Lens names each principal once`);
+  return ps as readonly PrincipalId[];
+}
+/** A SuggestedLens's principals, checked. MISUSE for anything that is not one. */
+function senderOf(s: unknown, what: string): readonly PrincipalId[] {
+  const o = (s ?? {}) as { from?: unknown; lens?: { sender?: unknown } };
+  if (s === null || typeof s !== "object" || o.from !== "link" || typeof o.lens !== "object")
+    throw misuse(`${what}: a suggested view is { from: "link", lens: { sender } } (suggestLens)`);
+  return checkSender(o.lens?.sender, what);
+}
+
+/**
+ * A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). MISUSE unless it
+ * holds 1 to 64 principal ids, each once.
+ */
+export function suggestLens(lens: Lens): SuggestedLens {
+  const ps = (lens as { principals?: unknown } | null)?.principals;
+  return { from: "link", lens: { sender: [...checkSender(ps, "suggestLens")] } };
+}
+
+/**
+ * The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's
+ * `{ lens }`. Call it only on the reader's choice ("use the sender's view"); never save the result as the reader's
+ * own lens. MISUSE for anything but a SuggestedLens.
+ */
+export function acceptSuggestedLens(suggested: SuggestedLens): Lens {
+  return { principals: [...senderOf(suggested, "acceptSuggestedLens")] };
+}
+
+/** `?lenses=<p>,<p>…` for a suggested view (v1's parameter, ADR-0031), or "" for none. */
+function lensQuery(suggested: SuggestedLens | undefined): string {
+  if (suggested === undefined) return "";
+  return `?lenses=${senderOf(suggested, "link").map(lensEntry).join(",")}`;
 }
 
 /** A refusal that names no segment detail: every LinkRule but the bad-word and bad-name refusals. */
 type PlainRule = Exclude<LinkRule, "bad-word" | "bad-name">;
 
-/** The query of a link: nothing, or exactly one Lens parameter, `lenses=` (v1) or the older `lens=`. */
-function queryLens(query: string | undefined): Lens | undefined | PlainRule {
+/** The query of a link: nothing, or exactly one Lens parameter, `lenses=` (v1) or the older `lens=`: a suggestion. */
+function queryLens(query: string | undefined): SuggestedLens | undefined | PlainRule {
   if (query === undefined) return undefined;
   const m = /^lens(?:es)?=([^&]*)$/.exec(query);
   if (!m) return "unsupported-parameter";
@@ -394,8 +449,8 @@ function queryLens(query: string | undefined): Lens | undefined | PlainRule {
   return parseLens(value);
 }
 
-/** Parse a Lens parameter's value into principal ids, or the rule it breaks. */
-function parseLens(value: string): Lens | PlainRule {
+/** Parse a Lens parameter's value into the sender's suggested view, or the rule it breaks. */
+function parseLens(value: string): SuggestedLens | PlainRule {
   const entries = value.split(",");
   if (entries.length > MAX_LINK_LENS || entries.some((e) => e === "")) return "bad-lens";
   const principals: PrincipalId[] = [];
@@ -406,7 +461,7 @@ function parseLens(value: string): Lens | PlainRule {
     else return "bad-lens";
   }
   if (new Set(principals).size !== principals.length) return "bad-lens";
-  return { principals };
+  return { from: "link", lens: { sender: principals } };
 }
 
 /** Decode %HH escapes once. Null when an escape is malformed. */
@@ -470,7 +525,7 @@ export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse | Pla
   if (typeof lens === "string") return { status: "INVALID", rule: lens };
   if (rest.length === 0) {
     const target: ObjectLink = { kind: "object", subject: id.toLowerCase() as SubjectId };
-    if (lens) target.lens = lens;
+    if (lens) target.suggested = lens;
     return { status: "OK", target, canonical: link(target) };
   }
   const decoded = decodeSegments(rest, 3);
@@ -481,7 +536,7 @@ export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse | Pla
     kind: "path",
     folder: id.toLowerCase() as RecordId,
     names,
-    ...(lens ? { lens } : {}),
+    ...(lens ? { suggested: lens } : {}),
   };
   return { status: "OK", target, canonical: link(target) };
 }
@@ -623,8 +678,8 @@ function parseSharedPath(
   const at = address ? 1 : 0;
   const placeOf = (words: string[]): PlaceRef =>
     address ? { kind: "address", address, words } : { kind: "path", words };
-  const ok = (t: Omit<PlaceLink, "kind" | "lens">): PlaceLinkParse => {
-    const target: PlaceLink = { kind: "place", ...t, ...(lens ? { lens } : {}) };
+  const ok = (t: Omit<PlaceLink, "kind" | "suggested">): PlaceLinkParse => {
+    const target: PlaceLink = { kind: "place", ...t, ...(lens ? { suggested: lens } : {}) };
     return { status: "OK", target, canonical: link(target) };
   };
   const last = decoded.length - 1;
@@ -675,7 +730,7 @@ function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts)
       kind: "home",
       address: first.toLowerCase() as Address, // 0X… becomes 0x…
       names,
-      ...(lens ? { lens } : {}),
+      ...(lens ? { suggested: lens } : {}),
     };
     return { status: "OK", target, canonical: link(target) };
   }
@@ -693,7 +748,7 @@ function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts)
     kind: "topic",
     segments: decoded,
     ...(step ? { words } : {}),
-    ...(lens ? { lens } : {}),
+    ...(lens ? { suggested: lens } : {}),
   };
   const canonical = step
     ? link(target)

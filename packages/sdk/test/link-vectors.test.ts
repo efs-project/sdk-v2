@@ -9,6 +9,7 @@ import {
   type FoldStep,
   link,
   parseLink,
+  suggestLens,
   WORD_DETAILS,
   type WordDetail,
 } from "../src/names/links.ts";
@@ -98,11 +99,13 @@ describe("link grammar vectors", () => {
     );
     expect(() => link({ kind: "home", address, names: ["a/b"] })).toThrow(/files-name\/3/);
     expect(() => link({ kind: "home", address: "0x12" as never, names: [] })).toThrow(/20-byte/);
-    const lens = { principals: [`0x${"0".repeat(24)}${"11".repeat(20)}` as `0x${string}`] };
-    expect(link({ kind: "topic", segments: [], words: ["cars"], lens })).toBe(
+    const suggested = suggestLens({
+      principals: [`0x${"0".repeat(24)}${"11".repeat(20)}` as `0x${string}`],
+    });
+    expect(link({ kind: "topic", segments: [], words: ["cars"], suggested })).toBe(
       `cars?lenses=0x${"11".repeat(20)}`,
     );
-    expect(link({ kind: "home", address, names: [], lens })).toBe(
+    expect(link({ kind: "home", address, names: [], suggested })).toBe(
       `0xabcdef0123456789abcdef0123456789abcdef01?lenses=0x${"11".repeat(20)}`,
     );
     const folder = `0x${"FD".repeat(32)}` as `0x${string}`;
@@ -110,7 +113,7 @@ describe("link grammar vectors", () => {
     expect(link({ kind: "path", folder, names: ["Photos", "cat 1.jpg"] })).toBe(
       `~efs/o/${f}/Photos/cat%201.jpg`,
     );
-    expect(link({ kind: "path", folder, names: ["photos"], lens })).toBe(
+    expect(link({ kind: "path", folder, names: ["photos"], suggested })).toBe(
       `~efs/o/${f}/photos?lenses=0x${"11".repeat(20)}`,
     );
     // No names is an object link, never a second spelling of one.

@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Object and revision links: canonical, fragment-safe, never mistaken for a path.
 import { describe, expect, it } from "vitest";
+import { type LensInput, resolveLens } from "../src/client.ts";
+import { EfsFault } from "../src/core/errors.ts";
 import type { PrincipalId, RecordId, SubjectId } from "../src/core/hex.ts";
-import { formatRealm, link, parseLink, splitRealm } from "../src/names/links.ts";
+import {
+  acceptSuggestedLens,
+  formatRealm,
+  link,
+  parseLink,
+  splitRealm,
+  suggestLens,
+} from "../src/names/links.ts";
 import { checkName } from "../src/names/name.ts";
 
 const S = `0x${"ab".repeat(32)}` as SubjectId;
@@ -49,7 +58,11 @@ describe("links", () => {
   });
 
   it("carries an ordered Lens on object links: accounts as addresses, other principals as ids", () => {
-    const target = { kind: "object" as const, subject: S, lens: { principals: [KEY, CONTRACT] } };
+    const target = {
+      kind: "object" as const,
+      subject: S,
+      suggested: suggestLens({ principals: [KEY, CONTRACT] }),
+    };
     const l = link(target);
     expect(l).toBe(`~efs/o/${S}?lenses=${A},${CONTRACT}`);
     expect(parseLink(l)).toEqual({ status: "OK", target, canonical: l });
@@ -59,22 +72,54 @@ describe("links", () => {
     expect(parseLink(`~efs/o/${S}?lenses=${encodeURIComponent(`${A},${CONTRACT}`)}`)).toEqual(
       parseLink(l),
     );
-    expect(() =>
-      link({ kind: "revision", recordId: R, lens: { principals: [KEY] } } as never),
-    ).not.toThrow();
-    expect(link({ kind: "revision", recordId: R, lens: { principals: [KEY] } } as never)).toBe(
-      `~efs/v/${R}`,
+    const onRevision = { kind: "revision", recordId: R, suggested: target.suggested } as never;
+    expect(link(onRevision)).toBe(`~efs/v/${R}`);
+    const sender = (ps: PrincipalId[]) => ({ from: "link" as const, lens: { sender: ps } });
+    expect(() => link({ ...target, suggested: sender([KEY, KEY]) })).toThrow(/once/);
+    expect(() => link({ ...target, suggested: sender([]) })).toThrow(/1 to 64/);
+  });
+
+  it("a link's Lens is the sender's suggested view: no read takes it until the reader accepts it", () => {
+    const p = parseLink(`~efs/o/${S}?lenses=${CONTRACT},${A}`);
+    if (p.status !== "OK" || p.target.kind !== "object" || !p.target.suggested)
+      throw new Error(p.status);
+    const t = p.target;
+    const suggested = p.target.suggested;
+    expect(suggested).toEqual({ from: "link", lens: { sender: [CONTRACT, KEY] } });
+    expect("lens" in t).toBe(false);
+    // Not a Lens, by type and at run time: a read refuses it as { lens }.
+    // @ts-expect-error a suggested view is not a LensInput
+    const asInput: LensInput = suggested;
+    const def = { principals: [KEY] };
+    expect(() => resolveLens(asInput, def)).toThrow(EfsFault);
+    expect(() => resolveLens(suggested.lens, def)).toThrow(EfsFault);
+    // The reader's choice, made visible: acceptSuggestedLens gives the Lens, in the sender's order.
+    const accepted = acceptSuggestedLens(suggested);
+    expect(accepted).toEqual({ principals: [CONTRACT, KEY] });
+    expect(resolveLens(accepted, def)).toEqual(accepted);
+    expect(() => acceptSuggestedLens({ principals: [KEY] } as never)).toThrow(/suggested view/);
+    expect(() => acceptSuggestedLens({ from: "x", lens: { sender: [KEY] } } as never)).toThrow(
+      /suggested view/,
     );
-    expect(() => link({ ...target, lens: { principals: [KEY, KEY] } })).toThrow(/once/);
-    expect(() => link({ ...target, lens: { principals: [] } })).toThrow(/1 to 64/);
+    expect(() => acceptSuggestedLens({ from: "link", lens: { sender: [KEY, KEY] } })).toThrow(
+      /once/,
+    );
+    expect(() => suggestLens({ principals: [] })).toThrow(/1 to 64/);
+    // A link target with a Lens of its own is MISUSE: it carries a suggestion, never a Lens.
+    for (const x of [
+      { kind: "object", subject: S },
+      { kind: "home", address: A, names: [] },
+      { kind: "topic", segments: ["cars"], words: ["cars"] },
+    ])
+      expect(() => link({ ...x, lens: accepted } as never)).toThrow(/never a Lens/);
   });
 
   it("reads v1's `?lenses=` and the older `?lens=` alike, and writes `?lenses=` (ADR-0031: order is precedence)", () => {
-    const lens = { principals: [CONTRACT, KEY] }; // the order given is the order kept
+    const suggested = suggestLens({ principals: [CONTRACT, KEY] }); // the order given is the order kept
     for (const [input, target] of [
-      [`~efs/o/${S}`, { kind: "object", subject: S, lens }],
-      [`~efs/o/${S}/docs/a.txt`, { kind: "path", folder: S, names: ["docs", "a.txt"], lens }],
-      [`${A}/photos`, { kind: "home", address: A, names: ["photos"], lens }],
+      [`~efs/o/${S}`, { kind: "object", subject: S, suggested }],
+      [`~efs/o/${S}/docs/a.txt`, { kind: "path", folder: S, names: ["docs", "a.txt"], suggested }],
+      [`${A}/photos`, { kind: "home", address: A, names: ["photos"], suggested }],
     ] as const) {
       const lenses = parseLink(`${input}?lenses=${CONTRACT},${A}`);
       const legacy = parseLink(`${input}?lens=${CONTRACT},${A}`);
@@ -87,7 +132,7 @@ describe("links", () => {
     }
     expect(parseLink(`cars?lenses=${A}`)).toMatchObject({
       status: "OK",
-      target: { kind: "topic", lens: { principals: [KEY] } },
+      target: { kind: "topic", suggested: { from: "link", lens: { sender: [KEY] } } },
       canonical: `cars?lenses=${A}`,
     });
     expect(
@@ -95,8 +140,8 @@ describe("links", () => {
         kind: "topic",
         segments: ["cars"],
         words: ["cars"],
-        lens: { principals: [KEY] },
-      } as never),
+        suggested: suggestLens({ principals: [KEY] }),
+      }),
     ).toBe(`cars?lenses=${A}`);
   });
 

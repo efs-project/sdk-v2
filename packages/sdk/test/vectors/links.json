@@ -1,6 +1,6 @@
 {
-  "schema": "efs-sdk/vectors/links/1",
-  "note": "The link grammar (tag model spec §5). `fold` names the fold step used: `none` (no fold given) or `ascii-test` (a stand-in for the tests only: lowercase A-Z and turn a run of spaces into one underscore; the real rule is efs/fold/1, still to be chosen). `expect` is the parse: status, then target and canonical, or rule, segment and detail (and, for bad-word, `word`: the segment as decoded, not folded, and `code`: the chain's own refusal code whenever the word grammar refused it; checkWord runs on what the fold produced, so `none` applies only the fold-independent rules). One Lens parameter (1 to 64 principals, each once, order is precedence: a 20-byte address for an account, else a 32-byte principal id) is the only one defined, on every kind but revisions: `?lenses=` (v1's, ADR-0031), which `canonical` writes, or the older `?lens=`, which reads the same. Both, or either twice, is `unsupported-parameter`. `~efs/app/…` is reserved for an app's own routes: `reserved-kind` at segment 1, whatever follows.",
+  "schema": "efs-sdk/vectors/links/2",
+  "note": "The link grammar (tag model spec §5). `fold` names the fold step used: `none` (no fold given) or `ascii-test` (a stand-in for the tests only: lowercase A-Z and turn a run of spaces into one underscore; the real rule is efs/fold/1, still to be chosen). `expect` is the parse: status, then target and canonical, or rule, segment and detail (and, for bad-word, `word`: the segment as decoded, not folded, and `code`: the chain's own refusal code whenever the word grammar refused it; checkWord runs on what the fold produced, so `none` applies only the fold-independent rules). One Lens parameter (1 to 64 principals, each once, order is precedence: a 20-byte address for an account, else a 32-byte principal id) is the only one defined, on every kind but revisions: `?lenses=` (v1's, ADR-0031), which `canonical` writes, or the older `?lens=`, which reads the same. It parses to `target.suggested`, `{ from: \"link\", lens: { sender } }`: the sender's suggested view, never the reader's own Lens (links/2, PM 2026-12-08; links/1 had `target.lens`). Both, or either twice, is `unsupported-parameter`. `~efs/app/…` is reserved for an app's own routes: `reserved-kind` at segment 1, whatever follows.",
   "cases": [
     {
       "label": "object link",
@@ -134,11 +134,14 @@
           "kind": "home",
           "address": "0xabcdef0123456789abcdef0123456789abcdef01",
           "names": ["photos"],
-          "lens": {
-            "principals": [
-              "0x0000000000000000000000001111111111111111111111111111111111111111",
-              "0x2222222222222222222222222222222222222222222222222222222222222222"
-            ]
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": [
+                "0x0000000000000000000000001111111111111111111111111111111111111111",
+                "0x2222222222222222222222222222222222222222222222222222222222222222"
+              ]
+            }
           }
         },
         "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/photos?lenses=0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222222222222222222222222222"
@@ -450,8 +453,11 @@
           "kind": "topic",
           "segments": ["Cars"],
           "words": ["cars"],
-          "lens": {
-            "principals": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
           }
         },
         "canonical": "cars?lenses=0x1111111111111111111111111111111111111111"
@@ -631,8 +637,11 @@
         "target": {
           "kind": "topic",
           "segments": ["Cars"],
-          "lens": {
-            "principals": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
           }
         },
         "canonical": "Cars?lenses=0x1111111111111111111111111111111111111111"
@@ -753,8 +762,11 @@
           "kind": "path",
           "folder": "0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd",
           "names": ["photos"],
-          "lens": {
-            "principals": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
           }
         },
         "canonical": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos?lenses=0x1111111111111111111111111111111111111111"
@@ -861,11 +873,14 @@
         "target": {
           "kind": "object",
           "subject": "0xabababababababababababababababababababababababababababababababab",
-          "lens": {
-            "principals": [
-              "0x2222222222222222222222222222222222222222222222222222222222222222",
-              "0x0000000000000000000000001111111111111111111111111111111111111111"
-            ]
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": [
+                "0x2222222222222222222222222222222222222222222222222222222222222222",
+                "0x0000000000000000000000001111111111111111111111111111111111111111"
+              ]
+            }
           }
         },
         "canonical": "~efs/o/0xabababababababababababababababababababababababababababababababab?lenses=0x2222222222222222222222222222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111"
@@ -880,11 +895,14 @@
         "target": {
           "kind": "object",
           "subject": "0xabababababababababababababababababababababababababababababababab",
-          "lens": {
-            "principals": [
-              "0x2222222222222222222222222222222222222222222222222222222222222222",
-              "0x0000000000000000000000001111111111111111111111111111111111111111"
-            ]
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": [
+                "0x2222222222222222222222222222222222222222222222222222222222222222",
+                "0x0000000000000000000000001111111111111111111111111111111111111111"
+              ]
+            }
           }
         },
         "canonical": "~efs/o/0xabababababababababababababababababababababababababababababababab?lenses=0x2222222222222222222222222222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111"

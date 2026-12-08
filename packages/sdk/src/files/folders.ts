@@ -1852,6 +1852,12 @@ export interface OpenPathOpts extends Omit<ResolvePathOpts, "lens"> {
   reader?: Address | PrincipalId;
   /** What follows the reader and the folder's creator in the default Lens (default: the client's default Lens). */
   base?: LensInput;
+  /**
+   * Read under this Lens in place of the default one (no owner read for a home), for example
+   * `acceptSuggestedLens(link.suggested)` once the reader chooses the sender's view. A link's suggestion is never used
+   * on its own. With `reader` or `base` it is MISUSE (to put the reader first, pass `efs.lens.mineFirst(reader, lens)`).
+   */
+  lens?: LensInput;
 }
 
 export type PathOpen =
@@ -1936,13 +1942,15 @@ export async function openHome(
 /**
  * Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home
  * (`/0x<address>/<name>/…`, a HomeLink with names). For a folder, the id's kind first (openObject), then its names
- * (resolvePath); for a home, its owner (openHome), then its names. The Lens is the link's own when it carries one,
- * used as it is; else the reader, then the folder's creator or the home's owner, then `base` (efs.lens.place). Any id
+ * (resolvePath); for a home, its owner (openHome), then its names. The Lens is `lens` when the caller passes one;
+ * else the reader, then the folder's creator or the home's owner, then `base` (efs.lens.place). A link's suggested
+ * view is never used on its own: the reader accepts it (acceptSuggestedLens) and the caller passes it. Any id
  * that is not a folder, a file included, is INVALID: a file has no names below it, so the file itself is never what
  * the link opens. An id nothing has is openObject's ABSENT_PROVEN (`kind: "efs.object"`), never a missing name.
  * `evidence` covers both reads. Every answer for the names carries `lens`, the Lens they were resolved under, so the
  * entry opens the same way. ABSENT_PROVEN for a name is "not there under that Lens": an entry by an author outside it
- * is not shown. A writer sharing a path into a folder it doesn't own puts a `lens` naming itself in the link (`link`).
+ * is not shown. A writer sharing a path into a folder it doesn't own suggests a Lens naming itself in the link
+ * (`suggestLens`).
  */
 export async function openPath(
   efs: Efs,
@@ -1959,11 +1967,20 @@ export async function openPath(
         ? "openPath: a home link with no names is the home itself: open it with openHome"
         : "openPath: a path link has at least one name (with none, open it with openObject)",
     );
-  const { reader, base: baseInput, ...read } = o;
+  if ((link as unknown as Record<string, unknown>)["lens"] !== undefined)
+    throw misuse(
+      "openPath: a link carries a suggested view, never a Lens: pass { lens: acceptSuggestedLens(link.suggested) } once the reader accepts it",
+    );
+  const { reader, base: baseInput, lens: lensInput, ...read } = o;
+  if (lensInput !== undefined && (reader !== undefined || baseInput !== undefined))
+    throw misuse(
+      "openPath: lens replaces the default Lens, so reader and base don't apply (efs.lens.mineFirst(reader, lens) puts the reader first)",
+    );
+  const given = lensInput === undefined ? undefined : lensArg(efs, lensInput, "lens");
   const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
-  if (link.kind === "home" && link.lens) {
-    // The link's own Lens: no owner to read. resolvePath checks the home itself at its first name.
-    const lens = link.lens;
+  if (link.kind === "home" && given) {
+    // The caller's Lens: no owner to read. resolvePath checks the home itself at its first name.
+    const lens = given;
     const r = await resolvePath(
       efs,
       { from: { kind: "home", address: link.address }, segments: link.names },
@@ -1981,7 +1998,7 @@ export async function openPath(
         ...(h.basis ? { basis: h.basis } : {}),
         evidence: h.evidence,
       };
-    const lens = link.lens ?? h.lens;
+    const lens = h.lens;
     const r = await resolvePath(efs, { from: h.home, segments: link.names }, { ...read, lens });
     const evidence: Evidence = {
       attempts: [...h.evidence.attempts, ...r.evidence.attempts],
@@ -2016,7 +2033,7 @@ export async function openPath(
       evidence: obj.evidence,
     };
   const lens =
-    link.lens ??
+    given ??
     efs.lens.place({
       ...(reader !== undefined ? { reader } : {}),
       owner: obj.folder.owner,

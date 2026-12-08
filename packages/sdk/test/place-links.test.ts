@@ -91,7 +91,7 @@ describe("shared-path links (paths: true)", () => {
       target: {
         kind: "place",
         place: { kind: "path", words: ["humanode"] },
-        lens: { principals: [KEY] },
+        suggested: { from: "link", lens: { sender: [KEY] } },
       },
       canonical: `humanode/?lenses=${A}`,
     });
@@ -161,7 +161,7 @@ describe("link() for a place", () => {
     expect(
       build({
         name: { parent: { kind: "address", address: A, words: ["notes"] }, name: "todo.md" },
-        lens: { principals: [KEY] },
+        suggested: { from: "link", lens: { sender: [KEY] } },
       }),
     ).toBe(`${A}/notes/todo.md?lenses=${A}`);
   });

@@ -23,15 +23,18 @@ export type {
   RealmRule,
   RealmSplit,
   RevisionLink,
+  SuggestedLens,
   TopicLink,
   WordDetail,
 } from "../names/links.js";
 export {
+  acceptSuggestedLens,
   formatRealm,
   LINK_PREFIX,
   link,
   MAX_LINK_LENS,
   parseLink,
   splitRealm,
+  suggestLens,
   WORD_DETAILS,
 } from "../names/links.js";
