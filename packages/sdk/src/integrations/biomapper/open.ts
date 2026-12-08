@@ -20,7 +20,7 @@ import {
   readBytes,
   resolveRevision,
 } from "../../files/bytes.js";
-import { type GateLabel, gateLabel } from "./chains.js";
+import { type GateLabel, gateLabel, logOfGate } from "./chains.js";
 import { MAX_POLL_BYTES, type PollFile, parsePoll, pollIdOf } from "./poll.js";
 
 /** A poll as one read saw it. */
@@ -135,24 +135,46 @@ export async function openPoll(
   if (keccak256(bytes.bytes) !== parsed.subject)
     throw new Error("unreachable: subject is the bytes' hash");
 
-  // At the open's block: the gate's code, and every choice a revision.
+  // At the open's block: the gate's code (and the log a listed gate asks), and every choice a revision.
+  const chainId = efs.deployment.chainId;
+  const log = logOfGate(chainId, poll.count.gate);
   const ctx: Ctx = { efs, requests: 0 };
   const r = await onEndpoint(
     efs._internal.pool,
-    async (s): Promise<Step<{ codehash: Hex | null; bad: number | null; why?: string }>> => {
+    async (
+      s,
+    ): Promise<
+      Step<{
+        codehash: Hex | null;
+        logCodehash: Hex | null | undefined;
+        bad: number | null;
+        why?: string;
+      }>
+    > => {
       ctx.requests++;
-      const code = await s.request("eth_getCode", [
-        poll.count.gate,
-        { blockHash: basis.blockHash, requireCanonical: true },
+      const at = { blockHash: basis.blockHash, requireCanonical: true };
+      const codes = await s.send([
+        { method: "eth_getCode", params: [poll.count.gate, at] },
+        ...(log ? [{ method: "eth_getCode", params: [log, at] }] : []),
       ]);
-      if (!code.ok) return { ok: false, retryElsewhere: true, reason: code.reason };
-      if (typeof code.result !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(code.result))
-        return {
-          ok: false,
-          retryElsewhere: true,
-          reason: reason("RPC_ERROR", "transient", "eth_getCode did not decode"),
-        };
-      const codehash = code.result === "0x" ? null : keccak256(code.result as Hex);
+      const hashes: (Hex | null)[] = [];
+      for (const code of codes) {
+        if (!code?.ok)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: code ? code.reason : reason("RPC_UNAVAILABLE", "transient"),
+          };
+        if (typeof code.result !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(code.result))
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason("RPC_ERROR", "transient", "eth_getCode did not decode"),
+          };
+        hashes.push(code.result === "0x" ? null : keccak256(code.result as Hex));
+      }
+      const codehash = hashes[0] ?? null;
+      const logCodehash = log ? (hashes[1] ?? null) : undefined;
       const revs = await Promise.all(
         poll.choices.map((c) => resolveRevision(ctx, s, basis, c.target, undefined, null, false)),
       );
@@ -165,9 +187,9 @@ export async function openPoll(
             reason: rv.value.reason ?? reason("RPC_ERROR", "transient"),
           };
         if (rv.value.status !== "PRESENT")
-          return { ok: true, value: { codehash, bad: i, why: rv.value.status } };
+          return { ok: true, value: { codehash, logCodehash, bad: i, why: rv.value.status } };
       }
-      return { ok: true, value: { codehash, bad: null } };
+      return { ok: true, value: { codehash, logCodehash, bad: null } };
     },
     o,
   );
@@ -190,11 +212,20 @@ export async function openPoll(
     choices: poll.choices.length,
     subject: parsed.subject,
   });
-  const gate = {
-    address: poll.count.gate,
-    codehash: r.value.codehash,
-    ...gateLabel(efs.deployment.chainId, poll.count.gate, r.value.codehash),
-  };
+  const label = gateLabel(chainId, poll.count.gate, r.value.codehash, {
+    ...(r.value.logCodehash !== undefined ? { logCodehash: r.value.logCodehash } : {}),
+  });
+  // The counter calls eligible(account, scope): a BiomapperLog has no such function, so every vote would revert.
+  if (poll.count.kind === "counter" && label.label !== "CUSTOM" && label.kind === "biomapper-log")
+    return {
+      kind,
+      status: "INVALID",
+      why: "a counter poll's gate must answer eligible(account, scope); this one is a BiomapperLog (use its gate)",
+      file,
+      basis,
+      evidence,
+    };
+  const gate = { address: poll.count.gate, codehash: r.value.codehash, ...label };
   return {
     kind,
     status: "PRESENT",

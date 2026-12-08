@@ -14,6 +14,7 @@ import {
   currentGeneration,
   gateLabel,
   isUniqueHuman,
+  logOfGate,
 } from "../src/integrations/biomapper/index.ts";
 
 const deployment = JSON.parse(
@@ -182,6 +183,30 @@ describe("gate labels", () => {
     expect(gateLabel(T5, STRANGER, T5_HASH).label).toBe("CUSTOM"); // the same proxy code elsewhere
     expect(gateLabel(T5, LOG, `0x${"e".repeat(64)}`).label).toBe("CUSTOM"); // other code at the address
     expect(gateLabel(T5, LOG, null).label).toBe("CUSTOM"); // no code
+  });
+
+  it("the Biomapper gate is verified only while the log it asks is Humanode's: the stand-in behind it is TEST", () => {
+    const GATE = "0x4741486a36483d4de6f42cd57f5fd9e712ea90e6" as Hex;
+    const GATE_HASH = "0xf97cb0177c5ed7c14b236eab632f27f0389d01f138ea6aef00fe8e58f5997b0c" as Hex;
+    expect(logOfGate(T5, GATE)).toBe(LOG);
+    expect(gateLabel(T5, GATE, GATE_HASH, { logCodehash: T5_HASH })).toMatchObject({
+      label: "VERIFIED_HUMANS",
+      kind: "eligibility",
+    });
+    expect(gateLabel(T5, GATE, GATE_HASH, { logCodehash: MOCK_HASH }).label).toBe("TEST");
+    expect(gateLabel(T5, GATE, GATE_HASH, { logCodehash: null }).label).toBe("CUSTOM"); // no log there
+    expect(gateLabel(T5, GATE, GATE_HASH).label).toBe("CUSTOM"); // the log not read: never verified
+    expect(gateLabel(T5, GATE, GATE_HASH, { logCodehash: `0x${"e".repeat(64)}` }).label).toBe(
+      "CUSTOM",
+    );
+  });
+
+  it("the test gate is TEST at any address", () => {
+    const TEST_HASH = "0x1c475f5b5cc4f29425cfc9b9a9d32ea9641abde1e5f3f9dc60df002b2e56395f" as Hex;
+    expect(gateLabel(T5, STRANGER, TEST_HASH)).toMatchObject({
+      label: "TEST",
+      kind: "eligibility",
+    });
   });
 
   it("Humanode's mock is TEST wherever it is, the stand-in at the real address included", () => {

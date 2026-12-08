@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MIT
+// One person, one vote end to end (PM 2026-12-08) on the fixture chain: contracts-v2's GatedPoll and its gates
+// (integrations/poll, vendored beside this file) at their CREATE2 addresses, Humanode's mock at Testnet 5's Biomapper
+// addresses, polls published as ordinary EFS files, votes sent through an EIP-1193 wallet that the node signs for
+// (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic.
+import { readFileSync } from "node:fs";
+import { encodeFunctionData, keccak256, toHex } from "viem";
+import { mnemonicToAccount } from "viem/accounts";
+import { beforeAll, describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { createEfs } from "../../src/client.ts";
+import type { Address, Hex, RecordId } from "../../src/core/hex.ts";
+import { type FileRef, openFile } from "../../src/files/bytes.ts";
+import { planCreateFile } from "../../src/files/entries.ts";
+import type { ParentRef } from "../../src/files/folders.ts";
+import {
+  currentGeneration,
+  encodePoll,
+  gatedPollAbi,
+  type OpenedPoll,
+  openPoll,
+  type PollFile,
+  planRetract,
+  planVote,
+  pollResult,
+  scopeOfGeneration,
+  sendVote,
+} from "../../src/integrations/biomapper/index.ts";
+
+const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+const json = (name: string) =>
+  JSON.parse(readFileSync(new URL(`./biomapper/${name}`, import.meta.url), "utf8"));
+const standin = json("biomapper-standin.json");
+const art = json("poll-artifacts.json");
+const LOG = standin.chain.biomapperLog.toLowerCase() as Address;
+const BIOMAPPER = standin.chain.biomapper.toLowerCase() as Address;
+const COUNTER = art.contracts.GatedPoll.address.toLowerCase() as Address;
+const TEST_GATE = art.contracts.TestGate.address.toLowerCase() as Address;
+const BIO_GATE = art.contracts.BiomapperGate.byChain["14853"].address.toLowerCase() as Address;
+const SENDER = "0x00000000000000000000000000000000b10a1fee" as Address; // impersonated, local only
+const MNEMONIC = "test test test test test test test test test test test junk";
+const acct = (i: number) => mnemonicToAccount(MNEMONIC, { addressIndex: i });
+const curator = acct(152);
+const impostor = acct(153);
+const V1 = acct(154).address.toLowerCase() as Address;
+const V2 = acct(155).address.toLowerCase() as Address;
+const V3 = acct(156).address.toLowerCase() as Address;
+const runTag = Date.now().toString(36);
+
+async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
+  const res = await fetch(fixture.rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const j = (await res.json()) as { result?: unknown; error?: { message: string } };
+  if (j.error) throw new Error(`${method}: ${j.error.message}`);
+  return j.result;
+}
+const word = (hex: string) => hex.replace(/^0x/, "").toLowerCase().padStart(64, "0");
+async function mined(hash: unknown): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    const r = (await rpc("eth_getTransactionReceipt", [hash])) as { status: string } | null;
+    if (r) {
+      if (r.status !== "0x1") throw new Error("reverted");
+      return;
+    }
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  throw new Error("no receipt");
+}
+const control = async (to: Address, data: string) =>
+  mined(await rpc("eth_sendTransaction", [{ from: SENDER, to, data, gas: "0x7a120" }]));
+const allow = (scope: Hex, who: Address) =>
+  control(TEST_GATE, art.contracts.TestGate.selectors.allow + word(scope) + word(who));
+const biomap = (who: Address) =>
+  control(BIOMAPPER, standin.control.selectors.biomap + word(who) + word(who));
+
+/** An EIP-1193 wallet for `account`, signed by the node; counts what it is asked to send. */
+function wallet(account: Address) {
+  const sent: string[] = [];
+  return {
+    sent,
+    request: async ({ method, params }: { method: string; params?: unknown }) => {
+      if (method === "eth_accounts" || method === "eth_requestAccounts") return [account];
+      const out = await rpc(method, (params as unknown[]) ?? []);
+      if (method === "eth_sendTransaction") sent.push(out as string);
+      return out;
+    },
+  };
+}
+
+type Writer = Awaited<ReturnType<typeof createWriter>>;
+async function writerOf(a: ReturnType<typeof acct>): Promise<Writer> {
+  await rpc("anvil_setBalance", [a.address, "0x56bc75e2d63100000"]);
+  return createWriter(efs, {
+    authorizer: { kind: "local", profile: "direct", account: a },
+    journal: memoryJournal(),
+  });
+}
+async function published(w: Writer, name: string, content: Uint8Array) {
+  const made = await planCreateFile(efs, w, {
+    folder: { kind: "home", address: w.account as Address } as ParentRef,
+    name: `${runTag}-${name}`,
+    content,
+    lens: { principals: [w.principal] },
+  });
+  if (made.status !== "PLANNED") throw new Error(made.status);
+  if ((await w.runSequence(made.parts)).state !== "COMPLETE") throw new Error("save");
+  const file = made.review.file as FileRef;
+  const o = await openFile(efs, file, { lens: { principals: [w.principal] } });
+  if (o.status !== "PRESENT") throw new Error(o.status);
+  return { file, revision: o.file.revision as RecordId };
+}
+async function opened(w: Writer, poll: PollFile, name: string): Promise<OpenedPoll> {
+  const { file } = await published(w, name, encodePoll(poll));
+  const r = await openPoll(efs, file, { lens: { principals: [w.principal] } });
+  if (r.status !== "PRESENT") throw new Error(`${r.status} ${"why" in r ? r.why : ""}`);
+  return r.poll;
+}
+async function vote(p: OpenedPoll, who: Address, choice: number) {
+  const plan = await planVote(efs, { account: who, poll: p, choice });
+  if (plan.status !== "PLANNED") return plan;
+  return { ...plan, sent: await sendVote(efs, wallet(who), plan.plan, { pollMs: 20 }) };
+}
+
+let wc: Writer;
+let wi: Writer;
+let choices: PollFile["choices"];
+beforeAll(async () => {
+  await rpc("anvil_setCode", [BIOMAPPER, standin.runtime.biomapper]);
+  await rpc("anvil_setCode", [LOG, standin.runtime.biomapperLog]);
+  await rpc("anvil_setCode", [COUNTER, art.contracts.GatedPoll.runtime]);
+  await rpc("anvil_setCode", [TEST_GATE, art.contracts.TestGate.runtime]);
+  await rpc("anvil_setCode", [BIO_GATE, art.contracts.BiomapperGate.byChain["14853"].runtime]);
+  await rpc("anvil_impersonateAccount", [SENDER]);
+  await rpc("anvil_setBalance", [SENDER, "0x56bc75e2d63100000"]);
+  for (const v of [V1, V2, V3]) {
+    await rpc("anvil_impersonateAccount", [v]);
+    await rpc("anvil_setBalance", [v, "0x56bc75e2d63100000"]);
+  }
+  wc = await writerOf(curator);
+  wi = await writerOf(impostor);
+  const dawn = await published(wc, "dawn.txt", new TextEncoder().encode("dawn"));
+  const dusk = await published(wc, "dusk.txt", new TextEncoder().encode("dusk"));
+  choices = [
+    { label: "Dawn", target: dawn.revision },
+    { label: "Dusk", target: dusk.revision },
+  ];
+});
+
+describe("a counter poll behind the test gate", () => {
+  const scope = keccak256(toHex(`rehearsal-${Date.now()}`));
+  let poll: PollFile;
+  let p: OpenedPoll;
+  beforeAll(async () => {
+    poll = {
+      format: "efs-poll/1",
+      question: "Which background should this folder show?",
+      choices,
+      count: {
+        kind: "counter",
+        chainId: efs.deployment.chainId,
+        counter: COUNTER,
+        gate: TEST_GATE,
+        scope,
+      },
+    };
+    p = await opened(wc, poll, "poll.json");
+  });
+
+  it("the test gate is labelled TEST, and the counter agrees on the poll id", async () => {
+    expect(p.gate).toMatchObject({ address: TEST_GATE, label: "TEST", kind: "eligibility" });
+    const id = (await rpc("eth_call", [
+      {
+        to: COUNTER,
+        data: encodeFunctionData({
+          abi: [{ ...gatedPollAbi[2], name: "pollId", outputs: [{ name: "", type: "bytes32" }] }],
+          functionName: "pollId",
+          args: [{ author: p.author, gate: TEST_GATE, scope, choices: 2, subject: p.subject }],
+        } as never),
+      },
+      "latest",
+    ])) as Hex;
+    expect(id).toBe(p.pollId);
+    const r = await pollResult(efs, p);
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      counts: [0n, 0n],
+      total: 0n,
+      winner: { index: 0, label: "Dawn", decidedBy: "no-votes" },
+    });
+  });
+
+  it("not let in: NOT_ELIGIBLE before anything is signed; the result says so for the voter", async () => {
+    const w = wallet(V1);
+    const plan = await planVote(efs, { account: V1, poll: p, choice: 0 });
+    expect(plan.status).toBe("NOT_ELIGIBLE");
+    expect(w.sent).toEqual([]);
+    const r = await pollResult(efs, p, { voter: V1 });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    expect(r.voter).toEqual({ account: V1, vote: { voted: false }, eligibility: "NOT_ELIGIBLE" });
+  });
+
+  it("let in: the review shows the cost; the vote counts, once; a change of mind moves it", async () => {
+    await allow(scope, V1);
+    const plan = await planVote(efs, { account: V1, poll: p, choice: 0 });
+    if (plan.status !== "PLANNED") throw new Error(plan.status);
+    const rv = plan.review;
+    expect(rv).toMatchObject({ text: 'Vote "Dawn"', previous: null, prompts: 1, counter: COUNTER });
+    expect(rv.gas.limit).toBeGreaterThanOrEqual(rv.gas.estimate);
+    expect(rv.fee.expected).toBe(rv.gas.estimate * (rv.fee.baseFee + rv.fee.maxPriorityFeePerGas));
+    expect(rv.fee.max).toBe(rv.gas.limit * rv.fee.maxFeePerGas);
+    const sent = await sendVote(efs, wallet(V1), plan.plan, { pollMs: 20 });
+    expect(sent.status).toBe("COMMITTED");
+    const r = await pollResult(efs, p, { voter: V1 });
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      counts: [1n, 0n],
+      total: 1n,
+      winner: { index: 0, label: "Dawn", decidedBy: "votes" },
+      voter: { vote: { voted: true, choice: 0, label: "Dawn" }, eligibility: "ELIGIBLE" },
+    });
+    // the same vote again: nothing to send
+    expect((await planVote(efs, { account: V1, poll: p, choice: 0 })).status).toBe("UNCHANGED");
+    // a change of mind: the review names the earlier vote
+    const change = await planVote(efs, { account: V1, poll: p, choice: 1 });
+    if (change.status !== "PLANNED") throw new Error(change.status);
+    expect(change.review.text).toBe('Change your vote from "Dawn" to "Dusk"');
+    expect((await sendVote(efs, wallet(V1), change.plan, { pollMs: 20 })).status).toBe("COMMITTED");
+    expect(
+      (await pollResult(efs, p)).status === "PRESENT" && (await pollResult(efs, p)),
+    ).toMatchObject({
+      counts: [0n, 1n],
+      winner: { index: 1, decidedBy: "votes" },
+    });
+  });
+
+  it("a tie goes to the earliest choice; a retract takes a vote back, and a second retract is UNCHANGED", async () => {
+    await allow(scope, V2);
+    expect((await vote(p, V2, 0)).status).toBe("PLANNED");
+    expect(await pollResult(efs, p)).toMatchObject({
+      counts: [1n, 1n],
+      winner: { index: 0, label: "Dawn", decidedBy: "tie" },
+    });
+    const back = await planRetract(efs, { account: V2, poll: p });
+    if (back.status !== "PLANNED") throw new Error(back.status);
+    expect(back.review.text).toBe('Take back your vote for "Dawn"');
+    expect((await sendVote(efs, wallet(V2), back.plan, { pollMs: 20 })).status).toBe("COMMITTED");
+    expect(await pollResult(efs, p)).toMatchObject({ counts: [0n, 1n], total: 1n });
+    expect((await planRetract(efs, { account: V2, poll: p })).status).toBe("UNCHANGED");
+  });
+
+  it("the same bytes published by an impostor are another tally: the curator's votes are not theirs", async () => {
+    const theirs = await opened(wi, poll, "poll.json");
+    expect(theirs.pollId).not.toBe(p.pollId);
+    expect(await pollResult(efs, theirs)).toMatchObject({ counts: [0n, 0n], total: 0n });
+  });
+
+  it("a wallet on another account is refused before it is asked to send", async () => {
+    await allow(scope, V3);
+    const plan = await planVote(efs, { account: V3, poll: p, choice: 0 });
+    if (plan.status !== "PLANNED") throw new Error(plan.status);
+    const w = wallet(V2);
+    const r = await sendVote(efs, w, plan.plan);
+    expect(r).toMatchObject({ status: "NOT_SENT", reason: { code: "WALLET_MISMATCH" } });
+    expect(w.sent).toEqual([]);
+  });
+});
+
+describe("a counter poll behind the Biomapper gate (Humanode's mock behind it)", () => {
+  it("only an account biomapped in the poll's generation can vote", async () => {
+    await control(BIOMAPPER, standin.control.selectors.initGeneration);
+    const g = await currentGeneration(efs, { log: LOG });
+    if (g.status !== "PRESENT") throw new Error(g.status);
+    const p = await opened(
+      wc,
+      {
+        format: "efs-poll/1",
+        question: "Which background, by verified humans?",
+        choices,
+        count: {
+          kind: "counter",
+          chainId: efs.deployment.chainId,
+          counter: COUNTER,
+          gate: BIO_GATE,
+          scope: scopeOfGeneration(g.generation),
+        },
+      },
+      "bio-poll.json",
+    );
+    // the listed gate's address and code, but on a chain that is not Testnet 5: never "verified humans" here
+    expect(p.gate.label).toBe("CUSTOM");
+    expect((await planVote(efs, { account: V3, poll: p, choice: 1 })).status).toBe("NOT_ELIGIBLE");
+    await biomap(V3);
+    const r = await vote(p, V3, 1);
+    expect(r.status === "PLANNED" && r.sent.status).toBe("COMMITTED");
+    expect(await pollResult(efs, p, { voter: V3 })).toMatchObject({
+      counts: [0n, 1n],
+      voter: { vote: { voted: true, choice: 1 }, eligibility: "ELIGIBLE" },
+    });
+    // a new generation: the poll still counts in its own; V3 is no longer biomapped in the current one
+    await control(BIOMAPPER, standin.control.selectors.initGeneration);
+    expect(await pollResult(efs, p, { voter: V3 })).toMatchObject({
+      counts: [0n, 1n],
+      voter: { eligibility: "ELIGIBLE" },
+    });
+  });
+});

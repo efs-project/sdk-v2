@@ -9,8 +9,10 @@
  * - Gates: `gateLabel(chainId, address, codehash)` says "verified humans" only for a gate on the list this SDK ships
  *   (KNOWN_GATES: chain, address and code hash together); Humanode's mock is TEST; anything else is CUSTOM.
  */
+
+export { eligibilityAbi, gatedPollAbi } from "./abi.js";
 export type { BiomapperChain, GateKind, GateLabel, KnownGate } from "./chains.js";
-export { BIOMAPPER_CHAINS, biomapperChain, gateLabel, KNOWN_GATES } from "./chains.js";
+export { BIOMAPPER_CHAINS, biomapperChain, gateLabel, KNOWN_GATES, logOfGate } from "./chains.js";
 export type { BiomapperOpts, GenerationResult, UniqueHumanResult } from "./check.js";
 export { biomapperLogAbi, currentGeneration, isUniqueHuman } from "./check.js";
 export type { OpenedPoll, PollOpenResult } from "./open.js";
@@ -27,3 +29,7 @@ export {
   pollIdOf,
   scopeOfGeneration,
 } from "./poll.js";
+export type { Eligibility, PollResult, PollResultOpts } from "./result.js";
+export { pollResult } from "./result.js";
+export type { VoteOpts, VotePlan, VotePlanResult, VoteReview, VoteSendResult } from "./vote.js";
+export { planRetract, planVote, sendVote } from "./vote.js";

@@ -62,6 +62,13 @@ export interface KnownGate {
   label: "VERIFIED_HUMANS" | "TEST";
   kind: GateKind;
   name: string;
+  /**
+   * A gate that asks another contract (a Biomapper gate asks its BiomapperLog) is verified only while that contract's
+   * code hash is this one too. Its address is in the gate's own code (an immutable), so the gate's code hash pins
+   * which log it asks; this pins what answers there. A chain that puts other code at the log's address (a local chain
+   * with the stand-in, using the real chain's id) gets TEST or CUSTOM, never verified humans.
+   */
+  log?: { address: Address; codehash: Hex };
 }
 
 export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
@@ -82,6 +89,42 @@ export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
     name: "Humanode Biomapper",
   },
   {
+    // contracts-v2 integrations/poll BiomapperGate for Testnet 5's log, at its CREATE2 address (Arachnid's factory,
+    // salt keccak256("efs.integrations.poll/1")). Listed before it is deployed: until then there is no code there, and
+    // a gate with no code is CUSTOM.
+    chainId: 14853,
+    address: "0x4741486a36483d4de6f42cd57f5fd9e712ea90e6",
+    codehash: "0xf97cb0177c5ed7c14b236eab632f27f0389d01f138ea6aef00fe8e58f5997b0c",
+    label: "VERIFIED_HUMANS",
+    kind: "eligibility",
+    name: "Humanode Biomapper (Testnet 5)",
+    log: {
+      address: "0x3f2b3e471b207475519989369d5e4f2cabd0a39f",
+      codehash: "0x0ab983579708e4fad917e40fe39d1bbb2d46f655090182bf2eff604aeba9642b",
+    },
+  },
+  {
+    chainId: 5234,
+    address: "0xa3e17ef924120e5d21882838bc616172bc2839f5",
+    codehash: "0x33e4ce92e5f1c5bcb5b5c3529ebefaa1d1309e98acb9111305a42bab06e9734b",
+    label: "VERIFIED_HUMANS",
+    kind: "eligibility",
+    name: "Humanode Biomapper",
+    log: {
+      address: "0x877bb6c2d22918563c4688e68b62c2f678cc0bfd",
+      codehash: "0x705b7ef234767bd6917de9215955288b677c1ea7110e81e3d422d2b8f29589ad",
+    },
+  },
+  {
+    // contracts-v2 integrations/poll TestGate: anyone can make any account eligible. For rehearsals only.
+    chainId: null,
+    address: null,
+    codehash: "0x1c475f5b5cc4f29425cfc9b9a9d32ea9641abde1e5f3f9dc60df002b2e56395f",
+    label: "TEST",
+    kind: "eligibility",
+    name: "Test gate (anyone can allow anyone)",
+  },
+  {
     // Humanode's MockBiomapperLog (@biomapper-sdk/mock 0.5.0, compiled for Shanghai): the local stand-in, or the mock
     // deployed as an ordinary contract for a rehearsal. Anyone can "biomap" anyone in it.
     chainId: null,
@@ -98,20 +141,49 @@ export type GateLabel =
   | { label: "VERIFIED_HUMANS" | "TEST"; kind: GateKind; name: string }
   | { label: "CUSTOM" };
 
-/** The label for a gate whose code hash a read returned (codehash null: no code at the address). */
+/** The contract a listed gate asks, whose code a label also needs (null: none, or the gate is not listed). */
+export function logOfGate(
+  chainId: number,
+  address: Address,
+  known: readonly KnownGate[] = KNOWN_GATES,
+): Address | null {
+  const a = address.toLowerCase();
+  return known.find((g) => g.chainId === chainId && g.address === a && g.log)?.log?.address ?? null;
+}
+
+/**
+ * The label for a gate whose code hash a read returned (null: no code at the address). For a listed gate that asks a
+ * log, `logCodehash` is that log's code hash at the same block (null: no code; undefined: not read, so not verified).
+ */
 export function gateLabel(
   chainId: number,
   address: Address,
   codehash: Hex | null,
-  known: readonly KnownGate[] = KNOWN_GATES,
+  o: { logCodehash?: Hex | null; known?: readonly KnownGate[] } = {},
 ): GateLabel {
   if (!codehash) return { label: "CUSTOM" };
+  const known = o.known ?? KNOWN_GATES;
   const a = address.toLowerCase();
   const h = codehash.toLowerCase();
   const exact = known.find(
     (g) => g.chainId === chainId && g.address === a && g.codehash === h && g.label !== "TEST",
   );
-  if (exact) return { label: exact.label, kind: exact.kind, name: exact.name };
+  if (exact) {
+    if (!exact.log || o.logCodehash?.toLowerCase() === exact.log.codehash)
+      return { label: exact.label, kind: exact.kind, name: exact.name };
+    // the listed gate, asking other code: Humanode's mock is a test; anything else is no one's promise
+    const mock = o.logCodehash
+      ? known.find(
+          (g) =>
+            g.label === "TEST" &&
+            g.kind === "biomapper-log" &&
+            g.codehash === o.logCodehash?.toLowerCase(),
+        )
+      : undefined;
+    return mock
+      ? { label: "TEST", kind: exact.kind, name: `${exact.name}, asking ${mock.name}` }
+      : { label: "CUSTOM" };
+  }
   const test = known.find(
     (g) =>
       g.label === "TEST" &&

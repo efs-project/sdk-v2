@@ -177,10 +177,10 @@ describe("openPoll: the key is recomputed from the file's bytes and its publishe
         { label: "Dawn", target: dawn.revision },
         { label: "Dusk", target: dusk.revision },
       ],
+      // a tags poll may name the BiomapperLog itself as its gate (a counter poll needs a gate contract)
       count: {
-        kind: "counter",
+        kind: "tags",
         chainId: efs.deployment.chainId,
-        counter: "0x00000000000000000000000000000000c0ffee00",
         gate: LOG,
         scope: scopeOfGeneration(g.generation),
       },
@@ -232,6 +232,21 @@ describe("openPoll: the key is recomputed from the file's bytes and its publishe
     const r2 = await openPoll(efs, g.file, { lens: { principals: [wc.principal] } });
     expect(r2.status).toBe("INVALID");
     if (r2.status === "INVALID") expect(r2.why).toMatch(/choice 1/);
+    // a counter poll whose gate is the log itself: the counter calls eligible(), which a log has not
+    const onLog = {
+      ...poll,
+      count: {
+        kind: "counter",
+        chainId: poll.count.chainId,
+        counter: "0x00000000000000000000000000000000c0ffee00",
+        gate: LOG,
+        scope: poll.count.scope,
+      },
+    } as PollFile;
+    const l = await published(wc, "on-log.json", encodePoll(onLog));
+    const r4 = await openPoll(efs, l.file, { lens: { principals: [wc.principal] } });
+    expect(r4.status).toBe("INVALID");
+    if (r4.status === "INVALID") expect(r4.why).toMatch(/eligible/);
     const custom = {
       ...poll,
       count: { ...poll.count, gate: "0x000000000000000000000000000000000000dead" },
