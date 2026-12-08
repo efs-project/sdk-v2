@@ -13,7 +13,6 @@ export type {
   AuthorityRole,
   ConfigAuthorities,
   ConfigBlock,
-  ConfigMask,
   ConfigOpts,
   ConfigResult,
   ConfigSource,
@@ -32,8 +31,6 @@ export {
   loadView,
   placeRefId,
   placesUp,
-  SETTING_NONE_TEXT,
-  settingNoneId,
   VIEW_KEY,
 } from "./config.js";
 export type {

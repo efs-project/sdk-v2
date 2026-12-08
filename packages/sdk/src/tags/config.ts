@@ -10,12 +10,14 @@
 //   - data (loadView, efs/view): a Lens, in Lens order; normally the effective Lens at the place (lensAt).
 // The walk (James's three rules, planning Ideas.md "Settings inherit down a path", 2026-11-25): the place itself and
 // each place above it, deepest first (`/foo/bar/` reads bar, then foo), and each author in order, in the caller's
-// order ("nearest": places outer; "author": authors outer; no default). The first BOUND statement wins, and the
-// answer says which place, which author (and for config, which role). A MASKED "no setting" hides the authors after
-// it at that place only, and the walk goes on up (a mask is a statement about its position). Each mask that hid a
-// later statement is listed once. A block (a statement to settingNoneId: "none here, and don't use my parent's") ends
-// the read: the app's default applies, so it also serves as "reset to default here". A place that can't be read
-// stops the walk (UNKNOWN), never falling through to a higher place.
+// order ("nearest": places outer; "author": authors outer; no default). The first statement found decides (PM ruling
+// A, 2026-12-08, after the rule's own text: T-4's lone negative is the primitive): a value sets the setting, and the
+// answer says which place, which author (and for config, which role); a mask (a lone negative, or an unbind of one's
+// own value) is a block, "none here, and don't use my parent's", which ends the read with no value and says who
+// blocked it, and the app's default applies. A release says nothing, so the walk goes on. In the author order a
+// block by an earlier author ends the whole read, never falling through to a less trusted author's value. A place
+// that can't be read stops the walk (UNKNOWN), never falling through to a higher place. The nearest order is
+// LensReader.resolveManyAt's over the same places and list (a differential test holds the two together).
 //
 // An address given (an authority, a community, an address place) is the address's author identity at the read's
 // block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm principal), so a Safe or
@@ -38,7 +40,7 @@ import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { badReply, callOf, decoded } from "./plan.js";
-import { checkWord, homeId, pathIds, propertyKey, textRecordId, topicTypesOf } from "./topics.js";
+import { checkWord, homeId, pathIds, propertyKey, topicTypesOf } from "./topics.js";
 
 /** A place's view (efs-view/1): data, read through a Lens by loadView. Keys confirmed by the contracts dev. */
 export const VIEW_KEY = "efs/view";
@@ -47,15 +49,6 @@ export const LENS_LIST_KEY = "efs/lenslist";
 /** The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). */
 export const COMMUNITY_KEY = "efs/community";
 
-/**
- * The text whose text/1 record, as a setting's value, says "none here, and don't use my parent's" (James 2026-11-25,
- * "a child can block inheritance"): a PROPERTY (place, propertyKey(key)) → settingNoneId. Anyone may publish the
- * record once; every key uses the same one. The SDK's proposal, for the contracts dev to confirm.
- */
-export const SETTING_NONE_TEXT = "efs/setting/none/1";
-/** The record a block statement points at: the text/1 record of SETTING_NONE_TEXT in this deployment. */
-export const settingNoneId = (efs: Efs): Hex =>
-  textRecordId(topicTypesOf(efs.deployment), SETTING_NONE_TEXT);
 /**
  * Which comes first in a walk (James 2026-11-25: chosen per kind of setting; open with James, so there is no default):
  *   - "nearest": the place outer, the authors inner: the nearest place with any author's statement wins;
@@ -142,13 +135,10 @@ export interface ConfigSource {
   role?: AuthorityRole;
   target: Hex;
 }
-/** A mask that hid a later author's statement at its place (deepest first, then in author order). */
-export interface ConfigMask {
-  place: PlaceRef;
-  author: PrincipalId;
-  role?: AuthorityRole;
-}
-/** A block: an author's "none here, and don't use my parent's" (a statement to settingNoneId) that ended the read. */
+/**
+ * A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an
+ * unbind of their own value), that ended the read. A release takes it back.
+ */
 export interface ConfigBlock {
   place: PlaceRef;
   placeId: Hex;
@@ -161,8 +151,6 @@ export type ConfigResult =
       status: "PRESENT";
       key: string;
       found: ConfigSource;
-      /** Masks that hid a later author's statement on the way. */
-      masked: ConfigMask[];
       basis: Basis;
       evidence: Evidence;
     }
@@ -175,7 +163,6 @@ export type ConfigResult =
       status: "ABSENT_PROVEN";
       key: string;
       blocked?: ConfigBlock;
-      masked: ConfigMask[];
       basis: Basis;
       evidence: Evidence;
     }
@@ -196,7 +183,7 @@ type RawHead = { state: number; target: Hex };
 type Authors =
   | { kind: "authorities"; principals: readonly PrincipalId[]; roles: readonly AuthorityRole[] }
   | { kind: "lens"; principals: readonly PrincipalId[] };
-type Walk = { found: ConfigSource | null; blocked?: ConfigBlock; masked: ConfigMask[] };
+type Walk = { found: ConfigSource | null; blocked?: ConfigBlock };
 
 /** @internal The walk on one endpoint at the basis: one headsAt per place, in one batch, then the cascade. */
 async function walkAt(
@@ -241,63 +228,35 @@ async function walkAt(
         reason: reason("RPC_ERROR", "transient", `headsAt reads ${st}`),
       };
     if (h.value[3].length !== principals.length) return badReply("headsAt (one head per author)");
+    if (h.value[3].some((x) => headState(Number(x.state)) === "UNRECOGNIZED"))
+      return badReply("headsAt (a head state)");
     all.push(h.value[3]);
   }
-  // The cascade over the grid all[place][author]. A MASKED head hides the later authors' statements at its own place
-  // (listed once when it hid one); a BOUND head is a value, or a block when it names the setting-none record.
-  const none = settingNoneId(ctx.efs);
-  const masked: ConfigMask[] = [];
+  // The cascade over the grid all[place][author] (PM ruling A, 2026-12-08; Ideas.md "Settings inherit down a path",
+  // rule 2: T-4's lone negative is the primitive). The first head that says something, in the read's order, decides:
+  // BOUND is the value; MASKED is a block, which ends the read with no value. UNSET and RELEASED say nothing.
   const who = (k: number, i: number) => ({
     place: (places[k] as { place: PlaceRef }).place,
+    placeId: (places[k] as { id: Hex }).id,
     author: principals[i] as PrincipalId,
     ...(roles ? { role: roles[i] as AuthorityRole } : {}),
   });
-  const state = (k: number, i: number) =>
-    headState(Number(((all[k] as readonly RawHead[])[i] as RawHead).state));
-  /** The earliest author before `i` with a mask at place k, or -1. */
-  const maskBefore = (k: number, i: number) => {
-    for (let j = 0; j < i; j++) if (state(k, j) === "MASKED") return j;
-    return -1;
-  };
-  const noteMask = (k: number, j: number) => {
-    const m = who(k, j);
-    if (!masked.some((x) => x.place === m.place && x.author === m.author)) masked.push(m);
-  };
-  const decide = (k: number, i: number): Step<Walk> => {
-    const target = lower(((all[k] as readonly RawHead[])[i] as RawHead).target);
-    const { place, author, ...role } = who(k, i);
-    const placeId = (places[k] as { id: Hex }).id;
-    if (target === none)
-      return {
-        ok: true,
-        value: { found: null, blocked: { place, placeId, author, ...role }, masked },
-      };
-    return { ok: true, value: { found: { place, placeId, author, ...role, target }, masked } };
-  };
+  const head = (k: number, i: number) => (all[k] as readonly RawHead[])[i] as RawHead;
+  const state = (k: number, i: number) => headState(Number(head(k, i).state));
+  const decide = (k: number, i: number): Step<Walk> =>
+    state(k, i) === "MASKED"
+      ? { ok: true, value: { found: null, blocked: who(k, i) } }
+      : { ok: true, value: { found: { ...who(k, i), target: lower(head(k, i).target) } } };
+  const says = (k: number, i: number) => state(k, i) === "BOUND" || state(k, i) === "MASKED";
   const n = principals.length;
   if (order === "nearest") {
     for (let k = 0; k < all.length; k++)
-      for (let i = 0; i < n; i++) {
-        const hs = state(k, i);
-        if (hs === "MASKED") {
-          for (let j = i + 1; j < n; j++) if (state(k, j) === "BOUND") noteMask(k, i);
-          break;
-        }
-        if (hs === "BOUND") return decide(k, i);
-      }
+      for (let i = 0; i < n; i++) if (says(k, i)) return decide(k, i);
   } else {
     for (let i = 0; i < n; i++)
-      for (let k = 0; k < all.length; k++) {
-        if (state(k, i) !== "BOUND") continue;
-        const j = maskBefore(k, i);
-        if (j >= 0) {
-          noteMask(k, j);
-          continue;
-        }
-        return decide(k, i);
-      }
+      for (let k = 0; k < all.length; k++) if (says(k, i)) return decide(k, i);
   }
-  return { ok: true, value: { found: null, masked } };
+  return { ok: true, value: { found: null } };
 }
 
 /** @internal An address to probe at the read's block, or a principal id as it is. MISUSE for anything else. */
@@ -424,14 +383,13 @@ function configResult(key: string, r: Awaited<ReturnType<typeof atLatest<Walk>>>
       ...(r.basis ? { basis: r.basis } : {}),
       evidence: r.evidence,
     };
-  const { found, masked } = r.value;
+  const { found } = r.value;
   return found
     ? {
         kind: "efs.config",
         status: "PRESENT",
         key,
         found,
-        masked,
         basis: r.basis,
         evidence: r.evidence,
       }
@@ -440,7 +398,6 @@ function configResult(key: string, r: Awaited<ReturnType<typeof atLatest<Walk>>>
         status: "ABSENT_PROVEN",
         key,
         ...(r.value.blocked ? { blocked: r.value.blocked } : {}),
-        masked,
         basis: r.basis,
         evidence: r.evidence,
       };

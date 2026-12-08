@@ -436,18 +436,20 @@ string that an app places in its route, for example after `#/files/`:
   down a path") bind the walk. The walk: the place and each place above it (`placesUp`, deepest first), and each
   author in order, in the caller's `order` (`ReadOrder`, required, no default until James answers): `"nearest"`
   (places outer, authors inner: the nearest place with any author's statement wins) or `"author"` (authors outer:
-  the first author with a statement anywhere wins, at their nearest place). The first BOUND PROPERTY
-  `(place, propertyKey(key))` wins, and `found` says where (`place`, `placeId`, `author`, for config `role`,
-  `target`), so a client can pin what it names to its author and name its source. A MASKED "no setting" hides the
-  authors after it at that place only (in either order), and the walk goes on up; `masked` lists each mask that hid
-  a later statement, once. A block ("none here, and don't use my parent's") is a BOUND statement whose target is
-  `settingNoneId(efs)`, the text/1 record of `SETTING_NONE_TEXT` (`efs/setting/none/1`, the SDK's proposal for the
-  contracts dev): it ends the read with `ABSENT_PROVEN` and `blocked` (where, by whom). "Reset to default here" is
-  that block. `ABSENT_PROVEN` means the app's default. A place that can't be read (a failed or short reply) stops
-  the walk: `UNKNOWN`, never a higher place's value (a config read is a gate read, `lens-read-gotchas.md`). All at
-  one block: address probes in one batch, then one `headsAt` per place in one batch, every reply checked before any
-  is used. The walk ends at a path's first word (the root has no id yet) or at the address. The device layer is the
-  client's.
+  the first author with a statement anywhere wins, at their nearest place). The first head that says something
+  decides. A BOUND PROPERTY `(place, propertyKey(key))` is the value, and `found` says where (`place`, `placeId`,
+  `author`, for config `role`, `target`), so a client can pin what it names to its author and name its source. A block ("none here, and don't
+  use my parent's", rule 2: T-4's lone negative is the primitive; PM ruling A, 2026-12-08) is a mask at the setting's
+  position: `EfsFiles.loneNegative(PROPERTY, place, propertyKey(key), strength)` when the author never stated there,
+  or an unbind of their own value. The first MASKED head in the read's order ends the read with `ABSENT_PROVEN` and
+  `blocked` (where, by whom); in the author order a block by an earlier author ends the whole read, never falling
+  through to a less trusted author's value. A RELEASE says nothing, so the level inherits again. `ABSENT_PROVEN`
+  means the app's default. A place that can't be read (a failed or short reply, or a head state no release defines)
+  stops the walk: `UNKNOWN`, never a higher place's value (a config read is a gate read, `lens-read-gotchas.md`).
+  The nearest order is `LensReader.resolveManyAt`'s over the same places and list; a differential test on the
+  fixture holds the two together. All at one block: address probes in one batch, then one `headsAt` per place in
+  one batch, every reply checked before any is used. The walk ends at a path's first word (the root has no id yet)
+  or at the address. The device layer is the client's.
   - `loadConfig(efs, place, key, { order, authorities })`: config, from a fixed list,
     `{ user, osMaintainer, efsDefaults }` (`ConfigAuthorities`, checked in that order whatever the key order; any may
     be absent; one principal in two roles counts once). Never the Lens and never everyone ("config is sensitive …
@@ -2656,8 +2658,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
-| `SETTING_NONE_TEXT` | const | The text whose text/1 record, as a setting's value, says "none here, and don't use my parent's" (James 2026-11-25, "a child can block inheritance"): a PROPERTY (place, propertyKey(key)) → settingNoneId. |
-| `settingNoneId` | const | The record a block statement points at: the text/1 record of SETTING_NONE_TEXT in this deployment. |
 | `strengthOf` | function | The action a number takes: a BIND with strength n (n ≥ 0) or an UNBIND with strength −1 − n. |
 | `tagAction` | function | "thing is in topic, with number n ≥ 0": a TAG BIND whose target is the thing. |
 | `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |
@@ -2680,8 +2680,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BroaderInput` | interface |  |
 | `BroaderResult` | type |  |
 | `ConfigAuthorities` | interface | Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked in that order whatever the object's key order. |
-| `ConfigBlock` | interface | A block: an author's "none here, and don't use my parent's" (a statement to settingNoneId) that ended the read. |
-| `ConfigMask` | interface | A mask that hid a later author's statement at its place (deepest first, then in author order). |
+| `ConfigBlock` | interface | A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an unbind of their own value), that ended the read. |
 | `ConfigOpts` | interface |  |
 | `ConfigResult` | type |  |
 | `ConfigSource` | interface | Where a setting was found: the place and its id, the author who stated it, and what it points at. |
