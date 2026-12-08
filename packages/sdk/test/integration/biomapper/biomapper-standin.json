@@ -1,0 +1,291 @@
+{
+  "schema": "efs-biomapper-standin/1",
+  "what": "A local stand-in for Humanode's Biomapper, placed at the real Testnet 5 addresses on a local anvil. Humanode's own mock contracts (MIT), compiled for Shanghai.",
+  "source": {
+    "repository": "https://github.com/humanode-network/biomapper-sdk",
+    "commit": "c63395d18acdb60ee2c11d479c809f81436499a2",
+    "package": "@biomapper-sdk/mock 0.5.0",
+    "license": "MIT",
+    "compiler": "solc 0.8.37, evm_version shanghai, optimizer 200 runs, no metadata"
+  },
+  "chain": {
+    "chainId": 14853,
+    "name": "Humanode Testnet 5",
+    "biomapper": "0x82309C161eD219A0f36C5915A4a3e710B1141C7C",
+    "biomapperLog": "0x3f2B3E471b207475519989369d5E4F2cAbd0A39F",
+    "addressesFrom": "https://docs.biomapper.hmnd.app/contract-addresses/"
+  },
+  "notInTheMock": [
+    "listAddressesPerGeneration (the real BiomapperLog has it; the mock log does not)",
+    "proveUniqueness (the real Biomapper takes a signed attestation and a fee; the mock's biomap(account, biotoken) is open to anyone)"
+  ],
+  "read": {
+    "abi": [
+      {
+        "type": "function",
+        "name": "biomappingsHead",
+        "inputs": [
+          {
+            "name": "account",
+            "type": "address",
+            "internalType": "address"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "stateMutability": "view"
+      },
+      {
+        "type": "function",
+        "name": "biomappingsListItem",
+        "inputs": [
+          {
+            "name": "account",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "ptr",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "tuple",
+            "internalType": "struct IBiomapperLogRead.Biomapping",
+            "components": [
+              {
+                "name": "generationPtr",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "prevPtr",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "nextPtr",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          }
+        ],
+        "stateMutability": "view"
+      },
+      {
+        "type": "function",
+        "name": "biomappingsTail",
+        "inputs": [
+          {
+            "name": "account",
+            "type": "address",
+            "internalType": "address"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "stateMutability": "view"
+      },
+      {
+        "type": "function",
+        "name": "generationBiomapping",
+        "inputs": [
+          {
+            "name": "account",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "generationPtr",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "stateMutability": "view"
+      },
+      {
+        "type": "function",
+        "name": "generationsHead",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "stateMutability": "view"
+      },
+      {
+        "type": "function",
+        "name": "generationsListItem",
+        "inputs": [
+          {
+            "name": "ptr",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "outputs": [
+          {
+            "name": "",
+            "type": "tuple",
+            "internalType": "struct IBiomapperLogRead.Generation",
+            "components": [
+              {
+                "name": "generation",
+                "type": "bytes32",
+                "internalType": "bytes32"
+              },
+              {
+                "name": "prevPtr",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "nextPtr",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          }
+        ],
+        "stateMutability": "view"
+      },
+      {
+        "type": "function",
+        "name": "generationsTail",
+        "inputs": [],
+        "outputs": [
+          {
+            "name": "",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ],
+        "stateMutability": "view"
+      }
+    ],
+    "selectors": {
+      "biomappingsHead": "0x59176759",
+      "biomappingsListItem": "0xe65b8176",
+      "biomappingsTail": "0xdc54b4f8",
+      "generationBiomapping": "0x35d12af5",
+      "generationsHead": "0x14c78bba",
+      "generationsListItem": "0x87edc579",
+      "generationsTail": "0x10e3a5b6"
+    }
+  },
+  "control": {
+    "abi": [
+      {
+        "type": "function",
+        "name": "biomap",
+        "inputs": [
+          {
+            "name": "account",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "biotoken",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          }
+        ],
+        "outputs": [],
+        "stateMutability": "nonpayable"
+      },
+      {
+        "type": "function",
+        "name": "initGeneration",
+        "inputs": [],
+        "outputs": [],
+        "stateMutability": "nonpayable"
+      }
+    ],
+    "selectors": {
+      "biomap": "0x27de5ec3",
+      "initGeneration": "0x70136ba0"
+    }
+  },
+  "events": [
+    {
+      "type": "event",
+      "name": "GenerationChanged",
+      "inputs": [],
+      "anonymous": false
+    },
+    {
+      "type": "event",
+      "name": "NewBiomapping",
+      "inputs": [
+        {
+          "name": "account",
+          "type": "address",
+          "indexed": false,
+          "internalType": "address"
+        },
+        {
+          "name": "biotoken",
+          "type": "bytes32",
+          "indexed": false,
+          "internalType": "bytes32"
+        }
+      ],
+      "anonymous": false
+    }
+  ],
+  "errors": [
+    {
+      "type": "error",
+      "name": "AccountHasAnotherBiotokenAttached",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "BiomappingAlreadyExists",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "BiotokenAlreadyMappedToAnotherAccount",
+      "inputs": [
+        {
+          "name": "anotherAccount",
+          "type": "address",
+          "internalType": "address"
+        }
+      ]
+    }
+  ],
+  "runtime": {
+    "biomapper": "0x608060405234801561000f575f5ffd5b506004361061003f575f3560e01c806327de5ec31461004357806370136ba014610058578063af6aa3d714610060575b5f5ffd5b6100566100513660046103cb565b61009d565b005b6100566102b2565b7f0000000000000000000000003f2b3e471b207475519989369d5e4f2cabd0a39f6040516001600160a01b03909116815260200160405180910390f35b6002545f908152602081815260408083206001600160a01b038616845290915290205460ff16801561012b576002545f9081526001602090815260408083208584529091529020546001600160a01b038481169116148015610112576040516350a6cbe160e01b815260040160405180910390fd5b604051634d045af560e01b815260040160405180910390fd5b6002545f9081526001602090815260408083208584529091529020546001600160a01b0316158015906101a2576002545f9081526001602090815260408083208684529091529081902054905163b45d19a960e01b81526001600160a01b0390911660048201819052906024015b60405180910390fd5b600280545f908152602081815260408083206001600160a01b03898116808652918452828520805460ff19166001908117909155955485529483528184208885529092529182902080546001600160a01b031916821790559051632454b27960e11b815260048101919091527f0000000000000000000000003f2b3e471b207475519989369d5e4f2cabd0a39f909116906348a964f2906024015f604051808303815f87803b158015610253575f5ffd5b505af1158015610265573d5f5f3e3d5ffd5b5050604080516001600160a01b0388168152602081018790527f92db3707d7cd8deafc83c8ceb19bcdf95c94da3d08f6982671cf0f9ea41b7755935001905060405180910390a150505050565b43600254036103295760405162461bcd60e51b815260206004820152603f60248201527f696e697469616c697a696e6720612067656e65726174696f6e2074776963652060448201527f696e20612073696e676c6520626c6f636b20697320646973616c6c6f776564006064820152608401610199565b4360025560405163a95de37560e01b81525f60048201527f0000000000000000000000003f2b3e471b207475519989369d5e4f2cabd0a39f6001600160a01b03169063a95de375906024015f604051808303815f87803b15801561038b575f5ffd5b505af115801561039d573d5f5f3e3d5ffd5b50506040517f6384bca8c67103db56c5ba0b6eadc991b199293b09bbc35855f6c752417ada3592505f9150a1565b5f5f604083850312156103dc575f5ffd5b82356001600160a01b03811681146103f2575f5ffd5b94602093909301359350505056",
+    "biomapperLog": "0x608060405234801561000f575f5ffd5b50600436106100e5575f3560e01c80635917675911610088578063a95de37511610063578063a95de37514610264578063dc54b4f814610277578063e5ee88861461029f578063e65b8176146102d8575f5ffd5b806359176759146101bf57806381ff220c146101e757806387edc5791461022f575f5ffd5b80633288f395116100c35780633288f3951461012c57806335d12af51461014b57806348a964f2146101805780634bee1ace14610195575f5ffd5b806302216039146100e957806310e3a5b61461011b57806314c78bba14610124575b5f5ffd5b6101086100f736600461059a565b60036020525f908152604090205481565b6040519081526020015b60405180910390f35b61010860015481565b6101085f5481565b61010861013a36600461059a565b60046020525f908152604090205481565b6101086101593660046105ba565b6001600160a01b03919091165f908152600660209081526040808320938352929052205490565b61019361018e36600461059a565b6102eb565b005b6101086101a33660046105ba565b600660209081525f928352604080842090915290825290205481565b6101086101cd36600461059a565b6001600160a01b03165f9081526003602052604090205490565b6102146101f53660046105e2565b600260208190525f918252604090912080546001820154919092015483565b60408051938452602084019290925290820152606001610112565b61024261023d3660046105e2565b6103fe565b6040805182518152602080840151908201529181015190820152606001610112565b6101936102723660046105e2565b610457565b61010861028536600461059a565b6001600160a01b03165f9081526004602052604090205490565b6102146102ad3660046105ba565b600560209081525f928352604080842090915290825290208054600182015460029092015490919083565b6102426102e63660046105ba565b610511565b5f8054908190036103435760405162461bcd60e51b815260206004820152601e60248201527f67656e65726174696f6e206d75737420626520696e697469616c697a6564000060448201526064015b60405180910390fd5b6001600160a01b0382165f818152600360208181526040808420805460058452828620438088529085529286208881556001810182905596865293909252905591908290036103ab576001600160a01b0384165f9081526004602052604090204390556103d5565b6001600160a01b0384165f9081526005602090815260408083208584529091529020436002909101555b50506001600160a01b039091165f90815260066020908152604080832093835292905220439055565b61041f60405180606001604052805f81526020015f81526020015f81525090565b505f90815260026020818152604092839020835160608101855281548152600182015492810192909252909101549181019190915290565b5f544381036104ce5760405162461bcd60e51b815260206004820152603f60248201527f696e697469616c697a696e6720612067656e65726174696f6e2074776963652060448201527f696e20612073696e676c6520626c6f636b20697320646973616c6c6f77656400606482015260840161033a565b435f818152600260205260408120848155600181018490559181558290036104f95743600155505050565b505f9081526002602081905260409091204391015550565b61053260405180606001604052805f81526020015f81526020015f81525090565b506001600160a01b0382165f908152600560209081526040808320848452825291829020825160608101845281548152600182015492810192909252600201549181019190915292915050565b80356001600160a01b0381168114610595575f5ffd5b919050565b5f602082840312156105aa575f5ffd5b6105b38261057f565b9392505050565b5f5f604083850312156105cb575f5ffd5b6105d48361057f565b946020939093013593505050565b5f602082840312156105f2575f5ffd5b503591905056"
+  },
+  "runtimeHash": {
+    "biomapper": "0x7d9891500acbdb64aee5d7c10fcbf2493591d90b27b3f7593887562ba36f4522",
+    "biomapperLog": "0x2926b8902d4143d1510fce2805610506d599d8004f80bda7a7256bf79b64fbf6"
+  }
+}

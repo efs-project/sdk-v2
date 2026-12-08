@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: MIT
+/**
+ * `@efs/sdk/integrations/biomapper`: one person, one vote with Humanode's Biomapper (PM 2026-12-08; contracts-v2
+ * docs/BIOMAPPER-VOTE.md). An integration beside the SDK, never part of it: the core entry points do not import it and
+ * know nothing of Humanode, and an app that never imports this pays nothing for it.
+ *
+ * - The check: `currentGeneration(efs)` and `isUniqueHuman(efs, account, generation)`, two BiomapperLog reads at one
+ *   basis on the client's own endpoints. A failed read is UNKNOWN, never "not unique".
+ * - Gates: `gateLabel(chainId, address, codehash)` says "verified humans" only for a gate on the list this SDK ships
+ *   (KNOWN_GATES: chain, address and code hash together); Humanode's mock is TEST; anything else is CUSTOM.
+ */
+export type { BiomapperChain, GateKind, GateLabel, KnownGate } from "./chains.js";
+export { BIOMAPPER_CHAINS, biomapperChain, gateLabel, KNOWN_GATES } from "./chains.js";
+export type { BiomapperOpts, GenerationResult, UniqueHumanResult } from "./check.js";
+export { biomapperLogAbi, currentGeneration, isUniqueHuman } from "./check.js";

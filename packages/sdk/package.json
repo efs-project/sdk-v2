@@ -57,6 +57,10 @@
       "types": "./dist/swarm/index.d.ts",
       "default": "./dist/swarm/index.js"
     },
+    "./integrations/biomapper": {
+      "types": "./dist/integrations/biomapper/index.d.ts",
+      "default": "./dist/integrations/biomapper/index.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
