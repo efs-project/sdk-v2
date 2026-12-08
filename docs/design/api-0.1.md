@@ -1958,8 +1958,8 @@ background chosen by a poll. The design is contracts-v2 `docs/BIOMAPPER-VOTE.md`
 contracts-v2 `integrations/poll`. This is an integration, not the SDK: nothing else imports it, and the core names no
 Biomapper (`test/integrations-boundary.test.ts`).
 
-- **The check.** `currentGeneration(efs, o?)` reads BiomapperLog `generationsHead()`, and
-  `isUniqueHuman(efs, account, generation, o?)` reads `generationBiomapping(account, generation)`: UNIQUE (with the
+- **The check.** `currentGeneration(efs, o?)` reads BiomapperLog `generationsHead`, and
+  `isUniqueHuman(efs, account, generation, o?)` reads `generationBiomapping` (the account in that generation): UNIQUE (with the
   block the account was biomapped in), NOT_UNIQUE (the log answered 0) or UNKNOWN. A failed read, a reply that does
   not decode, and no contract at the address are all UNKNOWN, never NOT_UNIQUE. Both reads are pinned to one basis
   by block hash. `o.basis` reuses another read's block, and `o.log` names the log (the default is the one
@@ -1980,7 +1980,7 @@ Biomapper (`test/integrations-boundary.test.ts`).
   the key, and reads at the open's block the gate's code (and, for a listed gate, its log's code). Every choice must
   be a revision at that block. It returns PRESENT `{ poll: { file, poll, author, subject, pollId, gate } }`, INVALID
   with `why`, OTHER_CHAIN (counted on another chain), or the open's own ABSENT_PROVEN, MASKED, CONFLICT or UNKNOWN.
-  A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible()`, which a log does not
+  A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible`, which a log does not
   have.
 - **Gate labels.** `gate.label` is VERIFIED_HUMANS only when the chain, address and code hash are all on
   `KNOWN_GATES` and, for a gate that asks a log, that log's code hash is Humanode's too. Humanode's mock and the test
@@ -2684,7 +2684,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
-| `BIOMAPPER_CHAINS` | const |  |
+| `BIOMAPPER_CHAINS` | const | Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). |
 | `biomapperChain` | function | Biomapper's contracts on `chainId`, or undefined where this SDK lists none. |
 | `biomapperLogAbi` | const | The two BiomapperLog reads (IBiomapperLogRead, |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
@@ -2694,7 +2694,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `gateLabel` | function | The label for a gate whose code hash a read returned (null: no code at the address). |
 | `generationOfScope` | function | A scope read back as a generation (a Biomapper gate's scope). |
 | `isUniqueHuman` | function | Is `account` a unique human in `generation`, by Biomapper, at one basis? |
-| `KNOWN_GATES` | const |  |
+| `KNOWN_GATES` | const | The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. |
 | `logOfGate` | function | The contract a listed gate asks, whose code a label also needs (null: none, or the gate is not listed). |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
 | `MAX_POLL_BYTES` | const | The largest poll file read: a poll is a question and a list of ids. |
@@ -2703,7 +2703,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planRetract` | function | Plan taking back the account's vote in a counter poll. |
 | `planVote` | function | Plan a vote for `choice` (an index into the poll's choices) in a counter poll. |
 | `POLL_DOMAIN` | const | keccak256("efs.integrations.GatedPoll.poll/1"): the counter's own domain word. |
-| `POLL_FORMAT` | const |  |
+| `POLL_FORMAT` | const | The poll file's format word. |
 | `pollIdOf` | function | The poll's id in the counter: keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject)). |
 | `pollResult` | function | The poll's counts, its winner, and (with `voter`) their vote and eligibility, at one basis. |
 | `scopeOfGeneration` | function | A Biomapper generation as a poll's scope: the 32-byte big-endian number. |

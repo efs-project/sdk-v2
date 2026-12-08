@@ -18,6 +18,7 @@ import { misuse } from "../../core/errors.js";
 import { type Address, type Hex, isAddress, isWord, lower, type RecordId } from "../../core/hex.js";
 import { utf8DecodeStrict, utf8Encode } from "../../core/platform.js";
 
+/** The poll file's format word. */
 export const POLL_FORMAT: "efs-poll/1" = "efs-poll/1";
 /** keccak256("efs.integrations.GatedPoll.poll/1"): the counter's own domain word. */
 export const POLL_DOMAIN: Hex = keccak256(toBytes("efs.integrations.GatedPoll.poll/1"));

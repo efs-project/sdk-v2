@@ -24,6 +24,7 @@ export interface BiomapperChain {
   multicall3?: Address;
 }
 
+/** Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). */
 export const BIOMAPPER_CHAINS: Readonly<Record<number, BiomapperChain>> = Object.freeze({
   14853: {
     chainId: 14853,
@@ -71,6 +72,7 @@ export interface KnownGate {
   log?: { address: Address; codehash: Hex };
 }
 
+/** The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. */
 export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
   {
     chainId: 14853,
