@@ -422,22 +422,33 @@ string that an app places in its route, for example after `#/files/`:
   (`fold: null` is MISUSE). How a file carries its name at a path (a name tag or a name on the attachment) is still
   open; the link carries only the text. Shared folders can't be renamed, only aliased (ruled 2026-12-08). Design
   note: `docs/design/shared-paths.md`.
-- **Settings that cascade** (`loadConfig`, `@efs/sdk/tags`; James 2026-12-08, planning 7351a02 and 366e175): one
-  setting key (`VIEW_KEY` `efs/view`, `LENS_LIST_KEY` `efs/lenslist`; the contracts dev confirmed these keys) read
-  as a PROPERTY `(place, propertyKey(key))` at the place and every place above it (`placesUp`, deepest first), all at
-  one block, one `headsAt` per place in one batch. At each place it checks a fixed authority list,
-  `{ authorities: { user, osMaintainer, efsDefaults } }` (`ConfigAuthorities`; checked in that order whatever the
-  object's key order, any may be absent, one principal in two roles counts once). Never the Lens and never everyone:
-  "config is sensitive … data and config are different". A Lens, a list or an unknown role is MISUSE, so a Lens can't be
-  passed by mistake. The place comes first, then the authorities: the first BOUND statement wins, and `found` says
-  where (`place`, `placeId`, `author`, `role`, `target`), so a client can pin what the config names to its author and
-  name its source. A MASKED "no setting" hides the authorities after it at that place only, and the walk goes on up
-  (listed in `masked`); "reset to default here" is an explicit value. `ABSENT_PROVEN` means the app's default. The
-  device layer is the client's. The walk ends at a path's first word (the root has no id yet) or at the address.
-  `placeRefId` gives a place's id. The answer names the config and never opens it. Writes wait on the contracts note.
-- **A place's view** (`readView`): held for James (is a view config or presentation data?), so it reads `efs/view`
-  either way by the same walk: `{ authorities }` is `loadConfig`'s read; `{ lens }` checks the Lens's authors in Lens
-  order (no `role`). Exactly one of the two.
+- **Settings that cascade, and a place's view** (`@efs/sdk/tags`; James 2026-12-08, planning 7351a02 and 366e175;
+  the PM's working defaults in planning `Reviews/2026-12-08-shared-paths-options.md`). One walker, two kinds of
+  author list that can't be mixed up. The walk: the place, then each place above it (`placesUp`, deepest first), and
+  at each place each author in order; the first BOUND PROPERTY `(place, propertyKey(key))` wins, and `found` says
+  where (`place`, `placeId`, `author`, for config `role`, `target`), so a client can pin what it names to its author
+  and name its source. A MASKED "no setting" hides the authors after it at that place only, and the walk goes on up
+  (listed in `masked`); "reset to default here" is an explicit value. `ABSENT_PROVEN` means the app's default. All
+  at one block: address probes in one batch, then one `headsAt` per place in one batch. The walk ends at a path's
+  first word (the root has no id yet) or at the address. The device layer is the client's.
+  - `loadConfig(efs, place, key, { authorities })`: config, from a fixed list,
+    `{ user, osMaintainer, efsDefaults }` (`ConfigAuthorities`, checked in that order whatever the key order; any may
+    be absent; one principal in two roles counts once). Never the Lens and never everyone ("config is sensitive …
+    data and config are different"); a Lens, a list or an unknown role is MISUSE. Keys: `LENS_LIST_KEY`
+    (`efs/lenslist`) and `COMMUNITY_KEY` (`efs/community`, an address that belongs to a place).
+  - `lensAt(efs, place, { reader, base, authorities })`: the effective Lens at a place: the reader, then the place's
+    own entry, then `base` (default: the client's), each principal once in its first place. For a path, the entry is
+    its community (`efs/community` by `loadConfig`'s walk under `authorities`); for an address place, the address
+    itself, the splice an address page gets. `spliced` names it (`from: "community"` with its `source`, or
+    `"address"`); a community value that is not an address is `ignored`, never a stranger in the Lens. MISUSE when
+    the base leaves no room for the reader and the entry within 64.
+  - `loadView(efs, place, { lens })`: a place's view (`VIEW_KEY`, `efs/view`) is data, so it is read through a Lens,
+    normally `lensAt`'s, by the same walk, with no roles; authorities in its place are MISUSE. Everyone's views are
+    not read (the chain lists no PROPERTY authors yet; then only on the caller's explicit ask).
+  - Every address given (an authority, the reader, a community, an address place) is its author identity at the
+    read's block (`Keys.principalFor`: a key account's key principal, a contract's Realm principal), so a Safe or a
+    DAO counts as itself; a principal id is used as it is. `placeRefId` gives a place's id. The answer names the value
+    and never opens it. Writes wait on the contracts release.
 - **Names (files-name/3, contracts 04526b1; `checkName`):** 1–255 bytes of strict UTF-8, byte-exact and
   case-sensitive; no control, none of `/ \ # ? % < > " | : * ;` (a pasted link keeps its meaning, and EFS URL
   syntax keeps its delimiters), no bidi, invisible or noncharacter scalar, no Unicode white space first or last, not
@@ -2587,6 +2598,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
+| `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
@@ -2594,9 +2606,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `labelKey` | const | A label's key in one language: the property key of "label:" ‖ the BCP 47 tag with ASCII A–Z lowercased, exactly as EfsTopics.labelKey folds it (`pt-BR` and `pt-br` are one key). |
 | `labelOf` | function | What a topic or home is called under a Lens: its label in the reader's first language that has one. |
 | `langTag` | function | A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). |
-| `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices: the SDK's proposed key text, as for VIEW_KEY. |
+| `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
+| `lensAt` | function | The effective Lens at a place (the PM's working default, 2026-12-08): the base, with the place's own entry spliced in right after the reader, the same splice an address page gets. |
 | `lensTagsOf` | function | A page of the places `thing` is filed at, under a Lens (see the file's header). |
 | `loadConfig` | function | One setting, cascading (James 2026-12-08): the place, then each place above it, and at each place the authorities in order (the user, the OS maintainer, EFS defaults); the first statement found wins, with where it came from and whose role. |
+| `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig: the place, then each place above it, and at each place each Lens author in order. |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
 | `pathIds` | function | Every prefix's topic id, from the root word down: ids[k] is the topic of the first k + 1 words. |
@@ -2612,7 +2626,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
-| `readView` | function | A place's view (efs/view), cascading like loadConfig, read either way until James rules whether a view is config or presentation data: `{ authorities }` is loadConfig's read (with roles), `{ lens }` the same walk with the Lens's authors in Lens order (no roles). |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
@@ -2631,7 +2644,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
 | `untagAction` | function | Back to "said nothing": a TAG RELEASE of your own statement. |
-| `VIEW_KEY` | const | A place's view config (efs-view/1): the SDK's proposed key text, until the contracts note lines up. |
+| `VIEW_KEY` | const | A place's view (efs-view/1): data, read through a Lens by loadView. |
 | `wordPage` | function | Every place whose own word is `word`: its root topic /<word> first, then each registered path ending in it. |
 | `wordPageId` | function | A word's page (and the root-level topic /<word>): the topic-word/1 record of its bytes. |
 | `AuthorityRole` | type | The roles a config read checks, in this order at every place. |
@@ -2655,6 +2668,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Label` | interface | A label the Lens chose: its text, its language, who said it, and the text record. |
 | `LabelInput` | interface |  |
 | `LabelResult` | type |  |
+| `LensAtOpts` | interface |  |
+| `LensAtResult` | type |  |
 | `LensTagsOpts` | interface |  |
 | `LookupPage` | type |  |
 | `MergedCursor` | interface | Continues a merged listing: the frozen list set, each list's resume point, and the things already decided. |
@@ -2671,6 +2686,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |
+| `Spliced` | type | What lensAt put after the reader: the place's community (with where it was set), or an address place's address. |
 | `SynonymOpts` | interface |  |
 | `SynonymsResult` | type |  |
 | `TagAt` | type | What tagAt read: the Lens's answer at (place, thing), with every Lens author's stance, or why it can't be read. |
@@ -2698,7 +2714,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type |  |
-| `ViewOpts` | type | readView's options: exactly one of the two (held for James: is a place's view config or presentation data?). |
+| `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
 | `WordSynonyms` | interface |  |
 
 #### `@efs/sdk/web`

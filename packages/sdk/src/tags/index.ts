@@ -16,15 +16,20 @@ export type {
   ConfigOpts,
   ConfigResult,
   ConfigSource,
+  LensAtOpts,
+  LensAtResult,
+  Spliced,
   ViewOpts,
 } from "./config.js";
 export {
   AUTHORITY_ROLES,
+  COMMUNITY_KEY,
   LENS_LIST_KEY,
+  lensAt,
   loadConfig,
+  loadView,
   placeRefId,
   placesUp,
-  readView,
   VIEW_KEY,
 } from "./config.js";
 export type {
