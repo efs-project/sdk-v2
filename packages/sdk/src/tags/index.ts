@@ -9,8 +9,24 @@
 
 export type { TagAt, TagAtOpts } from "./at.js";
 export { tagAt } from "./at.js";
-export type { ConfigMask, ConfigOpts, ConfigResult, ConfigSource } from "./config.js";
-export { LENS_LIST_KEY, loadConfig, placeRefId, placesUp, VIEW_KEY } from "./config.js";
+export type {
+  AuthorityRole,
+  ConfigAuthorities,
+  ConfigMask,
+  ConfigOpts,
+  ConfigResult,
+  ConfigSource,
+  ViewOpts,
+} from "./config.js";
+export {
+  AUTHORITY_ROLES,
+  LENS_LIST_KEY,
+  loadConfig,
+  placeRefId,
+  placesUp,
+  readView,
+  VIEW_KEY,
+} from "./config.js";
 export type {
   FileName,
   FileNameInput,

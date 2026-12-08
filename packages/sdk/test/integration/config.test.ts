@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Settings that cascade (James 2026-12-08, planning 7351a02): loadConfig(place, key) reads one PROPERTY key at the
-// place and at every place above it, deepest first, and at each place every Lens author in order; the first BOUND
-// statement wins and says where it came from (which place, which author). A MASKED "no setting" hides the Lens
-// authors after it at that place only, and the walk goes on up. All at one block, one call per place, in one batch.
-// The device layer (this device before the chain) is the client's. Nobody owns a place: a community's setting is
-// stated by the community's own address and counts where that address sits in the reader's Lens.
+// Settings that cascade (James 2026-12-08, planning 7351a02 and 366e175): loadConfig(place, key, { authorities }) reads
+// one PROPERTY key at the place and at every place above it, deepest first, and at each place the fixed authorities in
+// order (the user, the OS maintainer, EFS defaults), never a Lens and never "everyone": config is sensitive. The first
+// BOUND statement wins and says where it came from (which place, which author, which role). A MASKED "no setting"
+// hides the authorities after it at that place only, and the walk goes on up. All at one block, one call per place,
+// in one batch. The device layer is the client's. readView reads a place's view either way (held: is a view config or
+// presentation data?).
 // Two accounts of anvil's public development mnemonic (indexes 130 and 131, used by no other test file), funded here.
 import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionResult } from "viem";
@@ -22,6 +23,7 @@ import {
   loadConfig,
   placeRefId,
   placesUp,
+  readView,
   VIEW_KEY,
 } from "../../src/tags/config.ts";
 import { planLabel } from "../../src/tags/statements.ts";
@@ -51,6 +53,12 @@ let F: PrincipalId;
 let fileE: Hex;
 let fileF: Hex;
 const lens = (...ps: PrincipalId[]) => ({ principals: ps });
+/** The authorities in their fixed order: the user, the OS maintainer, EFS defaults. */
+const auth = (user?: PrincipalId, osMaintainer?: PrincipalId, efsDefaults?: PrincipalId) => ({
+  ...(user ? { user } : {}),
+  ...(osMaintainer ? { osMaintainer } : {}),
+  ...(efsDefaults ? { efsDefaults } : {}),
+});
 const path = (...words: string[]): PlaceRef => ({ kind: "path", words });
 const TOP = path("nmcfg");
 const FOO = path("nmcfg", "foo");
@@ -135,38 +143,44 @@ describe("loadConfig (fixture)", () => {
   });
 
   it("nothing set anywhere on the walk: ABSENT_PROVEN, one call per place", async () => {
-    const r = await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(E, F) });
+    const r = await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E, F) });
     expect(r).toMatchObject({ kind: "efs.config", status: "ABSENT_PROVEN", masked: [] });
     expect(r.evidence.requests).toBe(3);
   });
 
   it("a setting above the place is found, and says where it came from", async () => {
     await set(we, TOP, VIEW_KEY, fileE);
-    const r = await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(F, E) });
+    const r = await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(F, E) });
     expect(r).toMatchObject({
       status: "PRESENT",
-      found: { place: TOP, placeId: placeRefId(efs, TOP), author: E, target: fileE },
+      found: {
+        place: TOP,
+        placeId: placeRefId(efs, TOP),
+        author: E,
+        role: "osMaintainer",
+        target: fileE,
+      },
       masked: [],
     });
     expect(r.status === "PRESENT" && r.basis.blockNumber > 0n).toBe(true);
     // An author outside the Lens never counts.
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(F) })).toMatchObject({
       status: "ABSENT_PROVEN",
     });
   });
 
   it("the place comes before the Lens: a deeper place's setting wins over an earlier author's higher up", async () => {
     await set(wf, FOO, VIEW_KEY, fileF);
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E, F) })).toMatchObject({
       status: "PRESENT",
       found: { place: FOO, author: F, target: fileF },
     });
     // At one place, Lens order decides.
     await set(we, FOO, VIEW_KEY, fileE);
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E, F) })).toMatchObject({
       found: { place: FOO, author: E },
     });
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(F, E) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(F, E) })).toMatchObject({
       found: { place: FOO, author: F },
     });
   });
@@ -174,46 +188,48 @@ describe("loadConfig (fixture)", () => {
   it("a MASKED 'no setting' hides the authors after it at that place only; the walk goes on up", async () => {
     // Fay masks hers at foo: for a Lens that ranks her first, Eve's at foo is hidden, so the walk reaches the top.
     await mask(wf, FOO, VIEW_KEY, 1n);
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(F, E) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(F, E) })).toMatchObject({
       status: "PRESENT",
       found: { place: TOP, author: E },
-      masked: [{ place: FOO, author: F }],
+      masked: [{ place: FOO, author: F, role: "user" }],
     });
     // Alone in the Lens, her mask hides no one, so it isn't listed; nothing else in that Lens: the default.
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(F) })).toMatchObject({
       status: "ABSENT_PROVEN",
       masked: [],
     });
     // Ranked after Eve, her mask hides nothing: Eve's at foo decides.
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E, F) })).toMatchObject({
       found: { place: FOO, author: E },
       masked: [],
     });
   });
 
   it("keys are independent: the lens list is its own setting, cascading the same way", async () => {
-    expect(await loadConfig(efs, BAR, LENS_LIST_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, LENS_LIST_KEY, { authorities: auth(E, F) })).toMatchObject({
       status: "ABSENT_PROVEN",
     });
     await set(wf, TOP, LENS_LIST_KEY, fileF);
-    expect(await loadConfig(efs, BAR, LENS_LIST_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, LENS_LIST_KEY, { authorities: auth(E, F) })).toMatchObject({
       found: { place: TOP, author: F, target: fileF },
     });
     // The view is unchanged by it.
-    expect(await loadConfig(efs, BAR, VIEW_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E, F) })).toMatchObject({
       found: { place: FOO, author: E },
     });
   });
 
   it("a place with nothing above it: only itself; an address too, where anyone may state a setting", async () => {
     await set(wf, path("nmcfg2", "x"), VIEW_KEY, fileF);
-    expect(await loadConfig(efs, path("nmcfg2"), VIEW_KEY, { lens: lens(F) })).toMatchObject({
-      status: "ABSENT_PROVEN",
-    });
+    expect(await loadConfig(efs, path("nmcfg2"), VIEW_KEY, { authorities: auth(F) })).toMatchObject(
+      {
+        status: "ABSENT_PROVEN",
+      },
+    );
     const at: PlaceRef = { kind: "address", address: fay.address, words: [] };
     await set(we, at, VIEW_KEY, fileE);
     expect(
-      await loadConfig(efs, at, VIEW_KEY, { lens: lens(keyPrincipal(fay.address), E) }),
+      await loadConfig(efs, at, VIEW_KEY, { authorities: auth(keyPrincipal(fay.address), E) }),
     ).toMatchObject({ status: "PRESENT", found: { place: at, author: E, target: fileE } });
   });
 
@@ -224,7 +240,7 @@ describe("loadConfig (fixture)", () => {
       deployment,
       fetch: tampered({ [sel(ledgerViewsAbi, "headsAt")]: fail }),
     });
-    expect(await loadConfig(sick, BAR, VIEW_KEY, { lens: lens(E) })).toMatchObject({
+    expect(await loadConfig(sick, BAR, VIEW_KEY, { authorities: auth(E) })).toMatchObject({
       kind: "efs.config",
       status: "UNKNOWN",
     });
@@ -247,7 +263,7 @@ describe("loadConfig (fixture)", () => {
         },
       }),
     });
-    expect(await loadConfig(short, BAR, VIEW_KEY, { lens: lens(E, F) })).toMatchObject({
+    expect(await loadConfig(short, BAR, VIEW_KEY, { authorities: auth(E, F) })).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR" },
     });
@@ -259,9 +275,60 @@ describe("loadConfig (fixture)", () => {
     expect(() =>
       placeRefId(efs, { kind: "address", address: eve.address, words: ["notes"] }),
     ).toThrow(/address path/);
-    await expect(loadConfig(efs, BAR, "", { lens: lens(E) })).rejects.toThrow(/key/);
-    await expect(loadConfig(efs, BAR, VIEW_KEY, { lens: { principals: [] } })).rejects.toThrow(
-      /Lens/,
+    await expect(loadConfig(efs, BAR, "", { authorities: auth(E) })).rejects.toThrow(/key/);
+    await expect(loadConfig(efs, BAR, VIEW_KEY, { authorities: {} })).rejects.toThrow(
+      /at least one/,
     );
+  });
+
+  it("never takes a Lens: a Lens, a list or an unknown role in its place is MISUSE", async () => {
+    const as = (x: unknown) => ({ authorities: x }) as never;
+    await expect(loadConfig(efs, BAR, VIEW_KEY, as(lens(E)))).rejects.toThrow(/never a Lens/);
+    await expect(loadConfig(efs, BAR, VIEW_KEY, as([E]))).rejects.toThrow(/never a Lens/);
+    await expect(loadConfig(efs, BAR, VIEW_KEY, as({ user: E, everyone: true }))).rejects.toThrow(
+      /everyone/,
+    );
+    await expect(
+      loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E), lens: lens(E) } as never),
+    ).rejects.toThrow(/never a Lens/);
+    await expect(loadConfig(efs, BAR, VIEW_KEY, {} as never)).rejects.toThrow(/authorities/);
+  });
+
+  it("the roles keep their order whatever the object's key order; one address in two roles counts once, first", async () => {
+    // Fay (efsDefaults) has a lens-list setting at the top; Eve (user) has none there: Fay's wins, as efsDefaults.
+    const r = await loadConfig(efs, BAR, LENS_LIST_KEY, {
+      authorities: { efsDefaults: F, user: E },
+    });
+    expect(r).toMatchObject({ found: { place: TOP, author: F, role: "efsDefaults" } });
+    // At foo both have a view; listed with efsDefaults first in the object, the user still goes first.
+    expect(
+      await loadConfig(efs, BAR, VIEW_KEY, { authorities: { efsDefaults: F, user: E } }),
+    ).toMatchObject({ found: { place: FOO, author: E, role: "user" } });
+    expect(
+      await loadConfig(efs, BAR, LENS_LIST_KEY, { authorities: { user: F, osMaintainer: F } }),
+    ).toMatchObject({ found: { author: F, role: "user" }, evidence: { requests: 3 } });
+    // Fay's view mask at foo, with Fay in two roles: she is the last authority, so it hides no one (not listed).
+    expect(
+      await loadConfig(efs, BAR, VIEW_KEY, { authorities: { user: F, osMaintainer: F } }),
+    ).toMatchObject({ status: "ABSENT_PROVEN", masked: [] });
+  });
+});
+
+describe("readView (fixture): a place's view, by authorities or through a Lens", () => {
+  it("by authorities it is loadConfig of efs/view; through a Lens the same walk with the Lens's authors", async () => {
+    expect(await readView(efs, BAR, { authorities: auth(E, F) })).toMatchObject({
+      key: VIEW_KEY,
+      found: { place: FOO, author: E, role: "user" },
+    });
+    const r = await readView(efs, BAR, { lens: lens(F, E) });
+    expect(r).toMatchObject({ key: VIEW_KEY, found: { place: TOP, author: E } });
+    expect(r.status === "PRESENT" && "role" in r.found).toBe(false);
+  });
+
+  it("takes exactly one of the two", async () => {
+    await expect(readView(efs, BAR, {} as never)).rejects.toThrow(/lens or authorities/);
+    await expect(
+      readView(efs, BAR, { lens: lens(E), authorities: auth(E) } as never),
+    ).rejects.toThrow(/lens or authorities/);
   });
 });

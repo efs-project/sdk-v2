@@ -1,29 +1,31 @@
 // SPDX-License-Identifier: MIT
-// Settings that cascade (James 2026-12-08, planning 7351a02 "settings load through two cascades"; behind the
-// shared-path model until it is confirmed). A setting is one author's PROPERTY statement (place, propertyKey(key)) →
-// the config: a file, or a record. The client looks on this device first; the chain part is here:
+// Settings that cascade (James 2026-12-08, planning 7351a02 and 366e175; behind the shared-path model until it is
+// confirmed). A setting is one author's PROPERTY statement (place, propertyKey(key)) → the config: a file, or a
+// record. The client looks on this device first; the chain part is here:
 //   - by place: the place itself, then each place above it, deepest first (`/foo/bar/` reads bar, then foo);
-//   - at each place, each Lens author in order;
-//   - the first BOUND statement wins, and the answer says which place and which author it came from.
-// A MASKED "no setting" hides the Lens authors after it at that place only; the walk goes on up (a mask is a statement
-// about its position, not about what the place inherits). Each mask that hid something is listed.
+//   - at each place, the authorities in their fixed order: the user, the OS maintainer, EFS defaults (any may be
+//     absent). Never the Lens and never "everyone": "config is sensitive … data and config are different" (366e175);
+//   - the first BOUND statement wins, and the answer says which place, which author and which role it came from.
+// A MASKED "no setting" hides the authorities after it at that place only; the walk goes on up (a mask is a statement
+// about its position, not about what the place inherits; "reset to default here" is an explicit value). Each mask
+// that hid something is listed.
 //
-// Nobody owns a place, so nobody's setting counts by right: a community's setting is stated by the community's own
-// address and counts where that address sits in the reader's Lens (James 2026-12-08). The root has no id yet (an open
-// question), so a walk ends at a path's first word, or at the address for an address place.
+// readView is the one exception, held for James: whether a place's look is config (these authorities) or
+// presentation data (through the Lens). It reads efs/view either way, by the same walk.
 //
-// One headsAt per place, all at one block in one batch. The answer names the config and never opens it: what a config
-// names (a theme, images, a poll) must be read pinned to its author, or anyone attaching a file at a shared path could
-// swap it. A failed read is UNKNOWN, never "not set".
+// The root has no id yet, so a walk ends at a path's first word, or at the address for an address place. One headsAt
+// per place, all at one block in one batch. The answer names the config and never opens it: what a config names (a
+// theme, images, a poll) must be read pinned to its author, or anyone attaching a file at a shared path could swap it.
+// A failed read is UNKNOWN, never "not set".
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import type { PlaceRef } from "../names/links.js";
-import { positionKey } from "../protocol/keys.js";
+import { keyPrincipal, positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { badReply, callOf, decoded } from "./plan.js";
@@ -79,21 +81,50 @@ export function placeRefId(efs: Efs, place: PlaceRef): Hex {
   return pathIds(topicTypesOf(efs.deployment), place.words).at(-1) as Hex;
 }
 
-export interface ConfigOpts extends CallOpts {
-  /** Whose settings count, in order: the reader, then whom they follow (a community's address too). Default: the client's. */
-  lens?: LensInput;
+/** The roles a config read checks, in this order at every place. */
+export type AuthorityRole = "user" | "osMaintainer" | "efsDefaults";
+/** Every AuthorityRole, in the order a config read checks them. */
+export const AUTHORITY_ROLES: readonly AuthorityRole[] = ["user", "osMaintainer", "efsDefaults"];
+/**
+ * Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked
+ * in that order whatever the object's key order. Any may be absent, at least one is given. A named object, never a
+ * Lens or a list, so a Lens can't be passed by mistake. Each is an account address or a principal id; one principal
+ * in two roles counts once, in its first.
+ */
+export interface ConfigAuthorities {
+  user?: Address | PrincipalId;
+  osMaintainer?: Address | PrincipalId;
+  efsDefaults?: Address | PrincipalId;
 }
-/** Where a setting was found: the place and its id, the author who stated it, and what it points at. */
+export interface ConfigOpts extends CallOpts {
+  /** Whose settings count: the fixed authority list. Never a Lens. */
+  authorities: ConfigAuthorities;
+}
+/**
+ * readView's options: exactly one of the two (held for James: is a place's view config or presentation data?).
+ * `authorities` reads it as config; `lens` as data, in Lens order.
+ */
+export type ViewOpts = CallOpts &
+  (
+    | { authorities: ConfigAuthorities; lens?: undefined }
+    | { lens: LensInput; authorities?: undefined }
+  );
+/**
+ * Where a setting was found: the place and its id, the author who stated it, and what it points at. `role` is the
+ * author's role when the read was by authorities (absent for a view read through a Lens).
+ */
 export interface ConfigSource {
   place: PlaceRef;
   placeId: Hex;
   author: PrincipalId;
+  role?: AuthorityRole;
   target: Hex;
 }
-/** A mask that hid the Lens authors after it at one place on the walk. */
+/** A mask that hid the authorities (or Lens authors) after it at one place on the walk. */
 export interface ConfigMask {
   place: PlaceRef;
   author: PrincipalId;
+  role?: AuthorityRole;
 }
 export type ConfigResult =
   | {
@@ -133,6 +164,7 @@ async function walkAt(
   s: Session,
   basis: Basis,
   principals: readonly PrincipalId[],
+  roles: readonly AuthorityRole[] | null,
   places: readonly { place: PlaceRef; id: Hex }[],
   key: Hex,
 ): Promise<Step<Walk>> {
@@ -175,38 +207,74 @@ async function walkAt(
     const { place, id } = places[k] as { place: PlaceRef; id: Hex };
     for (const [i, head] of heads.entries()) {
       const author = principals[i] as PrincipalId;
+      const role = roles ? { role: roles[i] as AuthorityRole } : {};
       const hs = headState(Number(head.state));
       if (hs === "MASKED") {
-        // Hides only what follows it here; a mask by the last Lens author hides nothing.
-        if (i < heads.length - 1) masked.push({ place, author });
+        // Hides only what follows it here; a mask by the last authority hides nothing.
+        if (i < heads.length - 1) masked.push({ place, author, ...role });
         break;
       }
       if (hs === "BOUND")
         return {
           ok: true,
-          value: { found: { place, placeId: id, author, target: lower(head.target) }, masked },
+          value: {
+            found: { place, placeId: id, author, ...role, target: lower(head.target) },
+            masked,
+          },
         };
     }
   }
   return { ok: true, value: { found: null, masked } };
 }
 
-/**
- * One setting under a Lens, cascading (James 2026-12-08): the place, then each place above it, and at each place
- * each Lens author in order; the first statement found wins, with where it came from. ABSENT_PROVEN: the app's
- * default. One read per place, at one block. The device layer is the client's: look there first.
- */
-export async function loadConfig(
+/** @internal An authority as a principal: an account address is its key principal; a principal id as it is. */
+function principalOf(x: unknown, role: string): PrincipalId {
+  if (typeof x === "string" && /^0x[0-9a-fA-F]{40}$/.test(x)) return keyPrincipal(x as Address);
+  if (typeof x === "string" && /^0x[0-9a-fA-F]{64}$/.test(x)) return lower(x as Hex) as PrincipalId;
+  throw misuse(`authorities.${role} is an account address or a principal id`);
+}
+
+/** @internal The authorities checked: principals and their roles in the fixed order, each principal once. */
+function checkAuthorities(o: unknown): { principals: PrincipalId[]; roles: AuthorityRole[] } {
+  const opts = (o ?? {}) as Record<string, unknown>;
+  if ("lens" in opts && opts["lens"] !== undefined)
+    throw misuse("loadConfig reads a fixed authority list, never a Lens: config is not data");
+  const a = opts["authorities"];
+  if (a === undefined)
+    throw misuse("loadConfig: pass { authorities: { user, osMaintainer, efsDefaults } }");
+  if (a === null || typeof a !== "object" || Array.isArray(a) || "principals" in a)
+    throw misuse(
+      "loadConfig reads a fixed authority list ({ user, osMaintainer, efsDefaults }), never a Lens or a list",
+    );
+  for (const k of Object.keys(a))
+    if (!(AUTHORITY_ROLES as readonly string[]).includes(k))
+      throw misuse(
+        `authorities.${k} is not a role: config is read from the user, the OS maintainer and EFS defaults only, never everyone`,
+      );
+  const principals: PrincipalId[] = [];
+  const roles: AuthorityRole[] = [];
+  for (const role of AUTHORITY_ROLES) {
+    const v = (a as Record<string, unknown>)[role];
+    if (v === undefined) continue;
+    const p = principalOf(v, role);
+    if (principals.includes(p)) continue;
+    principals.push(p);
+    roles.push(role);
+  }
+  if (principals.length === 0)
+    throw misuse("authorities: at least one of user, osMaintainer, efsDefaults");
+  return { principals, roles };
+}
+
+/** @internal The walk, read at one block: the place up to its top, each given author in order at each place. */
+async function readSetting(
   efs: Efs,
   place: PlaceRef,
   key: string,
-  o: ConfigOpts = {},
+  principals: readonly PrincipalId[],
+  roles: readonly AuthorityRole[] | null,
+  o: CallOpts,
 ): Promise<ConfigResult> {
-  if (typeof key !== "string" || key === "")
-    throw misuse("loadConfig: a key is a non-empty string");
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const places = placesUp(place).map((p) => ({ place: p, id: placeRefId(efs, p) }));
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
@@ -221,7 +289,7 @@ export async function loadConfig(
   const ctx: Ctx = { efs, requests: 0 };
   const r = await onEndpoint(
     efs._internal.pool,
-    (s) => walkAt(ctx, s, basis, principals, places, propertyKey(key)),
+    (s) => walkAt(ctx, s, basis, principals, roles, places, propertyKey(key)),
     o,
   );
   const evidence: Evidence = {
@@ -234,4 +302,41 @@ export async function loadConfig(
   return found
     ? { kind: "efs.config", status: "PRESENT", key, found, masked, basis, evidence }
     : { kind: "efs.config", status: "ABSENT_PROVEN", key, masked, basis, evidence };
+}
+
+/**
+ * One setting, cascading (James 2026-12-08): the place, then each place above it, and at each place the authorities
+ * in order (the user, the OS maintainer, EFS defaults); the first statement found wins, with where it came from and
+ * whose role. Never a Lens, never everyone. ABSENT_PROVEN: the app's default. One read per place, at one block. The
+ * device layer is the client's: look there first.
+ */
+export async function loadConfig(
+  efs: Efs,
+  place: PlaceRef,
+  key: string,
+  o: ConfigOpts,
+): Promise<ConfigResult> {
+  if (typeof key !== "string" || key === "")
+    throw misuse("loadConfig: a key is a non-empty string");
+  const { principals, roles } = checkAuthorities(o);
+  return readSetting(efs, place, key, principals, roles, o);
+}
+
+/**
+ * A place's view (efs/view), cascading like loadConfig, read either way until James rules whether a view is config
+ * or presentation data: `{ authorities }` is loadConfig's read (with roles), `{ lens }` the same walk with the Lens's
+ * authors in Lens order (no roles). Exactly one of the two.
+ */
+export async function readView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<ConfigResult> {
+  const opts = (o ?? {}) as unknown as Record<string, unknown>;
+  const byLens = opts["lens"] !== undefined;
+  if (byLens === (opts["authorities"] !== undefined))
+    throw misuse("readView: pass exactly one of lens or authorities");
+  if (!byLens) return loadConfig(efs, place, VIEW_KEY, o as ConfigOpts);
+  const principals = [
+    ...new Set(lensArg(efs, o.lens).principals.map((p) => lower(p))),
+  ] as PrincipalId[];
+  if (principals.length === 0) throw misuse("a Lens names at least one principal");
+  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
+  return readSetting(efs, place, VIEW_KEY, principals, null, o);
 }
