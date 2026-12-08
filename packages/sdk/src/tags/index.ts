@@ -12,12 +12,14 @@ export { tagAt } from "./at.js";
 export type {
   AuthorityRole,
   ConfigAuthorities,
+  ConfigBlock,
   ConfigMask,
   ConfigOpts,
   ConfigResult,
   ConfigSource,
   LensAtOpts,
   LensAtResult,
+  ReadOrder,
   Spliced,
   ViewOpts,
 } from "./config.js";
@@ -30,6 +32,8 @@ export {
   loadView,
   placeRefId,
   placesUp,
+  SETTING_NONE_TEXT,
+  settingNoneId,
   VIEW_KEY,
 } from "./config.js";
 export type {

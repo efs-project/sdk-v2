@@ -8,11 +8,14 @@
 //     the Lens and never everyone: "config is sensitive … data and config are different". Keys: efs/lenslist,
 //     efs/community (an address that belongs to a place: lensAt splices it into the Lens).
 //   - data (loadView, efs/view): a Lens, in Lens order; normally the effective Lens at the place (lensAt).
-// The walk: the place itself, then each place above it, deepest first (`/foo/bar/` reads bar, then foo), and at each
-// place each author in order; the first BOUND statement wins, and the answer says which place, which author (and for
-// config, which role). A MASKED "no setting" hides the authors after it at that place only, and the walk goes on up
-// (a mask is a statement about its position; "reset to default here" is an explicit value). Each mask that hid
-// something is listed.
+// The walk (James's three rules, planning Ideas.md "Settings inherit down a path", 2026-11-25): the place itself and
+// each place above it, deepest first (`/foo/bar/` reads bar, then foo), and each author in order, in the caller's
+// order ("nearest": places outer; "author": authors outer; no default). The first BOUND statement wins, and the
+// answer says which place, which author (and for config, which role). A MASKED "no setting" hides the authors after
+// it at that place only, and the walk goes on up (a mask is a statement about its position). Each mask that hid a
+// later statement is listed once. A block (a statement to settingNoneId: "none here, and don't use my parent's") ends
+// the read: the app's default applies, so it also serves as "reset to default here". A place that can't be read
+// stops the walk (UNKNOWN), never falling through to a higher place.
 //
 // An address given (an authority, a community, an address place) is the address's author identity at the read's
 // block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm principal), so a Safe or
@@ -35,7 +38,7 @@ import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { badReply, callOf, decoded } from "./plan.js";
-import { checkWord, homeId, pathIds, propertyKey, topicTypesOf } from "./topics.js";
+import { checkWord, homeId, pathIds, propertyKey, textRecordId, topicTypesOf } from "./topics.js";
 
 /** A place's view (efs-view/1): data, read through a Lens by loadView. Keys confirmed by the contracts dev. */
 export const VIEW_KEY = "efs/view";
@@ -43,6 +46,23 @@ export const VIEW_KEY = "efs/view";
 export const LENS_LIST_KEY = "efs/lenslist";
 /** The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). */
 export const COMMUNITY_KEY = "efs/community";
+
+/**
+ * The text whose text/1 record, as a setting's value, says "none here, and don't use my parent's" (James 2026-11-25,
+ * "a child can block inheritance"): a PROPERTY (place, propertyKey(key)) → settingNoneId. Anyone may publish the
+ * record once; every key uses the same one. The SDK's proposal, for the contracts dev to confirm.
+ */
+export const SETTING_NONE_TEXT = "efs/setting/none/1";
+/** The record a block statement points at: the text/1 record of SETTING_NONE_TEXT in this deployment. */
+export const settingNoneId = (efs: Efs): Hex =>
+  textRecordId(topicTypesOf(efs.deployment), SETTING_NONE_TEXT);
+/**
+ * Which comes first in a walk (James 2026-11-25: chosen per kind of setting; open with James, so there is no default):
+ *   - "nearest": the place outer, the authors inner: the nearest place with any author's statement wins;
+ *   - "author": the authors outer, the places inner: the first author (in order) with a statement anywhere on the walk
+ *     wins, at their nearest place.
+ */
+export type ReadOrder = "nearest" | "author";
 
 /** The deepest walk a config read takes: a path of at most this many words. */
 const MAX_DEPTH = 32;
@@ -106,6 +126,8 @@ export interface ConfigAuthorities {
   efsDefaults?: Address | PrincipalId;
 }
 export interface ConfigOpts extends CallOpts {
+  /** Which comes first, the nearer place or the more trusted author. Required: no default until James rules. */
+  order: ReadOrder;
   /** Whose settings count: the fixed authority list. Never a Lens. */
   authorities: ConfigAuthorities;
 }
@@ -120,9 +142,16 @@ export interface ConfigSource {
   role?: AuthorityRole;
   target: Hex;
 }
-/** A mask that hid the authorities (or Lens authors) after it at one place on the walk. */
+/** A mask that hid a later author's statement at its place (deepest first, then in author order). */
 export interface ConfigMask {
   place: PlaceRef;
+  author: PrincipalId;
+  role?: AuthorityRole;
+}
+/** A block: an author's "none here, and don't use my parent's" (a statement to settingNoneId) that ended the read. */
+export interface ConfigBlock {
+  place: PlaceRef;
+  placeId: Hex;
   author: PrincipalId;
   role?: AuthorityRole;
 }
@@ -132,16 +161,20 @@ export type ConfigResult =
       status: "PRESENT";
       key: string;
       found: ConfigSource;
-      /** Masks met on the way, deepest first (each hid later Lens authors at its place). */
+      /** Masks that hid a later author's statement on the way. */
       masked: ConfigMask[];
       basis: Basis;
       evidence: Evidence;
     }
-  /** No Lens author states this setting at the place or above it (proven at the basis): the app's default applies. */
+  /**
+   * Nothing to use (proven at the basis): no author states this setting at the place or above it, or `blocked`: one
+   * said "none here, and don't use my parent's" before any value. The app's default applies.
+   */
   | {
       kind: "efs.config";
       status: "ABSENT_PROVEN";
       key: string;
+      blocked?: ConfigBlock;
       masked: ConfigMask[];
       basis: Basis;
       evidence: Evidence;
@@ -163,7 +196,7 @@ type RawHead = { state: number; target: Hex };
 type Authors =
   | { kind: "authorities"; principals: readonly PrincipalId[]; roles: readonly AuthorityRole[] }
   | { kind: "lens"; principals: readonly PrincipalId[] };
-type Walk = { found: ConfigSource | null; masked: ConfigMask[] };
+type Walk = { found: ConfigSource | null; blocked?: ConfigBlock; masked: ConfigMask[] };
 
 /** @internal The walk on one endpoint at the basis: one headsAt per place, in one batch, then the cascade. */
 async function walkAt(
@@ -173,6 +206,7 @@ async function walkAt(
   authors: Authors,
   places: readonly { place: PlaceRef; id: Hex }[],
   key: Hex,
+  order: ReadOrder,
 ): Promise<Step<Walk>> {
   const d = ctx.efs.deployment;
   const { principals } = authors;
@@ -209,27 +243,59 @@ async function walkAt(
     if (h.value[3].length !== principals.length) return badReply("headsAt (one head per author)");
     all.push(h.value[3]);
   }
+  // The cascade over the grid all[place][author]. A MASKED head hides the later authors' statements at its own place
+  // (listed once when it hid one); a BOUND head is a value, or a block when it names the setting-none record.
+  const none = settingNoneId(ctx.efs);
   const masked: ConfigMask[] = [];
-  for (const [k, heads] of all.entries()) {
-    const { place, id } = places[k] as { place: PlaceRef; id: Hex };
-    for (const [i, head] of heads.entries()) {
-      const author = principals[i] as PrincipalId;
-      const role = roles ? { role: roles[i] as AuthorityRole } : {};
-      const hs = headState(Number(head.state));
-      if (hs === "MASKED") {
-        // Hides only what follows it here; a mask by the last authority hides nothing.
-        if (i < heads.length - 1) masked.push({ place, author, ...role });
-        break;
+  const who = (k: number, i: number) => ({
+    place: (places[k] as { place: PlaceRef }).place,
+    author: principals[i] as PrincipalId,
+    ...(roles ? { role: roles[i] as AuthorityRole } : {}),
+  });
+  const state = (k: number, i: number) =>
+    headState(Number(((all[k] as readonly RawHead[])[i] as RawHead).state));
+  /** The earliest author before `i` with a mask at place k, or -1. */
+  const maskBefore = (k: number, i: number) => {
+    for (let j = 0; j < i; j++) if (state(k, j) === "MASKED") return j;
+    return -1;
+  };
+  const noteMask = (k: number, j: number) => {
+    const m = who(k, j);
+    if (!masked.some((x) => x.place === m.place && x.author === m.author)) masked.push(m);
+  };
+  const decide = (k: number, i: number): Step<Walk> => {
+    const target = lower(((all[k] as readonly RawHead[])[i] as RawHead).target);
+    const { place, author, ...role } = who(k, i);
+    const placeId = (places[k] as { id: Hex }).id;
+    if (target === none)
+      return {
+        ok: true,
+        value: { found: null, blocked: { place, placeId, author, ...role }, masked },
+      };
+    return { ok: true, value: { found: { place, placeId, author, ...role, target }, masked } };
+  };
+  const n = principals.length;
+  if (order === "nearest") {
+    for (let k = 0; k < all.length; k++)
+      for (let i = 0; i < n; i++) {
+        const hs = state(k, i);
+        if (hs === "MASKED") {
+          for (let j = i + 1; j < n; j++) if (state(k, j) === "BOUND") noteMask(k, i);
+          break;
+        }
+        if (hs === "BOUND") return decide(k, i);
       }
-      if (hs === "BOUND")
-        return {
-          ok: true,
-          value: {
-            found: { place, placeId: id, author, ...role, target: lower(head.target) },
-            masked,
-          },
-        };
-    }
+  } else {
+    for (let i = 0; i < n; i++)
+      for (let k = 0; k < all.length; k++) {
+        if (state(k, i) !== "BOUND") continue;
+        const j = maskBefore(k, i);
+        if (j >= 0) {
+          noteMask(k, j);
+          continue;
+        }
+        return decide(k, i);
+      }
   }
   return { ok: true, value: { found: null, masked } };
 }
@@ -373,12 +439,21 @@ function configResult(key: string, r: Awaited<ReturnType<typeof atLatest<Walk>>>
         kind: "efs.config",
         status: "ABSENT_PROVEN",
         key,
+        ...(r.value.blocked ? { blocked: r.value.blocked } : {}),
         masked,
         basis: r.basis,
         evidence: r.evidence,
       };
 }
 
+const checkOrder = (o: unknown, what: string): ReadOrder => {
+  const v = ((o ?? {}) as Record<string, unknown>)["order"];
+  if (v !== "nearest" && v !== "author")
+    throw misuse(
+      `${what}: pass order: "nearest" (the nearer place first) or "author" (the more trusted author first); there is no default`,
+    );
+  return v;
+};
 const checkKey = (key: unknown, what: string) => {
   if (typeof key !== "string" || key === "") throw misuse(`${what}: a key is a non-empty string`);
 };
@@ -389,10 +464,12 @@ const refuseLens = (o: unknown, what: string) => {
 };
 
 /**
- * One setting, cascading (James 2026-12-08): the place, then each place above it, and at each place the authorities
- * in order (the user, the OS maintainer, EFS defaults); the first statement found wins, with where it came from and
- * whose role. Never a Lens, never everyone. ABSENT_PROVEN: the app's default. At one block: the address probes, then
- * one read per place. The device layer is the client's: look there first.
+ * One setting, cascading (James 2026-12-08): the place and each place above it, and the authorities in order (the
+ * user, the OS maintainer, EFS defaults), walked in the caller's `order` (no default); the first statement found
+ * wins, with where it came from and whose role, or a block ("none here, and don't use my parent's") ends the read.
+ * Never a Lens, never everyone. ABSENT_PROVEN: the app's default. A place that can't be read stops the walk: UNKNOWN,
+ * never a higher place's value. At one block: the address probes, then one read per place. The device layer is the
+ * client's: look there first.
  */
 export async function loadConfig(
   efs: Efs,
@@ -403,17 +480,20 @@ export async function loadConfig(
   checkKey(key, "loadConfig");
   refuseLens(o, "loadConfig");
   const checked = checkAuthorities((o as { authorities?: unknown } | undefined)?.authorities);
+  const order = checkOrder(o, "loadConfig");
   const places = walkPlaces(efs, place);
   const k = propertyKey(key);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const authors = await authoritiesAt(ctx, s, basis, checked);
-    return authors.ok ? walkAt(ctx, s, basis, authors.value, places, k) : authors;
+    return authors.ok ? walkAt(ctx, s, basis, authors.value, places, k, order) : authors;
   });
   return configResult(key, r);
 }
 
 /** loadView's options: the Lens to read the view through (normally lensAt's). Never authorities. */
 export interface ViewOpts extends CallOpts {
+  /** Which comes first, the nearer place or the more trusted author. Required: no default until James rules. */
+  order: ReadOrder;
   lens: LensInput;
 }
 
@@ -428,8 +508,8 @@ function lensAuthors(efs: Efs, lens: LensInput, what: string): Authors {
 }
 
 /**
- * A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig: the
- * place, then each place above it, and at each place each Lens author in order. No roles. Everyone's views are not
+ * A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig
+ * (the place and each place above it, each Lens author in order, in the caller's `order`). No roles. Everyone's views are not
  * read (the chain lists no PROPERTY authors yet; when it does, only on the caller's explicit ask).
  */
 export async function loadView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<ConfigResult> {
@@ -439,12 +519,13 @@ export async function loadView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<
       "loadView reads a view as data, through a Lens, never authorities (use loadConfig for config)",
     );
   if (opts["lens"] === undefined) throw misuse("loadView: pass { lens } (normally lensAt's)");
+  const order = checkOrder(o, "loadView");
   const authors = lensAuthors(efs, o.lens, "loadView");
   const places = walkPlaces(efs, place);
   const k = propertyKey(VIEW_KEY);
   return configResult(
     VIEW_KEY,
-    await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k)),
+    await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k, order)),
   );
 }
 
@@ -455,6 +536,8 @@ export interface LensAtOpts extends CallOpts {
   base?: LensInput;
   /** Whose efs/community setting counts (config: a fixed authority list, never a Lens). */
   authorities: ConfigAuthorities;
+  /** The order of the community read. Required: no default until James rules. */
+  order: ReadOrder;
 }
 /** What lensAt put after the reader: the place's community (with where it was set), or an address place's address. */
 export type Spliced =
@@ -469,6 +552,8 @@ export type LensAtResult =
       spliced: Spliced | null;
       /** A community setting found first whose value is not an address: not used (a stranger never joins). */
       ignored?: ConfigSource;
+      /** A block ("none here, and don't use my parent's") that ended the community read: no community is spliced. */
+      blocked?: ConfigBlock;
       basis: Basis;
       evidence: Evidence;
     }
@@ -488,6 +573,7 @@ const addressWord = (w: Hex): Address | null =>
 export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<LensAtResult> {
   refuseLens({ lens: (o as unknown as Record<string, unknown> | undefined)?.["lens"] }, "lensAt");
   const checked = checkAuthorities((o as { authorities?: unknown } | undefined)?.authorities);
+  const order = checkOrder(o, "lensAt");
   const reader = o.reader === undefined ? undefined : whoOf(o.reader, "reader");
   const base = lensArg(efs, o.base ?? "default").principals.map((p) => lower(p) as PrincipalId);
   if (base.length + (reader ? 1 : 0) + 1 > 64)
@@ -503,6 +589,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     if (!rd.ok) return rd;
     let spliced: Spliced | null = null;
     let ignored: ConfigSource | undefined;
+    let blocked: ConfigBlock | undefined;
     if (place.kind === "address") {
       const p = await resolveWho(ctx, s, basis, [{ address: lower(place.address) as Address }]);
       if (!p.ok) return p;
@@ -514,10 +601,11 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     } else {
       const authors = await authoritiesAt(ctx, s, basis, checked);
       if (!authors.ok) return authors;
-      const w = await walkAt(ctx, s, basis, authors.value, places, k);
+      const w = await walkAt(ctx, s, basis, authors.value, places, k, order);
       if (!w.ok) return w;
       const found = w.value.found;
       const address = found ? addressWord(found.target) : null;
+      if (w.value.blocked) blocked = w.value.blocked;
       if (found && !address) ignored = found;
       if (found && address) {
         const p = await resolveWho(ctx, s, basis, [{ address }]);
@@ -533,7 +621,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     const principals = [
       ...new Set([...rd.value, ...(spliced ? [spliced.principal] : []), ...base]),
     ] as PrincipalId[];
-    return { ok: true as const, value: { lens: { principals }, spliced, ignored } };
+    return { ok: true as const, value: { lens: { principals }, spliced, ignored, blocked } };
   });
   if (!r.ok)
     return {
@@ -549,6 +637,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     lens: r.value.lens,
     spliced: r.value.spliced,
     ...(r.value.ignored ? { ignored: r.value.ignored } : {}),
+    ...(r.value.blocked ? { blocked: r.value.blocked } : {}),
     basis: r.basis,
     evidence: r.evidence,
   };

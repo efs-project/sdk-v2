@@ -424,25 +424,35 @@ string that an app places in its route, for example after `#/files/`:
   note: `docs/design/shared-paths.md`.
 - **Settings that cascade, and a place's view** (`@efs/sdk/tags`; James 2026-12-08, planning 7351a02 and 366e175;
   the PM's working defaults in planning `Reviews/2026-12-08-shared-paths-options.md`). One walker, two kinds of
-  author list that can't be mixed up. The walk: the place, then each place above it (`placesUp`, deepest first), and
-  at each place each author in order; the first BOUND PROPERTY `(place, propertyKey(key))` wins, and `found` says
-  where (`place`, `placeId`, `author`, for config `role`, `target`), so a client can pin what it names to its author
-  and name its source. A MASKED "no setting" hides the authors after it at that place only, and the walk goes on up
-  (listed in `masked`); "reset to default here" is an explicit value. `ABSENT_PROVEN` means the app's default. All
-  at one block: address probes in one batch, then one `headsAt` per place in one batch. The walk ends at a path's
-  first word (the root has no id yet) or at the address. The device layer is the client's.
-  - `loadConfig(efs, place, key, { authorities })`: config, from a fixed list,
+  author list that can't be mixed up. James's three rules of 2026-11-25 (planning `Ideas.md`, "Settings inherit
+  down a path") bind the walk. The walk: the place and each place above it (`placesUp`, deepest first), and each
+  author in order, in the caller's `order` (`ReadOrder`, required, no default until James answers): `"nearest"`
+  (places outer, authors inner: the nearest place with any author's statement wins) or `"author"` (authors outer:
+  the first author with a statement anywhere wins, at their nearest place). The first BOUND PROPERTY
+  `(place, propertyKey(key))` wins, and `found` says where (`place`, `placeId`, `author`, for config `role`,
+  `target`), so a client can pin what it names to its author and name its source. A MASKED "no setting" hides the
+  authors after it at that place only (in either order), and the walk goes on up; `masked` lists each mask that hid
+  a later statement, once. A block ("none here, and don't use my parent's") is a BOUND statement whose target is
+  `settingNoneId(efs)`, the text/1 record of `SETTING_NONE_TEXT` (`efs/setting/none/1`, the SDK's proposal for the
+  contracts dev): it ends the read with `ABSENT_PROVEN` and `blocked` (where, by whom). "Reset to default here" is
+  that block. `ABSENT_PROVEN` means the app's default. A place that can't be read (a failed or short reply) stops
+  the walk: `UNKNOWN`, never a higher place's value (a config read is a gate read, `lens-read-gotchas.md`). All at
+  one block: address probes in one batch, then one `headsAt` per place in one batch, every reply checked before any
+  is used. The walk ends at a path's first word (the root has no id yet) or at the address. The device layer is the
+  client's.
+  - `loadConfig(efs, place, key, { order, authorities })`: config, from a fixed list,
     `{ user, osMaintainer, efsDefaults }` (`ConfigAuthorities`, checked in that order whatever the key order; any may
     be absent; one principal in two roles counts once). Never the Lens and never everyone ("config is sensitive …
     data and config are different"); a Lens, a list or an unknown role is MISUSE. Keys: `LENS_LIST_KEY`
     (`efs/lenslist`) and `COMMUNITY_KEY` (`efs/community`, an address that belongs to a place).
-  - `lensAt(efs, place, { reader, base, authorities })`: the effective Lens at a place: the reader, then the place's
+  - `lensAt(efs, place, { reader, base, authorities, order })`: the effective Lens at a place: the reader, then the place's
     own entry, then `base` (default: the client's), each principal once in its first place. For a path, the entry is
     its community (`efs/community` by `loadConfig`'s walk under `authorities`); for an address place, the address
     itself, the splice an address page gets. `spliced` names it (`from: "community"` with its `source`, or
-    `"address"`); a community value that is not an address is `ignored`, never a stranger in the Lens. MISUSE when
+    `"address"`); a community value that is not an address is `ignored`, never a stranger in the Lens; a blocked
+    community read splices nothing and names the block (`blocked`). MISUSE when
     the base leaves no room for the reader and the entry within 64.
-  - `loadView(efs, place, { lens })`: a place's view (`VIEW_KEY`, `efs/view`) is data, so it is read through a Lens,
+  - `loadView(efs, place, { order, lens })`: a place's view (`VIEW_KEY`, `efs/view`) is data, so it is read through a Lens,
     normally `lensAt`'s, by the same walk, with no roles; authorities in its place are MISUSE. Everyone's views are
     not read (the chain lists no PROPERTY authors yet; then only on the caller's explicit ask).
   - Every address given (an authority, the reader, a community, an address place) is its author identity at the
@@ -2609,8 +2619,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
 | `lensAt` | function | The effective Lens at a place (the PM's working default, 2026-12-08): the base, with the place's own entry spliced in right after the reader, the same splice an address page gets. |
 | `lensTagsOf` | function | A page of the places `thing` is filed at, under a Lens (see the file's header). |
-| `loadConfig` | function | One setting, cascading (James 2026-12-08): the place, then each place above it, and at each place the authorities in order (the user, the OS maintainer, EFS defaults); the first statement found wins, with where it came from and whose role. |
-| `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig: the place, then each place above it, and at each place each Lens author in order. |
+| `loadConfig` | function | One setting, cascading (James 2026-12-08): the place and each place above it, and the authorities in order (the user, the OS maintainer, EFS defaults), walked in the caller's `order` (no default); the first statement found wins, with where it came from and whose role, or a block ("none here, and don't use my parent's") ends the read. |
+| `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
 | `pathIds` | function | Every prefix's topic id, from the root word down: ids[k] is the topic of the first k + 1 words. |
@@ -2629,6 +2639,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
+| `SETTING_NONE_TEXT` | const | The text whose text/1 record, as a setting's value, says "none here, and don't use my parent's" (James 2026-11-25, "a child can block inheritance"): a PROPERTY (place, propertyKey(key)) → settingNoneId. |
+| `settingNoneId` | const | The record a block statement points at: the text/1 record of SETTING_NONE_TEXT in this deployment. |
 | `strengthOf` | function | The action a number takes: a BIND with strength n (n ≥ 0) or an UNBIND with strength −1 − n. |
 | `tagAction` | function | "thing is in topic, with number n ≥ 0": a TAG BIND whose target is the thing. |
 | `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |
@@ -2651,7 +2663,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BroaderInput` | interface |  |
 | `BroaderResult` | type |  |
 | `ConfigAuthorities` | interface | Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked in that order whatever the object's key order. |
-| `ConfigMask` | interface | A mask that hid the authorities (or Lens authors) after it at one place on the walk. |
+| `ConfigBlock` | interface | A block: an author's "none here, and don't use my parent's" (a statement to settingNoneId) that ended the read. |
+| `ConfigMask` | interface | A mask that hid a later author's statement at its place (deepest first, then in author order). |
 | `ConfigOpts` | interface |  |
 | `ConfigResult` | type |  |
 | `ConfigSource` | interface | Where a setting was found: the place and its id, the author who stated it, and what it points at. |
@@ -2682,6 +2695,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NameOpts` | interface |  |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
+| `ReadOrder` | type | Which comes first in a walk (James 2026-11-25: chosen per kind of setting; open with James, so there is no default): - "nearest": the place outer, the authors inner: the nearest place with any author's statement wins; - "author": the authors outer, the places inner: the first author (in order) with a statement anywhere on the walk wins, at their nearest place. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
