@@ -138,14 +138,17 @@ depend on anything in this repository yet.
 - **A code hash pins a proxy, not what is behind it.** Humanode's Biomapper contracts are proxies. "Verified humans"
   says the gate and its log are the listed code at the listed addresses. It cannot see Humanode upgrade the
   implementation behind the log.
-- **Labels trust the endpoint.** A gate's code is read through the client's own RPC endpoints, like every read. A
-  lying endpoint, or a local chain that puts the real code at the real addresses, can show anything, and the
-  stand-in at Testnet 5's addresses on a local chain is labelled TEST only because its log's code is the mock's.
+- **Labels trust the endpoint.** Every fact behind a label (codes, generations, `web3_clientVersion`) is read through
+  the client's own RPC endpoints, like every read. A lying endpoint can show anything. The anvil and Hardhat check
+  only stops honest rehearsals: a fork that puts the real proxy's code at the real address and reports another
+  client version would earn the badge. The stand-in fails twice over (the mock's code, and anvil).
 - **Testnet 5's Biomapper gate is listed before it is deployed.** Its address is fixed (CREATE2), so it is on
   `KNOWN_GATES` already. Until it is deployed there is no code there, and it reads as CUSTOM. The same holds for
   GatedPoll on `KNOWN_COUNTERS`: a counter poll reads CUSTOM until a counter with its code is there.
-- **The listed code hashes are from the contracts dev's build of 2026-12-08, not yet committed.** A rebuilt GatedPoll
-  or gate changes them; `test/biomapper-artifacts.test.ts` fails until the list and the vendored artifact agree.
+- **The lists are contracts-v2's pins at 00b8cd5.** A rebuilt GatedPoll or gate moves a code hash;
+  `test/biomapper-artifacts.test.ts` fails until the lists and the vendored artifact agree.
+- **No rehearsal earns a label but TEST.** Humanode's mock is recognised as a log but labelled CUSTOM (R3), so a
+  rehearsal behind the Biomapper gate on a local chain shows "custom gate". Only the test gate shows "test".
 - **A vote is not journaled.** It is one plain call outside the EFS write path: no exactly-once record, no resume.
   Sending the same vote twice reverts the second (SameChoice) and its fee is spent. A page should disable voting
   while a vote is in flight, and read the account's vote before offering to send again after AMBIGUOUS or

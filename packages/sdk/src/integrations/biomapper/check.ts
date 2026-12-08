@@ -37,6 +37,23 @@ export const biomapperLogAbi = [
     outputs: [{ name: "", type: "uint256" }],
     stateMutability: "view",
   },
+  {
+    type: "function",
+    name: "generationsListItem",
+    inputs: [{ name: "ptr", type: "uint256" }],
+    outputs: [
+      {
+        name: "",
+        type: "tuple",
+        components: [
+          { name: "generation", type: "bytes32" },
+          { name: "prevPtr", type: "uint256" },
+          { name: "nextPtr", type: "uint256" },
+        ],
+      },
+    ],
+    stateMutability: "view",
+  },
 ] as const;
 
 export interface BiomapperOpts extends CallOpts {

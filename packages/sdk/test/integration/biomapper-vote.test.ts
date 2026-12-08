@@ -74,7 +74,10 @@ async function mined(hash: unknown): Promise<void> {
 const control = async (to: Address, data: string) =>
   mined(await rpc("eth_sendTransaction", [{ from: SENDER, to, data, gas: "0x7a120" }]));
 const allow = (scope: Hex, who: Address) =>
-  control(TEST_GATE, art.contracts.TestGate.selectors.allow + word(scope) + word(who));
+  control(
+    TEST_GATE,
+    art.contracts.TestGate.selectors["allow(bytes32,address)"] + word(scope) + word(who),
+  );
 const biomap = (who: Address) =>
   control(BIOMAPPER, standin.control.selectors.biomap + word(who) + word(who));
 
@@ -194,13 +197,12 @@ describe("a counter poll behind the test gate", () => {
     });
   });
 
-  it("the counter is vouched for by its code: other code there makes any gate CUSTOM", async () => {
+  it("the counter is vouched for by its code: other code there makes the test gate CUSTOM", async () => {
     // A poll file names its own counter. Code that is not GatedPoll's can echo the poll id and report any counts, so
-    // only a counter with GatedPoll's code hash keeps the gate's label (wherever it is deployed: it has no owner).
+    // the test gate is TEST only behind GatedPoll's code (wherever it is deployed: it has no owner).
     expect(p.counter).toEqual({
       address: COUNTER,
       codehash: art.contracts.GatedPoll.runtimeCodeHash.toLowerCase(),
-      known: true,
     });
     const FAKE = "0x00000000000000000000000000000000fa6ec0de" as Address;
     const ELSEWHERE = "0x00000000000000000000000000000000c0de9011" as Address;
@@ -211,8 +213,16 @@ describe("a counter poll behind the test gate", () => {
       { ...poll, count: { ...poll.count, counter: FAKE } as PollFile["count"] },
       "poll-fake-counter.json",
     );
-    expect(fake.counter).toMatchObject({ address: FAKE, known: false });
-    expect(fake.gate).toEqual({ address: TEST_GATE, codehash: p.gate.codehash, label: "CUSTOM" });
+    expect(fake.counter).toEqual({
+      address: FAKE,
+      codehash: art.contracts.TestGate.runtimeCodeHash.toLowerCase(),
+    });
+    expect(fake.gate).toEqual({
+      address: TEST_GATE,
+      codehash: p.gate.codehash,
+      label: "CUSTOM",
+      kind: "eligibility",
+    });
     const none = await opened(
       wc,
       {
@@ -224,14 +234,14 @@ describe("a counter poll behind the test gate", () => {
       },
       "poll-no-counter.json",
     );
-    expect(none.counter).toMatchObject({ codehash: null, known: false });
+    expect(none.counter).toMatchObject({ codehash: null });
     expect(none.gate.label).toBe("CUSTOM");
     const moved = await opened(
       wc,
       { ...poll, count: { ...poll.count, counter: ELSEWHERE } as PollFile["count"] },
       "poll-counter-elsewhere.json",
     );
-    expect(moved.counter).toMatchObject({ address: ELSEWHERE, known: true });
+    expect(moved.counter).toMatchObject({ address: ELSEWHERE });
     expect(moved.gate).toMatchObject({ label: "TEST", kind: "eligibility" });
   });
 
@@ -332,8 +342,13 @@ describe("a counter poll behind the Biomapper gate (Humanode's mock behind it)",
       },
       "bio-poll.json",
     );
-    // the listed gate's address and code, but on a chain that is not Testnet 5: never "verified humans" here
-    expect(p.gate.label).toBe("CUSTOM");
+    // the listed gate's address and code, but on a chain that is not Testnet 5, an anvil node and Humanode's mock
+    // behind it: never "verified humans" here
+    expect(p.gate).toEqual({
+      address: BIO_GATE,
+      codehash: art.contracts.BiomapperGate.byChain["14853"].runtimeCodeHash.toLowerCase(),
+      label: "CUSTOM",
+    });
     expect((await planVote(efs, { account: V3, poll: p, choice: 1 })).status).toBe("NOT_ELIGIBLE");
     await biomap(V3);
     const r = await vote(p, V3, 1);

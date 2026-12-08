@@ -118,7 +118,7 @@ function decodedAs<T>(name: "tally" | "choiceOf", out: RpcOutcome | undefined): 
 /** @internal The eligibility read for `account`: the gate's eligible(), or a BiomapperLog's own read. */
 export function eligibilityCall(p: OpenedPoll, account: Address): CallRequest {
   const g = p.gate;
-  if (g.label !== "CUSTOM" && g.kind === "biomapper-log")
+  if ("kind" in g && g.kind === "biomapper-log")
     return biomappingCall(g.address, account, generationOfScope(p.poll.count.scope));
   return {
     to: g.address,
@@ -132,7 +132,7 @@ export function eligibilityCall(p: OpenedPoll, account: Address): CallRequest {
 /** @internal That read's answer. Anything but a clear yes or no is UNKNOWN. */
 export function eligibilityOf(p: OpenedPoll, out: RpcOutcome | undefined): Eligibility {
   const g = p.gate;
-  if (g.label !== "CUSTOM" && g.kind === "biomapper-log") {
+  if ("kind" in g && g.kind === "biomapper-log") {
     const v = uintOf("generationBiomapping", out);
     return v.ok ? (v.value === 0n ? "NOT_ELIGIBLE" : "ELIGIBLE") : "UNKNOWN";
   }

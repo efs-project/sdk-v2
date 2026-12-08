@@ -16,13 +16,13 @@ import type { ParentRef } from "../../src/files/folders.ts";
 import {
   currentGeneration,
   encodePoll,
-  gateLabel,
   isUniqueHuman,
   openPoll,
   type PollFile,
   pollIdOf,
   scopeOfGeneration,
 } from "../../src/integrations/biomapper/index.ts";
+import { decideLabel } from "../../src/integrations/biomapper/label.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -122,9 +122,21 @@ describe("the Biomapper check on a chain (Humanode's mock at Testnet 5's address
     expect(r.status).toBe("UNKNOWN");
   });
 
-  it("the mock at the real address is labelled TEST by its code hash, never verified humans", async () => {
+  it("the stand-in, as if this node were Testnet 5: the mock at the real address and anvil each lose the badge", async () => {
     const code = (await rpc("eth_getCode", [LOG, "latest"])) as Hex;
-    expect(gateLabel(14853, LOG, keccak256(code)).label).toBe("TEST");
+    const client = (await rpc("web3_clientVersion")) as string;
+    expect(client).toMatch(/anvil/i);
+    const gen = (await currentGeneration(efs, { log: LOG })) as { generation: bigint };
+    const facts = {
+      chainId: 14853,
+      scope: scopeOfGeneration(gen.generation),
+      gate: { address: LOG, codehash: keccak256(code) },
+      client,
+      generation: { head: gen.generation, nextPtr: 0n },
+    };
+    expect(decideLabel(facts)).toEqual({ label: "CUSTOM", kind: "biomapper-log" });
+    // even on a node that did not say anvil, the mock's code is not the pinned proxy's
+    expect(decideLabel({ ...facts, client: "Humanode/v0.1.0" }).label).toBe("CUSTOM");
   });
 });
 
@@ -187,7 +199,7 @@ describe("openPoll: the key is recomputed from the file's bytes and its publishe
     };
   });
 
-  it("PRESENT: author is the revision's publisher, subject the bytes, pollId from both; the mock gate is TEST", async () => {
+  it("PRESENT: author is the revision's publisher, subject the bytes, pollId from both; the mock gate is CUSTOM", async () => {
     const bytes = encodePoll(poll);
     const { file } = await published(wc, "poll.json", bytes);
     const r = await openPoll(efs, file, { lens: { principals: [wc.principal] } });
@@ -205,7 +217,7 @@ describe("openPoll: the key is recomputed from the file's bytes and its publishe
         subject,
       }),
     );
-    expect(r.poll.gate).toMatchObject({ address: LOG, label: "TEST", kind: "biomapper-log" });
+    expect(r.poll.gate).toMatchObject({ address: LOG, label: "CUSTOM", kind: "biomapper-log" });
   });
 
   it("the same bytes published by someone else are another poll: another key, never the curator's tally", async () => {

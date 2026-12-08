@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Open a poll: the file's revision and who published it, its bytes (verified), the poll they hold, the key recomputed
-// from both, and the gate's label from its code (and a counter poll's counter's code) at the same block. A poll whose choices are not revisions at that
-// block, or whose bytes are not a poll, is INVALID with the reason: it is never counted.
+// from both, and the gate's label (label.ts: R1 to R4) from reads at the same block. A poll whose choices are not
+// revisions at that block, or whose bytes are not a poll, is INVALID with the reason: it is never counted.
 import { keccak256 } from "viem";
 import type { Basis } from "../../chain/pool.js";
 import { onEndpoint, type Step } from "../../chain/pool.js";
@@ -20,7 +20,7 @@ import {
   readBytes,
   resolveRevision,
 } from "../../files/bytes.js";
-import { counterKnown, type GateLabel, gateLabel, logOfGate } from "./chains.js";
+import { type GateLabel, readLabel } from "./label.js";
 import { MAX_POLL_BYTES, type PollFile, parsePoll, pollIdOf } from "./poll.js";
 
 /** A poll as one read saw it. */
@@ -35,12 +35,12 @@ export interface OpenedPoll {
   /** The tally's id in the counter, recomputed here: never read from anywhere. */
   pollId: Hex;
   /**
-   * The gate, its code hash at the basis (null: no code there), and what this SDK can say about it. In a counter poll
-   * whose counter is not one this SDK vouches for, the label is CUSTOM whatever the gate: the counts come from there.
+   * The gate, its code hash at the basis (null: no code there; absent: the read failed, so the label is UNKNOWN), and
+   * what this SDK can say about it. Decided by the SDK only (label.ts); a page shows it, never recomputes it.
    */
-  gate: { address: Address; codehash: Hex | null } & GateLabel;
-  /** A counter poll's counter, its code hash at the basis (null: no code there), and whether this SDK vouches for it. */
-  counter?: { address: Address; codehash: Hex | null; known: boolean };
+  gate: { address: Address; codehash?: Hex | null } & GateLabel;
+  /** A counter poll's counter and its code hash at the basis (null: no code there; absent: the read failed). */
+  counter?: { address: Address; codehash?: Hex | null };
 }
 
 export type PollOpenResult =
@@ -140,50 +140,12 @@ export async function openPoll(
   if (keccak256(bytes.bytes) !== parsed.subject)
     throw new Error("unreachable: subject is the bytes' hash");
 
-  // At the open's block: the gate's code (and the log a listed gate asks), and every choice a revision.
-  const chainId = efs.deployment.chainId;
-  const log = logOfGate(chainId, poll.count.gate);
-  const counter = poll.count.kind === "counter" ? lower(poll.count.counter) : null;
+  // At the open's block: every choice a revision.
   const ctx: Ctx = { efs, requests: 0 };
   const r = await onEndpoint(
     efs._internal.pool,
-    async (
-      s,
-    ): Promise<
-      Step<{
-        codehash: Hex | null;
-        logCodehash: Hex | null | undefined;
-        counterCodehash: Hex | null | undefined;
-        bad: number | null;
-        why?: string;
-      }>
-    > => {
+    async (s): Promise<Step<{ bad: number | null; why?: string }>> => {
       ctx.requests++;
-      const at = { blockHash: basis.blockHash, requireCanonical: true };
-      const codes = await s.send([
-        { method: "eth_getCode", params: [poll.count.gate, at] },
-        ...(log ? [{ method: "eth_getCode", params: [log, at] }] : []),
-        ...(counter ? [{ method: "eth_getCode", params: [counter, at] }] : []),
-      ]);
-      const hashes: (Hex | null)[] = [];
-      for (const code of codes) {
-        if (!code?.ok)
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: code ? code.reason : reason("RPC_UNAVAILABLE", "transient"),
-          };
-        if (typeof code.result !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(code.result))
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason("RPC_ERROR", "transient", "eth_getCode did not decode"),
-          };
-        hashes.push(code.result === "0x" ? null : keccak256(code.result as Hex));
-      }
-      const codehash = hashes[0] ?? null;
-      const logCodehash = log ? (hashes[1] ?? null) : undefined;
-      const counterCodehash = counter ? (hashes[log ? 2 : 1] ?? null) : undefined;
       const revs = await Promise.all(
         poll.choices.map((c) => resolveRevision(ctx, s, basis, c.target, undefined, null, false)),
       );
@@ -196,12 +158,9 @@ export async function openPoll(
             reason: rv.value.reason ?? reason("RPC_ERROR", "transient"),
           };
         if (rv.value.status !== "PRESENT")
-          return {
-            ok: true,
-            value: { codehash, logCodehash, counterCodehash, bad: i, why: rv.value.status },
-          };
+          return { ok: true, value: { bad: i, why: rv.value.status } };
       }
-      return { ok: true, value: { codehash, logCodehash, counterCodehash, bad: null } };
+      return { ok: true, value: { bad: null } };
     },
     o,
   );
@@ -224,11 +183,21 @@ export async function openPoll(
     choices: poll.choices.length,
     subject: parsed.subject,
   });
-  const label = gateLabel(chainId, poll.count.gate, r.value.codehash, {
-    ...(r.value.logCodehash !== undefined ? { logCodehash: r.value.logCodehash } : {}),
-  });
+  // The label's reads at the same block (a failure there is a label of UNKNOWN, not a failed open: R4).
+  const seen = await readLabel(
+    efs,
+    {
+      gate: poll.count.gate,
+      scope: poll.count.scope,
+      counter: poll.count.kind === "counter" ? poll.count.counter : undefined,
+    },
+    basis,
+    o,
+  );
+  evidence = sum(evidence, seen.evidence);
+  const label = seen.label;
   // The counter calls eligible(account, scope): a BiomapperLog has no such function, so every vote would revert.
-  if (poll.count.kind === "counter" && label.label !== "CUSTOM" && label.kind === "biomapper-log")
+  if (poll.count.kind === "counter" && "kind" in label && label.kind === "biomapper-log")
     return {
       kind,
       status: "INVALID",
@@ -237,19 +206,6 @@ export async function openPoll(
       basis,
       evidence,
     };
-  const counted =
-    counter === null
-      ? undefined
-      : {
-          address: counter,
-          codehash: r.value.counterCodehash ?? null,
-          known: counterKnown(r.value.counterCodehash ?? null),
-        };
-  const gate = {
-    address: poll.count.gate,
-    codehash: r.value.codehash,
-    ...(counted && !counted.known ? { label: "CUSTOM" as const } : label),
-  };
   return {
     kind,
     status: "PRESENT",
@@ -259,8 +215,8 @@ export async function openPoll(
       author,
       subject: parsed.subject,
       pollId,
-      gate,
-      ...(counted ? { counter: counted } : {}),
+      gate: { ...seen.gate, ...label },
+      ...(seen.counter ? { counter: seen.counter } : {}),
     },
     basis,
     evidence,
