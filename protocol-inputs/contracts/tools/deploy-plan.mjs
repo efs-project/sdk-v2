@@ -6,6 +6,7 @@
 // Imported by tools/efs-fixture.mjs and tools/release.mjs; as a CLI it writes deploy/plan.json:
 //
 //   node tools/deploy-plan.mjs [--chain-id 31337] [--realm-salt 0x…] [--out deploy/plan.json] [--artifacts DIR]
+//                              [--factory arachnid|safe|0x…]   (default arachnid: the committed plan)
 //
 // Immutable names come from the AST of an auxiliary build (`FOUNDRY_OUT=out/release-ast forge build --ast`), whose
 // bytecode must equal the identity build's; without that build they come from release/release.json.
@@ -99,6 +100,38 @@ export const FACTORY = {
     "0xf8a58085174876e800830186a08080b853604580600e600039806000f350fe7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe03601600081602082378035828234f58015156039578182fd5b8082525050506014600cf31ba02222222222222222222222222222222222222222222222222222222222222222a02222222222222222222222222222222222222222222222222222222222222222",
   fundWei: 10n ** 17n,
 };
+/** keccak256 of the factory runtime (the 69 bytes `FACTORY_RUNTIME()` reads from the presigned transaction). */
+export const FACTORY_RUNTIME_CODEHASH = "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989";
+/** The Safe singleton factory (safe-global/safe-singleton-factory): the same proxy, created per chain by a transaction
+ *  Safe signs for that chain id at the chain's own gas price, so it exists on chains where Arachnid's 100 gwei
+ *  presigned transaction can never be mined. Same calling convention: calldata = 32-byte salt ‖ initcode.
+ *  Its runtime was read with `eth_getCode` on 2026-12-04 (07:00 UTC) from Sepolia
+ *  (https://ethereum-sepolia-rpc.publicnode.com) and from Humanode Testnet 5
+ *  (https://explorer-rpc-http.testnet5.stages.humanode.io, chain 14853): on both it is byte for byte Arachnid's
+ *  69-byte runtime, so the pinned code hash is the same value. Both addresses held that code on both chains. */
+export const SAFE_FACTORY = { address: "0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7", runtimeCodehash: FACTORY_RUNTIME_CODEHASH };
+/** The CREATE2 factories a plan may be computed for, each with the pinned hash of its runtime code. */
+export const FACTORIES = {
+  arachnid: { kind: "arachnid", contract: "DeterministicDeploymentProxy", address: FACTORY.address, runtimeCodehash: FACTORY_RUNTIME_CODEHASH },
+  safe: { kind: "safe", contract: "SafeSingletonFactory", address: SAFE_FACTORY.address, runtimeCodehash: SAFE_FACTORY.runtimeCodehash },
+};
+/** The factory a plan names: a key of FACTORIES or an address. Another address is a factory with the same calling
+ *  convention and the same pinned runtime (kind "custom"); whoever sends through it checks the code hash first. */
+export function factoryOf(nameOrAddress = FACTORY.address) {
+  if (FACTORIES[nameOrAddress]) return FACTORIES[nameOrAddress];
+  assert.ok(/^0x[0-9a-fA-F]{40}$/.test(nameOrAddress), `factory ${JSON.stringify(nameOrAddress)}: one of ${Object.keys(FACTORIES).join(", ")} or an address`);
+  const known = Object.values(FACTORIES).find((f) => f.address.toLowerCase() === nameOrAddress.toLowerCase());
+  return known ?? { kind: "custom", contract: "Create2Factory", address: getAddress(nameOrAddress), runtimeCodehash: FACTORY_RUNTIME_CODEHASH };
+}
+/** The factories, among `candidates`, that this build's TypeRegistry admits NATIVE rule instances from.
+ *  `TypeRegistry.FACTORY` is a constant of the contract (src/types/TypeRegistry.sol): `predictInstance` is
+ *  CREATE2(FACTORY, 0, initcode hash) and a described registration reverts `E_INSTANCE` for any other instance. A
+ *  constant address is in the runtime as a PUSH20, so the runtime is searched for it. A plan through a factory that
+ *  is not admitted can create every contract and can never register its Types (step G21). */
+export function registryFactories(candidates) {
+  const runtime = artifact("TypeRegistry", { file: UNITS.TypeRegistry }).runtime.toLowerCase();
+  return candidates.filter((a) => runtime.includes(`73${a.slice(2).toLowerCase()}`));
+}
 /** anvil's first default key: a public throwaway, the fixture's owner, declaration key and seed principal. */
 export const FIXTURE_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
 export const DEFAULTS = { chainId: 31337, realmSalt: h("efs/fixture/realm/1"), executionProfileId: 1 };
@@ -503,7 +536,7 @@ const FAMILY_TABLE = [
 // ---- the plan ------------------------------------------------------------------------------------------------------
 
 const SALT0 = ZERO;
-const create2 = (initcode) => getContractAddress({ opcode: "CREATE2", from: FACTORY.address, salt: SALT0, bytecode: initcode });
+const create2From = (factory) => (initcode) => getContractAddress({ opcode: "CREATE2", from: factory, salt: SALT0, bytecode: initcode });
 const createAt = (from, nonce) => getContractAddress({ opcode: "CREATE", from, nonce: BigInt(nonce) });
 const deployData = (name, args = []) => {
   const a = artifact(name, { file: UNITS[name] });
@@ -527,9 +560,22 @@ export function buildPlan(opts = {}) {
   return run;
 }
 
-async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.realmSalt, key = FIXTURE_KEY } = {}) {
-  const fixture = privateKeyToAccount(key);
-  const owner = fixture.address;
+/** `factory`: the CREATE2 factory every address follows from (a key of FACTORIES or an address; default Arachnid's).
+ *  `floorSchedule`: the key of GAS_SCHEDULES whose floor prices the Realm activates with (default "prague", which is
+ *  LIMITS; "amsterdam" for a Glamsterdam chain, GLAMSTERDAM_FLOOR). `key` signs the declarations and its address is
+ *  the owner, the declaration key and the seed principal. The defaults give the committed deploy/plan.json.
+ *  `key: null` with `owner` (an address) is a plan nobody can send, for a dry run without the key: every address
+ *  that follows from the owner is right, but the thirteen declaration signatures are placeholders (65 zero bytes), so
+ *  the descriptor blobs' addresses (G11) and the registrations that name them (G21) are not the real ones
+ *  (`local.unsigned` is true). */
+async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.realmSalt, key = FIXTURE_KEY, owner: ownerOnly = null, factory = FACTORY.address, floorSchedule = "prague" } = {}) {
+  assert.ok(key !== null || /^0x[0-9a-fA-F]{40}$/.test(ownerOnly ?? ""), "a plan without a key needs `owner`");
+  const owner = key === null ? getAddress(ownerOnly) : privateKeyToAccount(key).address;
+  assert.ok(key === null || ownerOnly === null || getAddress(ownerOnly) === owner, "`owner` must be the key's address");
+  const FAC = factoryOf(factory);
+  const create2 = create2From(FAC.address);
+  assert.ok(GAS_SCHEDULES[floorSchedule], `floorSchedule ${JSON.stringify(floorSchedule)}: one of ${Object.keys(GAS_SCHEDULES).join(", ")}`);
+  const limits = floorSchedule === "prague" ? LIMITS : { ...LIMITS, ...floorPrices(floorSchedule) };
   const steps = [];
   const units = {};
   const add = (id, name, args, immutables, extra = {}) => {
@@ -542,7 +588,10 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
     return entry;
   };
 
-  steps.push({ id: "F0", kind: "FACTORY", contract: "DeterministicDeploymentProxy", address: FACTORY.address, deployer: FACTORY.deployer, presignedTx: FACTORY.presignedTx, runtimeCodehash: keccak256(FACTORY_RUNTIME()), postCheck: "extcode(address) == the presigned tx runtime (codehash 0x2fa86add…4989)" });
+  // F0: Arachnid's proxy with its presigned transaction (the default: this object is part of the committed plan), or
+  // another factory that must already hold the pinned runtime
+  if (FAC.kind === "arachnid") steps.push({ id: "F0", kind: "FACTORY", contract: "DeterministicDeploymentProxy", address: FACTORY.address, deployer: FACTORY.deployer, presignedTx: FACTORY.presignedTx, runtimeCodehash: keccak256(FACTORY_RUNTIME()), postCheck: "extcode(address) == the presigned tx runtime (codehash 0x2fa86add…4989)" });
+  else steps.push({ id: "F0", kind: "FACTORY", contract: FAC.contract, address: FAC.address, factoryKind: FAC.kind, runtimeCodehash: FAC.runtimeCodehash, postCheck: "extcodehash(address) == runtimeCodehash (the factory is already on the chain; nothing creates it)" });
 
   const ingress = add("G1", "LedgerIngress", [zeroAddress], (self) => ({ SELF: self, SIGNATURE_STORE: zeroAddress }));
   const apply = add("G2", "LedgerApply", [], (self) => ({ SELF: self }));
@@ -574,7 +623,7 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   // G11: the thirteen descriptor blobs (CREATE2 by the DescriptorStore at salt 0; runtime 0x00 ‖ descriptor ‖ sig)
   for (let t = 0; t < TYPE_NAMES.length; t++) {
-    const sig = await declare(ids[t], key);
+    const sig = key === null ? `0x${"00".repeat(65)}` : await declare(ids[t], key);
     const blobRuntime = concat(["0x00", descriptors[t], sig]);
     const blobInit = concat(["0x600B5981380380925939F3", blobRuntime]);
     const blob = getContractAddress({ opcode: "CREATE2", from: store.address, salt: SALT0, bytecode: blobInit });
@@ -596,7 +645,7 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
   const controllerInit = artifact("RealmController").bytecode;
   const proxyInit = artifact("TransparentUpgradeableProxy").bytecode;
   const executionProfileId = DEFAULTS.executionProfileId;
-  const limitsHash = limitsProfileId(LIMITS);
+  const limitsHash = limitsProfileId(limits);
   const genesisArgs = [owner, core.address, registryImpl.address, realmSalt, executionProfileId, limitsHash, directory.address, zeroAddress, ids[T.NOTICE], keccak256(controllerInit), keccak256(proxyInit)];
   const genesisInit = deployData("RealmGenesis", genesisArgs);
   const G = create2(genesisInit);
@@ -621,7 +670,7 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
   const controllerRuntime = runtimeOf("RealmController", { LEDGER: ledgerProxy, REGISTRY: registryProxy, LEDGER_ADMIN: ledgerAdmin, REGISTRY_ADMIN: registryAdmin, NOTICE_TYPE: ids[T.NOTICE] });
   const proxyRuntime = (admin) => runtimeOf("TransparentUpgradeableProxy", { _admin: admin });
   const adminRuntime = runtimeOf("ProxyAdmin", {});
-  const runData = encodeFunctionData({ abi: artifact("RealmGenesis").abi, functionName: "run", args: [LIMITS, controllerInit, proxyInit] });
+  const runData = encodeFunctionData({ abi: artifact("RealmGenesis").abi, functionName: "run", args: [limits, controllerInit, proxyInit] });
   const created = [
     { label: "RealmController", address: controller, nonce: 1, runtimeCodehash: keccak256(controllerRuntime), runtimeBytes: size(controllerRuntime) },
     { label: "TypeRegistryProxy", address: registryProxy, nonce: 2, runtimeCodehash: keccak256(proxyRuntime(registryAdmin)), implementation: registryImpl.address, admin: registryAdmin, initializer: encodeFunctionData({ abi: artifact("TypeRegistry").abi, functionName: "initialize", args: [ledgerProxy, zeroAddress] }) },
@@ -630,9 +679,9 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
     { label: "LedgerProxyAdmin", address: ledgerAdmin, creator: ledgerProxy, nonce: 1, runtimeCodehash: keccak256(adminRuntime), owner: controller },
   ];
   for (const c of created) units[c.label] = { address: c.address, runtimeCodehash: c.runtimeCodehash };
-  const realmInit = { realmSalt, controller, registry: registryProxy, readerDirectory: directory.address, executionProfileId, limits: LIMITS };
+  const realmInit = { realmSalt, controller, registry: registryProxy, readerDirectory: directory.address, executionProfileId, limits };
   created[2].initializer = encodeFunctionData({ abi: artifact("LedgerCore").abi, functionName: "initialize", args: [realmInit] });
-  steps.push({ id: "G18", kind: "CALL", contract: "RealmGenesis", to: G, function: "run(Limits,bytes,bytes)", args: [LIMITS, keccak256(controllerInit), keccak256(proxyInit)], creates: created, postCheck: "genesis.controller/registryProxy/ledgerProxy == predicted; codehashes; ProxyAdmin.owner() == controller; a second run() reverts E_GENESIS(0)", data: runData });
+  steps.push({ id: "G18", kind: "CALL", contract: "RealmGenesis", to: G, function: "run(Limits,bytes,bytes)", args: [limits, keccak256(controllerInit), keccak256(proxyInit)], creates: created, postCheck: "genesis.controller/registryProxy/ledgerProxy == predicted; codehashes; ProxyAdmin.owner() == controller; a second run() reverts E_GENESIS(0)", data: runData });
 
   // G19: RealmIndex/1 with FilesFinalValidator pinned (purposeFilter FOLDER) and the two Files digest specs
   const unitsList = [{ foldHook: zeroAddress, foldCodehash: ZERO, finalHook: validator.address, finalCodehash: validator.runtimeCodehash, familyIds: [], purposeFilter: PURPOSE.FOLDER, hotAbiId: HOT_ABI_ID, identity: validatorIdentity }];
@@ -666,7 +715,7 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
     applyDelegate: apply.address, applyCodehash: apply.runtimeCodehash, controller, controllerCodehash: keccak256(controllerRuntime), controllerOwner: owner,
     steward: zeroAddress, verifierProfilesRoot: ZERO,
   };
-  const set = { revision: 1, components, layoutId, executionProfileId, capabilities: 0, acceptedChainId: BigInt(chainId), limits: LIMITS, expectedExecutionSet: ZERO, dependencyRoot: ZERO, noticePrincipal: ZERO, migrationScope: [], migration: "0x" };
+  const set = { revision: 1, components, layoutId, executionProfileId, capabilities: 0, acceptedChainId: BigInt(chainId), limits, expectedExecutionSet: ZERO, dependencyRoot: ZERO, noticePrincipal: ZERO, migrationScope: [], migration: "0x" };
   set.expectedExecutionSet = executionSet(set, ledgerProxy);
   steps.push({ id: "G20", kind: "CALL", contract: "RealmController", to: controller, from: owner, function: "activate(ActivationSet)", args: jsonable([set]), postCheck: "ledger.executionSet() == expectedExecutionSet; revision 1; index installed", data: encodeFunctionData({ abi: artifact("RealmController").abi, functionName: "activate", args: [set] }) });
   // G20b: the second activation turns on the native read-set guard (capability b0). Genesis activates with no
@@ -695,7 +744,7 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   const realmOrigin = keys.realmOrigin(chainId, ledgerProxy, realmSalt);
   const realm = { chainId, realmSalt, realmOrigin, realmId: keys.realmId(realmOrigin, executionProfileId), executionProfileId, domainSeparator: domainSeparator(chainId, ledgerProxy), limitsProfileId: limitsHash, indexObligations: keccak256(enc(["address", "bytes32", "bytes32"], [index.address, index.runtimeCodehash, mHash])) };
-  const seed = seedPlan({ ids, principalId: keys.principal(owner) });
+  const seed = seedPlan({ ids, principalId: keys.principal(owner), limits });
   // R5a–R5: the web3:// gateway (ERC-5219 with ERC-7617 chunks; docs/LARGE-FILES.md) in two immutable contracts. R5a
   // the content server (a revision record served: inline bytes, a chunk of a span tree, a location), R5 the entry
   // point a web3:// URL names (parsing, names, lens, HEAD selection, listings), bound to the seed's root directory
@@ -723,8 +772,8 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   return {
     schema: "efs-deploy-plan/1",
-    chainId, realmSalt, owner, fixturePrincipal: owner, declarationKey: owner, factory: FACTORY.address,
-    hotAbiId: HOT_ABI_ID, layoutId, executionProfileId, limits: LIMITS, workModel: WORK_MODEL,
+    chainId, realmSalt, owner, fixturePrincipal: owner, declarationKey: owner, factory: FAC.address,
+    hotAbiId: HOT_ABI_ID, layoutId, executionProfileId, limits, workModel: WORK_MODEL,
     genesis: { address: G, nonces: { controller: 1, registryProxy: 2, ledgerProxy: 3 } },
     addresses: { ingress: ingress.address, apply: apply.address, control: control.address, ledgerReads: reads.address, ledgerViews: views.address, descriptorStore: store.address, indexReplayDecoder: decoder.address, readerDirectory: directory.address, filesFinalValidator: validator.address, refuseAllPolicy: refuseAll.address, ledgerImpl: core.address, registryImpl: registryImpl.address, genesis: G, controller, registryProxy, ledgerProxy, ledgerAdmin, registryAdmin, postingStore: posting.address, bitmapStore: bitmap.address, indexReads: indexReads.address, index: index.address, lensReader: lens.address, filesPageReader: page.address, topicMineReader: topicMine.address, topicEveryoneReader: topicEveryone.address, topicLookupReader: topicLookup.address, keysView: keysView.address, web3Gateway: gateway.address, web3Content: web3Content.address },
     readers: { lens: { address: lens.address, kind: READER_KINDS.lens, kindLabel: "efs/reader/lens/1", runtimeCodehash: lens.runtimeCodehash }, filesPage: { address: page.address, kind: READER_KINDS.filesPage, kindLabel: "efs/reader/files-page/1", runtimeCodehash: page.runtimeCodehash }, topicMine: { address: topicMine.address, kind: READER_KINDS.topicMine, kindLabel: "efs/reader/topic-mine/1", runtimeCodehash: topicMine.runtimeCodehash }, topicEveryone: { address: topicEveryone.address, kind: READER_KINDS.topicEveryone, kindLabel: "efs/reader/topic-everyone/1", runtimeCodehash: topicEveryone.runtimeCodehash }, topicLookup: { address: topicLookup.address, kind: READER_KINDS.topicLookup, kindLabel: "efs/reader/topic-lookup/1", runtimeCodehash: topicLookup.runtimeCodehash } },
@@ -738,6 +787,13 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
       proxyAdminImmutableOffsets: Object.values(artifact("TransparentUpgradeableProxy").refs).flat().map((r) => r.start).sort((x, y) => x - y),
       harnessFactoryRuntime: harnessFactoryRuntime(),
       repoRoot: REPO_ROOT,
+      // true for a plan made without the key (a dry run): the declaration signatures are placeholders
+      unsigned: key === null,
+      // whether the registry of this build will register rule instances created through the plan's factory
+      registryFactory: (() => {
+        const admitted = registryFactories([...new Set([FAC.address, ...Object.values(FACTORIES).map((f) => f.address)])]);
+        return { admitted, admitsPlanFactory: admitted.includes(FAC.address) };
+      })(),
     },
   };
 }
@@ -1123,8 +1179,8 @@ export function parseArgs(argv, allowed) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const o = parseArgs(process.argv.slice(2), ["chain-id", "realm-salt", "out", "artifacts"]);
-  const plan = await buildPlan({ chainId: Number(o["chain-id"] ?? DEFAULTS.chainId), realmSalt: o["realm-salt"] ?? DEFAULTS.realmSalt, artifacts: o.artifacts });
+  const o = parseArgs(process.argv.slice(2), ["chain-id", "realm-salt", "out", "artifacts", "factory"]);
+  const plan = await buildPlan({ chainId: Number(o["chain-id"] ?? DEFAULTS.chainId), realmSalt: o["realm-salt"] ?? DEFAULTS.realmSalt, artifacts: o.artifacts, factory: o.factory });
   const path = resolve(root, o.out ?? "deploy/plan.json");
   mkdirSync(dirname(path), { recursive: true });
   const doc = planDocument(plan);

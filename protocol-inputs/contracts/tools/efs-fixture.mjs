@@ -32,8 +32,8 @@ import { fileURLToPath } from "node:url";
 import { concat as concatHex, createPublicClient, createWalletClient, custom, decodeAbiParameters, decodeFunctionResult, defineChain, encodeErrorResult, encodeFunctionData, getAddress, hexToString, keccak256, pad, sha256, size, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
-  ADMIN_SLOT, DEFAULTS, FACTORY, FACTORY_RUNTIME, FIXTURE_KEY, IMPLEMENTATION_SLOT,
-  FLOOR_LIMIT_FIELDS, buildPlan, domainSeparator, executionSet, jsonable, keys, limitsProfileId, planDocument, priceMismatches, root, toJSON, validate,
+  ACTION, ADMIN_SLOT, DEFAULTS, FACTORY, FACTORY_RUNTIME, FIXTURE_KEY, IMPLEMENTATION_SLOT,
+  FLOOR_LIMIT_FIELDS, buildPlan, domainSeparator, executionSet, factoryOf, jsonable, keys, limitsProfileId, planDocument, priceMismatches, root, toJSON, validate,
 } from "./deploy-plan.mjs";
 import {
   DEFAULT_RANGES, EXIT, FixtureError, allocate, assertName, defaultName, gc as registryGc, instanceDir, leasePath, list as registryList,
@@ -64,14 +64,22 @@ const STATE_FILES = ["anvil.pid", "anvil.log", "fixture.json", "efs-deployment.j
 
 // ---- JSON-RPC with call counting -----------------------------------------------------------------------------------
 
-function rpcClient(url, { forbid = new Set(), timeoutMs = 60_000 } = {}) {
+/** `forbid`: methods refused before anything is sent. `allow`: when given, the only methods that may be sent (the
+ *  network deployer's list). A failure to reach the node, or a reply that is not JSON, is thrown with
+ *  `transport: true`, so a caller can tell "the node is unreachable" from "the node answered with an error". */
+function rpcClient(url, { forbid = new Set(), allow = null, timeoutMs = 60_000 } = {}) {
   let id = 0;
   const counts = {};
   let envelopes = 0;
   const post = async (body) => {
     envelopes++;
-    const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
-    return res.json();
+    try {
+      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+      return await res.json();
+    } catch (e) {
+      e.transport = true;
+      throw e;
+    }
   };
   const unwrap = (method, j) => {
     if (j.error) {
@@ -81,7 +89,10 @@ function rpcClient(url, { forbid = new Set(), timeoutMs = 60_000 } = {}) {
     }
     return j.result;
   };
-  const guard = (method) => { if (forbid.has(method)) throw new Error(`${method} refused: the fixture signs every transaction locally (eth_sendRawTransaction)`); };
+  const guard = (method) => {
+    if (forbid.has(method)) throw new Error(`${method} refused: the fixture signs every transaction locally (eth_sendRawTransaction)`);
+    if (allow && !allow.has(method)) throw new Error(`${method} refused: not one of the methods this tool sends (${[...allow].join(", ")})`);
+  };
   const call = async (method, params = []) => {
     guard(method);
     counts[method] = (counts[method] ?? 0) + 1;
@@ -101,13 +112,15 @@ function rpcClient(url, { forbid = new Set(), timeoutMs = 60_000 } = {}) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function clients(url, chainId, opts = {}) {
+/** `opts.key`: the local signing key (default the fixture key; null for no signer); the other options are rpcClient's. */
+function clients(url, chainId, { key = FIXTURE_KEY, pollingInterval = 50, ...opts } = {}) {
   const rpc = rpcClient(url, opts);
   const chain = defineChain({ id: chainId, name: `efs-fixture-${chainId}`, nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [url] } } });
   const transport = custom({ request: ({ method, params }) => rpc.call(method, params) });
-  const account = privateKeyToAccount(FIXTURE_KEY);
-  const pub = createPublicClient({ chain, transport, pollingInterval: 50 });
-  const wallet = createWalletClient({ chain, transport, account });
+  // `key: null`: a reader only (a dry run without the key)
+  const account = key === null ? null : privateKeyToAccount(key);
+  const pub = createPublicClient({ chain, transport, pollingInterval });
+  const wallet = account ? createWalletClient({ chain, transport, account }) : null;
   return { rpc, pub, wallet, account, chain };
 }
 
@@ -401,39 +414,46 @@ export async function receiptOrReport(pub, hash, { step = "?", sender = null, pi
   try {
     return await pub.waitForTransactionReceipt({ hash, timeout: timeoutMs });
   } catch (e) {
-    const ask = async (method, params = []) => { try { return await pub.request({ method, params }); } catch (x) { return `ERROR ${x.shortMessage ?? x.message}`.slice(0, 200); } };
-    const tx = await ask("eth_getTransactionByHash", [hash]);
-    const rc = await ask("eth_getTransactionReceipt", [hash]);
-    let alive = null;
-    if (pid !== null) { try { process.kill(pid, 0); alive = true; } catch { alive = false; } }
-    let logTail = null;
-    if (logPath) { try { logTail = readFileSync(logPath, "utf8").trim().split("\n").slice(-25); } catch (x) { logTail = `unreadable: ${x.message}`; } }
-    const found = {
-      step, hash, error: e.name, anvilPid: pid, anvilAlive: alive,
-      transaction: tx && typeof tx === "object" ? { blockNumber: tx.blockNumber, nonce: tx.nonce, gas: tx.gas, from: tx.from } : tx,
-      receipt: rc && typeof rc === "object" ? { blockNumber: rc.blockNumber, status: rc.status, gasUsed: rc.gasUsed } : rc,
-      head: await ask("eth_blockNumber"),
-      nonceLatest: sender ? await ask("eth_getTransactionCount", [sender, "latest"]) : null,
-      noncePending: sender ? await ask("eth_getTransactionCount", [sender, "pending"]) : null,
-      txpool: await ask("txpool_content"),
-      logTail,
-    };
+    const found = await whatTheChainKnew(pub, hash, { step, sender, pid, logPath, error: e.name });
     throw new Error(`no receipt for ${hash} within ${timeoutMs / 1000} s at step "${step}"; what the chain knew:\n${JSON.stringify(found, null, 2)}`, { cause: e });
   }
 }
 
+/** What the node says about a transaction that has no receipt: the transaction by hash, its receipt, the head, the
+ *  sender's latest and pending nonces and the pool's content; with `pid` and `logPath`, whether that anvil is alive
+ *  and the tail of its log. Every question is asked on its own, so an unreachable node shows as ERROR lines. */
+export async function whatTheChainKnew(pub, hash, { step = "?", sender = null, pid = null, logPath = null, error = null, pool = true } = {}) {
+  const ask = async (method, params = []) => { try { return await pub.request({ method, params }); } catch (x) { return `ERROR ${x.shortMessage ?? x.message}`.slice(0, 200); } };
+  const tx = await ask("eth_getTransactionByHash", [hash]);
+  const rc = await ask("eth_getTransactionReceipt", [hash]);
+  let alive = null;
+  if (pid !== null) { try { process.kill(pid, 0); alive = true; } catch { alive = false; } }
+  let logTail = null;
+  if (logPath) { try { logTail = readFileSync(logPath, "utf8").trim().split("\n").slice(-25); } catch (x) { logTail = `unreadable: ${x.message}`; } }
+  return {
+    step, hash, error, anvilPid: pid, anvilAlive: alive,
+    transaction: tx && typeof tx === "object" ? { blockNumber: tx.blockNumber, nonce: tx.nonce, gas: tx.gas, from: tx.from } : tx,
+    receipt: rc && typeof rc === "object" ? { blockNumber: rc.blockNumber, status: rc.status, gasUsed: rc.gasUsed } : rc,
+    head: await ask("eth_blockNumber"),
+    nonceLatest: sender ? await ask("eth_getTransactionCount", [sender, "latest"]) : null,
+    noncePending: sender ? await ask("eth_getTransactionCount", [sender, "pending"]) : null,
+    txpool: pool ? await ask("txpool_content") : null,
+    logTail,
+  };
+}
+
 async function deploy({ plan, rpc, pub, wallet, log, instance = {} }) {
-  const { read } = bind(plan);
   const journal = [];
-  const record = async (step, hash) => {
+  const record = async (step, hash, publication) => {
     const r = await receiptOrReport(pub, hash, { step: step.id, sender: wallet.account.address, pid: instance.pid ?? null, logPath: instance.log ?? null });
     assert.equal(r.status, "success", `${step.id} reverted (${hash})`);
-    journal.push({ id: step.id, label: step.label ?? step.contract, txHash: hash, blockNumber: Number(r.blockNumber), blockHash: r.blockHash, gasUsed: Number(r.gasUsed) });
+    journal.push({ id: step.id, label: step.label ?? step.contract, txHash: hash, blockNumber: Number(r.blockNumber), blockHash: r.blockHash, gasUsed: Number(r.gasUsed), publication });
     return r;
   };
   const codeAt = async (a) => (await pub.getCode({ address: a })) ?? "0x";
 
   // F0: the deterministic-deployment factory from its public presigned transaction
+  assert.equal(plan.factory, FACTORY.address, "the fixture creates Arachnid's factory; a plan for another factory is run by tools/efs-deploy.mjs");
   let factoryMethod = "presigned-tx";
   if ((await codeAt(FACTORY.address)) === "0x") {
     const fund = await wallet.sendTransaction({ to: FACTORY.deployer, value: FACTORY.fundWei });
@@ -449,49 +469,93 @@ async function deploy({ plan, rpc, pub, wallet, log, instance = {} }) {
   } else factoryMethod = "preexisting";
   assert.equal(await codeAt(FACTORY.address), FACTORY_RUNTIME(), "factory runtime != the presigned transaction's runtime");
 
-  const send = async (step, to, data) => record(step, await wallet.sendTransaction({ to, data }));
-  const ledger = plan.addresses.ledgerProxy;
-  for (const step of plan.steps) {
-    if (step.kind === "FACTORY") continue;
-    if (step.kind === "CREATE2" || step.id.startsWith("G11.")) {
-      if ((await codeAt(step.address)) === "0x") await send(step, step.kind === "CREATE2" ? FACTORY.address : step.to, step.data);
-      const code = await codeAt(step.address);
-      assert.equal(keccak256(code), step.runtimeCodehash, `${step.id} ${step.contract}: runtime codehash differs from the plan`);
-    } else if (step.id === "G18") {
-      if ((await read(pub, step.to, "RealmGenesis", "controller")) === zeroAddress) await send(step, step.to, step.data);
-      for (const c of step.creates) assert.equal(keccak256(await codeAt(c.address)), c.runtimeCodehash, `G18 ${c.label}: runtime codehash differs from the plan`);
-    } else if (step.id === "G20") {
-      if ((await read(pub, ledger, "LedgerCore", "revision")) === 0) await send(step, step.to, step.data);
-      // on a resumed deployment the Realm may already be past genesis (G20b); the genesis set is checked only while it is live
-      if ((await read(pub, ledger, "LedgerCore", "revision")) === 1) assert.equal(await read(pub, ledger, "LedgerCore", "executionSet"), plan.genesisActivation.expectedExecutionSet, "G20 executionSet");
-    } else if (step.id === "G20b") {
-      if ((await read(pub, ledger, "LedgerCore", "revision")) === 1) await send(step, step.to, step.data);
-      assert.equal(await read(pub, ledger, "LedgerCore", "revision"), plan.activation.revision, "G20b revision");
-      assert.equal(await read(pub, ledger, "LedgerCore", "executionSet"), plan.activation.expectedExecutionSet, "G20b executionSet");
-    } else if (["R3", "R4", "R9", "R10", "R11"].includes(step.id)) {
-      const [l, kind, reader] = step.args;
-      const listed = await read(pub, step.to, "ReaderDirectory", "readers", [l, kind, 0, 16]);
-      if (!listed[0].some((x) => x.toLowerCase() === reader.toLowerCase())) await send(step, step.to, step.data);
-    } else if (step.id.startsWith("G21.")) {
-      await send(step, step.to, step.data);
-    } else if (step.kind === "EXECUTE") {
-      // already done: its subject exists, or (a chunk-only publication) its last record does
-      if (step.marker?.subject && (await read(pub, ledger, "LedgerCore", "subjectCreatedAt", [step.marker.subject])) !== 0n) continue;
-      if (step.marker?.record && (await read(pub, ledger, "LedgerCore", "recordHeader", [step.marker.record]))[0] !== pad("0x", { size: 32 })) continue;
-      await execute(pub, wallet, plan, step, instance);
-      const r = await pub.getTransactionReceipt({ hash: step.txHash });
-      journal.push({ id: step.id, label: step.label, txHash: step.txHash, blockNumber: Number(r.blockNumber), blockHash: r.blockHash, gasUsed: Number(r.gasUsed), publication: step.publication });
-    }
-  }
+  await runPlanSteps({
+    plan, pub, sender: wallet.account.address,
+    send: async (step, { to, data, publication }) => record(step, await wallet.sendTransaction({ to, data }), publication),
+  });
   return { journal, factoryMethod };
 }
 
-/** One native publication with both expectations bound (design Q22; `EfsNative.currentBind`). */
-async function execute(pub, wallet, plan, step, instance = {}) {
+/**
+ * Every step of the plan after F0, in order, against the chain behind `pub`. Each step is first looked for on the
+ * chain: a step whose effect is already there is not sent again, so a run that stopped anywhere can be run again
+ * and ends in the same state. A step that is needed goes through `send(step, {to, data, publication})`, which must
+ * resolve with the receipt once the transaction is mined with status "success" (and reject otherwise).
+ *   - CREATE2 and G11 (a descriptor blob): the address holds no code → send; then its code hash must be the plan's
+ *     (an address that already holds other code stops the run);
+ *   - G18: RealmGenesis.controller() is zero → send; then the five creations' code hashes;
+ *   - G20, G20b: the ledger's revision; then the execution set;
+ *   - R3… (a ReaderDirectory listing): the reader is not listed yet → send;
+ *   - G21 (a registration): the Type has no row yet → send; then its rule instance must be the plan's;
+ *   - EXECUTE (a seed publication): its marker (the subject it creates, or its last record) is absent → send.
+ * `onStep(step, {sent, receipt, why})` is called after each step. Used by the fixture's `up` and by the network
+ * deployer (tools/efs-deploy.mjs), which differ only in how a transaction is sent.
+ */
+export async function runPlanSteps({ plan, pub, sender, send, onStep = () => {} }) {
+  const { read } = bind(plan);
+  const codeAt = async (a) => (await pub.getCode({ address: a })) ?? "0x";
+  const ledger = plan.addresses.ledgerProxy;
+  const tx = (step, more = {}) => send(step, { to: step.to, data: step.data, ...more });
+  for (const step of plan.steps) {
+    if (step.kind === "FACTORY") continue;
+    let receipt = null;
+    let why = "already on the chain";
+    if (step.kind === "CREATE2" || step.id.startsWith("G11.")) {
+      const before = await codeAt(step.address);
+      if (before === "0x") receipt = await tx(step, step.kind === "CREATE2" ? { to: plan.factory } : {});
+      const code = receipt ? await codeAt(step.address) : before;
+      assert.equal(keccak256(code), step.runtimeCodehash, `${step.id} ${step.contract}: ${receipt ? "the created runtime's" : `${step.address} already holds other code; its`} codehash differs from the plan`);
+      why = "the address holds the planned code";
+    } else if (step.id === "G18") {
+      if ((await read(pub, step.to, "RealmGenesis", "controller")) === zeroAddress) receipt = await tx(step);
+      for (const c of step.creates) assert.equal(keccak256(await codeAt(c.address)), c.runtimeCodehash, `G18 ${c.label}: runtime codehash differs from the plan`);
+      why = "RealmGenesis has run";
+    } else if (step.id === "G20") {
+      if ((await read(pub, ledger, "LedgerCore", "revision")) === 0) receipt = await tx(step);
+      // on a resumed deployment the Realm may already be past genesis (G20b); the genesis set is checked only while it is live
+      if ((await read(pub, ledger, "LedgerCore", "revision")) === 1) assert.equal(await read(pub, ledger, "LedgerCore", "executionSet"), plan.genesisActivation.expectedExecutionSet, "G20 executionSet");
+      why = "the ledger is past revision 0";
+    } else if (step.id === "G20b") {
+      if ((await read(pub, ledger, "LedgerCore", "revision")) === 1) receipt = await tx(step);
+      assert.equal(await read(pub, ledger, "LedgerCore", "revision"), plan.activation.revision, "G20b revision");
+      assert.equal(await read(pub, ledger, "LedgerCore", "executionSet"), plan.activation.expectedExecutionSet, "G20b executionSet");
+      why = `the ledger is at revision ${plan.activation.revision}`;
+    } else if (["R3", "R4", "R9", "R10", "R11"].includes(step.id)) {
+      const [l, kind, reader] = step.args;
+      const listed = await read(pub, step.to, "ReaderDirectory", "readers", [l, kind, 0, 16]);
+      if (!listed[0].some((x) => x.toLowerCase() === reader.toLowerCase())) receipt = await tx(step);
+      why = "the reader is listed";
+    } else if (step.id.startsWith("G21.")) {
+      const instance = plan.profile.find((p) => p.typeId === step.typeId).instance;
+      const row = async () => (await read(pub, step.to, "TypeRegistry", "typeInfo", [step.typeId])).mandatory;
+      if ((await row()) === zeroAddress) receipt = await tx(step);
+      assert.equal((await row()).toLowerCase(), instance.toLowerCase(), `${step.id} ${step.type}: the registry's rule instance differs from the plan`);
+      why = "the Type is registered";
+    } else if (step.kind === "EXECUTE") {
+      // already done: its subject exists, or (a chunk-only publication) its last record does
+      const done = (step.marker?.subject && (await read(pub, ledger, "LedgerCore", "subjectCreatedAt", [step.marker.subject])) !== 0n)
+        || (step.marker?.record && (await read(pub, ledger, "LedgerCore", "recordHeader", [step.marker.record]))[0] !== pad("0x", { size: 32 }));
+      if (!done) {
+        const p = await publication(pub, plan, step, sender);
+        receipt = await send(step, { to: ledger, data: p.data, publication: p.publication });
+        step.txHash = receipt.transactionHash;
+        step.publication = p.publication;
+        step.nonce = p.nonce;
+        step.ctx = p.ctx;
+      }
+      why = "its marker (the subject it creates, or its last record) is on the ledger";
+    }
+    await onStep(step, { sent: !!receipt, receipt, why });
+  }
+}
+
+/** One native publication with both expectations bound (design Q22; `EfsNative.currentBind`): its calldata for the
+ *  ledger as it stands now, and the publication number a simulation returns. */
+async function publication(pub, plan, step, sender) {
   const { read, abiOf } = bind(plan);
   const ledger = plan.addresses.ledgerProxy;
   const actions = step.actions.map((a) => ({ ...a, expectedRevision: BigInt(a.expectedRevision) }));
-  const principal = keys.principal(wallet.account.address);
+  const principal = keys.principal(sender);
   const [nonce] = await read(pub, ledger, "LedgerCore", "nonceOf", [principal]);
   const ctx = {
     nonce,
@@ -500,15 +564,9 @@ async function execute(pub, wallet, plan, step, instance = {}) {
     expectedAcceptanceProfile: await read(pub, plan.addresses.ingress, "LedgerIngress", "acceptanceProfileOf", [ledger, actions]),
   };
   const data = encodeFunctionData({ abi: abiOf("LedgerCore"), functionName: "execute", args: [actions, step.bodies, ctx, "0x"] });
-  const sim = await pub.call({ account: wallet.account.address, to: ledger, data });
-  const [publication] = decodeFunctionResult({ abi: abiOf("LedgerCore"), functionName: "execute", data: sim.data });
-  const hash = await wallet.sendTransaction({ to: ledger, data });
-  const r = await receiptOrReport(pub, hash, { step: step.id, sender: wallet.account.address, pid: instance.pid ?? null, logPath: instance.log ?? null });
-  assert.equal(r.status, "success", `${step.id} reverted`);
-  step.txHash = hash;
-  step.publication = Number(publication);
-  step.nonce = Number(nonce);
-  step.ctx = jsonable(ctx);
+  const sim = await pub.call({ account: sender, to: ledger, data });
+  const [number] = decodeFunctionResult({ abi: abiOf("LedgerCore"), functionName: "execute", data: sim.data });
+  return { data, publication: Number(number), nonce: Number(nonce), ctx: jsonable(ctx) };
 }
 
 /** The seeded folder's first page through FilesPageReader.listDirectory and the seeded file's record through
@@ -535,7 +593,10 @@ async function readEstimates(rpc, plan, from) {
   return out;
 }
 
-async function deploymentDocument({ plan, planHash, pub, url, factoryMethod, journal, account, signer, chain }) {
+/** The `efs-deployment/1` document of a deployed plan, read back from the chain. The network deployer
+ *  (tools/efs-deploy.mjs) calls it too and then replaces the fields that describe the fixture itself (factory, actors,
+ *  signing, rpc, chain, evidenceGrade). */
+export async function deploymentDocument({ plan, planHash, pub, url, factoryMethod, journal, account, signer, chain }) {
   const { read } = bind(plan);
   const a = plan.addresses;
   const relPath = join(relDir(plan), "release.json");
@@ -628,7 +689,7 @@ async function listedReaders(pub, plan) {
   return out;
 }
 
-function expectedDocument(plan, deployment) {
+export function expectedDocument(plan, deployment) {
   const s = plan.seed;
   const t = deployment.typeIds;
   const records = [
@@ -700,21 +761,55 @@ async function readTree(read, pub, plan, id, out = { chunks: 0, spans: 0 }) {
  * "release" = the committed sample), home, log. Returns {ok, failures, …}; ok false = exit 1.
  */
 export async function verify(o = {}) {
-  const log = o.log ?? quiet;
   const home = o.home ?? registryHome();
   const lease = requireLease(resolveName(o.name, home), home);
-  const docDir = o.documents ? resolve(root, o.documents) : lease.stateDir;
-  const depPath = join(docDir, "efs-deployment.json");
-  const expPath = join(docDir, "expected.json");
-  for (const p of [depPath, expPath]) if (!existsSync(p)) fail("NO_DOCUMENTS", `${p} is missing${o.documents ? "" : ` (instance ${lease.name} has not finished up: state ${lease.state})`}`, EXIT.NOT_FOUND);
+  const hardfork = lease.hardfork ?? "prague";
+  const cap = HARDFORKS[hardfork]?.txGasCap ?? null;
+  return verifyChain({
+    name: lease.name, url: lease.url, chainId: lease.chainId, realmSalt: lease.realmSalt, artifacts: lease.artifacts,
+    docDir: o.documents ? resolve(root, o.documents) : lease.stateDir,
+    missingHint: o.documents ? "" : ` (instance ${lease.name} has not finished up: state ${lease.state})`,
+    signerCapable: lease.signerCapable,
+    // the chain's rules: the recorded snapshot, and the per-transaction gas cap actually enforced (a refused
+    // transaction changes no state, so this probe is safe to repeat on a local chain)
+    rules: { hardfork, feeSchedule: HARDFORKS[hardfork]?.feeSchedule, txGasCap: cap, txGasCapEnforced: cap !== null },
+    probeTxGasCap: cap !== null,
+    planFile: lease.plan ?? null,
+    extraDocuments: [[leasePath(lease.name, home), "efs-fixture-lease-1.schema.json"]],
+    log: o.log,
+  });
+}
+
+/**
+ * The checks of `verify`, against any chain: `url` and `chainId`, the plan's parameters (`realmSalt`, `artifacts`,
+ * and `planOptions` for a plan that is not the fixture's: factory, key, floorSchedule), and the documents in `docDir`
+ * (efs-deployment.json and expected.json). `rules` is what the deployment document must say about the chain
+ * (hardfork, feeSchedule, txGasCap, txGasCapEnforced) and `signerCapable` what the node must say about unlocked
+ * accounts. `probeTxGasCap` sends one signed transaction above the cap, which must be refused: a local chain only,
+ * never a network (the network deployer passes false). `strictBlockGasLimit: false` leaves the block gas limit out
+ * of the comparison (it moves on a live chain). `gasModelSchedule` names the release's gas-model schedule whose floor
+ * prices the Realm must have (default `rules.feeSchedule`). `seed: false` is a deployment of the root folder without
+ * the sample files (tools/efs-deploy.mjs --no-seed): the checks that read the sample files back are left out, and
+ * the files are checked to be absent. `docName` and `expectedName` are the two documents' file names in `docDir`
+ * (tools/efs-deploy.mjs verifies its manifest under a temporary name before it takes the real one). Sends nothing
+ * else; every other check is a read.
+ */
+export async function verifyChain({
+  name, url, chainId, realmSalt, artifacts, planOptions = {}, docDir, missingHint = "", signerCapable, rules, probeTxGasCap = false, strictBlockGasLimit = true,
+  gasModelSchedule = rules.feeSchedule, planFile: planFileOption = null, extraDocuments = [], rpcOptions = { forbid: UNSIGNED }, label = "efs-fixture verify", log = quiet,
+  seed = true, docName = "efs-deployment.json", expectedName = "expected.json",
+}) {
+  const depPath = join(docDir, docName);
+  const expPath = join(docDir, expectedName);
+  for (const p of [depPath, expPath]) if (!existsSync(p)) fail("NO_DOCUMENTS", `${p} is missing${missingHint}`, EXIT.NOT_FOUND);
   const dep = JSON.parse(readFileSync(depPath, "utf8"));
   const exp = JSON.parse(readFileSync(expPath, "utf8"));
-  if (dep.chainId !== lease.chainId || dep.realmSalt !== lease.realmSalt) {
-    fail("DOCUMENTS_MISMATCH", `${depPath} describes chain ${dep.chainId} / salt ${dep.realmSalt}, instance ${lease.name} runs chain ${lease.chainId} / salt ${lease.realmSalt}`, EXIT.MISMATCH);
+  if (dep.chainId !== chainId || dep.realmSalt !== realmSalt) {
+    fail("DOCUMENTS_MISMATCH", `${depPath} describes chain ${dep.chainId} / salt ${dep.realmSalt}, instance ${name} runs chain ${chainId} / salt ${realmSalt}`, EXIT.MISMATCH);
   }
-  const { rpc, pub } = clients(lease.url, lease.chainId, { forbid: UNSIGNED });
+  const { rpc, pub } = clients(url, chainId, rpcOptions);
   let plan;
-  try { plan = await buildPlan({ chainId: lease.chainId, realmSalt: lease.realmSalt, artifacts: lease.artifacts }); } catch (e) { fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
+  try { plan = await buildPlan({ chainId, realmSalt, artifacts, ...planOptions }); } catch (e) { fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
   const a = plan.addresses;
   const { read, abiOf } = bind(plan);
   const REL = relDir(plan);
@@ -727,20 +822,18 @@ export async function verify(o = {}) {
   };
   const code = async (addr) => (await pub.getCode({ address: addr })) ?? "0x";
 
-  // 0. the instance: its lease, its chain id and what anvil says about signing
-  eq("instance chainId", Number(await rpc.call("eth_chainId")), lease.chainId);
-  const unlocked = (await rpc.call("eth_accounts")).length;
-  eq("instance signerCapable", unlocked > 0, lease.signerCapable);
-  // the chain's rules: the recorded snapshot, and the per-transaction gas cap actually enforced (a refused
-  // transaction changes no state, so this probe is safe to repeat)
-  const hardfork = lease.hardfork ?? "prague";
-  const cap = HARDFORKS[hardfork]?.txGasCap ?? null;
+  // 0. the instance: its chain id, what the node says about signing, and the chain's rules as recorded
+  eq("instance chainId", Number(await rpc.call("eth_chainId")), chainId);
+  // a node that does not serve eth_accounts holds no account
+  const unlocked = (await rpc.call("eth_accounts").catch((e) => { if (e.transport) throw e; return []; })).length;
+  eq("instance signerCapable", unlocked > 0, signerCapable);
+  const { hardfork, txGasCap: cap } = rules;
   const latest = await pub.getBlock({ blockTag: "latest" });
-  eq("instance feeSchedule", dep.chain?.feeSchedule, HARDFORKS[hardfork]?.feeSchedule);
-  eq("instance chain", [dep.chain?.hardfork, dep.chain?.txGasCap, dep.chain?.txGasCapEnforced, dep.chain?.blockGasLimit], [hardfork, cap, cap !== null, Number(latest.gasLimit)]);
-  if (cap !== null) {
+  eq("instance feeSchedule", dep.chain?.feeSchedule, rules.feeSchedule);
+  eq("instance chain", [dep.chain?.hardfork, dep.chain?.txGasCap, dep.chain?.txGasCapEnforced, ...(strictBlockGasLimit ? [dep.chain?.blockGasLimit] : [])], [hardfork, cap, rules.txGasCapEnforced, ...(strictBlockGasLimit ? [Number(latest.gasLimit)] : [])]);
+  if (probeTxGasCap) {
     const key = privateKeyToAccount(FIXTURE_KEY);
-    const probe = await key.signTransaction({ chainId: lease.chainId, type: "eip1559", to: key.address, value: 0n, gas: BigInt(cap) + 1n, nonce: await pub.getTransactionCount({ address: key.address }), maxFeePerGas: (latest.baseFeePerGas ?? 0n) * 2n + 1_000_000_000n, maxPriorityFeePerGas: 0n });
+    const probe = await key.signTransaction({ chainId, type: "eip1559", to: key.address, value: 0n, gas: BigInt(cap) + 1n, nonce: await pub.getTransactionCount({ address: key.address }), maxFeePerGas: (latest.baseFeePerGas ?? 0n) * 2n + 1_000_000_000n, maxPriorityFeePerGas: 0n });
     let refusal = null;
     try { await rpc.call("eth_sendRawTransaction", [probe]); } catch (e) { refusal = e.rpc?.message ?? e.message; }
     eq("instance txGasCap-enforced", refusal !== null, true);
@@ -750,10 +843,11 @@ export async function verify(o = {}) {
   // 1. the plan reproduces from the artifacts, and the published documents agree with it
   const planHash = planDocument(plan).planHash;
   eq("documents planHash", dep.planHash, planHash);
-  const planFile = lease.plan ?? join(plan.local.repoRoot, "deploy/plan.json");
+  const planFile = planFileOption ?? join(plan.local.repoRoot, "deploy/plan.json");
   if (existsSync(planFile)) {
     const onDisk = JSON.parse(readFileSync(planFile, "utf8"));
-    if (onDisk.chainId === plan.chainId && onDisk.realmSalt === plan.realmSalt) eq("documents deploy/plan.json", onDisk.planHash, planHash);
+    // the file is this plan's only when every parameter is the same (the committed one: Arachnid's factory, the fixture key)
+    if (onDisk.chainId === plan.chainId && onDisk.realmSalt === plan.realmSalt && onDisk.factory === plan.factory && onDisk.owner === plan.owner && JSON.stringify(onDisk.limits) === JSON.stringify(plan.limits)) eq("documents deploy/plan.json", onDisk.planHash, planHash);
   }
   eq("documents ledger", dep.ledger, a.ledgerProxy);
   eq("documents executionSet", exp.executionSet, plan.activation.expectedExecutionSet);
@@ -767,7 +861,7 @@ export async function verify(o = {}) {
   const docs = [
     [planFile, "efs-deploy-plan-1.schema.json"], [join(REL, "release.json"), "efs-contracts-release-1.schema.json"], [join(REL, "errors.json"), "efs-errors-1.schema.json"],
     [join(plan.local.repoRoot, "gas/report.json"), "efs-gas-report-1.schema.json"], [depPath, "efs-deployment-1.schema.json"], [expPath, "efs-fixture-expected-1.schema.json"],
-    [leasePath(lease.name, home), "efs-fixture-lease-1.schema.json"],
+    ...extraDocuments,
   ];
   for (const [file, schema] of docs) {
     if (!existsSync(file)) continue;
@@ -777,8 +871,10 @@ export async function verify(o = {}) {
   }
 
   // 2. every address and runtime: byte-exact against the artifact with the planned immutables
-  eq("code factory", await code(FACTORY.address), FACTORY_RUNTIME());
-  eq("code factory-codehash", keccak256(FACTORY_RUNTIME()), "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989");
+  // the plan's factory (Arachnid's for the fixture) holds the pinned runtime: every known factory has the same 69 bytes
+  const factory = factoryOf(plan.factory);
+  eq("code factory", await code(factory.address), FACTORY_RUNTIME());
+  eq("code factory-codehash", keccak256(FACTORY_RUNTIME()), factory.runtimeCodehash);
   const harness = plan.local.harnessFactoryRuntime;
   const harnessNote = harness === null ? "not present (a release directory without the test harness)" : harness === FACTORY_RUNTIME() ? "matches" : `differs (${(harness.length - 2) / 2} bytes vs ${(FACTORY_RUNTIME().length - 2) / 2}; see HARNESS-BUG in tools/RELEASE.md)`;
   for (const [label, u] of Object.entries(plan.units)) {
@@ -821,6 +917,13 @@ export async function verify(o = {}) {
   const d = await read(pub, a.ledgerReads, "LedgerReads", "describe", [a.ledgerProxy]);
   const set = plan.activation;
   // registryMutations: one registry mutation per activation (G20, G20b); a described registration is not one
+  // the ledger's counters: the whole seed's, or with --no-seed the root folder's one publication (its actions are
+  // admissions, its PUBLISHes records, its BINDs bindings)
+  const rootStep = plan.steps.find((x) => x.id === "G22.root");
+  const counts = seed ? exp.counts : {
+    admissions: rootStep.actions.length, records: rootStep.actions.filter((x) => x.kind === ACTION.PUBLISH).length,
+    bindings: rootStep.actions.filter((x) => x.kind === ACTION.BIND).length, publications: 1,
+  };
   const want = {
     realmId: plan.realm.realmId, realmOrigin: plan.realm.realmOrigin, realmSalt: plan.realmSalt, genesisChainId: BigInt(plan.chainId), acceptedChainId: BigInt(plan.chainId),
     chainNamespace: toHex("eip155", { size: 8 }), chainReference: pad(toHex(plan.chainId), { size: 32 }), executionSet: set.expectedExecutionSet, revision: set.revision, layoutId: plan.layoutId,
@@ -829,7 +932,7 @@ export async function verify(o = {}) {
     registryImpl: a.registryImpl, registryImplCodehash: set.components.registryImplCodehash, catalogCount: BigInt(plan.profile.length), index: a.index, indexCodehash: set.components.indexCodehash,
     indexGeneration: 1, indexManifestHash: plan.index.manifestHash, indexObligations: plan.realm.indexObligations, controller: a.controller, controllerCodehash: set.components.controllerCodehash,
     controllerOwner: plan.owner, steward: zeroAddress, frozen: false, phase: 0, readerDirectory: a.readerDirectory, thisFacet: a.ledgerReads, thisFacetCodehash: plan.units.LedgerReads.runtimeCodehash,
-    facetVersion: 1, admissions: BigInt(exp.counts.admissions), records: BigInt(exp.counts.records), bindings: BigInt(exp.counts.bindings), publications: BigInt(exp.counts.publications),
+    facetVersion: 1, admissions: BigInt(counts.admissions), records: BigInt(counts.records), bindings: BigInt(counts.bindings), publications: BigInt(counts.publications),
     domainSeparator: plan.realm.domainSeparator, limitsProfileId: plan.realm.limitsProfileId, statusVocabularyId: keccak256(toHex("efs/status-vocabulary/1")),
     revisionBlock: BigInt(dep.activation.blockNumber), revisionAdmissionHigh: 0n, registryMutations: BigInt(set.revision),
     verifierProfilesRoot: pad("0x", { size: 32 }), dependencyRoot: pad("0x", { size: 32 }), noticePrincipal: pad("0x", { size: 32 }),
@@ -856,7 +959,7 @@ export async function verify(o = {}) {
   eq("index ready", rd.ready, true);
   eq("index families", rd.families, plan.index.families);
   eq("index units", rd.units, plan.index.units);
-  eq("index progress", (await read(pub, a.index, "RealmIndex", "progress"))[0], BigInt(exp.counts.admissions));
+  eq("index progress", (await read(pub, a.index, "RealmIndex", "progress"))[0], BigInt(counts.admissions));
 
   // 8. Types: ids, catalog, rows, descriptor bytes, declarations
   const catalog = [];
@@ -876,29 +979,36 @@ export async function verify(o = {}) {
   }
 
   // 9. the seed: expected.json against the hot getters
-  for (const r of exp.records) eq(`seed record ${r.id.slice(0, 10)}`, (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [r.id]))[0], r.typeId);
-  for (const hd of exp.heads) {
-    const got = await read(pub, a.ledgerProxy, "LedgerCore", "head", [hd.key]);
-    eq(`seed head ${hd.what}`, [got[0], got[1], got[6]], [hd.state, BigInt(hd.revision), hd.target]);
+  if (!seed) {
+    // the root folder alone (--no-seed): one publication by the owner; no sample file exists
+    eq("seed root record", (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [exp.root.directoryRecordId]))[0], dep.typeIds["files-directory/1"]);
+    eq("seed nonce", (await read(pub, a.ledgerProxy, "LedgerCore", "nonceOf", [exp.root.principalId]))[0], 1n);
+    for (const f of exp.files) eq(`seed sample ${f.name} absent`, await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [f.subjectId]), 0n);
+  } else {
+    for (const r of exp.records) eq(`seed record ${r.id.slice(0, 10)}`, (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [r.id]))[0], r.typeId);
+    for (const hd of exp.heads) {
+      const got = await read(pub, a.ledgerProxy, "LedgerCore", "head", [hd.key]);
+      eq(`seed head ${hd.what}`, [got[0], got[1], got[6]], [hd.state, BigInt(hd.revision), hd.target]);
+    }
+    for (const s of exp.files.map((f) => f.subjectId)) {
+      const createdAt = await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [s]);
+      eq(`seed subject ${s.slice(0, 10)} created`, createdAt !== 0n, true);
+    }
+    // a folder is a files-directory/1 record abi.encode(creator, salt) published by its creator, never a subject
+    for (const [what, id] of [["root", exp.root.directoryRecordId], ["docs", exp.folder.directoryRecordId]]) {
+      eq(`seed folder ${what} is not a subject`, await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [id]), 0n);
+      const [st, hd, body] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, id]);
+      eq(`seed folder ${what} creator`, [st, hd.typeId, size(body), hd.word0], [2, dep.typeIds["files-directory/1"], 64, exp.root.principalId]);
+    }
+    eq("seed nonce", (await read(pub, a.ledgerProxy, "LedgerCore", "nonceOf", [exp.root.principalId]))[0], BigInt(exp.counts.publications));
+    const scope = await read(pub, a.bitmapStore, "BitmapStore", "scopeHead", [exp.folder.scopeKey]);
+    eq("seed scope root", [scope[0], scope[1]], [1n, 1n]);
+    const scope2 = await read(pub, a.bitmapStore, "BitmapStore", "scopeHead", [exp.file.scopeKey]);
+    eq("seed scope docs", [scope2[0], scope2[1]], [BigInt(exp.files.length), BigInt(exp.files.length)]);
   }
-  for (const s of exp.files.map((f) => f.subjectId)) {
-    const createdAt = await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [s]);
-    eq(`seed subject ${s.slice(0, 10)} created`, createdAt !== 0n, true);
-  }
-  // a folder is a files-directory/1 record abi.encode(creator, salt) published by its creator, never a subject
-  for (const [what, id] of [["root", exp.root.directoryRecordId], ["docs", exp.folder.directoryRecordId]]) {
-    eq(`seed folder ${what} is not a subject`, await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [id]), 0n);
-    const [st, hd, body] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, id]);
-    eq(`seed folder ${what} creator`, [st, hd.typeId, size(body), hd.word0], [2, dep.typeIds["files-directory/1"], 64, exp.root.principalId]);
-  }
-  eq("seed nonce", (await read(pub, a.ledgerProxy, "LedgerCore", "nonceOf", [exp.root.principalId]))[0], BigInt(exp.counts.publications));
-  const scope = await read(pub, a.bitmapStore, "BitmapStore", "scopeHead", [exp.folder.scopeKey]);
-  eq("seed scope root", [scope[0], scope[1]], [1n, 1n]);
-  const scope2 = await read(pub, a.bitmapStore, "BitmapStore", "scopeHead", [exp.file.scopeKey]);
-  eq("seed scope docs", [scope2[0], scope2[1]], [BigInt(exp.files.length), BigInt(exp.files.length)]);
 
   // 9a. each file's bytes from its HEAD revision: inline; the span tree re-assembled; the external locator
-  for (const f of exp.files) {
+  if (seed) for (const f of exp.files) {
     const [st, hh, body] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, f.headRecordId]);
     eq(`files ${f.name}.head`, [st, hh.typeId], [2, dep.typeIds["files-root/1"]]);
     const [subject, form] = decodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], body);
@@ -934,12 +1044,14 @@ export async function verify(o = {}) {
 
   // 9c. KeysView reproduces the seed's ids; the index declares the two Files digest specs
   const kv = a.keysView;
-  const readme = exp.files[0];
-  eq("keysView subjectId", await read(pub, kv, "KeysView", "subjectId", [exp.root.principalId, keccak256(toHex("readme"))]), readme.subjectId);
-  eq("keysView recordId", await read(pub, kv, "KeysView", "recordId", [dep.typeIds["files-root/1"], keccak256(exp.file.body)]), readme.headRecordId);
-  const headPos = await read(pub, kv, "KeysView", "positionKey", [keccak256(toHex("efs/purpose/head/1")), readme.subjectId, pad("0x", { size: 32 })]);
-  eq("keysView bindingKey", await read(pub, kv, "KeysView", "bindingKey", [exp.root.principalId, headPos]), readme.headKey);
-  eq("keysView scopeKey", await read(pub, kv, "KeysView", "scopeKey", [exp.root.principalId, keccak256(toHex("efs/purpose/folder/1")), exp.folder.directoryRecordId]), exp.file.scopeKey);
+  if (seed) {
+    const readme = exp.files[0];
+    eq("keysView subjectId", await read(pub, kv, "KeysView", "subjectId", [exp.root.principalId, keccak256(toHex("readme"))]), readme.subjectId);
+    eq("keysView recordId", await read(pub, kv, "KeysView", "recordId", [dep.typeIds["files-root/1"], keccak256(exp.file.body)]), readme.headRecordId);
+    const headPos = await read(pub, kv, "KeysView", "positionKey", [keccak256(toHex("efs/purpose/head/1")), readme.subjectId, pad("0x", { size: 32 })]);
+    eq("keysView bindingKey", await read(pub, kv, "KeysView", "bindingKey", [exp.root.principalId, headPos]), readme.headKey);
+    eq("keysView scopeKey", await read(pub, kv, "KeysView", "scopeKey", [exp.root.principalId, keccak256(toHex("efs/purpose/folder/1")), exp.folder.directoryRecordId]), exp.file.scopeKey);
+  }
   for (const spec of plan.index.specs) eq(`index digestSpecCount ${spec.typeId.slice(0, 10)}`, await read(pub, a.index, "RealmIndex", "digestSpecCount", [spec.typeId]), 1n);
 
   // 9d. the index prices like the release: the work model the deployed index answers (workModel(), every field of the
@@ -957,7 +1069,7 @@ export async function verify(o = {}) {
     const floorSources = {};
     for (const [s, sched] of Object.entries(relModel?.schedules ?? {})) wmSources[`release.json gasModel.schedules.${s}.floor.workModel`] = sched.floor?.workModel;
     for (const [s, prof] of Object.entries(model?.profiles ?? {})) wmSources[`gas/model.json profiles.${s}.floor.workModel`] = prof.floor?.workModel;
-    const sched = HARDFORKS[hardfork]?.feeSchedule;
+    const sched = gasModelSchedule;
     floorSources[`release.json gasModel.schedules.${sched}.floor.limits`] = relModel?.schedules?.[sched]?.floor?.limits;
     if (model) floorSources[`gas/model.json profiles.${sched}.floor.limits`] = model.profiles?.[sched]?.floor?.limits;
     const misses = [
@@ -990,13 +1102,15 @@ export async function verify(o = {}) {
     eq(`readers directory ${r.kindLabel}`, [readers, codehashes, layoutIds, profiles], [[r.address], [r.runtimeCodehash], [plan.layoutId], [physical]]);
     eq(`readers deployment ${r.kindLabel}`, dep.readers.listed.find((x) => x.kind === r.kind)?.reader, r.address);
   }
-  const [pageCall] = readCalls(plan);
-  const pg = await read(pub, pageR, "FilesPageReader", "listDirectory", pageCall.args);
-  eq("readers page.status", pg.q.status, 2); // PRESENT
-  eq("readers page.rows", pg.rows.map((r) => [r.name, r.target, r.headRecord, r.rowKind]), exp.files.map((f) => [toHex(f.name), f.subjectId, f.headRecordId, 1]));
-  eq("readers page.listingCoverage", pg.listingCoverage, 3); // COMPLETE
-  const rec = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, exp.file.rootRecordId]);
-  eq("readers record", [rec[0], rec[1].typeId, rec[1].word0, rec[2]], [2, dep.typeIds["files-root/1"], exp.file.subjectId, exp.file.body]);
+  if (seed) {
+    const [pageCall] = readCalls(plan);
+    const pg = await read(pub, pageR, "FilesPageReader", "listDirectory", pageCall.args);
+    eq("readers page.status", pg.q.status, 2); // PRESENT
+    eq("readers page.rows", pg.rows.map((r) => [r.name, r.target, r.headRecord, r.rowKind]), exp.files.map((f) => [toHex(f.name), f.subjectId, f.headRecordId, 1]));
+    eq("readers page.listingCoverage", pg.listingCoverage, 3); // COMPLETE
+    const rec = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, exp.file.rootRecordId]);
+    eq("readers record", [rec[0], rec[1].typeId, rec[1].word0, rec[2]], [2, dep.typeIds["files-root/1"], exp.file.subjectId, exp.file.body]);
+  }
 
   // 9d. the web3:// gateway (ERC-5219 + ERC-7617): its immutables, then the seed read back through `request`
   const gw = a.web3Gateway;
@@ -1023,61 +1137,64 @@ export async function verify(o = {}) {
     const [status, body, headers] = decodeAbiParameters([{ type: "uint16" }, { type: "bytes" }, { type: "tuple[]", components: [{ name: "key", type: "string" }, { name: "value", type: "string" }] }], data);
     return { status, body, keys: headers.map((h) => h.key), headers: Object.fromEntries(headers.map((h) => [h.key.toLowerCase(), h.value])) };
   };
-  const [gwReadme, gwBig, gwRemote, gwKite] = exp.files;
-  // the seed's root by its folder id; its default lens is its creator, the fixture principal
-  const base = `/~efs/o/${exp.root.directoryRecordId}/docs`;
-  const one = await web3Get(`${base}/${gwReadme.name}`);
-  // readme.txt is inline (no descriptor, no media type): Content-Type from the extension, no nosniff
-  eq("gateway readme", [one.status, sha256(one.body), size(one.body), one.headers["content-type"], one.headers["x-efs-record"], one.headers["x-content-type-options"] ?? null], [200, gwReadme.sha256, gwReadme.length, "text/plain; charset=utf-8", gwReadme.headRecordId, null]);
-  eq("gateway readme by lens", (await web3Get(`${base}/${gwReadme.name}?lens=${dep.actors.fixturePrincipal}`)).body, one.body);
-  const parts = [];
-  for (let url = `${base}/${gwBig.name}`; url; ) {
-    const r = await web3Get(url);
-    // big.bin declares its media type: served as Content-Type with nosniff on every chunk
-    eq(`gateway big chunk ${parts.length}`, [r.status, r.headers["content-length"], r.headers["x-efs-sha256"], r.headers["content-type"], r.headers["x-content-type-options"] ?? null, r.headers["x-efs-descriptor"]], [200, String(gwBig.length), gwBig.sha256, gwBig.media, "nosniff", gwBig.contentRecordId]);
-    parts.push(r.body);
-    url = r.status === 200 && parts.length <= gwBig.chunkCount ? r.headers["web3-next-chunk"] : undefined;
-  }
-  const whole = concatHex(parts);
-  eq("gateway big", [parts.length, size(whole), sha256(whole)], [gwBig.chunkCount, gwBig.length, gwBig.sha256]);
-  // an external location is a 307 with exactly these headers, in this order, and no Content-Type (a redirect has no
-  // body): the revision, the location record, the digest, the length, the locator byte for byte, the declared media
-  // type. Neither seed location is withdrawn. The Swarm file's is checked the same way as the web3:// one's.
-  for (const [label, f] of [["remote", gwRemote], ["swarm", gwKite]]) {
-    const moved = await web3Get(`${base}/${f.name}`);
-    eq(`gateway ${label}`, [moved.status, size(moved.body), moved.keys.join(", ")], [307, 0, "x-efs-record, x-efs-descriptor, x-efs-sha256, x-efs-length, Location, x-efs-media-type"]);
-    eq(`gateway ${label} headers`, [moved.headers["x-efs-record"], moved.headers["x-efs-descriptor"], moved.headers["x-efs-sha256"], moved.headers["x-efs-length"], moved.headers.location, moved.headers["x-efs-media-type"] ?? null, moved.headers["content-type"] ?? null, moved.headers["x-efs-withdrawn"] ?? null],
-      [f.headRecordId, f.externalRecordId, f.sha256, String(f.length), f.locator, f.media, null, null]);
-  }
-  // the Swarm file is the 73 bytes its record claims (the fixture never fetches the locator)
-  eq("gateway swarm file", [gwKite.locator.startsWith("bzz://"), gwKite.length, size(toHex(gwKite.text)), sha256(toHex(gwKite.text))], [true, 73, 73, gwKite.sha256]);
-  const listed = await web3Get(base);
-  eq("gateway listing", [listed.status, listed.headers["x-efs-listing"], JSON.parse(hexToString(listed.body))], [200, "complete", { entries: exp.files.map((f) => ({ name: f.name, kind: "file" })), complete: true }]);
-  eq("gateway statuses", [(await web3Get(`${base}/missing.txt`)).status, (await web3Get(`${base}/${gwReadme.name}?offset=${gwReadme.length}`)).status], [404, 416]);
-  // the first segment decides the kind: a plain word is a topic (not served, so `docs` is never a folder there),
-  // `~` the system, `0x<40 hex>` a home (the fixture account's own, which holds nothing), any other `0x` segment a word
-  // (the root principal id, 64 hex digits, is a topic path, as on the chain's rule 6); the id of an existing
-  // object that is neither a folder nor a file (the sample file's revision record) is 501, never 404, and so is a
-  // revision link to a record that is not a revision (the root folder); only an id that names nothing is 404
-  const nothing = keccak256(toHex("efs/fixture/no such object"));
-  eq("gateway forms", [(await web3Get(`/docs/${gwReadme.name}`)).status, (await web3Get(`/~home/${dep.actors.fixturePrincipal}/docs`)).status, (await web3Get(`/${exp.root.principalId}/docs`)).status, (await web3Get(`/~efs/o/${exp.file.rootRecordId}/`)).status, (await web3Get(`/~efs/v/${exp.root.directoryRecordId}`)).status, (await web3Get(`/~efs/o/${nothing}/`)).status, (await web3Get(`/~efs/v/${nothing}`)).status, (await web3Get("/~efs/v")).status],
-    [501, 400, 501, 501, 501, 404, 404, 400]);
-  // the sample file by its object link (its creator's HEAD) and by its revision link serve the sample bytes
-  const byId = await web3Get(`/~efs/o/${exp.file.subjectId}`);
-  eq("gateway file by id", [byId.status, sha256(byId.body), byId.headers["x-efs-record"], byId.headers["content-type"]], [200, gwReadme.sha256, exp.file.rootRecordId, "application/octet-stream"]);
-  const byRevision = await web3Get(`/~efs/v/${exp.file.rootRecordId}`);
-  eq("gateway revision link", [byRevision.status, sha256(byRevision.body), byRevision.headers["x-efs-record"]], [200, gwReadme.sha256, exp.file.rootRecordId]);
-  // big.bin through both forms, chunk by chunk
-  for (const [label, first] of [["by id", `/~efs/o/${gwBig.subjectId}`], ["by revision", `/~efs/v/${gwBig.headRecordId}`]]) {
-    const got = [];
-    for (let url = first; url; ) {
+  // --no-seed (tools/efs-deploy.mjs): the root folder is published and the sample files are not; nothing to read back
+  if (seed) {
+    const [gwReadme, gwBig, gwRemote, gwKite] = exp.files;
+    // the seed's root by its folder id; its default lens is its creator, the fixture principal
+    const base = `/~efs/o/${exp.root.directoryRecordId}/docs`;
+    const one = await web3Get(`${base}/${gwReadme.name}`);
+    // readme.txt is inline (no descriptor, no media type): Content-Type from the extension, no nosniff
+    eq("gateway readme", [one.status, sha256(one.body), size(one.body), one.headers["content-type"], one.headers["x-efs-record"], one.headers["x-content-type-options"] ?? null], [200, gwReadme.sha256, gwReadme.length, "text/plain; charset=utf-8", gwReadme.headRecordId, null]);
+    eq("gateway readme by lens", (await web3Get(`${base}/${gwReadme.name}?lens=${dep.actors.fixturePrincipal}`)).body, one.body);
+    const parts = [];
+    for (let url = `${base}/${gwBig.name}`; url; ) {
       const r = await web3Get(url);
-      eq(`gateway big ${label} chunk ${got.length}`, [r.status, r.headers["x-efs-record"], r.headers["content-type"]], [200, gwBig.headRecordId, gwBig.media]);
-      got.push(r.body);
-      url = r.status === 200 && got.length <= gwBig.chunkCount ? r.headers["web3-next-chunk"] : undefined;
+      // big.bin declares its media type: served as Content-Type with nosniff on every chunk
+      eq(`gateway big chunk ${parts.length}`, [r.status, r.headers["content-length"], r.headers["x-efs-sha256"], r.headers["content-type"], r.headers["x-content-type-options"] ?? null, r.headers["x-efs-descriptor"]], [200, String(gwBig.length), gwBig.sha256, gwBig.media, "nosniff", gwBig.contentRecordId]);
+      parts.push(r.body);
+      url = r.status === 200 && parts.length <= gwBig.chunkCount ? r.headers["web3-next-chunk"] : undefined;
     }
-    const all = concatHex(got);
-    eq(`gateway big ${label}`, [got.length, size(all), sha256(all)], [gwBig.chunkCount, gwBig.length, gwBig.sha256]);
+    const whole = concatHex(parts);
+    eq("gateway big", [parts.length, size(whole), sha256(whole)], [gwBig.chunkCount, gwBig.length, gwBig.sha256]);
+    // an external location is a 307 with exactly these headers, in this order, and no Content-Type (a redirect has no
+    // body): the revision, the location record, the digest, the length, the locator byte for byte, the declared media
+    // type. Neither seed location is withdrawn. The Swarm file's is checked the same way as the web3:// one's.
+    for (const [label, f] of [["remote", gwRemote], ["swarm", gwKite]]) {
+      const moved = await web3Get(`${base}/${f.name}`);
+      eq(`gateway ${label}`, [moved.status, size(moved.body), moved.keys.join(", ")], [307, 0, "x-efs-record, x-efs-descriptor, x-efs-sha256, x-efs-length, Location, x-efs-media-type"]);
+      eq(`gateway ${label} headers`, [moved.headers["x-efs-record"], moved.headers["x-efs-descriptor"], moved.headers["x-efs-sha256"], moved.headers["x-efs-length"], moved.headers.location, moved.headers["x-efs-media-type"] ?? null, moved.headers["content-type"] ?? null, moved.headers["x-efs-withdrawn"] ?? null],
+        [f.headRecordId, f.externalRecordId, f.sha256, String(f.length), f.locator, f.media, null, null]);
+    }
+    // the Swarm file is the 73 bytes its record claims (the fixture never fetches the locator)
+    eq("gateway swarm file", [gwKite.locator.startsWith("bzz://"), gwKite.length, size(toHex(gwKite.text)), sha256(toHex(gwKite.text))], [true, 73, 73, gwKite.sha256]);
+    const listed = await web3Get(base);
+    eq("gateway listing", [listed.status, listed.headers["x-efs-listing"], JSON.parse(hexToString(listed.body))], [200, "complete", { entries: exp.files.map((f) => ({ name: f.name, kind: "file" })), complete: true }]);
+    eq("gateway statuses", [(await web3Get(`${base}/missing.txt`)).status, (await web3Get(`${base}/${gwReadme.name}?offset=${gwReadme.length}`)).status], [404, 416]);
+    // the first segment decides the kind: a plain word is a topic (not served, so `docs` is never a folder there),
+    // `~` the system, `0x<40 hex>` a home (the fixture account's own, which holds nothing), any other `0x` segment a word
+    // (the root principal id, 64 hex digits, is a topic path, as on the chain's rule 6); the id of an existing
+    // object that is neither a folder nor a file (the sample file's revision record) is 501, never 404, and so is a
+    // revision link to a record that is not a revision (the root folder); only an id that names nothing is 404
+    const nothing = keccak256(toHex("efs/fixture/no such object"));
+    eq("gateway forms", [(await web3Get(`/docs/${gwReadme.name}`)).status, (await web3Get(`/~home/${dep.actors.fixturePrincipal}/docs`)).status, (await web3Get(`/${exp.root.principalId}/docs`)).status, (await web3Get(`/~efs/o/${exp.file.rootRecordId}/`)).status, (await web3Get(`/~efs/v/${exp.root.directoryRecordId}`)).status, (await web3Get(`/~efs/o/${nothing}/`)).status, (await web3Get(`/~efs/v/${nothing}`)).status, (await web3Get("/~efs/v")).status],
+      [501, 400, 501, 501, 501, 404, 404, 400]);
+    // the sample file by its object link (its creator's HEAD) and by its revision link serve the sample bytes
+    const byId = await web3Get(`/~efs/o/${exp.file.subjectId}`);
+    eq("gateway file by id", [byId.status, sha256(byId.body), byId.headers["x-efs-record"], byId.headers["content-type"]], [200, gwReadme.sha256, exp.file.rootRecordId, "application/octet-stream"]);
+    const byRevision = await web3Get(`/~efs/v/${exp.file.rootRecordId}`);
+    eq("gateway revision link", [byRevision.status, sha256(byRevision.body), byRevision.headers["x-efs-record"]], [200, gwReadme.sha256, exp.file.rootRecordId]);
+    // big.bin through both forms, chunk by chunk
+    for (const [label, first] of [["by id", `/~efs/o/${gwBig.subjectId}`], ["by revision", `/~efs/v/${gwBig.headRecordId}`]]) {
+      const got = [];
+      for (let url = first; url; ) {
+        const r = await web3Get(url);
+        eq(`gateway big ${label} chunk ${got.length}`, [r.status, r.headers["x-efs-record"], r.headers["content-type"]], [200, gwBig.headRecordId, gwBig.media]);
+        got.push(r.body);
+        url = r.status === 200 && got.length <= gwBig.chunkCount ? r.headers["web3-next-chunk"] : undefined;
+      }
+      const all = concatHex(got);
+      eq(`gateway big ${label}`, [got.length, size(all), sha256(all)], [gwBig.chunkCount, gwBig.length, gwBig.sha256]);
+    }
   }
   const homeDir = await web3Get(`/${dep.actors.fixturePrincipal}/`);
   eq("gateway home", [homeDir.status, homeDir.headers["x-efs-home"], homeDir.headers["x-efs-listing"]], [200, dep.actors.fixturePrincipal.toLowerCase(), "complete"]);
@@ -1106,16 +1223,16 @@ export async function verify(o = {}) {
   if (coldCalls > 9 || coldEnvelopes > 2) failures.push(`coldpin bound: ${coldCalls} calls / ${coldEnvelopes} envelopes`);
 
   const total = Object.values(checked).reduce((x, y) => x + y, 0);
-  log(`efs-fixture verify ${lease.name}: ${total} checks (${Object.entries(checked).map(([k, v]) => `${k} ${v}`).join(", ")})`);
-  log(`efs-fixture verify: documents ${pretty(docDir)}; test/harness/doubles/Factory.sol RUNTIME ${harnessNote}`);
-  log(`efs-fixture verify: describe() fields not compared: ${uncheckedDescribe.length ? uncheckedDescribe.join(", ") : "none"}`);
-  log(`efs-fixture verify: cold pin = ${coldCalls} logical calls in ${coldEnvelopes} HTTP envelopes (${Object.entries(coldCounts).map(([k, v]) => `${k}×${v}`).join(", ")}); design bound ≤ 9 calls, ≤ 2 envelopes`);
+  log(`${label} ${name}: ${total} checks (${Object.entries(checked).map(([k, v]) => `${k} ${v}`).join(", ")})`);
+  log(`${label}: documents ${pretty(docDir)}; test/harness/doubles/Factory.sol RUNTIME ${harnessNote}`);
+  log(`${label}: describe() fields not compared: ${uncheckedDescribe.length ? uncheckedDescribe.join(", ") : "none"}`);
+  log(`${label}: cold pin = ${coldCalls} logical calls in ${coldEnvelopes} HTTP envelopes (${Object.entries(coldCounts).map(([k, v]) => `${k}×${v}`).join(", ")}); design bound ≤ 9 calls, ≤ 2 envelopes`);
   if (failures.length) {
-    log(`efs-fixture verify: ${failures.length} mismatch(es):`);
+    log(`${label}: ${failures.length} mismatch(es):`);
     for (const f of failures) log(`  ${f}`);
-  } else log("efs-fixture verify: OK — every address, runtime, describe() field, executionSet(), manifestHash(), Type id and seed row matches");
+  } else log(`${label}: OK — every address, runtime, describe() field, executionSet(), manifestHash(), Type id and seed row matches`);
   return {
-    ok: failures.length === 0, command: "verify", name: lease.name, rpcUrl: lease.url, chainId: lease.chainId, documents: docDir,
+    ok: failures.length === 0, command: "verify", name, rpcUrl: url, chainId, documents: docDir,
     checks: total, byGroup: checked, failures, uncheckedDescribe, harnessFactory: harnessNote,
     coldPin: { calls: coldCalls, envelopes: coldEnvelopes, counts: coldCounts, bound: { calls: 9, envelopes: 2 } },
   };

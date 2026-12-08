@@ -118,10 +118,12 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // 04526b1 (the list release): prague
     // 0.9710 (9.68%, tag releases at entry 47 across topics; headroom needed 12.5%), amsterdam 0.9781 (10.52% of
     // execution gas, create file lists exist; needed 13.2%), 0.22 points from firing. At 6d11858 they were 0.9710
-    // (9.69%) and 0.9792 (10.65%); at 3ca53ba amsterdam was 0.9789 (10.62%).
+    // (9.69%) and 0.9792 (10.65%); at 3ca53ba amsterdam was 0.9789 (10.62%). At 382ca33 (the shared-paths release)
+    // amsterdam is 0.9871 (11.58%: a file at a path registered in the same publication; needed 14.0%), past its
+    // tripwire: reported to the PM 2026-12-08.
     expect(at("prague")?.fraction).toBeCloseTo(0.971, 3);
-    expect(at("amsterdam")?.fraction).toBeCloseTo(0.9781, 4);
-    expect([at("prague")?.neededPercent, at("amsterdam")?.neededPercent]).toEqual([12.5, 13.2]);
+    expect(at("amsterdam")?.fraction).toBeCloseTo(0.9871, 4);
+    expect([at("prague")?.neededPercent, at("amsterdam")?.neededPercent]).toEqual([12.5, 14]);
     expect(at("prague")?.fraction).toBeLessThan(0.98);
     expect(at("amsterdam")?.fraction).toBeLessThan(0.98);
   });
@@ -143,19 +145,20 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
 
   it("the cap is tested against the under-prediction of the gas it counts, never an over-prediction or the all-gas figure", () => {
     const vendored = GAS_SCHEDULES as unknown as Schedules;
-    // contracts 19891fe (gas/model.json; release.json carries the maxAbs figures, codegen adds the maxUnder ones). The
-    // guard release moved amsterdam's all-gas under-prediction 6.63 -> 6.62; nothing else here moved.
+    // contracts 382ca33 (gas/model.json; release.json carries the maxAbs figures, codegen adds the maxUnder ones). The
+    // guard release moved amsterdam's all-gas under-prediction 6.63 -> 6.62; the shared-paths release moved amsterdam's
+    // under-predictions to 9.14 (all gas) and 11.58 (execution gas), and prague's maxAbs 11.15 -> 11.14.
     // Since the list release maxAbs is the larger of under- and over-prediction: amsterdam's 18.42 is an
     // over-prediction of all gas (tag restores at revision 5), which plans below the cap, never above it.
     expect(vendored["amsterdam"]).toMatchObject({
-      maxUnderExecutionErrorPercent: 10.52,
-      maxUnderErrorPercent: 6.62,
+      maxUnderExecutionErrorPercent: 11.58,
+      maxUnderErrorPercent: 9.14,
       maxAbsExecutionErrorPercent: 13.89, // an over-prediction: plans below the cap, never above it
       maxAbsErrorPercent: 18.42,
     });
     expect(vendored["prague"]).toMatchObject({
       maxUnderErrorPercent: 9.68,
-      maxAbsErrorPercent: 11.15,
+      maxAbsErrorPercent: 11.14,
     });
     // Figures far over the headroom change nothing while the under-prediction the cap counts fits.
     const others = {
@@ -164,7 +167,7 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
         maxAbsErrorPercent: 40,
         maxAbsExecutionErrorPercent: 40,
         maxUnderErrorPercent: 40,
-        maxUnderExecutionErrorPercent: 10.52,
+        maxUnderExecutionErrorPercent: 11.58,
       },
       prague: { maxAbsErrorPercent: 40, maxUnderErrorPercent: 9.68 },
     };

@@ -18,6 +18,9 @@ import {Action, ActionKind, Purpose} from "../interfaces/Actions.sol";
 ///         - a tag is `BIND(TAG, topic, role = thing → thing)` with a number (`tag`, strength n >= 0), "not this" is
 ///           `UNBIND(TAG, topic, thing)` (`deny`, number -1 - strength; a lone negative when the author never said
 ///           anything there). The topic may also be a home (an address-shaped word).
+///         - a topic is also a place for named entries (a shared path): `EfsFiles.bind(Purpose.FOLDER, topic,
+///           keccak256(name), target, 0)` and every `EfsFiles` recipe that takes a folder take a registered topic's
+///           id, under the same order (registered strictly before; `FilesFinalValidator` code 2 otherwise).
 ///         - `PROPERTY` at (any subject, key) → a value record, a file or an address, one value per author per key:
 ///           `propertyKey("label:en")`, `propertyKey("definition")`, `propertyKey("moved-to")`; `label` publishes a
 ///           `text/1` record and names it.

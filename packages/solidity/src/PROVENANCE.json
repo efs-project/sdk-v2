@@ -3,7 +3,7 @@
   "note": "Copied byte for byte from efs-project/contracts-v2 at `commit` by tools/solidity.mjs. Do not edit.",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "b2b7e2135c9903c7ac96feb776e124ab01b41c08"
+    "commit": "382ca334ee3753d3097e6afe125700105f9f2551"
   },
   "files": {
     "interfaces/Actions.sol": "a056d2894b8142e607a4d9e47bf623a009ea3edb74a9821ce00900567f1b6c50",
@@ -32,6 +32,6 @@
     "interfaces/Views.sol": "7a51777b0972c3814e7a2d00f275a5b8a1c7de472956b4270cbc6301bae2dab2",
     "lib/Keys.sol": "5b8bc6d8240d68378ee84ff21a0b44217585c52c5244f629ae739e068071e2ab",
     "lib/EfsNative.sol": "142caed2af755a3e4c070e892f53a2c86cea4be7e45eb4362d8eea6ef174a272",
-    "lib/EfsFiles.sol": "f936e1feb73a373d9635beacef84490a16e2cfd1e483c71d7d26efacec280131"
+    "lib/EfsFiles.sol": "b4669091b01c754e61f125487ce2699d492b2290a352cc2931e400f7e2a4f45b"
   }
 }

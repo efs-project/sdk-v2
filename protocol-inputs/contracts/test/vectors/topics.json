@@ -6322,6 +6322,28 @@
       ],
       "actionsHash": "0xc8793261835fb382e2e932a6bfa56ad4e359edc3e9bdc74307230bbc833a737e",
       "bodiesHash": "0xebb611f8f02714b897eb14151f4ccef2b79739f93ee4dd979a540f4b316e1bd6"
+    },
+    {
+      "label": "a named entry at /cars/tesla: readme.txt",
+      "builder": "EfsFiles.bind(Purpose.FOLDER, pathId(/cars/tesla), keccak256(\"readme.txt\"), thing, 0)",
+      "actions": [
+        {
+          "kind": 3,
+          "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+          "purpose": "0x8316732a0c2362b6d10c2442783a1b6b974d8647b23379f9dee65b576fa4afcf",
+          "subject": "0x50084b0ae673ed93206e3378c0310bc796a7f31bbb4f10b35d187863f3bbb62b",
+          "role": "0x31f491635b16d6fb45a7d770fcbcc8cbb6eae32ac98ab622631f4bc4a8c7e9ce",
+          "target": "0xe839e17c61757bc8b969f11c02ef326ae078bea4af0df970fe5d82ee9b854f59",
+          "expectedRevision": "0",
+          "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "bodies": [
+        "0x"
+      ],
+      "actionsHash": "0xc95a7003106a9848983714d8ed579a489567f7e7486f4ac1920fd314ad0add71",
+      "bodiesHash": "0xebb611f8f02714b897eb14151f4ccef2b79739f93ee4dd979a540f4b316e1bd6"
     }
   ]
 }

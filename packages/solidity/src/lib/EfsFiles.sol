@@ -13,9 +13,12 @@ import {Action, ActionKind, Purpose} from "../interfaces/Actions.sol";
 ///         Type ids are the caller's (`Types`): `profiles/FilesTypes.sol` derives them from the release's
 ///         descriptors, and they are identical on every Realm for one declaration key.
 ///
-///         Recipe shapes (design §12.2): a FOLDER bind is `BIND(FOLDER, parentDirectoryRecord, keccak(name) →
-///         target)` — the subject is the parent's `files-directory/1` record id, the role the name's body hash, the
-///         target a file subject or a directory record; a HEAD bind is `BIND(HEAD, fileSubject, 0 → record)`.
+///         Recipe shapes (design §12.2): a FOLDER bind is `BIND(FOLDER, place, keccak(name) → target)` — the
+///         subject is the place the entry sits in: a parent folder's `files-directory/1` record id, a home (the
+///         left-padded address), or a shared path (the id of a registered topic, `EfsTopics.pathId`; register it
+///         strictly before the bind, an earlier action of the same publication counts); the role is the name's body
+///         hash, the target a file subject or a directory record; a HEAD bind is `BIND(HEAD, fileSubject, 0 →
+///         record)`. Every `folder`/`parent` argument below takes any of the three places.
 ///         A file is a created subject (`subjectId`, domain `efs/subject/1`) and a folder is a `files-directory/1`
 ///         record (`directoryRecord`, domain `efs/record/1`) whose body names its creator and a salt; the two
 ///         domains differ, so no id is both and the kind of a target is a property of its id.

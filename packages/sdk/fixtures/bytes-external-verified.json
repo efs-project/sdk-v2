@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "b2b7e2135c9903c7ac96feb776e124ab01b41c08",
+  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
   "case": "bytes-external-verified",
   "note": "readBytes on an https location serving the right bytes (https allowed)",
   "result": {

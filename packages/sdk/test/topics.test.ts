@@ -4,12 +4,12 @@
 // the binding number's law, and the exact actions every EfsTopics builder writes.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodeAbiParameters, hexToBytes, keccak256 } from "viem";
+import { encodeAbiParameters, hexToBytes, keccak256, toBytes } from "viem";
 import { describe, expect, it } from "vitest";
 import { actionsHash } from "../src/actions/plan.ts";
 import type { ActionData } from "../src/actions/types.ts";
 import type { Hex } from "../src/core/hex.ts";
-import { MAX_STRENGTH } from "../src/generated/constants.ts";
+import { ACTION, MAX_STRENGTH, PURPOSES } from "../src/generated/constants.ts";
 import {
   broaderAction,
   checkText,
@@ -180,6 +180,19 @@ describe("the EfsTopics builders", () => {
     "label /cars/tesla in English": labelActions(T, tesla, "en", "Tesla, Inc.", 0n),
     "/cars/tesla is the same as /tesla": one(sameAction(tesla, pathId(T, ["tesla"]), 0n)),
     "/cars/tesla is narrower than /cars": one(broaderAction(tesla, cars, 0n)),
+    // Contracts 382ca33 (the shared-paths release): a named entry at a registered topic, the FOLDER bind the entry
+    // planners publish (src/files/entries.ts) with the topic id as the place.
+    "a named entry at /cars/tesla: readme.txt": one({
+      kind: ACTION.BIND,
+      typeId: `0x${"0".repeat(64)}`,
+      bodyHashOrRecordId: `0x${"0".repeat(64)}`,
+      purpose: PURPOSES.folder,
+      subject: tesla,
+      role: keccak256(toBytes("readme.txt")),
+      target: thing,
+      expectedRevision: 0n,
+      saltOrStrength: `0x${"0".repeat(64)}`,
+    }),
   };
   function one(a: ActionData) {
     return { actions: [a], bodies: ["0x" as Hex] };

@@ -81,11 +81,13 @@ export function defaultName(checkout) {
 // ---- processes -------------------------------------------------------------------------------------------------------
 
 /** `{pid, startTime, command}` from ps (LC_ALL=C), or null when the pid does not exist. */
+/** The environment a child process gets: never the network deployer's key or RPC URL (tools/efs-deploy.mjs). */
+const withoutSecrets = ({ EFS_DEPLOY_KEY: _k, EFS_DEPLOY_RPC: _r, ...rest }) => rest;
 export function procInfo(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   let out;
   try {
-    out = execFileSync("ps", ["-p", String(pid), "-o", "lstart=", "-o", "command="], { env: { ...process.env, LC_ALL: "C", LANG: "C" }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    out = execFileSync("ps", ["-p", String(pid), "-o", "lstart=", "-o", "command="], { env: { ...withoutSecrets(process.env), LC_ALL: "C", LANG: "C" }, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
   } catch { return null; }
   const m = out.match(/^(\w{3} \w{3} +\d+ \d\d:\d\d:\d\d \d{4})\s+(.*)$/s);
   return m ? { pid, startTime: m[1].replace(/ +/g, " "), command: m[2].trim() } : null;

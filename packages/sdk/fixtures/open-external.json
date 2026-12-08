@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "b2b7e2135c9903c7ac96feb776e124ab01b41c08",
+  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
   "case": "open-external",
   "note": "openFile on a files-external/1 file with a web3:// locator (docs/remote.txt)",
   "result": {
@@ -30,11 +30,11 @@
       "blockNumber": {
         "$efs:bigint": "81"
       },
-      "blockHash": "0x7073f1771c610a16b7c8b624cb1e116cabdb26b7a78377e3a57b822c47bfc18b",
+      "blockHash": "0x164b0f7e9b01aaf045ddcee8701fe0505ce9eee44751c2a11de88d7ab369564e",
       "timestamp": {
-        "$efs:bigint": "1796591637"
+        "$efs:bigint": "1796772382"
       },
-      "executionSet": "0xbc587f0e8bdade1b5516745f0f8239dd4d03d5de6c91834adbf0239c3c5c3b75",
+      "executionSet": "0x2495e81e58aa832b8e001ab8aec5f87c2ba56c19f5f4cf8914c0571e691252a4",
       "admissions": {
         "$efs:bigint": "33"
       },
@@ -45,12 +45,12 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 0
+          "ms": 1
         },
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 3
+          "ms": 6
         }
       ],
       "requests": 6
