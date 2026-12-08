@@ -51,12 +51,12 @@ describe("links", () => {
   it("carries an ordered Lens on object links: accounts as addresses, other principals as ids", () => {
     const target = { kind: "object" as const, subject: S, lens: { principals: [KEY, CONTRACT] } };
     const l = link(target);
-    expect(l).toBe(`~efs/o/${S}?lens=${A},${CONTRACT}`);
+    expect(l).toBe(`~efs/o/${S}?lenses=${A},${CONTRACT}`);
     expect(parseLink(l)).toEqual({ status: "OK", target, canonical: l });
     const url = new URL(`https://app.example/#/r/sepolia/${l}`);
     expect(parseLink(url.hash.slice("#/r/sepolia/".length))).toEqual(parseLink(l));
     // encodeURIComponent'd commas decode once to the same Lens
-    expect(parseLink(`~efs/o/${S}?lens=${encodeURIComponent(`${A},${CONTRACT}`)}`)).toEqual(
+    expect(parseLink(`~efs/o/${S}?lenses=${encodeURIComponent(`${A},${CONTRACT}`)}`)).toEqual(
       parseLink(l),
     );
     expect(() =>
@@ -67,6 +67,91 @@ describe("links", () => {
     );
     expect(() => link({ ...target, lens: { principals: [KEY, KEY] } })).toThrow(/once/);
     expect(() => link({ ...target, lens: { principals: [] } })).toThrow(/1 to 64/);
+  });
+
+  it("reads v1's `?lenses=` and the older `?lens=` alike, and writes `?lenses=` (ADR-0031: order is precedence)", () => {
+    const lens = { principals: [CONTRACT, KEY] }; // the order given is the order kept
+    for (const [input, target] of [
+      [`~efs/o/${S}`, { kind: "object", subject: S, lens }],
+      [`~efs/o/${S}/docs/a.txt`, { kind: "path", folder: S, names: ["docs", "a.txt"], lens }],
+      [`${A}/photos`, { kind: "home", address: A, names: ["photos"], lens }],
+    ] as const) {
+      const lenses = parseLink(`${input}?lenses=${CONTRACT},${A}`);
+      const legacy = parseLink(`${input}?lens=${CONTRACT},${A}`);
+      expect(lenses).toMatchObject({
+        status: "OK",
+        target,
+        canonical: `${input}?lenses=${CONTRACT},${A}`,
+      });
+      expect(legacy).toEqual(lenses); // the older parameter reads the same, and its canonical is `?lenses=`
+    }
+    expect(parseLink(`cars?lenses=${A}`)).toMatchObject({
+      status: "OK",
+      target: { kind: "topic", lens: { principals: [KEY] } },
+      canonical: `cars?lenses=${A}`,
+    });
+    expect(
+      link({
+        kind: "topic",
+        segments: ["cars"],
+        words: ["cars"],
+        lens: { principals: [KEY] },
+      } as never),
+    ).toBe(`cars?lenses=${A}`);
+  });
+
+  it("refuses `?lens=` and `?lenses=` together, and every Lens rule applies to `?lenses=`", () => {
+    const rule = (s: string) => {
+      const p = parseLink(s);
+      return p.status === "INVALID" ? p.rule : p.status;
+    };
+    expect(rule(`~efs/o/${S}?lens=${A}&lenses=${A}`)).toBe("unsupported-parameter");
+    expect(rule(`~efs/o/${S}?lenses=${A}&lens=${A}`)).toBe("unsupported-parameter");
+    expect(rule(`~efs/o/${S}?lenses=${A}&lenses=${CONTRACT}`)).toBe("unsupported-parameter");
+    expect(rule(`cars?lenses=${A}&x=1`)).toBe("unsupported-parameter");
+    expect(rule(`~efs/v/${R}?lenses=${A}`)).toBe("unsupported-parameter"); // a revision needs no Lens
+    expect(rule(`~efs/o/${S}?lenses=`)).toBe("bad-lens");
+    expect(rule(`~efs/o/${S}?lenses=0x1`)).toBe("bad-lens");
+    expect(rule(`~efs/o/${S}?lenses=${A},${KEY}`)).toBe("bad-lens"); // one principal, written twice
+    expect(rule(`~efs/o/${S}?lenses=alice.eth,${A}`)).toBe("lens-name-unsupported"); // ENS later
+    expect(rule(`~efs/o/${S}?Lenses=${A}`)).toBe("unsupported-parameter"); // parameter names are exact
+    const many = Array.from(
+      { length: 65 },
+      (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`,
+    );
+    expect(rule(`cars?lenses=${many.join(",")}`)).toBe("bad-lens");
+    expect(rule(`cars?lenses=${many.slice(0, 64).join(",")}`)).toBe("OK");
+  });
+
+  it("reserves `~efs/app` for the app's own routes: never a link, whatever follows", () => {
+    for (const input of [
+      "~efs/app",
+      "~efs/app/",
+      "~efs/app/files",
+      `~efs/app/files/~efs/o/${S}`,
+      `~efs/app/files?lenses=${A}`,
+      "~efs/app/%zz", // nothing after `app` is read
+      "/~efs/app/settings",
+      "%7Eefs/%61pp/files", // escaped, it is the same segment
+    ])
+      expect(parseLink(input), input).toEqual({
+        status: "INVALID",
+        rule: "reserved-kind",
+        segment: 1,
+      });
+    // a near miss is not the reserved kind, and not a link either
+    expect(parseLink("~efs/App/files")).toEqual({ status: "INVALID", rule: "unknown-link-kind" });
+    expect(parseLink("~efs/apps/files")).toEqual({ status: "INVALID", rule: "unknown-link-kind" });
+    // a folder or file named `app` below a home or a folder link is a name like any other
+    expect(parseLink(`${A}/app`)).toMatchObject({
+      status: "OK",
+      target: { kind: "home", names: ["app"] },
+    });
+    expect(parseLink(`~efs/o/${S}/app`)).toMatchObject({
+      status: "OK",
+      target: { kind: "path", names: ["app"] },
+    });
+    expect(parseLink("app")).toMatchObject({ status: "OK", target: { kind: "topic" } }); // a bare word stays a topic
   });
 
   it("never mistakes a path for a link, nor a link for a path", () => {

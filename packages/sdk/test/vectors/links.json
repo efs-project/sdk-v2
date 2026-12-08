@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk/vectors/links/1",
-  "note": "The link grammar (tag model spec §5). `fold` names the fold step used: `none` (no fold given) or `ascii-test` (a stand-in for the tests only: lowercase A-Z and turn a run of spaces into one underscore; the real rule is efs/fold/1, still to be chosen). `expect` is the parse: status, then target and canonical, or rule, segment and detail (and, for bad-word, `word`: the segment as decoded, not folded, and `code`: the chain's own refusal code whenever the word grammar refused it; checkWord runs on what the fold produced, so `none` applies only the fold-independent rules). A `?lens=` parameter (1 to 64 principals, each once: a 20-byte address for an account, else a 32-byte principal id) is the only one defined, on every kind but revisions.",
+  "note": "The link grammar (tag model spec §5). `fold` names the fold step used: `none` (no fold given) or `ascii-test` (a stand-in for the tests only: lowercase A-Z and turn a run of spaces into one underscore; the real rule is efs/fold/1, still to be chosen). `expect` is the parse: status, then target and canonical, or rule, segment and detail (and, for bad-word, `word`: the segment as decoded, not folded, and `code`: the chain's own refusal code whenever the word grammar refused it; checkWord runs on what the fold produced, so `none` applies only the fold-independent rules). One Lens parameter (1 to 64 principals, each once, order is precedence: a 20-byte address for an account, else a 32-byte principal id) is the only one defined, on every kind but revisions: `?lenses=` (v1's, ADR-0031), which `canonical` writes, or the older `?lens=`, which reads the same. Both, or either twice, is `unsupported-parameter`. `~efs/app/…` is reserved for an app's own routes: `reserved-kind` at segment 1, whatever follows.",
   "cases": [
     {
       "label": "object link",
@@ -141,7 +141,7 @@
             ]
           }
         },
-        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/photos?lens=0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222222222222222222222222222"
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/photos?lenses=0x1111111111111111111111111111111111111111,0x2222222222222222222222222222222222222222222222222222222222222222"
       }
     },
     {
@@ -454,7 +454,7 @@
             "principals": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
           }
         },
-        "canonical": "cars?lens=0x1111111111111111111111111111111111111111"
+        "canonical": "cars?lenses=0x1111111111111111111111111111111111111111"
       }
     },
     {
@@ -635,7 +635,7 @@
             "principals": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
           }
         },
-        "canonical": "Cars?lens=0x1111111111111111111111111111111111111111"
+        "canonical": "Cars?lenses=0x1111111111111111111111111111111111111111"
       }
     },
     {
@@ -757,7 +757,7 @@
             "principals": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
           }
         },
-        "canonical": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos?lens=0x1111111111111111111111111111111111111111"
+        "canonical": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos?lenses=0x1111111111111111111111111111111111111111"
       }
     },
     {
@@ -850,6 +850,129 @@
       "expect": {
         "status": "INVALID",
         "rule": "reserved-name"
+      }
+    },
+    {
+      "label": "v1's ?lenses= on an object link, order kept",
+      "input": "~efs/o/0xabababababababababababababababababababababababababababababababab?lenses=0x2222222222222222222222222222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "object",
+          "subject": "0xabababababababababababababababababababababababababababababababab",
+          "lens": {
+            "principals": [
+              "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "0x0000000000000000000000001111111111111111111111111111111111111111"
+            ]
+          }
+        },
+        "canonical": "~efs/o/0xabababababababababababababababababababababababababababababababab?lenses=0x2222222222222222222222222222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111"
+      }
+    },
+    {
+      "label": "the older ?lens= reads the same, and its canonical is ?lenses=",
+      "input": "~efs/o/0xabababababababababababababababababababababababababababababababab?lens=0x2222222222222222222222222222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "object",
+          "subject": "0xabababababababababababababababababababababababababababababababab",
+          "lens": {
+            "principals": [
+              "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "0x0000000000000000000000001111111111111111111111111111111111111111"
+            ]
+          }
+        },
+        "canonical": "~efs/o/0xabababababababababababababababababababababababababababababababab?lenses=0x2222222222222222222222222222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111"
+      }
+    },
+    {
+      "label": "?lens= and ?lenses= together",
+      "input": "cars?lens=0x1111111111111111111111111111111111111111&lenses=0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "?lenses= twice",
+      "input": "cars?lenses=0x1111111111111111111111111111111111111111&lenses=0x2222222222222222222222222222222222222222222222222222222222222222",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "an empty ?lenses=",
+      "input": "cars?lenses=",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-lens"
+      }
+    },
+    {
+      "label": "a name in ?lenses=",
+      "input": "cars?lenses=alice.eth",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "lens-name-unsupported"
+      }
+    },
+    {
+      "label": "a revision takes no ?lenses= either",
+      "input": "~efs/v/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?lenses=0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "~efs/app is an app's route, never a link",
+      "input": "~efs/app/files/docs",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-kind",
+        "segment": 1
+      }
+    },
+    {
+      "label": "~efs/app alone",
+      "input": "~efs/app",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-kind",
+        "segment": 1
+      }
+    },
+    {
+      "label": "~efs/app with a broken escape after it: still reserved",
+      "input": "~efs/app/%zz",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-kind",
+        "segment": 1
+      }
+    },
+    {
+      "label": "~efs/app escaped",
+      "input": "%7Eefs/%61pp/files",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-kind",
+        "segment": 1
       }
     }
   ]

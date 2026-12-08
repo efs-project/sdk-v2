@@ -391,16 +391,25 @@ string that an app places in its route, for example after `#/files/`:
 
 | Link | Form | Opens | Lens |
 |---|---|---|---|
-| object | `~efs/o/0x<64 hex subject id>[?lens=<p>,<p>…]` | the current head of that subject (a file today; folders reuse the form) | the route default, or the given ordered principals |
-| path | `~efs/o/0x<64 hex folder id>/<name>[/<name>…][?lens=…]` | a folder or file by name below a folder named by its id (files-name/3, case kept). Any folder, the shared root included | the given principals, else the reader then the folder's creator (`efs.lens.place`) |
+| object | `~efs/o/0x<64 hex subject id>[?lenses=<p>,<p>…]` | the current head of that subject (a file today; folders reuse the form) | the route default, or the given ordered principals |
+| path | `~efs/o/0x<64 hex folder id>/<name>[/<name>…][?lenses=…]` | a folder or file by name below a folder named by its id (files-name/3, case kept). Any folder, the shared root included | the given principals, else the reader then the folder's creator (`efs.lens.place`) |
 | revision | `~efs/v/0x<64 hex revision record id>` | exactly that revision's bytes | no |
-| home | `0x<40 hex address>[/<name>/…][?lens=…]` | a place under an address (parsed from `0x` or `0X` and hex of either case, as the gateway reads it; written lowercase), then folder and file names (files-name/3, case kept) | the given principals, else the reader then the address's own identity at the read (`openHome`: the key principal of a key account, a contract's Realm principal) |
-| topic | `<word>[/<word>/…][?lens=…]` | a topic; one word alone is that word's page. Words are folded before lookup | the route default, or the given ordered principals |
+| home | `0x<40 hex address>[/<name>/…][?lenses=…]` | a place under an address (parsed from `0x` or `0X` and hex of either case, as the gateway reads it; written lowercase), then folder and file names (files-name/3, case kept) | the given principals, else the reader then the address's own identity at the read (`openHome`: the key principal of a key account, a contract's Realm principal) |
+| topic | `<word>[/<word>/…][?lenses=…]` | a topic; one word alone is that word's page. Words are folded before lookup | the route default, or the given ordered principals |
 
 - The first segment is `~efs`. The name profile reserves that prefix, so no path can look like a link. This
   departs from the naming review's `o/<id>` and `v/<id>`, which collide with root folders named `o` or `v`.
 - `link()` emits lowercase ids. `parseLink()` accepts any hex case and one percent-decode per segment, and returns
   `canonical` so a router can redirect to the canonical form. `%2F` is never a separator.
+- **The Lens parameter is v1's** (James 2026-12-08: v2 links follow v1; ADR-0031): `?lenses=<p>,<p>…`, a comma list
+  where order is precedence, 1 to `MAX_LINK_LENS` (64) principals, each once: a 20-byte address for an account, else
+  a 32-byte principal id. Names such as ENS are `lens-name-unsupported` for now. The older `?lens=` reads the same;
+  `link()` and `canonical` write `?lenses=`, so a router redirects an old link to it. A link holds one parameter:
+  both, either twice, or any other is `unsupported-parameter`. A revision link takes none.
+- **`~efs/app` is reserved** for an app's own routes (`#/~efs/app/<id>/…`, PM ruling C2): `parseLink` refuses it
+  with `{ rule: "reserved-kind", segment: 1 }` whatever follows (a broken escape after it included), so it never has
+  another meaning. An app's router takes those routes before it calls `parseLink`. A folder or file named `app` below
+  a home or a folder link, and the topic `app`, are unaffected.
 - **Names (files-name/3, contracts 04526b1; `checkName`):** 1–255 bytes of strict UTF-8, byte-exact and
   case-sensitive; no control, none of `/ \ # ? % < > " | : * ;` (a pasted link keeps its meaning, and EFS URL
   syntax keeps its delimiters), no bidi, invisible or noncharacter scalar, no Unicode white space first or last, not
@@ -1751,7 +1760,7 @@ It is true only as of that basis and can change: a counterfactual Safe's address
 there, and a key home again if the code is removed (the standard 7702 designator keeps the key owner). Never cache it
 across bases. The SDK reads it with one deployless probe in the same batch. `openHome(efs, address, { reader?, base? })` → `PRESENT { home (with owner), lens }` | `UNKNOWN`: the Lens to
 show a home under is the reader, then its owner, then `base`. `openPath` takes a `HomeLink` with names
-(`/0x<address>/photos/cat.jpg`) the same way, under the link's own `?lens=` (then it reads no owner first) or that
+(`/0x<address>/photos/cat.jpg`) the same way, under the link's own Lens (`?lenses=`; then it reads no owner first) or that
 default. An address-shaped word (12 leading zero bytes) given as a folder's `directory` is MISUSE: it names a home. Every write planner
 takes a home as a parent (create, move to or from it, `via` from it, remove, restore, hide, unhide), and
 `listRemoved` lists a home's removed entries. In effects and reviews' `folder` words a home is its padded address.

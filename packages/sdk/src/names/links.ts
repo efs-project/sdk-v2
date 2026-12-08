@@ -2,9 +2,9 @@
 // Shareable links to EFS objects, as one fragment-safe string an app puts in its route after the realm, as in
 // `#/r/<realm>/<link>` (tag model spec §5):
 //
-//   ~efs/o/<id>[?lens=<p>,<p>…]        an object link: a subject id (stable across renames). It opens the current
+//   ~efs/o/<id>[?lenses=<p>,<p>…]      an object link: a subject id (stable across renames). It opens the current
 //                                      head under a Lens: the route's default, or the ordered principals given
-//   ~efs/o/<folder>/<name>/…[?lens=…]  a path link: folder and file names below a folder named by its id, which
+//   ~efs/o/<folder>/<name>/…[?lenses=…] a path link: folder and file names below a folder named by its id, which
 //                                      keep their case (files-name/3). Any folder can start one, the shared root
 //                                      included. The string can't say that the id is a folder: the reader checks
 //   ~efs/v/<record>                    a revision link: one immutable revision record (exact bytes; no Lens)
@@ -16,7 +16,13 @@
 //                                      the grammar works before the fold rule is chosen
 //
 // Every first segment starting with `~` is reserved for the system; only `~efs` is defined (the shared root has no
-// named link such as `~root`, and `~home` is never defined: a home is its address). A leading "/" and one
+// named link such as `~root`, and `~home` is never defined: a home is its address). Under `~efs`, the kind `app` is
+// reserved for an app's own routes (`~efs/app/<id>/…`, PM ruling C2, 2026-12-08): never a link, refused as
+// `reserved-kind` whatever follows, so an app's router takes those routes first.
+//
+// The Lens parameter is v1's (ADR-0031): `?lenses=<p>,<p>…`, order is precedence (the first principal with the thing
+// supplies it). The older `?lens=` reads the same; `link` and `canonical` write `?lenses=`. One parameter only: both,
+// or either twice, is `unsupported-parameter`. A leading "/" and one
 // trailing "/" are ignored; an empty segment is refused. Segments are split first and decoded once each
 // (percent-decoding before folding), so an escaped `%2F` is never a separator. Topic and home segments are written
 // in the canonical wire form (RFC 3986 percent-encoding, uppercase %HH).
@@ -57,7 +63,7 @@ export interface TopicLink {
   kind: "topic";
   segments: readonly string[];
   words?: readonly string[];
-  /** The sharer's Lens (`?lens=`), when it differs from the route's default. */
+  /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the route's default. */
   lens?: Lens;
 }
 /** A home (an address, lowercase), then folder and file names below it, which keep their case. */
@@ -66,7 +72,7 @@ export interface HomeLink {
   address: Address;
   names: readonly string[];
   /**
-   * The sharer's Lens (`?lens=`). Without one, a home opens under the reader, then the address's author identity
+   * The sharer's Lens (`?lenses=`; `?lens=` reads too). Without one, a home opens under the reader, then the address's author identity
    * (openHome / openPath in `@efs/sdk/files`, the gateway's Keys.principalFor: the address itself for a key account).
    */
   lens?: Lens;
@@ -86,7 +92,7 @@ export interface PathLink {
   /** The id the link names, as a folder's record id. Unchecked until a reader opens it. */
   folder: RecordId;
   names: readonly string[];
-  /** The sharer's Lens (`?lens=`), when it differs from the default above. */
+  /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the default above. */
   lens?: Lens;
 }
 /** One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. */
@@ -201,6 +207,8 @@ export type LinkRule =
   | "bad-escape"
   | "reserved-name"
   | "unknown-link-kind"
+  /** `~efs/app/…`: the kind is reserved for an app's own routes, never a link (`segment` 1). */
+  | "reserved-kind"
   | "bad-id"
   | "unsupported-parameter"
   | "bad-lens"
@@ -221,6 +229,8 @@ const HOME_SEGMENT = /^0[xX][0-9a-fA-F]{40}$/;
 /** The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). */
 export const MAX_LINK_LENS = 64;
 const KEY_PREFIX = `0x${"0".repeat(24)}`;
+/** Kinds under `~efs` that are never links: `app` is an app's own routes (`~efs/app/<id>/…`). */
+const RESERVED_KINDS: ReadonlySet<string> = new Set(["app"]);
 
 const lensEntry = (p: PrincipalId): string => {
   const x = p.toLowerCase();
@@ -285,7 +295,7 @@ function wireNames(names: readonly string[], what: "home" | "path"): string[] {
   });
 }
 
-/** `?lens=<p>,<p>…` for a Lens, or "" for none: 1 to 64 principals, each once. */
+/** `?lenses=<p>,<p>…` for a Lens (v1's parameter, ADR-0031), or "" for none: 1 to 64 principals, each once. */
 function lensQuery(lens: Lens | undefined): string {
   if (!lens) return "";
   const ps = lens.principals;
@@ -294,23 +304,23 @@ function lensQuery(lens: Lens | undefined): string {
   const entries = ps.map(lensEntry);
   if (new Set(entries).size !== entries.length)
     throw misuse("link: a Lens names each principal once");
-  return `?lens=${entries.join(",")}`;
+  return `?lenses=${entries.join(",")}`;
 }
 
-/** The query of a link: nothing, or exactly one `lens=` parameter (the only one defined). */
 /** A refusal that names no segment detail: every LinkRule but the bad-word and bad-name refusals. */
 type PlainRule = Exclude<LinkRule, "bad-word" | "bad-name">;
 
+/** The query of a link: nothing, or exactly one Lens parameter, `lenses=` (v1) or the older `lens=`. */
 function queryLens(query: string | undefined): Lens | undefined | PlainRule {
   if (query === undefined) return undefined;
-  const m = /^lens=([^&]*)$/.exec(query);
+  const m = /^lens(?:es)?=([^&]*)$/.exec(query);
   if (!m) return "unsupported-parameter";
   const value = decodeOnce(m[1] as string);
   if (value === null) return "bad-escape";
   return parseLens(value);
 }
 
-/** Parse a `lens=` value into principal ids, or the rule it breaks. */
+/** Parse a Lens parameter's value into principal ids, or the rule it breaks. */
 function parseLens(value: string): Lens | PlainRule {
   const entries = value.split(",");
   if (entries.length > MAX_LINK_LENS || entries.some((e) => e === "")) return "bad-lens";
@@ -354,12 +364,17 @@ export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse {
   const headText = head.ok ? (decodeScalars(head.bytes)?.text ?? "") : "";
   const query = q >= 0 ? raw.slice(q + 1) : undefined;
   if (!headText.startsWith("~")) return parsePlace(wire, query, o);
-  // `~efs/<kind>/<id>`; after an object id, names may follow (a path link).
-  const sys = wire.slice(0, 3).map(decodeOnce);
+  // `~efs/<kind>/<id>`; after an object id, names may follow (a path link). The kind is read before anything after
+  // it, so a reserved kind is refused whatever follows.
+  const sys = wire.slice(0, 2).map(decodeOnce);
   if (sys.some((x) => x === null)) return { status: "INVALID", rule: "bad-escape" };
-  const [first = "", kind, id] = sys as string[];
+  const [first = "", kind] = sys as string[];
   if (first !== LINK_PREFIX) return { status: "INVALID", rule: "reserved-name" }; // every `~` segment is the system's
+  if (kind !== undefined && RESERVED_KINDS.has(kind))
+    return { status: "INVALID", rule: "reserved-kind", segment: 1 };
   if (kind !== "o" && kind !== "v") return { status: "INVALID", rule: "unknown-link-kind" };
+  const id = wire[2] === undefined ? undefined : decodeOnce(wire[2]);
+  if (id === null) return { status: "INVALID", rule: "bad-escape" };
   if (id === undefined || !ID.test(id)) return { status: "INVALID", rule: "bad-id" };
   const rest = wire.slice(3);
   if (kind === "v") {
@@ -474,7 +489,7 @@ function wordRule(w: string, typed: boolean): OwnRule | null {
 
 /** A home path (first segment an address) or a topic path (anything else not starting with `~`). */
 function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts): LinkParse {
-  const lens = queryLens(query); // the same single `lens=` parameter as object links
+  const lens = queryLens(query); // the same single Lens parameter as object links
   if (typeof lens === "string") return { status: "INVALID", rule: lens };
   const decoded = decodeSegments(wire, 0);
   if (!Array.isArray(decoded)) return decoded;

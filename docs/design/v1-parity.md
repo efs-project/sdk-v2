@@ -123,7 +123,7 @@ counted as v1 not having the feature.
 | Name rules | `encodeName`: NFC, reserved characters `%XX`-escaped | `checkName` (files-name/3 refuses `/ \ # ? % < > " \| : * ;`, a trailing dot, `~efs`, bidi) | DIFFERENT-BY-RULING | – |
 | Word grammar and fold | none | `checkWord`, `foldWord` (interim ASCII fold) | V2-ONLY | L (the ruled NFKC_Casefold) |
 | ENS | `identity('x.eth')` → address | none; a Lens link naming ENS is refused | MISSING | M + ruling |
-| EFS links | none for EFS objects | `link`, `parseLink` (object, path, revision, home, topic, `?lens=`), `@efs/sdk/links` | V2-ONLY | – |
+| EFS links | none for EFS objects | `link`, `parseLink` (object, path, revision, home, topic, v1's `?lenses=` with `?lens=` still read), `@efs/sdk/links` | V2-ONLY | – |
 | web3:// gateway | `efs.raw.router`; no URL builder | reads web3:// locations; no gateway address in efs-deployment/1, no formatter | MISSING | M + a document field |
 | Homes (an address as a place) | none | `homeId`, `openHome`, tags and labels at homes | V2-ONLY | – |
 | Schemas and Types | `EFS_SCHEMA_FIELDS`, `efs.decode(uid)` | `typeIds`, `topicTypesOf`; `recordId`, `typeId`, `positionKey` and `PURPOSES` exported from the root; no generic decode | PARTIAL | M / L |
