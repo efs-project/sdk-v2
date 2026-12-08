@@ -410,6 +410,25 @@ string that an app places in its route, for example after `#/files/`:
   with `{ rule: "reserved-kind", segment: 1 }` whatever follows (a broken escape after it included), so it never has
   another meaning. An app's router takes those routes before it calls `parseLink`. A folder or file named `app` below
   a home or a folder link, and the topic `app`, are unaffected.
+- **Shared paths, behind a flag** (PM 2026-12-08, James's model version 1; not confirmed, so off by default):
+  `parseLink(input, { paths: true })` returns a `PlaceLinkParse`, where a link not starting with `~` is a
+  `PlaceLink` in place of a topic or a home link. A place (`PlaceRef`) is a root path of folded words
+  (`humanode/projects/`) or an address path (`0x…/notes/`). A trailing `/` means a sub-path (`place` only).
+  Without one, the last segment is read as a file's name at its parent (`name`, case kept, files-name/3; a null
+  parent is the root) and, when it can also be a word, as a sub-path (`place`): a reader looks the name up first.
+  A last segment that is neither is the name's refusal (`bad-name`); other path words refuse as `bad-word`.
+  `canonical` folds the path words and keeps the name; a place-only link ends with `/`. `link()` writes `name` when
+  given, else `place`. System links (`~efs/…`) are unchanged, folder path links included. The flag needs a fold
+  (`fold: null` is MISUSE). How a file carries its name at a path (a name tag or a name on the attachment) is still
+  open; the link carries only the text. Shared folders can't be renamed, only aliased (ruled 2026-12-08). Design
+  note: `docs/design/shared-paths.md`.
+- **A place's view** (`readView`, `@efs/sdk/tags`, same flag in spirit): each Lens author's PROPERTY
+  `(place, viewKey())` at one block; the first BOUND one decides (`view: { author, target }`), unless an earlier
+  author's MASKED "no view" stops the search (`ABSENT_PROVEN` with `maskedBy`). `ABSENT_PROVEN` means the app's
+  default. Nobody owns a place: a community's vote is config attested to the path by the community's address, seen
+  when that address is in the reader's Lens. The answer names the config and never opens it. `placeRefId` gives a
+  place's id (a path's topic id, an address's home id; an address path with words below it has none yet).
+  `VIEW_KEY` (`efs/view`) is the SDK's proposal until the contracts note lines up. Writes wait on the model.
 - **Names (files-name/3, contracts 04526b1; `checkName`):** 1–255 bytes of strict UTF-8, byte-exact and
   case-sensitive; no control, none of `/ \ # ? % < > " | : * ;` (a pasted link keeps its meaning, and EFS URL
   syntax keeps its delimiters), no bidi, invisible or noncharacter scalar, no Unicode white space first or last, not
@@ -2230,6 +2249,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PathLink` | interface | A path from a folder named by its id (`~efs/o/<folder>/<name>/…`): that folder's object link, then at least one folder or file name, which keep their case (files-name/3). |
 | `PinMismatch` | interface |  |
 | `PinResult` | type |  |
+| `PlaceLink` | interface | A shared-path link (`parseLink(…, { paths: true })`): one kind for root paths and address paths. |
+| `PlaceLinkParse` | type | `parseLink(…, { paths: true })`'s answer: LinkParse with a PlaceLink where a topic or a home link would be. |
+| `PlaceRef` | type | A shared path (PM 2026-12-08, James's model, version 1; behind `ParseLinkOpts.paths` until it is confirmed): a root path of folded words (`/humanode/projects/`), or an address path (`/0x…/notes/`: the address, then words, maybe none). |
 | `PrincipalDisplay` | type | What a person should see for a principal (an author in a Lens, a row's `author`): - address: a key principal is its account's address, EIP-55 checksummed (the padded `0x0000…` id is never shown); - contract: a contract principal of this Realm, matched to an address you name (`contracts`, such as the Safe whose home you are showing) by recomputing it here: a contract principal is a hash, so it is never read back or guessed; - principal: anything else, as its id (lowercase): a contract principal you didn't name, another kind, the zero word. |
 | `PrincipalId` | type | Compile-time brands only: plain strings at runtime, so results stay structured-clone-safe. |
 | `ProtocolLimits` | interface |  |
@@ -2277,6 +2299,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ObjectLink` | interface | An object by subject id. |
 | `ParseLinkOpts` | interface |  |
 | `PathLink` | interface | A path from a folder named by its id (`~efs/o/<folder>/<name>/…`): that folder's object link, then at least one folder or file name, which keep their case (files-name/3). |
+| `PlaceLink` | interface | A shared-path link (`parseLink(…, { paths: true })`): one kind for root paths and address paths. |
+| `PlaceLinkParse` | type | `parseLink(…, { paths: true })`'s answer: LinkParse with a PlaceLink where a topic or a home link would be. |
+| `PlaceRef` | type | A shared path (PM 2026-12-08, James's model, version 1; behind `ParseLinkOpts.paths` until it is confirmed): a root path of folded words (`/humanode/projects/`), or an address path (`/0x…/notes/`: the address, then words, maybe none). |
 | `RealmRef` | interface |  |
 | `RealmRule` | type |  |
 | `RealmSplit` | type |  |
@@ -2565,6 +2590,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `pathIds` | function | Every prefix's topic id, from the root word down: ids[k] is the topic of the first k + 1 words. |
 | `placeCount` | function | A place's two counts, for one of two lists, never both: exactly at the place, or with `below: true` strictly below it (statements at its proper descendants; the place itself is left out). |
 | `placeId` | function | A place's id (and whether it is a topic). |
+| `placeRefId` | function | A place's id: a root path's is its topic id (the word page, then topic/1 records), an address's is its home id. |
 | `planBroader` | function | Plan "this topic is narrower than that one" (or, with `remove`, take yours back). |
 | `planDeny` | const | Plan "not this" for each target at this topic (or home), with number n < 0 (default −1). |
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
@@ -2573,6 +2599,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
+| `readView` | function | A place's view config under a Lens: the first Lens author with a view at the place, unless an earlier one's "no view" stops the search. |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
@@ -2591,6 +2618,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
 | `untagAction` | function | Back to "said nothing": a TAG RELEASE of your own statement. |
+| `VIEW_KEY` | const | The property key text a place's view is stated under (`propertyKey(VIEW_KEY)`). |
+| `viewKey` | const | The view's property key: `propertyKey(VIEW_KEY)`. |
 | `wordPage` | function | Every place whose own word is `word`: its root topic /<word> first, then each registered path ending in it. |
 | `wordPageId` | function | A word's page (and the root-level topic /<word>): the topic-word/1 record of its bytes. |
 | `BroaderInput` | interface |  |
@@ -2620,6 +2649,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NameOpts` | interface |  |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
+| `PlaceView` | interface | The view the Lens chose: who stated it and what it points at (a file subject or a record). |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
@@ -2651,6 +2681,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type |  |
+| `ViewOpts` | interface |  |
+| `ViewResult` | type |  |
 | `WordSynonyms` | interface |  |
 
 #### `@efs/sdk/web`

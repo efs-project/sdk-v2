@@ -95,6 +95,32 @@ export interface PathLink {
   /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the default above. */
   lens?: Lens;
 }
+/**
+ * A shared path (PM 2026-12-08, James's model, version 1; behind `ParseLinkOpts.paths` until it is confirmed): a root
+ * path of folded words (`/humanode/projects/`), or an address path (`/0x…/notes/`: the address, then words, maybe
+ * none). Nobody owns a path; its id comes from its words.
+ */
+export type PlaceRef =
+  | { kind: "path"; words: readonly string[] }
+  | { kind: "address"; address: Address; words: readonly string[] };
+/**
+ * A shared-path link (`parseLink(…, { paths: true })`): one kind for root paths and address paths. A link that ends
+ * with "/" names a sub-path (`place` only). Otherwise its last segment is read as a name at its parent (`name`, case
+ * kept; a null parent is the root), and also as a sub-path when it can be one (`place`): a reader looks the name up
+ * first and, when nothing is there, opens the sub-path. At least one of the two is present. `link` writes `name` when
+ * it is given, else `place` with its trailing "/". How a file carries a name at a path is still open (James
+ * 2026-12-08: a name tag on the file, a name on the attachment, or both); the link only carries the text, checked
+ * against files-name/3. A folder can't be renamed, only aliased (ruled 2026-12-08).
+ */
+export interface PlaceLink {
+  kind: "place";
+  /** The link read as a path: every segment a folded word. */
+  place?: PlaceRef;
+  /** The link read as a file's name (files-name/3, case kept) at its parent path; `parent: null` is the root. */
+  name?: { parent: PlaceRef | null; name: string };
+  /** The sharer's Lens (`?lenses=`; `?lens=` reads too), when it differs from the route's default. */
+  lens?: Lens;
+}
 /** One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. */
 export type FoldStep = (
   segment: string,
@@ -105,6 +131,12 @@ export interface ParseLinkOpts {
    * opens `cars/tesla` and `canonical` is the folded link. `null`: no fold, `segments` only and no `words`.
    */
   fold?: FoldStep | null;
+  /**
+   * The shared-path grammar (PM 2026-12-08), off by default until James confirms the model: a link that does not
+   * start with `~` is a PlaceLink (a root path, or an address path) in place of a topic or a home link. System links
+   * (`~efs/…`) are unchanged. Needs a fold: `fold: null` is MISUSE.
+   */
+  paths?: boolean;
 }
 
 /**
@@ -117,6 +149,7 @@ export type LinkTarget =
   | RevisionLink
   | TopicLink
   | HomeLink
+  | PlaceLink
   | { kind: "file"; subject: SubjectId }
   | { kind: "revision"; recordId: RecordId; file?: SubjectId };
 
@@ -167,6 +200,18 @@ export type LinkParse =
       word?: undefined;
       code?: undefined;
     };
+
+/**
+ * `parseLink(…, { paths: true })`'s answer: LinkParse with a PlaceLink where a topic or a home link would be. The
+ * refusals are LinkParse's own.
+ */
+export type PlaceLinkParse =
+  | {
+      status: "OK";
+      target: ObjectLink | PathLink | RevisionLink | PlaceLink;
+      canonical: string;
+    }
+  | Exclude<LinkParse, { status: "OK" }>;
 
 /**
  * Why a topic segment is refused (LinkParse `detail` for `bad-word`): the chain's word rules (each with its `code`)
@@ -261,6 +306,17 @@ export function link(target: LinkTarget): string {
       .join("/");
     return path + lensQuery(target.lens);
   }
+  if (target.kind === "place") {
+    if (target.name) {
+      const c = checkName(target.name.name);
+      if (c.status !== "VALID")
+        throw misuse(`link: the place link's name is not a ${NAME_PROFILE} name`);
+      const parent = target.name.parent === null ? [] : placeWire(target.name.parent);
+      return [...parent, wireSegment(c.bytes)].join("/") + lensQuery(target.lens);
+    }
+    if (target.place) return `${placeWire(target.place).join("/")}/${lensQuery(target.lens)}`;
+    throw misuse("link: a place link has a place or a name");
+  }
   if (target.kind === "home") {
     if (!ADDRESS.test(target.address)) throw misuse("link: a home is a 20-byte address");
     const names = wireNames(target.names, "home");
@@ -283,6 +339,24 @@ export function link(target: LinkTarget): string {
   }
   const base = `${LINK_PREFIX}/o/${id.toLowerCase()}`;
   return base + lensQuery(target.kind === "object" ? target.lens : undefined);
+}
+
+/** A place's segments in the canonical wire form: its address, if any, then its folded words. MISUSE for a bad one. */
+function placeWire(place: PlaceRef): string[] {
+  if (place === null || typeof place !== "object" || !Array.isArray(place.words))
+    throw misuse("link: a place is { kind: 'path', words } or { kind: 'address', address, words }");
+  const words = place.words.map((w, i) => {
+    const r = wordRule(w, false);
+    if (r) throw misuse(`link: place word ${i} breaks a word rule (${r})`, { segment: i });
+    return wireSegment(utf8Encode(w));
+  });
+  if (place.kind === "address") {
+    if (!ADDRESS.test(place.address)) throw misuse("link: a place's address is a 20-byte address");
+    return [place.address.toLowerCase(), ...words];
+  }
+  if (place.kind !== "path") throw misuse("link: a place is a path or an address path");
+  if (words.length === 0) throw misuse("link: a path has at least one word");
+  return words;
 }
 
 /** Folder and file names in the canonical wire form, or MISUSE for one that is not a files-name/3 name. */
@@ -350,20 +424,29 @@ function decodeOnce(s: string): string | null {
  * Parse a link string from a route. A leading "/" is ignored. Splitting happens before decoding (one decode per
  * segment, as for paths), so an escaped `%2F` is never a separator.
  */
-export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse {
+export function parseLink(input: string, o: ParseLinkOpts & { paths: true }): PlaceLinkParse;
+export function parseLink(input: string, o?: ParseLinkOpts & { paths?: false }): LinkParse;
+export function parseLink(input: string, o?: ParseLinkOpts): LinkParse | PlaceLinkParse;
+export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse | PlaceLinkParse {
+  if (o.paths && o.fold === null)
+    throw misuse(
+      "parseLink: the shared-path grammar (paths) folds its words: pass a fold, not null",
+    );
   const raw = input.startsWith("/") ? input.slice(1) : input;
   if (raw === "") return { status: "INVALID", rule: "empty" };
   if (raw.includes("#")) return { status: "INVALID", rule: "fragment" };
   const q = raw.indexOf("?");
   const path = q < 0 ? raw : raw.slice(0, q);
   const wire = path.split("/");
-  if (wire.length > 1 && wire[wire.length - 1] === "") wire.pop(); // one trailing "/" is ignored
+  const slash = wire.length > 1 && wire[wire.length - 1] === "";
+  if (slash) wire.pop(); // one trailing "/" is ignored (in the shared-path grammar it says "a sub-path")
   if (wire.some((x) => x === "")) return { status: "INVALID", rule: "empty-segment" };
   // Route on the decoded first segment, so `%7Eefs` is the system's too.
   const head = parseSegment(wire[0] as string);
   const headText = head.ok ? (decodeScalars(head.bytes)?.text ?? "") : "";
   const query = q >= 0 ? raw.slice(q + 1) : undefined;
-  if (!headText.startsWith("~")) return parsePlace(wire, query, o);
+  if (!headText.startsWith("~"))
+    return o.paths ? parseSharedPath(wire, slash, query, o) : parsePlace(wire, query, o);
   // `~efs/<kind>/<id>`; after an object id, names may follow (a path link). The kind is read before anything after
   // it, so a reserved kind is refused whatever follows.
   const sys = wire.slice(0, 2).map(decodeOnce);
@@ -487,6 +570,97 @@ function wordRule(w: string, typed: boolean): OwnRule | null {
   return null;
 }
 
+/**
+ * One topic segment checked: the typed rules, then (with a fold) the fold, the link grammar's rules on what it
+ * produced and the chain's whole grammar. The folded word (the typed segment when there is no fold), or the refusal.
+ */
+function wordAt(i: number, seg: string, step: FoldStep | undefined): string | LinkParse {
+  const bad = (detail: WordDetail, code?: number): LinkParse => ({
+    status: "INVALID",
+    rule: "bad-word",
+    segment: i,
+    detail,
+    word: seg,
+    ...(code !== undefined ? { code } : {}),
+  });
+  const typed = wordRule(seg, true);
+  if (typed) return bad(typed, RULE_CODE[typed]);
+  if (!step) return seg;
+  const f = step(seg);
+  if (!f.ok) return { ...(bad("fold-refused") as object), foldRule: f.rule } as LinkParse;
+  // What the fold produced is a word: the link grammar's names first, then the chain's whole grammar, so a link
+  // never names a word the chain can't hold (a bidi override, a joiner, a backslash, a no-break space…).
+  const after = wordRule(f.word, false);
+  if (after) return bad(after, RULE_CODE[after]);
+  const chain = checkWord(f.word);
+  if (!chain.ok) {
+    const detail = CODE_NAME[chain.code];
+    // checkWord returns only the chain's codes, each named here (test/link-vectors.test.ts): never a raw code
+    if (!detail) throw new EfsFault("INVARIANT", `link: word code ${chain.code} has no detail`);
+    return bad(detail, chain.code);
+  }
+  return f.word;
+}
+
+/**
+ * The shared-path grammar (`paths: true`): an address path (first segment an address) or a root path. Every segment
+ * but the last is a folded word. With a trailing "/" the last is a word too (a sub-path); without one it is read as a
+ * name at its parent and, when it can be, as a word as well. A last segment that is neither is the name's refusal.
+ */
+function parseSharedPath(
+  wire: string[],
+  slash: boolean,
+  query: string | undefined,
+  o: ParseLinkOpts,
+): PlaceLinkParse {
+  const lens = queryLens(query);
+  if (typeof lens === "string") return { status: "INVALID", rule: lens };
+  const decoded = decodeSegments(wire, 0);
+  if (!Array.isArray(decoded)) return decoded as PlaceLinkParse;
+  const step = o.fold ?? foldWord;
+  const first = decoded[0] as string;
+  const address = HOME_SEGMENT.test(first) ? (first.toLowerCase() as Address) : undefined;
+  const at = address ? 1 : 0;
+  const placeOf = (words: string[]): PlaceRef =>
+    address ? { kind: "address", address, words } : { kind: "path", words };
+  const ok = (t: Omit<PlaceLink, "kind" | "lens">): PlaceLinkParse => {
+    const target: PlaceLink = { kind: "place", ...t, ...(lens ? { lens } : {}) };
+    return { status: "OK", target, canonical: link(target) };
+  };
+  const last = decoded.length - 1;
+  // The address alone, or a sub-path: every segment after the address is a word.
+  const wordsTo = (end: number): string[] | PlaceLinkParse => {
+    const words: string[] = [];
+    for (let i = at; i < end; i++) {
+      const w = wordAt(i, decoded[i] as string, step);
+      if (typeof w !== "string") return w as PlaceLinkParse;
+      words.push(w);
+    }
+    return words;
+  };
+  if (slash || (address !== undefined && last === 0)) {
+    const words = wordsTo(decoded.length);
+    return Array.isArray(words) ? ok({ place: placeOf(words) }) : words;
+  }
+  const parentWords = wordsTo(last);
+  if (!Array.isArray(parentWords)) return parentWords;
+  const seg = decoded[last] as string;
+  const c = checkName(seg);
+  const w = wordAt(last, seg, step);
+  if (c.status !== "VALID" && typeof w !== "string")
+    return {
+      status: "INVALID",
+      rule: "bad-name",
+      segment: last,
+      detail: c.status === "INVALID" ? c.rule : c.status,
+    };
+  const parent = address || parentWords.length > 0 ? placeOf(parentWords) : null;
+  return ok({
+    ...(c.status === "VALID" ? { name: { parent, name: c.text } } : {}),
+    ...(typeof w === "string" ? { place: placeOf([...parentWords, w]) } : {}),
+  });
+}
+
 /** A home path (first segment an address) or a topic path (anything else not starting with `~`). */
 function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts): LinkParse {
   const lens = queryLens(query); // the same single Lens parameter as object links
@@ -507,35 +681,13 @@ function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts)
   }
   const step = o.fold === null ? undefined : (o.fold ?? foldWord);
   const words: string[] = [];
-  const bad = (i: number, seg: string, detail: WordDetail, code?: number): LinkParse => ({
-    status: "INVALID",
-    rule: "bad-word",
-    segment: i,
-    detail,
-    word: seg,
-    ...(code !== undefined ? { code } : {}),
-  });
   for (const [i, seg] of decoded.entries()) {
-    const typed = wordRule(seg, true);
-    if (typed) return bad(i, seg, typed, RULE_CODE[typed]);
     // Grammar only (fold: null): the typed text is not a word yet, and what the chain refuses in it depends on the
     // fold (one may remove a bidi control or a joiner), so only the fold-independent rules apply; every read and
     // planner folds and checks the word in full before it becomes an id.
-    if (!step) continue;
-    const f = step(seg);
-    if (!f.ok) return { ...(bad(i, seg, "fold-refused") as object), foldRule: f.rule } as LinkParse;
-    // What the fold produced is a word: the link grammar's names first, then the chain's whole grammar, so a link
-    // never names a word the chain can't hold (a bidi override, a joiner, a backslash, a no-break space…).
-    const after = wordRule(f.word, false);
-    if (after) return bad(i, seg, after, RULE_CODE[after]);
-    const chain = checkWord(f.word);
-    if (!chain.ok) {
-      const detail = CODE_NAME[chain.code];
-      // checkWord returns only the chain's codes, each named here (test/link-vectors.test.ts): never a raw code
-      if (!detail) throw new EfsFault("INVARIANT", `link: word code ${chain.code} has no detail`);
-      return bad(i, seg, detail, chain.code);
-    }
-    words.push(f.word);
+    const w = wordAt(i, seg, step);
+    if (typeof w !== "string") return w;
+    if (step) words.push(w);
   }
   const target: TopicLink = {
     kind: "topic",

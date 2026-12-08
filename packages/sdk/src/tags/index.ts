@@ -112,3 +112,5 @@ export {
   untagAction,
   wordPageId,
 } from "./topics.js";
+export type { PlaceView, ViewOpts, ViewResult } from "./view.js";
+export { placeRefId, readView, VIEW_KEY, viewKey } from "./view.js";
