@@ -159,13 +159,11 @@ describe("folderNames: the spec's order, never a stranger", () => {
 
   it("refuses what can never work, before any read", async () => {
     await expect(folderNames(efs, [])).rejects.toMatchObject({ code: "MISUSE" });
-    const many = Array.from({ length: 33 }, () => ({ folder: `0x${"11".repeat(32)}` as RecordId }));
-    await expect(folderNames(efs, many)).rejects.toMatchObject({ code: "MISUSE" });
-    await expect(
-      folderNames(efs, [{ folder: `0x${"11".repeat(32)}` as RecordId }], { scan: 17 }),
-    ).rejects.toMatchObject({
-      code: "MISUSE",
-    });
+    // Any number of folders a call (PM 2026-12-08); `scan` stops at the index's uint16 count.
+    for (const scan of [0, 65_536])
+      await expect(
+        folderNames(efs, [{ folder: `0x${"11".repeat(32)}` as RecordId }], { scan }),
+      ).rejects.toMatchObject({ code: "MISUSE" });
   });
 });
 

@@ -356,7 +356,7 @@ describe("names reads take their batch size from the transport (PM 2026-12-08)",
     return {
       port,
       chainId: 1,
-      send: async (rs) => {
+      send: async (rs: readonly unknown[]) => {
         sizes.push(rs.length);
         return rs.map(() => ({ ok: true as const, result: "0x" }));
       },
