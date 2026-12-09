@@ -2207,8 +2207,9 @@ Biomapper (`test/integrations-boundary.test.ts`).
   UNCHANGED (already this vote, or no vote to take back). They are named only when the code that could have said
   them is pinned: a vote calls the gate, and a gate's revert data passes straight through the counter, so any gate
   can answer with the counter's own errors and made-up arguments. A vote's refusal is trusted only when the counter
-  and the gate are both pinned code (`KNOWN_COUNTERS`, and a TEST or VERIFIED_HUMANS entry of `KNOWN_GATES`); a
-  retract never calls the gate, so only the counter must be. Otherwise the plan is REFUSED with `said`, the decoded
+  is pinned code (`KNOWN_COUNTERS`) and the open labelled the gate TEST or VERIFIED_HUMANS (the decision that checked
+  its chain, address, log and counter, never a code hash alone: a gate may call further, as BiomapperGate calls the
+  log its code names); a retract never calls the gate, so only the counter must be. Otherwise the plan is REFUSED with `said`, the decoded
   error's name: show it as the gate's word ("the gate refused this vote"), never as a fact. PLANNED carries the review: `text` ("Vote "Dawn"", "Change
   your vote from "Dawn" to "Dusk""), `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin

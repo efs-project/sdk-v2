@@ -349,7 +349,12 @@ describe("a counter poll behind the Biomapper gate (Humanode's mock behind it)",
       codehash: art.contracts.BiomapperGate.byChain["14853"].runtimeCodeHash.toLowerCase(),
       label: "CUSTOM",
     });
-    expect((await planVote(efs, { account: V3, poll: p, choice: 1 })).status).toBe("NOT_ELIGIBLE");
+    // a CUSTOM gate's refusal is its word, not a fact: BiomapperGate calls the log its code names, and here that
+    // address holds the mock, on a chain the pin is not for
+    expect(await planVote(efs, { account: V3, poll: p, choice: 1 })).toMatchObject({
+      status: "REFUSED",
+      said: "NotEligible",
+    });
     await biomap(V3);
     const r = await vote(p, V3, 1);
     expect(r.status === "PLANNED" && r.sent.status).toBe("COMMITTED");
