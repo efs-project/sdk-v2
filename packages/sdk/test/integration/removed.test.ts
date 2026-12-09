@@ -18,7 +18,14 @@ import {
 } from "../../src/files/entries.ts";
 import type { FolderRef } from "../../src/files/folders.ts";
 import { publish } from "../../src/files/plan.ts";
-import { listRemoved, type RemovedRow } from "../../src/files/removed.ts";
+import {
+  HISTORY_WALK_VERSIONS,
+  type HistoryResume,
+  listRemoved,
+  MAX_HISTORY_VERSIONS,
+  type RemovedPage,
+  type RemovedRow,
+} from "../../src/files/removed.ts";
 import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
 import { hideEntry, releaseEntry } from "./recipes.ts";
@@ -282,6 +289,11 @@ const admit = async (input: Parameters<typeof w.planActions>[0]) => {
   if (p.status !== "PLANNED") throw new Error(`not planned: ${p.status}`);
   expect((await w.run(p.plan)).reconcile?.outcome).toBe("COMMITTED");
 };
+/** A PRESENT removed page, or the test fails. */
+const present = (p: RemovedPage) => {
+  if (p.status !== "PRESENT") throw new Error(p.status);
+  return p;
+};
 /** My row for `name` in the removed list. */
 const rowOf = async (name: string) => {
   const page = await listRemoved(efs, { folder, author: me });
@@ -361,6 +373,85 @@ describe("removed entries under the tag release's rules (fixture)", () => {
     const deep = await planRestoreEntries(efs, w, { entries: [{ folder, name: "deeper.txt" }] });
     if (deep.status !== "PLANNED") throw new Error(deep.status);
     expect(deep.review.entries[0]?.target).toMatchObject({ kind: "file" });
+  });
+
+  it("the walk's budget is the caller's: raised, the same row is KNOWN; resumed, the walk continues where it stopped", async () => {
+    const short = present(await listRemoved(efs, { folder, author: me }));
+    const row = short.rows.find((x) => x.name === "deeper.txt");
+    if (row?.last !== "UNKNOWN") throw new Error("expected the default budget to stop");
+    // the reason names the option, and the row carries where the walk stopped
+    expect(row.reason).toMatchObject({ code: "LIMIT_EXCEEDED", retry: "after-replan" });
+    expect(row.reason.detail).toMatch(/historyVersions/);
+    expect(row.resume).toMatchObject({ v: 1, walked: HISTORY_WALK_VERSIONS });
+    const file = (short.rows.find((x) => x.name === "deeper.txt") as { position: Hex }).position;
+    expect(file).toBe(row.position);
+    // raised past the history's 34 versions
+    const raised = present(await listRemoved(efs, { folder, author: me }, { historyVersions: 40 }));
+    const known = raised.rows.find((x) => x.name === "deeper.txt");
+    expect(known).toMatchObject({ last: "KNOWN", target: { kind: "file" } });
+    // resumed: the budget counts from where the walk stopped, so 8 more versions reach it
+    const resumed = present(
+      await listRemoved(
+        efs,
+        { folder, author: me },
+        { historyVersions: 8, historyResume: [row.resume as HistoryResume] },
+      ),
+    );
+    expect(resumed.rows.find((x) => x.name === "deeper.txt")).toEqual(known);
+    // ... and a resume point that is too short stops again, further on
+    const again = present(
+      await listRemoved(
+        efs,
+        { folder, author: me },
+        { historyVersions: 1, historyResume: [row.resume as HistoryResume] },
+      ),
+    ).rows.find((x) => x.name === "deeper.txt");
+    expect(again).toMatchObject({ last: "UNKNOWN", resume: { walked: HISTORY_WALK_VERSIONS + 1 } });
+    // Unguarded, the restore takes the same budget.
+    const restore = await planRestoreEntries(
+      efs,
+      unguarded(),
+      { entries: [{ folder, name: "deeper.txt" }] },
+      { historyVersions: 40 },
+    );
+    if (restore.status !== "PLANNED") throw new Error(restore.status);
+    expect(restore.review.entries[0]?.target).toEqual((known as { target: unknown }).target);
+  });
+
+  it("a resume point read under an older head is ignored: a newer BIND would otherwise be skipped", async () => {
+    const row = present(await listRemoved(efs, { folder, author: me })).rows.find(
+      (x) => x.name === "deeper.txt",
+    );
+    if (row?.last !== "UNKNOWN" || !row.resume) throw new Error("expected a resume point");
+    // The name gets a new file and loses it again: its last BIND is now newer than the resume point.
+    const made = await run(
+      planCreateFile(efs, w, { folder, name: "deeper.txt", content: text("newer") }) as never,
+    );
+    await run(planRemoveEntries(efs, w, { entries: [{ folder, name: "deeper.txt" }] }) as never);
+    const r = present(
+      await listRemoved(
+        efs,
+        { folder, author: me },
+        { historyVersions: 40, historyResume: [row.resume] },
+      ),
+    );
+    // Resumed from the old point, the walk would pass the new BIND and name the old file.
+    expect(r.rows.find((x) => x.name === "deeper.txt")).toMatchObject({
+      state: "RELEASED",
+      last: "KNOWN",
+      target: made["file"],
+    });
+  });
+
+  it("the budget is a whole number from 1 to MAX_HISTORY_VERSIONS (historyAt's uint16 hop count, two hops a version)", async () => {
+    expect(MAX_HISTORY_VERSIONS).toBe(32_767);
+    for (const bad of [0, -1, 1.5, MAX_HISTORY_VERSIONS + 1, Number.NaN])
+      await expect(
+        listRemoved(efs, { folder, author: me }, { historyVersions: bad }),
+      ).rejects.toMatchObject({ code: "MISUSE" });
+    await expect(
+      listRemoved(efs, { folder, author: me }, { historyResume: [{ v: 2 } as never] }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
   });
 });
 

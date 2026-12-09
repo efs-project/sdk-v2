@@ -38,12 +38,43 @@ import {
  * - KNOWN: the target of its last BIND, which Restore binds again;
  * - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is
  *   nothing to restore, and Unhide (planUnhideEntries) removes the hide;
- * - UNKNOWN: the history is deeper than the walk's bound, or the endpoint can't walk it (`reason`); never a guess.
+ * - UNKNOWN: the walk's budget ran out (`resume` says where it stopped; pass it back as `historyResume`, or raise
+ *   `historyVersions`), or the reader can't walk it (`reason`); never a guess.
  */
 export type LastBound =
   | { last: "KNOWN"; target: EntryTarget }
   | { last: "NEVER_BOUND" }
-  | { last: "UNKNOWN"; reason: Reason };
+  | { last: "UNKNOWN"; reason: Reason; resume?: HistoryResume };
+
+/**
+ * Where a history walk stopped when its budget ran out: pass it back (`historyResume`) and the walk continues from
+ * there with a fresh budget, counting on from `walked`. It holds only for the head it was read under: when the entry's
+ * head has moved since (another statement there), it is ignored and the walk starts again from the head.
+ */
+export interface HistoryResume {
+  v: 1;
+  /** The binding the walk is over. */
+  key: Hex;
+  /** The head the walk started from (its revision and previous admission, in decimal). */
+  head: { revision: string; prevAdmission: string };
+  /** The next version to read: the admission (decimal), the revision it has, and the state after it. */
+  asOf: string;
+  revision: string;
+  state: "MASKED" | "RELEASED";
+  /** Versions read so far. */
+  walked: number;
+}
+
+/** How far a history walk may go: `historyVersions` per call (default HISTORY_WALK_VERSIONS), from a resume point. */
+export interface HistoryWalkOpts {
+  /**
+   * The most versions one call reads back from a removed head before it answers UNKNOWN with a resume point: a
+   * whole number from 1 to MAX_HISTORY_VERSIONS, default HISTORY_WALK_VERSIONS (32). Each version is one read.
+   */
+  historyVersions?: number;
+  /** Resume points from earlier UNKNOWN rows: the walk over each continues where it stopped. */
+  historyResume?: readonly HistoryResume[];
+}
 
 export type RemovedRow = {
   name: string;
@@ -70,7 +101,7 @@ export interface RemovedCursor {
   after?: string;
 }
 
-export interface ListRemovedOpts extends CallOpts {
+export interface ListRemovedOpts extends CallOpts, HistoryWalkOpts {
   /** Scope entries scanned per page (bound or not), default 50, at most 64. */
   limit?: number;
   cursor?: RemovedCursor;
@@ -169,6 +200,7 @@ export async function listRemoved(
   const limit = o.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT)
     throw misuse(`limit is a whole number from 1 to ${MAX_LIMIT}`);
+  const walk = historyBudget(o);
   const author = lower(input.author) as PrincipalId;
   const query = queryOf(subject, author);
   if (
@@ -404,6 +436,7 @@ export async function listRemoved(
               basis,
               bindingKey(author, x.position),
               x.head,
+              walk,
             );
             if (!last.ok) return last;
             const state = headState(x.head.state) as "RELEASED" | "MASKED";
@@ -506,10 +539,46 @@ const MAY_PRECEDE: Readonly<Record<"MASKED" | "RELEASED", readonly string[]>> = 
   MASKED: ["BOUND", "MASKED", "RELEASED"],
   RELEASED: ["BOUND", "MASKED"],
 };
-/** The most versions the walk reads back from a removed head before it answers UNKNOWN for that entry. */
+/**
+ * The default budget: the versions one call reads back from a removed head before it answers UNKNOWN with a resume
+ * point. A default, not a limit: the caller raises it (historyVersions) or resumes (historyResume). Each version is
+ * one read, so the default keeps a listing of many deep histories to a bounded number of calls.
+ */
 export const HISTORY_WALK_VERSIONS = 32;
-/** historyAt's own bound: its walk from the live head, plus the hops a mask takes to find its last BIND's kind. */
-const HISTORY_HOPS = 2 * HISTORY_WALK_VERSIONS;
+/**
+ * The chain's own bound on one walk: LedgerViews.historyAt counts its hops in a uint16 and walks from the live head,
+ * and this walk asks two hops a version (the version, and the hops a mask takes to find its last BIND's kind), so a
+ * history read back as far as ⌊65,535 / 2⌋ versions in all. Past it the reader itself answers UNKNOWN.
+ */
+export const MAX_HISTORY_VERSIONS = 32_767;
+const MAX_HOPS = 65_535;
+
+/** @internal Checks HistoryWalkOpts (MISUSE) and indexes the resume points by binding. */
+export function historyBudget(o: HistoryWalkOpts): {
+  budget: number;
+  from: Map<string, HistoryResume>;
+} {
+  const budget = o.historyVersions ?? HISTORY_WALK_VERSIONS;
+  if (!Number.isInteger(budget) || budget < 1 || budget > MAX_HISTORY_VERSIONS)
+    throw misuse(`historyVersions is a whole number from 1 to ${MAX_HISTORY_VERSIONS}`);
+  const from = new Map<string, HistoryResume>();
+  for (const r of o.historyResume ?? []) {
+    const ok =
+      r &&
+      r.v === 1 &&
+      /^0x[0-9a-fA-F]{64}$/.test(r.key ?? "") &&
+      [r.head?.revision, r.head?.prevAdmission, r.asOf, r.revision].every(
+        (x) => typeof x === "string" && /^\d+$/.test(x),
+      ) &&
+      (r.state === "MASKED" || r.state === "RELEASED") &&
+      Number.isInteger(r.walked) &&
+      r.walked >= 1 &&
+      r.walked < MAX_HISTORY_VERSIONS;
+    if (!ok) throw misuse("historyResume takes the resume points this SDK returned (v: 1)");
+    from.set(lower(r.key), r);
+  }
+  return { budget, from };
+}
 const contradiction = (detail: string): Step<never> => ({
   ok: false,
   retryElsewhere: true,
@@ -537,34 +606,76 @@ export async function lastBoundTarget(
   basis: Basis,
   key: Hex,
   head: { state: number; prevAdmission: bigint; revision: bigint | number },
+  walk: { budget: number; from: ReadonlyMap<string, HistoryResume> } = {
+    budget: HISTORY_WALK_VERSIONS,
+    from: new Map(),
+  },
 ): Promise<Step<LastBound>> {
   const d = ctx.efs.deployment;
   let state = headState(head.state);
   let asOf = BigInt(head.prevAdmission);
   let revision = BigInt(head.revision);
   if (state !== "MASKED" && state !== "RELEASED") return contradiction("the entry is not removed");
-  for (let walked = 0; ; walked++) {
+  const started = { revision: revision.toString(), prevAdmission: asOf.toString() };
+  let walked = 0;
+  // A resume point for this binding, read under this same head, continues the walk; any other starts it again.
+  const at = walk.from.get(lower(key));
+  if (
+    at &&
+    at.head.revision === started.revision &&
+    at.head.prevAdmission === started.prevAdmission
+  ) {
+    state = at.state;
+    asOf = BigInt(at.asOf);
+    revision = BigInt(at.revision);
+    walked = at.walked;
+  }
+  const stop = walked + walk.budget;
+  for (; ; walked++) {
     if (asOf === 0n) {
       // The first version: only a hide can begin a history with nothing before it.
       if (state !== "MASKED" || revision !== 1n)
         return contradiction("a removed entry's history has no bound version");
       return { ok: true, value: { last: "NEVER_BOUND" } };
     }
-    if (walked === HISTORY_WALK_VERSIONS)
+    if (walked === stop || walked === MAX_HISTORY_VERSIONS)
       return {
         ok: true,
         value: {
           last: "UNKNOWN",
-          reason: reason(
-            "LIMIT_EXCEEDED",
-            "never",
-            `the entry's history is more than ${HISTORY_WALK_VERSIONS} versions deep`,
-          ),
+          reason:
+            walked === MAX_HISTORY_VERSIONS
+              ? reason(
+                  "LIMIT_EXCEEDED",
+                  "never",
+                  `the entry's history is more than ${MAX_HISTORY_VERSIONS} versions deep, past what LedgerViews.historyAt walks`,
+                )
+              : reason(
+                  "LIMIT_EXCEEDED",
+                  "after-replan",
+                  `the walk read ${walked} versions back and stopped: raise historyVersions, or pass resume back as historyResume`,
+                ),
+          ...(walked === MAX_HISTORY_VERSIONS
+            ? {}
+            : {
+                resume: {
+                  v: 1,
+                  key: lower(key) as Hex,
+                  head: started,
+                  asOf: asOf.toString(),
+                  revision: revision.toString(),
+                  state,
+                  walked,
+                },
+              }),
         },
       };
     ctx.requests += 1;
+    // Two hops a version the call may reach (the version, and the hops a mask takes back to its last BIND's kind),
+    // never fewer than the 64 a default walk always asked: historyAt walks no further than it needs.
+    const hops = Math.min(MAX_HOPS, Math.max(2 * HISTORY_WALK_VERSIONS, 2 * stop));
     const [out] = await callsAt(s, basis.blockHash, [
-      call(d.readers.ledgerViews, ledgerViewsAbi, "historyAt", [d.ledger, key, asOf, HISTORY_HOPS]),
+      call(d.readers.ledgerViews, ledgerViewsAbi, "historyAt", [d.ledger, key, asOf, hops]),
     ]);
     const h = decode<[number, RawHead]>(ledgerViewsAbi, "historyAt", out);
     if (!h.ok) return h;

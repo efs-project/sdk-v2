@@ -1,6 +1,6 @@
 # Limits register (SDK v0.1)
 
-At sdk-v2 main 9788128 (contracts 615b511, efs-gas-model/2).
+At sdk-v2 main 9788128 (contracts 615b511, efs-gas-model/2); the removed-entry walk and the span tree rows as changed after it (PM 2026-12-08).
 
 Every fixed number a caller of `@efs/sdk` can run into: a refusal, a truncated or partial result, or a cap on what one
 call does. Internal chunk sizes a caller never sees (batching inside one read) are left out. James reviews this before
@@ -43,7 +43,8 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | Folder page | 1 to 64 rows, default 50 | chain (one Lens resolution, one header read) | one page fits one read | *continue* | |
 | `listFolderAll` | 1,000 rows (up to 10,000), 1,000 pages a call | SDK | a bound per call, not on the listing | `maxRows`; *continue* | Flag: 10,000 has no stated reason |
 | Removed-entries page | 1 to 64 | chain (reader batch) | | *continue* | |
-| Removed entry's last version | 32 versions of history | SDK | — | no (UNKNOWN, `LIMIT_EXCEEDED`) | **Flag: a refusal of data the chain holds; should become a raisable budget** |
+| Removed entry's last version | 32 versions of history a call (`HISTORY_WALK_VERSIONS`) | SDK | each version is one read: a listing of many deep histories stays bounded per call | `historyVersions` (to 32,767); *continue* (`resume` → `historyResume`) | |
+| History walk in all | 32,767 versions (`MAX_HISTORY_VERSIONS`) | chain (`LedgerViews.historyAt` counts hops in a uint16, two a version) | the reader's own bound | no | |
 | `revisionHistory` page | 1 to 100, default 32 | SDK | a bound per call | *continue* | Flag: 100 has no stated reason |
 | `fileVersions` page | 1 to 150 | gas (`reads.recommended.prague.maxRows`) | | *continue* | always the prague row, whatever the schedule |
 | Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch) | | *continue* | the lookup page clamps over 64 silently; the others refuse with MISUSE |
@@ -54,7 +55,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | `fileNames` / `folderNames` | 32 per call; scan 1 to 16 | SDK | — | call again | Flag: no stated reason |
 | Languages per name read | 8 | SDK | — | no | Flag |
 | Other locations of a file | 32 listed (oldest 16 + newest 16) | SDK | a bound on gateway probes | no (`note` says so) | Flag |
-| File span tree | depth 64; node budget ⌈length/8160 + 2⌉ × 65 | SDK | a hostile tree can't loop a read | no (`LIMIT_EXCEEDED`, "never") | **Flag: the depth cap duplicates the node budget; the budget alone bounds the work** |
+| File span tree | no depth cap; node budget ⌈length/8160 + 2⌉ × 65 reads (`SPAN_READS_PER_CHUNK`) | SDK | keeps a read's calls in proportion to the bytes asked for; 65 covers any balanced tree of full chunks (at most 51 levels for a uint64 length) | `spanReadsPerChunk` | |
 | Bytes fetched | 50 MiB default | SDK | memory | `maxBytes` | |
 | web3:// reads | 8,192 chunks, 1,024-byte minimum chunk, 10 × timeout | SDK | a hostile contract can't stream forever | `gateways.timeoutMs` | |
 | Gateway redirects | 5 | SDK | HTTP practice | no | |

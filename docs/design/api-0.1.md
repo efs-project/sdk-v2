@@ -1208,7 +1208,7 @@ target too, so an endpoint's false head report reverts instead of turning a revi
   attached): the document's limits don't match the chain.
 - **A restore** binds the target it hashed: the head's stored last bound target (no depth limit), its kind the head's
   own `targetKind`. Unguarded, the binding's history (`historyAt`, as `listRemoved` shows it) must name the same
-  target too, else the plan fails over; a history past the walk's bound refuses HISTORY_UNKNOWN as before.
+  target too, else the plan fails over; a history past the walk's budget refuses HISTORY_UNKNOWN as before (raise `historyVersions` in `RestoreEntriesOpts`).
 - **On the plan:** `Plan.guard` holds the bytes signed (in the calldata and, as keccak256, the digest); absent means
   "0x". `SequencePart.guard` holds the part's heads (`PartGuardHead`: `GuardHead` plus the index of its action), and
   each plan of the part signs them. A re-split piece carries exactly its own actions' heads, re-indexed; a resend of
@@ -1965,8 +1965,11 @@ is never a filter that matches nothing, which a scan from the start would report
     state, so an author can hide someone else's entry at a name they never placed anything at (a lone hide). There
     is nothing to restore; `planUnhideEntries` removes the hide. A released name never bound is not listed at all:
     it changes no read;
-  - `UNKNOWN` with `reason` (`LIMIT_EXCEEDED`): a history deeper than the walk's bound (hides and releases can now
-    alternate to any depth). Only that row says so; the page stands.
+  - `UNKNOWN` with `reason` (`LIMIT_EXCEEDED`): a history deeper than the walk's budget (hides and releases can now
+    alternate to any depth). Only that row says so; the page stands. The budget is the caller's: `historyVersions`
+    (default `HISTORY_WALK_VERSIONS`, 32, up to `MAX_HISTORY_VERSIONS`, 32,767, the most `LedgerViews.historyAt`
+    walks), and the row's `resume` passed back as `historyResume` continues the walk where it stopped. A resume
+    point read under another head of that entry is ignored, since a newer BIND would otherwise be skipped.
   A history that breaks the ledger's rules is the endpoint's fault (`RPC_ERROR`), the read moves to the next endpoint,
   and if none answers, the page is UNKNOWN. The rules: a mask may follow a bind, a mask or a release, a release a bind
   or a mask; each version's admission is the one asked for; revisions count down by one; a first version is revision
@@ -2423,12 +2426,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `fileVersions` | function | Everyone's versions of a file under a Lens: the Lens decision, the Lens tier, the creator's row and a page of the public tier, read at one block. "N versions" is `public.live`, never `count`. |
 | `findReadme` | function | A folder's README among a listing's rows (a convention, not a ruling): the file row named exactly README.md, or else the first file row, in listing order, whose name lowercases (ASCII letters only) to readme.md. |
 | `folderNames` | function | Names for folders by the spec §3.7 order, at one block: for each folder, the reader's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's (in Lens order), else null; newest entry first within one author. |
+| `HISTORY_WALK_VERSIONS` | const | The default budget: the versions one call reads back from a removed head before it answers UNKNOWN with a resume point. |
 | `listFolder` | function | One page of a folder's entries under a Lens, read at one block. |
 | `listFolderAll` | function | A folder's listing gathered over as many pages as it takes, up to `maxRows` rows (default 1,000; the last page is asked for no more rows than are left, so never more than maxRows) and 1,000 pages. |
 | `listRemoved` | function | List `author`'s removed entries in `folder` (released, or hidden), each with its last target, a page of their scope list at a time, at one block. |
 | `lookupEntry` | function | Look up one name in a folder under a Lens: the Lens's choice (`selected`), and every author in the Lens with an entry at that name, in Lens order with when each was first placed (`candidates`), so an app can show same-named entries as a list. |
 | `MAX_FOLDER_ALL_ROWS` | const | The largest `maxRows` one listFolderAll call takes (more is MISUSE; the default is 1,000): a bound per call, not on the listing; pass `next` to continue. |
 | `MAX_HISTORY_PAGE` | const | The largest `max` revisionHistory accepts (MISUSE above; default 32): a bound per call, not on the history; pass `next` to continue. |
+| `MAX_HISTORY_VERSIONS` | const | The chain's own bound on one walk: LedgerViews.historyAt counts its hops in a uint16 and walks from the live head, and this walk asks two hops a version (the version, and the hops a mask takes to find its last BIND's kind), so a history read back as far as ⌊65,535 / 2⌋ versions in all. |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
 | `MAX_SIBLINGS` | const | The most digest-list entries one read scans for other locations. |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
@@ -2460,6 +2465,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
 | `revisionHistory` | function | A file's revision history from `from`: that revision, then the revision it was edited from (OpenedFile.parent), and so on to the file's first revision, newest first, every one read at one block (one pin, one endpoint), up to `max`. |
 | `revisionOf` | function | The RevisionRef of an opened file's revision: what planEditFile takes as `base` and revisionHistory as `from`, and what openFile opens to read that exact revision again. |
+| `SPAN_READS_PER_CHUNK` | const | The span walk's node budget, per 8,160-byte chunk asked for (plus two for the range's ends): a default, raised by `spanReadsPerChunk`. |
 | `unverifiedChunks` | function | Stream a whole file, emitting external bytes before they can be verified. |
 | `walkFolder` | function | Every page of a folder's listing under a Lens, in order: the first from `o.cursor` (or the start), then each page's `next`. |
 | `AddLocationInput` | interface |  |
@@ -2515,10 +2521,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `HideReviewItem` | interface |  |
 | `HistoryCoverage` | type | How much of the chain a page holds. |
 | `HistoryOpts` | interface | revisionHistory's options: `max`, and the call options every read takes. |
+| `HistoryResume` | interface | Where a history walk stopped when its budget ran out: pass it back (`historyResume`) and the walk continues from there with a fresh budget, counting on from `walked`. |
+| `HistoryWalkOpts` | interface | How far a history walk may go: `historyVersions` per call (default HISTORY_WALK_VERSIONS), from a resume point. |
 | `HomeOpen` | type |  |
 | `HomeRef` | interface | A home: an address as a folder parent (design §12.5). |
 | `JsonRead` | type | What readJson read: VERIFIED with `value`, NOT_JSON or NOT_TEXT (stage "decode"), or readPath's answer. |
-| `LastBound` | type | What an entry pointed at before it was removed, read from its history: - KNOWN: the target of its last BIND, which Restore binds again; - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is nothing to restore, and Unhide (planUnhideEntries) removes the hide; - UNKNOWN: the history is deeper than the walk's bound, or the endpoint can't walk it (`reason`); never a guess. |
+| `LastBound` | type | What an entry pointed at before it was removed, read from its history: - KNOWN: the target of its last BIND, which Restore binds again; - NEVER_BOUND: a hide with no earlier bind by this author (a lone hide of someone else's entry at that name): there is nothing to restore, and Unhide (planUnhideEntries) removes the hide; - UNKNOWN: the walk's budget ran out (`resume` says where it stopped; pass it back as `historyResume`, or raise `historyVersions`), or the reader can't walk it (`reason`); never a guess. |
 | `LensVersion` | type | A Lens author's version, with their place in the Lens. |
 | `LensView` | interface | What a reader with this Lens sees at a name. |
 | `LinkEntriesInput` | interface |  |
@@ -2560,6 +2568,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RemoveReviewItem` | interface |  |
 | `ResolvePathOpts` | interface |  |
 | `RestoreEntriesInput` | interface |  |
+| `RestoreEntriesOpts` | interface | planRestoreEntries' options: a folder plan's, and how far an unguarded restore reads an entry's history back to find its target (HistoryWalkOpts; a guarded restore binds the stored target and walks nothing). |
 | `RestoreReview` | interface |  |
 | `RestoreReviewItem` | interface |  |
 | `RetrievalCheck` | interface | Whether one location serves a file's bytes now (checkRetrieval). |

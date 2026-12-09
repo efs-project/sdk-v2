@@ -33,7 +33,7 @@ export type {
   ReadOpts,
   RevisionRef,
 } from "./bytes.js";
-export { openFile, readBytes, readRange } from "./bytes.js";
+export { openFile, readBytes, readRange, SPAN_READS_PER_CHUNK } from "./bytes.js";
 export type {
   EditFileInput,
   EditFileOpts,
@@ -68,6 +68,7 @@ export type {
   RemoveReview,
   RemoveReviewItem,
   RestoreEntriesInput,
+  RestoreEntriesOpts,
   RestoreReview,
   RestoreReviewItem,
   UnhideEntriesInput,
@@ -148,13 +149,15 @@ export type { ReadmeInput } from "./readme.js";
 export { findReadme, planReadme, README_NAME } from "./readme.js";
 export { revisionOf } from "./refs.js";
 export type {
+  HistoryResume,
+  HistoryWalkOpts,
   LastBound,
   ListRemovedOpts,
   RemovedCursor,
   RemovedPage,
   RemovedRow,
 } from "./removed.js";
-export { listRemoved } from "./removed.js";
+export { HISTORY_WALK_VERSIONS, listRemoved, MAX_HISTORY_VERSIONS } from "./removed.js";
 export type { OtherLocation, OtherLocations, OtherLocationsCoverage } from "./siblings.js";
 export { MAX_SIBLINGS, otherLocations } from "./siblings.js";
 export type { FileChunks, StreamFailure, StreamOpts } from "./stream.js";

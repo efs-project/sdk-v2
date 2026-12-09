@@ -96,7 +96,7 @@ import {
   randomSalt,
   tooManyBytes,
 } from "./plan.js";
-import { lastBoundTarget } from "./removed.js";
+import { type HistoryWalkOpts, historyBudget, lastBoundTarget } from "./removed.js";
 
 // ---- shared shapes
 
@@ -183,6 +183,12 @@ export type FolderPlanResult<R> =
 export type CreateFilePlanResult =
   | FolderPlanResult<CreateFileReview>
   | { kind: "efs.folderPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck };
+
+/**
+ * planRestoreEntries' options: a folder plan's, and how far an unguarded restore reads an entry's history back to
+ * find its target (HistoryWalkOpts; a guarded restore binds the stored target and walks nothing).
+ */
+export interface RestoreEntriesOpts extends FolderPlanOpts, HistoryWalkOpts {}
 
 export interface FolderPlanOpts extends CallOpts, GasOpts {
   /**
@@ -2437,9 +2443,10 @@ export async function planRestoreEntries(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: RestoreEntriesInput,
-  o: FolderPlanOpts = {},
+  o: RestoreEntriesOpts = {},
 ): Promise<FolderPlanResult<RestoreReview>> {
   if (!input.entries?.length) throw misuse("planRestoreEntries needs at least one entry");
+  const walk = historyBudget(o);
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
@@ -2487,7 +2494,14 @@ export async function planRestoreEntries(
       if (!target)
         return contradicts("a removed entry's stored target is not one a FOLDER bind can carry");
       if (!guard.on) {
-        const last = await lastBoundTarget(ctx, s, basis, bindingKey(me, p.position), st.mine);
+        const last = await lastBoundTarget(
+          ctx,
+          s,
+          basis,
+          bindingKey(me, p.position),
+          st.mine,
+          walk,
+        );
         if (!last.ok) return last;
         if (last.value.last === "NEVER_BOUND")
           return contradicts(

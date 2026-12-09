@@ -641,6 +641,11 @@ export interface BytesOpts extends CallOpts {
   /** Refuse files larger than this (default 50 MiB). */
   maxBytes?: bigint;
   /**
+   * The span walk's reads per 8,160-byte chunk asked for (default SPAN_READS_PER_CHUNK, 65): raise it for a tree built
+   * of small chunks or as a long chain, which a read refuses with LIMIT_EXCEEDED naming this option.
+   */
+  spanReadsPerChunk?: number;
+  /**
    * Exact origins (`https://host[:port]`) to allow for this call only, even when the client's policy blocks their
    * scheme: the "Load from example.com" button. A location is allowed iff its URL has exactly one of these origins,
    * and a fetch allowed this way never follows a redirect to another origin. Bytes are verified as usual. Entries
@@ -657,8 +662,23 @@ export interface BytesOpts extends CallOpts {
   otherLocations?: boolean;
 }
 
-/** Bounds on a span walk, independent of the sizes the tree declares. */
-const MAX_SPAN_DEPTH = 64;
+/**
+ * The span walk's node budget, per 8,160-byte chunk asked for (plus two for the range's ends): a default, raised by
+ * `spanReadsPerChunk`. It keeps a read's RPC calls in proportion to the bytes asked for, whatever the tree declares.
+ * The reason for 65: the SDK's writer builds balanced trees of full chunks, so a read costs one chunk read plus at
+ * most one span read per level, and no balanced tree a uint64 length allows is deeper than 51 levels. A tree built
+ * otherwise (small chunks, a long unbalanced chain) can need more, and the caller raises it. There is no depth cap:
+ * records are content-addressed, so a tree can't loop, and the budget alone bounds the work.
+ */
+export const SPAN_READS_PER_CHUNK = 65;
+
+/** @internal The span-walk budget from a read's options (MISUSE when not a positive whole number). */
+export function spanReadsOf(o: { spanReadsPerChunk?: number }): number {
+  const n = o.spanReadsPerChunk ?? SPAN_READS_PER_CHUNK;
+  if (!Number.isInteger(n) || n < 1)
+    throw new EfsFault("MISUSE", "spanReadsPerChunk is a whole number of at least 1");
+  return n;
+}
 
 /** @internal Collect the verified chunk payloads of a span tree overlapping [offset, offset + length). */
 export async function spanRange(
@@ -668,21 +688,29 @@ export async function spanRange(
   root: Hex,
   offset: bigint,
   length: bigint,
+  readsPerChunk: number = SPAN_READS_PER_CHUNK,
 ): Promise<Step<Uint8Array>> {
   const parts: Uint8Array[] = [];
   const end = offset + length;
-  // Each requested chunk costs one chunk read plus at most one span read per tree level.
-  let budget = Math.ceil(Number(length) / 8160 + 2) * (MAX_SPAN_DEPTH + 1);
+  const allowed = Math.ceil(Number(length) / 8160 + 2) * readsPerChunk;
+  let budget = allowed;
   const fail = (code: ReasonCode, detail: string): Step<never> => ({
     ok: false,
     retryElsewhere: false,
     reason: reason(code, "never", detail),
   });
-  const visit = async (id: Hex, start: bigint, depth: number): Promise<Step<bigint>> => {
-    if (depth > MAX_SPAN_DEPTH)
-      return fail("LIMIT_EXCEEDED", `span tree deeper than ${MAX_SPAN_DEPTH}`);
+  const visit = async (id: Hex, start: bigint): Promise<Step<bigint>> => {
     budget -= 1;
-    if (budget < 0) return fail("LIMIT_EXCEEDED", "span walk exceeded its node budget");
+    if (budget < 0)
+      return {
+        ok: false,
+        retryElsewhere: false,
+        reason: reason(
+          "LIMIT_EXCEEDED",
+          "after-replan",
+          `the span tree needs more than ${allowed} reads for this range (${readsPerChunk} per chunk): raise spanReadsPerChunk`,
+        ),
+      };
     const rec = await readOne(ctx, s, basis, id);
     if (!rec.ok) return rec;
     if (rec.value.status !== "PRESENT" || !rec.value.body) {
@@ -706,12 +734,12 @@ export async function spanRange(
       const span = decodeSpan(rec.value.body);
       if (!span) return fail("UNSUPPORTED_PROFILE", "malformed span");
       if (start + span.length <= offset || start >= end) return { ok: true, value: span.length }; // outside the range
-      const left = await visit(span.left, start, depth + 1);
+      const left = await visit(span.left, start);
       if (!left.ok) return left;
       if (left.value > span.length)
         return fail("DIGEST_MISMATCH", `span ${id}: left child longer than the node`);
       if (start + left.value < end) {
-        const right = await visit(span.right, start + left.value, depth + 1);
+        const right = await visit(span.right, start + left.value);
         if (!right.ok) return right;
         if (left.value + right.value !== span.length)
           return fail("DIGEST_MISMATCH", `span ${id}: children do not add up to its length`);
@@ -720,7 +748,7 @@ export async function spanRange(
     }
     return fail("UNSUPPORTED_PROFILE", `span child is ${t ?? "an unknown Type"}`);
   };
-  const done = await visit(root, 0n, 0);
+  const done = await visit(root, 0n);
   if (!done.ok) return done;
   const total = parts.reduce((n, p) => n + p.length, 0);
   if (BigInt(total) !== length)
@@ -1376,6 +1404,7 @@ export async function readRange(
   o: BytesOpts = {},
 ): Promise<ByteRangeResult> {
   openedOf(file, "file");
+  const reads = spanReadsOf(o);
   const { offset } = range;
   if (offset < 0n || range.length < 0n)
     throw new EfsFault("MISUSE", "offset and length must be non-negative");
@@ -1421,7 +1450,7 @@ export async function readRange(
     const ctx: Ctx = { efs, requests: pin.evidence.requests };
     const r = await onEndpoint(
       efs._internal.pool,
-      (s) => spanRange(ctx, s, pin.basis, file.root as Hex, offset, length),
+      (s) => spanRange(ctx, s, pin.basis, file.root as Hex, offset, length, reads),
       o,
     );
     const evidence = {

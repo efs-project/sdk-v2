@@ -30,6 +30,7 @@ import {
   gatewayPolicyOf,
   type OpenedFile,
   spanRange,
+  spanReadsOf,
 } from "./bytes.js";
 import { openedOf } from "./refs.js";
 
@@ -40,6 +41,8 @@ export interface StreamOpts extends CallOpts {
   length?: bigint;
   /** Ledger bytes fetched per pull, rounded up to whole 8,160-byte chunks (default 16 chunks, 130,560 bytes). */
   windowBytes?: number;
+  /** The span walk's reads per chunk asked for (BytesOpts.spanReadsPerChunk; default 65). */
+  spanReadsPerChunk?: number;
   /** External files are buffered to be verified: refuse ones larger than this (default 50 MiB, or the client's). */
   maxBytes?: bigint;
   /** Exact origins to allow for this call only (see BytesOpts.allowOrigins). */
@@ -86,6 +89,7 @@ export function fileChunks(efs: Efs, file: OpenedFile, o: StreamOpts = {}): File
   const offset = o.offset ?? 0n;
   if (offset < 0n || (o.length !== undefined && o.length < 0n))
     throw new EfsFault("MISUSE", "offset and length must be non-negative");
+  const reads = spanReadsOf(o);
   const end =
     o.length === undefined || offset + o.length > file.size ? file.size : offset + o.length;
   const total = end > offset ? end - offset : 0n;
@@ -127,7 +131,7 @@ export function fileChunks(efs: Efs, file: OpenedFile, o: StreamOpts = {}): File
       const basis = pin.basis;
       let r = await onEndpoint(
         efs._internal.pool,
-        (s) => spanRange(ctx, s, basis, file.root as Hex, pos, len),
+        (s) => spanRange(ctx, s, basis, file.root as Hex, pos, len, reads),
         call,
       );
       if (!r.ok && r.reason.code !== "DIGEST_MISMATCH") {
@@ -137,7 +141,7 @@ export function fileChunks(efs: Efs, file: OpenedFile, o: StreamOpts = {}): File
           const fresh = pin.basis;
           r = await onEndpoint(
             efs._internal.pool,
-            (s) => spanRange(ctx, s, fresh, file.root as Hex, pos, len),
+            (s) => spanRange(ctx, s, fresh, file.root as Hex, pos, len, reads),
             call,
           );
         }
