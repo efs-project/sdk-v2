@@ -627,12 +627,13 @@ const parentExists = (p: Place, folders: ReadonlyMap<Hex, boolean>): boolean =>
  * STRICTLY BEFORE the statement; an earlier action of the same publication counts): each missing word page, then
  * each missing path record, root first, as planTag registers. A topic shared by several places is registered once,
  * with the first place that needs it. `take(p)` returns that place's actions (empty for a folder, a home, or a path
- * already registered at the basis), in the publication group given.
+ * already registered at the basis). They carry no publication group, as planTag's registration: a deep path (no
+ * depth cap, as on the chain) may take earlier parts of its own, always before the entry, never in a later part.
  */
 const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
   const done = new Set<Hex>();
   const topics: Hex[] = [];
-  const take = (p: Place, group?: number): PlannedAction[] => {
+  const take = (p: Place): PlannedAction[] => {
     if (p.parent.kind !== "path") return [];
     const { t, pages, ids } = pathTopics(efs, p.parent);
     const words = p.parent.words;
@@ -647,7 +648,6 @@ const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
         action: a.action,
         body: a.body,
         shape: "topic-word/1",
-        ...(group !== undefined ? { group } : {}),
       });
     });
     // ids[0] is the root word's page, handled above: path records start at two words.
@@ -661,7 +661,6 @@ const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
         action: a.action,
         body: a.body,
         shape: "topic/1",
-        ...(group !== undefined ? { group } : {}),
       });
     });
     return out;
@@ -981,7 +980,7 @@ export async function planCreateFile(
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const FINISH = 1;
     const reg = registrations(efs, seen.records);
-    const finish: PlannedAction[] = reg.take(place, FINISH);
+    const finish: PlannedAction[] = reg.take(place);
     if (built.descriptor)
       finish.push(
         publish(built.descriptor.typeId, built.descriptor.body, built.descriptor.shape, FINISH),
@@ -1134,7 +1133,7 @@ export async function planCreateFolder(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
-    const reg = registrations(efs, seen.records).take(place, 1);
+    const reg = registrations(efs, seen.records).take(place);
     const actions: PlannedAction[] = [
       ...reg,
       publish(types.directory, dirBody, "files-directory/1", 1),
@@ -1402,7 +1401,7 @@ export async function planMoveEntries(
       if (needName) namesPublished.add(nameId);
       const group = i + 1;
       const row = folderBindRow(to.mine, target.kind === "folder");
-      const registers = reg.take(m.to, group);
+      const registers = reg.take(m.to);
       records += registers.length;
       const actions: PlannedAction[] = [
         ...registers,
@@ -1968,7 +1967,7 @@ export async function planOtherEntry(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, false);
-    const reg = registrations(efs, seen.records).take(p, 1);
+    const reg = registrations(efs, seen.records).take(p);
     const actions: PlannedAction[] = [
       ...reg,
       plain({ kind: ACTION.CREATE, saltOrStrength: salt }, { group: 1 }),
@@ -2091,7 +2090,7 @@ export async function planFolderEntry(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
-    const reg = registrations(efs, seen.records).take(p, 1);
+    const reg = registrations(efs, seen.records).take(p);
     const actions: PlannedAction[] = [
       ...reg,
       ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, 1)] : []),
@@ -2207,7 +2206,7 @@ export async function planLoneHide(
       if (last.value.last !== "NEVER_BOUND") return notLone("you placed something there before");
     }
     const needName = !(r.value.records.get(nameId)?.present ?? false);
-    const reg = registrations(efs, r.value.records).take(p, 1);
+    const reg = registrations(efs, r.value.records).take(p);
     const hide = hideUnit(types, p, st.mine, needName, 1, {});
     const units = [{ ...hide, actions: [...reg, ...hide.actions] }];
     const item = { entry: entryOf(p), shownAfter: shownAfter(principals, st, me, "MASKED") };
@@ -2736,7 +2735,7 @@ export async function planLinkEntries(
       }
       const group = i + 1;
       const row = folderBindRow(st.mine, false);
-      const registers = reg.take(p, group);
+      const registers = reg.take(p);
       records += registers.length;
       const args = effectArgs(p, { target: subject });
       units.push({

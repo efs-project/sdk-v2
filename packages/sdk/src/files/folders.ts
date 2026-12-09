@@ -101,7 +101,7 @@ export interface HomeRef {
  */
 export interface PathRef {
   kind: "path";
-  /** The folded words, root first: 1 to 32 words of the topic grammar. */
+  /** The folded words, root first: one or more words of the topic grammar, any depth (the chain has no cap). */
   words: readonly string[];
 }
 /** Where entries live: a folder (a files-directory/1 record), a home (an address) or a shared path (a topic). */
@@ -375,9 +375,6 @@ export const entryPosition = (
   nameBytes: Uint8Array,
 ): Hex => positionKey(PURPOSES.folder, parentSubject(efs, folder), keccak256(nameBytes));
 
-/** The deepest shared path a parent may name, in words. */
-export const MAX_PATH_WORDS = 32;
-
 /** @internal A binding target as a typed ref. */
 export const targetRef = (targetKind: number, target: Hex): EntryTarget | null =>
   targetKind === TARGET_RECORD
@@ -389,14 +386,16 @@ export const targetRef = (targetKind: number, target: Hex): EntryTarget | null =
 /**
  * @internal A parent as the reads key it (lowercase, no owner), or MISUSE: a folder is `{ kind: "folder", directory }`,
  * a home `{ kind: "home", address }` with a nonzero 20-byte address (the kernel never admits a zero subject), and a
- * shared path `{ kind: "path", words }`: 1 to 32 words, each already folded and in the topic grammar.
+ * shared path `{ kind: "path", words }`: one or more words (any depth, as the chain), each already folded and in the
+ * topic grammar.
  */
 export const checkParent = (p: ParentRef): ParentRef => {
   if (p?.kind === "path") {
     const words = (p as { words?: unknown }).words;
-    if (!Array.isArray(words) || words.length === 0 || words.length > MAX_PATH_WORDS)
+    // No depth cap: the chain registers a path of any depth, so a read never refuses one it accepts.
+    if (!Array.isArray(words) || words.length === 0)
       throw misuse(
-        `a shared path is { kind: 'path', words }: 1 to ${MAX_PATH_WORDS} folded words, root first`,
+        "a shared path is { kind: 'path', words }: at least one folded word, root first",
       );
     words.forEach((w: unknown, i) => {
       const c = typeof w === "string" ? checkWord(w) : null;

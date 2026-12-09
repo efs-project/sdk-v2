@@ -57,9 +57,6 @@ export const COMMUNITY_KEY = "efs/community";
  */
 export type ReadOrder = "nearest" | "author";
 
-/** The deepest walk a config read takes: a path of at most this many words. */
-const MAX_DEPTH = 32;
-
 /** @internal A place checked: a path's folded words, or an address with no words below it. MISUSE otherwise. */
 function checkPlace(place: PlaceRef): void {
   if (place === null || typeof place !== "object" || !Array.isArray(place.words))
@@ -74,7 +71,6 @@ function checkPlace(place: PlaceRef): void {
   }
   if (place.kind !== "path") throw misuse("a place is a path or an address path");
   if (place.words.length === 0) throw misuse("a path has at least one word");
-  if (place.words.length > MAX_DEPTH) throw misuse(`a path has at most ${MAX_DEPTH} words`);
   for (const [i, w] of place.words.entries()) {
     const c = checkWord(w);
     if (!c.ok) throw misuse(`word ${i} is not a folded word the chain admits (code ${c.code})`);

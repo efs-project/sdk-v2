@@ -21,6 +21,7 @@ import {
 import { listFolder, lookupEntry, type PathRef, resolvePath } from "../../src/files/folders.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
+import { placesUp } from "../../src/tags/config.ts";
 import { topicChildren } from "../../src/tags/read.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
@@ -255,7 +256,29 @@ describe("a shared path as a place for named entries", () => {
     expect(published(p).filter((x) => x === t.word || x === t.path)).toEqual([t.word]);
   });
 
-  it("a path is checked before anything is read: 1 to 32 topic words", async () => {
+  it("a path has no depth cap, as on the chain: a 40-word path registers, binds and reads back", async () => {
+    // A read must never refuse a path the chain accepts (another writer's deep entry would confirm and be unreadable),
+    // and the registration of a deep path may take earlier parts of its own, always before the entry.
+    const deep = Array.from({ length: 40 }, (_, i) => `sp-deep-${i}`);
+    const p = await run(
+      wa,
+      planCreateFile(efs, wa, {
+        folder: path(...deep),
+        name: "bottom.txt",
+        content: text("deep\n"),
+      }),
+    );
+    const types = published(p).filter((x) => x === t.word || x === t.path);
+    expect(types.filter((x) => x === t.word)).toHaveLength(40);
+    expect(types.filter((x) => x === t.path)).toHaveLength(39);
+    const page = await listFolder(efs, path(...deep), { lens: both });
+    if (page.status !== "PRESENT") throw new Error(page.status);
+    expect(page.rows.map((r) => [r.name, r.author])).toEqual([["bottom.txt", A]]);
+    // The settings walk reads every level of it too (one place per word, nearest first).
+    expect(placesUp({ kind: "path", words: deep })).toHaveLength(40);
+  });
+
+  it("a path is checked before anything is read: one or more topic words", async () => {
     await expect(listFolder(efs, path(), { lens: both })).rejects.toMatchObject({
       code: "MISUSE",
     });
@@ -263,8 +286,5 @@ describe("a shared path as a place for named entries", () => {
     await expect(
       listFolder(efs, path("sp-ok", "Not A Word"), { lens: both }),
     ).rejects.toMatchObject({ code: "MISUSE", details: { segment: 1 } });
-    await expect(
-      listFolder(efs, path(...Array.from({ length: 33 }, (_, i) => `w${i}`)), { lens: both }),
-    ).rejects.toMatchObject({ code: "MISUSE" });
   });
 });
