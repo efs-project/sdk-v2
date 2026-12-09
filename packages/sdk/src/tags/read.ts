@@ -135,6 +135,11 @@ export interface TopicItemsOpts extends CallOpts {
   /** List entries this page may read at most (default: 4 × the per-call entry bound). */
   entries?: number;
   cursor?: TopicCursor;
+  /**
+   * The things the cursor remembers to remove repeats across pages (default 256, at least 1): raisable, and the cursor
+   * grows with it. Past it, `dedup.state` is "BOUNDED" (repeats may show again), never silent.
+   */
+  dedupMemory?: number;
   /** Everyone and Raw: the newest authors to sample per row (default 0). */
   sample?: number;
   /** Folds each typed word of a place given by words. */
@@ -207,8 +212,15 @@ const MAX_CALLS = 8;
 export const MAX_BACKOFFS = 4;
 /** The lookup reader's own page (TopicLookupReader BY_NAME_MAX): the chain's bound, continued by cursor. */
 const LOOKUP_PAGE_MAX = 64;
-/** The things a cursor remembers for de-duplication. */
+/** The things a cursor remembers for de-duplication by default (`dedupMemory`, raisable: the cursor grows with it). */
 export const SEEN_MAX = 256;
+/** @internal The cursor's memory: `dedupMemory`, a whole number of at least 1 (default SEEN_MAX). */
+export const dedupMemoryOf = (n: number | undefined): number => {
+  const m = n ?? SEEN_MAX;
+  if (!Number.isSafeInteger(m) || m < 1)
+    throw misuse("dedupMemory is a whole number of at least 1");
+  return m;
+};
 /** @internal */
 export const NO_DECIDER = 255;
 
@@ -408,6 +420,7 @@ export async function topicItems(
   const lensList = view === "raw" ? [] : resolved;
   if (view !== "raw" && lensList.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, lensList.length);
+  const memory = dedupMemoryOf(o.dedupMemory);
   const { filter, exact } = kindsQuery(o);
   const query = keccak256(
     utf8Encode(
@@ -682,9 +695,9 @@ export async function topicItems(
         if (!k.ok) return k;
         for (const x of unkinded) rows.push({ ...x, ...(k.value.get(x.thing) as Kinded) });
       }
-      if (seenList.length > SEEN_MAX) {
+      if (seenList.length > memory) {
         bounded = true;
-        seenList.splice(0, seenList.length - SEEN_MAX);
+        seenList.splice(0, seenList.length - memory);
       }
       counts.calls = calls;
       counts.backoffs = backoffs;

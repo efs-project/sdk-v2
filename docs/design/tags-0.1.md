@@ -68,8 +68,8 @@
 > - synonyms gathered at both levels (spec §3.5): `topicSynonyms(topic, { lens })` gives the places joined to a topic
 >   by "same as" (path ↔ path, word page ↔ path, word page ↔ word page) and each word's word-level synonyms (word page ↔
 >   word page only), found from both sides (each Lens author's own statements, and the list of statements naming the
->   topic), each edge decided by the Lens law at its position (an earlier "not the same" decides it), at most 4 hops,
->   16 topics and 16 entries per list, with `limited` and `complete` saying when it stopped short or can't prove an
+>   topic), each edge decided by the Lens law at its position (an earlier "not the same" decides it), by default 4 hops,
+>   16 topics and 16 entries per list (each raisable), with `limited` and `complete` saying when it stopped short or can't prove an
 >   absence; ids are never merged. Each joined place carries `said`, its deciding statement's own direction ("subject
 >   is the same as other"), so its author can release exactly that statement;
 > - `topicBroader(topic, { lens })`: one hop each way over "broader" statements, the topics it is under (`broader`)
@@ -370,7 +370,7 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   places.
 - Synonyms never merge ids. The reader gathers each list through the "what points at this" list, and merges them in
   time order (statement sequence), removing duplicates.
-- At most 4 hops, cycle-safe, and at most 16 lists per view. A view that hits a limit says so.
+- By default 4 hops, cycle-safe, and 16 lists per view, each raisable (no upper bound). A view that hits one says so.
 - Each synonym is one more list read, and the result reports which lists it merged.
 - `topicSynonyms` and `topicBroader` check each statement's other end is a topic (a word page or a path record) with
   `LedgerViews.records`, in calls of at most `limits.maxReadIds` (64) ids at one block. An endpoint that answers

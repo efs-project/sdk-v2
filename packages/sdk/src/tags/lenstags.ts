@@ -22,7 +22,14 @@ import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { badReply, callOf, decoded } from "./plan.js";
-import { type Decider, endpointFault, refusal, type ScanStatus, type TopicCursor } from "./read.js";
+import {
+  type Decider,
+  dedupMemoryOf,
+  endpointFault,
+  refusal,
+  type ScanStatus,
+  type TopicCursor,
+} from "./read.js";
 import { numberOf } from "./topics.js";
 
 const SCAN: Readonly<Record<number, ScanStatus>> = {
@@ -36,7 +43,6 @@ const MAX_CALLS = 8;
 const MAX_BACKOFFS = 4;
 /** The most entries one `about` call reads (the reader's batch bound). */
 const CALL_ENTRIES = 64;
-const SEEN_MAX = 256;
 
 export interface LensTagsOpts extends CallOpts {
   /** mine: Lens authors' yeses only; everyone (default): those, plus the public tier where no Lens author has a stance. */
@@ -47,6 +53,11 @@ export interface LensTagsOpts extends CallOpts {
   /** List entries this page may read at most (default 256). */
   entries?: number;
   cursor?: TopicCursor;
+  /**
+   * The things the cursor remembers to remove repeats across pages (default 256, at least 1): raisable, and the cursor
+   * grows with it. Past it, `dedup.state` is "BOUNDED" (repeats may show again), never silent.
+   */
+  dedupMemory?: number;
   /** The newest authors sampled per row (default 0). */
   sample?: number;
 }
@@ -137,6 +148,7 @@ export async function lensTagsOf(
   const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, lensList.length);
+  const memory = dedupMemoryOf(o.dedupMemory);
   const sample = o.sample ?? 0;
   const query = keccak256(
     utf8Encode(JSON.stringify(["efs-sdk/thing-tags/1", view, asked, lensList, sample])),
@@ -294,7 +306,7 @@ export async function lensTagsOf(
             continue;
           }
           seen.add(topic);
-          if (seenList.length < SEEN_MAX) seenList.push(topic);
+          if (seenList.length < memory) seenList.push(topic);
           else {
             bounded = true;
             dropped++;

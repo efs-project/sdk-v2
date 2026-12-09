@@ -293,6 +293,25 @@ describe("tags (fixture)", () => {
     // The newest filing that shows is the one kept: /brands/y for files[3].
     expect(rows.find((r) => r.thing === files[3]?.subject)?.topic).toBe(pathId(T, ["brands", "y"]));
     expect(pages.every((p) => p.status === "PRESENT" && p.dedup.state === "COMPLETE")).toBe(true);
+    // The cursor's memory is a raisable default (PM 2026-12-08): remembering one thing, the walk says it is bounded.
+    const opts = {
+      view: "mine" as const,
+      lens: { principals: [A] },
+      below: true,
+      rows: 1,
+      dedupMemory: 1,
+    };
+    const short = await all(
+      () => topicItems(efs, ["brands"], opts),
+      (next) => topicItems(efs, ["brands"], { ...opts, cursor: next }),
+    );
+    expect(short.pages.some((p) => p.status === "PRESENT" && p.dedup.state === "BOUNDED")).toBe(
+      true,
+    );
+    for (const dedupMemory of [0, 1.5])
+      await expect(topicItems(efs, ["brands"], { ...opts, dedupMemory })).rejects.toThrow(
+        /dedupMemory is a whole number of at least 1/,
+      );
     // The directory: /brands has three children, each with its own word.
     const kids = await topicChildren(efs, ["brands"]);
     expect(kids.status === "PRESENT" && kids.rows.map((r) => r.word).sort()).toEqual([

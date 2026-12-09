@@ -44,6 +44,7 @@ import { badReply, callOf, decoded, READ_IDS } from "./plan.js";
 import {
   bounds,
   chainsBelow,
+  dedupMemoryOf,
   endpointFault,
   frontierFault,
   GAS_RESERVE,
@@ -62,7 +63,6 @@ import {
   rowOf,
   SCAN,
   type ScanStatus,
-  SEEN_MAX,
   type TopicPlace,
   type TopicRow,
 } from "./read.js";
@@ -137,6 +137,11 @@ export interface MergedItemsOpts extends CallOpts {
   /** List entries this page may read at most, across its lists (default: 4 × the per-call entry bound). */
   entries?: number;
   cursor?: MergedCursor;
+  /**
+   * The things the cursor remembers to remove repeats across pages (default 256, at least 1): raisable, and the cursor
+   * grows with it. Past it, `dedup.state` is "BOUNDED" (repeats may show again), never silent.
+   */
+  dedupMemory?: number;
   sample?: number;
   fold?: FoldStep;
   kinds?: readonly ViewKind[];
@@ -231,6 +236,7 @@ export async function topicItemsMerged(
   const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, lensList.length);
+  const memory = dedupMemoryOf(o.dedupMemory);
   const { filter, exact } = kindsQuery(o);
   const maxHops = atLeast("synonyms.maxHops", o.synonyms?.maxHops ?? HOPS_DEFAULT, 1);
   const maxLists = atLeast("synonyms.maxLists", o.synonyms?.maxLists ?? LISTS_DEFAULT, 1);
@@ -633,9 +639,9 @@ export async function topicItemsMerged(
             via: lists[u.pending.list] as MergedList,
           });
       }
-      if (seenList.length > SEEN_MAX) {
+      if (seenList.length > memory) {
         bounded = true;
-        seenList.splice(0, seenList.length - SEEN_MAX);
+        seenList.splice(0, seenList.length - memory);
       }
       const missing: MissingList[] = [];
       const cursorLists = st.map((x, i) => {
