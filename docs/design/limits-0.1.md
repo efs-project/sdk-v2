@@ -1,0 +1,81 @@
+# Limits register (SDK v0.1)
+
+At sdk-v2 main 9788128 (contracts 615b511, efs-gas-model/2).
+
+Every fixed number a caller of `@efs/sdk` can run into: a refusal, a truncated or partial result, or a cap on what one
+call does. Internal chunk sizes a caller never sees (batching inside one read) are left out. James reviews this before
+the freeze (PM, 2026-12-08). His rule: no fixed limit without a very good written reason; a read never refuses what
+the chain holds; a loop guard is a caller-raisable work budget with "continue from here", never a "never".
+
+**Source**: *chain* = the contracts refuse or cannot express more; *gas* = the vendored gas model (efs-gas-model/2,
+contracts 615b511) or EIP-7825's per-transaction cap; *deployment* = the deployment document's `limits`; *SDK* = this
+SDK's choice. **Raise**: the option that raises it, *continue* (the result carries a cursor), or *no*. **Flag** marks
+an SDK choice without a strong reason, for James's review.
+
+Removed on 2026-12-08 under the rule above: the 32-word cap on a shared path, the 32-level settings walk, the
+64-level topic walks (`topicPath`, roll-up reads), the 32-word cap on `topicName`, and the 63-character cap on link
+app and view ids. A path, a topic and a settings walk now go as deep as the chain holds; the only depth refusal left
+is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325 on amsterdam, by what already exists along the path (contracts floor-plan.json `deepestPaths`, reproduced by the SDK's floor-plan test); every other operation costs the same at any depth.
+
+## Writes and planning
+
+| Limit | Value | Source | Reason | Raise | Flag |
+|---|---|---|---|---|---|
+| Gas per transaction | 2^24 (16,777,216), the deployment's `chain.txGasCap` | chain (EIP-7825) | the protocol cap | no | |
+| Planning headroom | 15% of the cap | gas (`planning.headroomPercent`) | covers intrinsic gas, calldata and the model's worst under-prediction (3.43% today) | `headroom` option | |
+| One action that can't fit | refused `OVER_TX_GAS_CAP` with the model's figure (`~N gas …; the budget is B (cap C)`) | gas | e.g. a first tag deeper than 219 words on prague or 204 on amsterdam (the least that exists along the path; up to 355 / 325) | `txGasCap` on a chain with a larger cap | |
+| Actions per publication | `limits.maxActionsPerPublication` (64) | deployment | the kernel's refusal | no (planners split) | |
+| Binds per publication | `limits.maxBindsPerPublication` (64) | deployment | the kernel's refusal | no (planners split) | |
+| Body bytes per record / per publication | `limits.maxBodyBytes`, `limits.maxBodyBytesPerPublication` (16,384) | deployment | the kernel's refusal | no (content is chunked) | |
+| Read-set guard shape | 64 principals × 128 positions, 256 heads | deployment | `E_READSET_SHAPE` | no | |
+| Parts one save may need | `maxParts` default 64 (about 1 MiB on chain) | SDK | a save of hundreds of transactions should be a choice, not a default | `maxParts` | Flag: 64 is a round number; the reason is cost, which the review shows anyway |
+| Plan deadline | 900 s after the basis block | SDK | a stale plan expires instead of landing on moved state | `deadlineSeconds` | |
+| Clock skew allowed | 900 s | SDK | a device clock far ahead of the chain is a fault | no | |
+| Tip ceiling | 100 gwei | SDK | caps what a node's suggestion can make the user pay | `tipCeiling` | |
+| Re-split depth / count | 6 levels; 512 re-splits, 32 re-groupings per save | SDK | stops a wallet that refuses everything from looping | no | Flag: 512 and 32 have no stated reason |
+| Resend margin | 60 s before the deadline | SDK | a resend that can't land in time is not sent | no | |
+
+## Reads
+
+| Limit | Value | Source | Reason | Raise | Flag |
+|---|---|---|---|---|---|
+| Lens size | 64 principals | chain (LensReader, read set) | the readers' bound | no | the manifest hard-codes 64 instead of reading it from the document |
+| Folder page | 1 to 64 rows, default 50 | chain (one Lens resolution, one header read) | one page fits one read | *continue* | |
+| `listFolderAll` | 1,000 rows (up to 10,000), 1,000 pages a call | SDK | a bound per call, not on the listing | `maxRows`; *continue* | Flag: 10,000 has no stated reason |
+| Removed-entries page | 1 to 64 | chain (reader batch) | | *continue* | |
+| Removed entry's last version | 32 versions of history | SDK | — | no (UNKNOWN, `LIMIT_EXCEEDED`) | **Flag: a refusal of data the chain holds; should become a raisable budget** |
+| `revisionHistory` page | 1 to 100, default 32 | SDK | a bound per call | *continue* | Flag: 100 has no stated reason |
+| `fileVersions` page | 1 to 150 | gas (`reads.recommended.prague.maxRows`) | | *continue* | always the prague row, whatever the schedule |
+| Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch) | | *continue* | the lookup page clamps over 64 silently; the others refuse with MISUSE |
+| Calls per topic page | 8 reader calls, 4 out-of-gas halvings | SDK | a padded list returns a page, never loops | *continue* | |
+| Cursor de-duplication | 256 things remembered | SDK | memory | no (`bounded: true` on the page) | Flag |
+| Synonym walk | 4 hops, 16 topics, 16 lists, 16 newest entries a list | SDK | spec defaults (synonyms) | lower only | Flag: fixed upper bounds, no budget |
+| Merged page | 8 rounds, 32 list calls, 1,024 swap combinations | SDK | a page always returns | *continue* / `limited: true` | Flag |
+| `fileNames` / `folderNames` | 32 per call; scan 1 to 16 | SDK | — | call again | Flag: no stated reason |
+| Languages per name read | 8 | SDK | — | no | Flag |
+| Other locations of a file | 32 listed (oldest 16 + newest 16) | SDK | a bound on gateway probes | no (`note` says so) | Flag |
+| File span tree | depth 64; node budget ⌈length/8160 + 2⌉ × 65 | SDK | a hostile tree can't loop a read | no (`LIMIT_EXCEEDED`, "never") | **Flag: the depth cap duplicates the node budget; the budget alone bounds the work** |
+| Bytes fetched | 50 MiB default | SDK | memory | `maxBytes` | |
+| web3:// reads | 8,192 chunks, 1,024-byte minimum chunk, 10 × timeout | SDK | a hostile contract can't stream forever | `gateways.timeoutMs` | |
+| Gateway redirects | 5 | SDK | HTTP practice | no | |
+| `resolvePath` segments | none by default | caller | | `maxSegments` (opt-in guard) | |
+
+## Settings, links and names
+
+| Limit | Value | Source | Reason | Raise | Flag |
+|---|---|---|---|---|---|
+| Settings walk | the place to its first word, any depth | chain | | — | |
+| Name / word / label | 255 bytes | chain (files-name/3, `TOPICS.wordMax`, `TOPICS.textMax`) | | no | the name's 255 is typed by hand; the generated `FILE_NAMES` carries no length |
+| Lens in a link | 1 to 64 principals | chain (Lens size) | | no | |
+| Link app / view id | lowercase, digits, hyphens; no length cap | SDK grammar | | — | |
+| Locator | 2,048 bytes | chain (`locatorLength`) | | no | |
+| Tag number | −65,536 to 65,535 | chain (`MAX_STRENGTH`) | | no | |
+
+## Transport
+
+| Limit | Value | Source | Reason | Raise | Flag |
+|---|---|---|---|---|---|
+| JSON-RPC batch | 40 calls | SDK (public endpoints measured: limit 50; Tenderly 429 from 50) | | `maxBatch` per endpoint | names reads batch 100 regardless |
+| RPC attempt timeout | 10 s | SDK | | `timeoutMs` | |
+| Gateway timeout | 10 s | SDK | | `gateways.timeoutMs` | |
+| Behind-node wait | 4 s | SDK | | `reads.behindWaitMs` | |
