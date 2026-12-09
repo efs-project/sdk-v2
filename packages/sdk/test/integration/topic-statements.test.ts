@@ -235,8 +235,8 @@ describe("labels: plan and read (fixture)", () => {
     expect(await labelOf(efs, ["nmtesla"], { lens: lens(C, D), langs: ["en"] })).toMatchObject({
       label: { text: "Tesla", author: C },
     });
-    // A provider that refuses batches of more than 100 calls: a 32-word topic in 8 languages is 504 label reads,
-    // which must go in batches it takes.
+    // A provider that refuses batches of more than 100 calls: a 32-word topic in 12 languages is hundreds of label
+    // reads, which must go in batches it takes. No fixed cap on languages: the reader's own list is the work.
     const capped = createEfs({
       rpcs: [fixture.rpcUrl],
       deployment,
@@ -264,7 +264,7 @@ describe("labels: plan and read (fixture)", () => {
     const deep = Array.from({ length: 32 }, (_, i) => `nmdeep${i}`);
     const many = await topicName(capped, deep, {
       lens: lens(C),
-      langs: ["en", "de", "fr", "es", "it", "pt", "nl", "sv"],
+      langs: ["en", "de", "fr", "es", "it", "pt", "nl", "sv", "da", "fi", "pl", "cs"],
     });
     expect(many).toMatchObject({ status: "PRESENT" });
     expect(many.status === "PRESENT" && many.segments.map((x) => x.source)).toEqual(

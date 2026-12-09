@@ -33,13 +33,13 @@ import {
   wordPageId,
 } from "./topics.js";
 
-/** The most languages one read tries. */
-const MAX_LANGS = 8;
-
 export interface NameOpts extends CallOpts {
   /** Whose labels count, in order (default: the client's default Lens). */
   lens?: LensInput;
-  /** The reader's languages, most preferred first (BCP 47; lowercased). At least one, at most 8. */
+  /**
+   * The reader's languages, most preferred first (BCP 47; lowercased). At least one, and no fixed most: each language
+   * is one headsAt per subject, sent in batches the endpoint takes (its maxBatch), so the list is the work asked for.
+   */
   langs: readonly string[];
   fold?: FoldStep;
 }
@@ -108,7 +108,6 @@ const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
 const langsOf = (langs: readonly string[] | undefined): string[] => {
   if (!Array.isArray(langs) || langs.length === 0)
     throw misuse("`langs` names at least one language (BCP 47), most preferred first");
-  if (langs.length > MAX_LANGS) throw misuse(`at most ${MAX_LANGS} languages`);
   return [...new Set(langs.map(langTag))];
 };
 
