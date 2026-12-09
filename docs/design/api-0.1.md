@@ -1872,8 +1872,9 @@ counts only while its author still binds this folder there. Each row is `{ folde
 } | null, creator, complete }`. The checks are the read audit's: the slice must be the length asked and strictly
 increase; each position cell is bound back to (parent, name) by positionKey; the name is the hash-checked name
 record; the creator, and the reader's folder ownership, come from hash-checked folder records. A reply that fails a
-check is UNKNOWN, never a name. Bounds: at most 32 folders a call, the newest `scan` (1 to 16, default 16) entries of
-each list, one basis. **`complete` has two meanings:**
+check is UNKNOWN, never a name. Bounds: any number of folders a call (the reads go in the endpoint's batches, its `maxBatch`, each with its own
+timeout), the newest `scan` (default 16, up to 65,535: postingSliceOf's uint16 count) entries of each list, one basis.
+`fileNames` is bounded the same way. **`complete` has two meanings:**
 - the list is vouched for (coverage COMPLETE) and was read to its end: a `null` is proven absent;
 - the reader's own name was found: nothing older can outrank the reader's newest entry.
 A creator's or a Lens author's name found in a partial scan is **not** proven (an older reader's or creator's entry

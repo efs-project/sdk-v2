@@ -5,7 +5,7 @@
 // a folder they created; the folder's creator's entry; the first Lens author, in Lens order, with an entry; else none.
 // Never a stranger outside the Lens: a spammed folder can't be renamed in someone's breadcrumb.
 //
-// Read as fileNames reads (each check is the read audit's): the newest `scan` entries of the list (at most 16), the
+// Read as fileNames reads (each check is the read audit's): the newest `scan` entries of the list (default 16), the
 // slice strictly increasing and the length asked; each entry's admission row, its author (the publication's
 // principal), its position cell bound back to (parent, role) by positionKey, and the author's head there, which must
 // still be BOUND to this folder (the list is append-only); the name text from the name record whose id the role commits
@@ -36,13 +36,10 @@ import { PURPOSES } from "../generated/constants.js";
 import { checkName, decodeScalars, NAME_PROFILE } from "../names/name.js";
 import { positionKey, recordFromHash } from "../protocol/keys.js";
 import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../protocol/status.js";
-import { callsIn } from "../tags/filenames.js";
+import { callsIn, scanOf } from "../tags/filenames.js";
 import { badReply, callOf, decoded } from "../tags/plan.js";
 import type { Ctx, Evidence } from "./bytes.js";
 import { decodeFolderRecord, type ParentRef } from "./folders.js";
-
-const MAX_FOLDERS = 32;
-const MAX_SCAN = 16;
 
 export interface FolderNameInput {
   /** The folder: its directory record id (FolderRef.directory). */
@@ -53,7 +50,7 @@ export interface FolderNameInput {
 export interface FolderNamesOpts extends CallOpts {
   /** The Lens for rule 3 (default: the client's default Lens). Never a principal outside it. */
   lens?: LensInput;
-  /** The newest backlink entries read per folder, 1 to 16 (default 16). */
+  /** The newest backlink entries read per folder, 1 to 65,535 (the index's uint16; default 16). */
   scan?: number;
 }
 export interface FolderName {
@@ -114,7 +111,7 @@ const parentRef = (word: Hex): ParentRef =>
 /**
  * Names for folders by the spec §3.7 order, at one block: for each folder, the reader's own entry in their home or a
  * folder they created, else its creator's entry, else the first Lens author's (in Lens order), else null; newest entry
- * first within one author. At most 32 folders a call. One call names one level: a breadcrumb walks up through
+ * first within one author. Any number of folders (the reads go in the endpoint's batches). One call names one level: a breadcrumb walks up through
  * `name.parent`, and must keep a visited set and a depth cap (placements can form cycles).
  */
 export async function folderNames(
@@ -123,13 +120,10 @@ export async function folderNames(
   o: FolderNamesOpts = {},
 ): Promise<FolderNamesResult> {
   if (!folders.length) throw misuse("folderNames needs at least one folder");
-  if (folders.length > MAX_FOLDERS) throw misuse(`at most ${MAX_FOLDERS} folders a call`);
   for (const f of folders)
     if (!/^0x[0-9a-fA-F]{64}$/.test(f.folder ?? ""))
       throw misuse("a folder is its 32-byte directory record id");
-  const scan = o.scan ?? MAX_SCAN;
-  if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
-    throw misuse(`scan is 1 to ${MAX_SCAN}`);
+  const scan = scanOf(o.scan);
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const d = efs.deployment;

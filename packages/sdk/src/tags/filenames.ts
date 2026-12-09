@@ -3,14 +3,14 @@
 // file is placed: its FOLDER entries, found through the "what points at this" list Keys.backlinkList(FOLDER, file).
 // In order: the name its tagger gave it in their own home or folders; the name its creator gave it; the first name
 // from the Lens; else none (the client shows its media type and a short id). No chain reader serves a thing's backlink
-// entries, so this reads them: the newest `scan` entries of the list (at most 16), each one's admission row and
+// entries, so this reads them: the newest `scan` entries of the list (default 16), each one's admission row and
 // publication (its author), its position (the parent and the name's hash), the author's current head there (an
 // entry counts only while that author still binds this file there: the backlink list is append-only), and the name
 // record's body (its hash must be the role). Every check failing is the endpoint's fault (UNKNOWN), never "no name".
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
-import type { RpcOutcome } from "../chain/rpc.js";
+import { DEFAULT_MAX_BATCH, type RpcOutcome } from "../chain/rpc.js";
 import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -37,10 +37,17 @@ import { positionKey, recordFromHash } from "../protocol/keys.js";
 import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../protocol/status.js";
 import { badReply, callOf, decoded } from "./plan.js";
 
-const MAX_FILES = 32;
-const MAX_SCAN = 16;
-/** The most calls sent in one JSON-RPC batch (providers cap batch sizes). */
-const BATCH = 100;
+/** The newest backlink entries read per file by default: a raisable default (`scan`). */
+export const SCAN_DEFAULT = 16;
+/** The most `scan` takes: the index's own bound (postingSliceOf takes a uint16 count). */
+export const SCAN_MAX = 65_535;
+/** @internal `scan` checked: a whole number from 1 to the index's uint16 count. */
+export const scanOf = (scan: number | undefined): number => {
+  const n = scan ?? SCAN_DEFAULT;
+  if (!Number.isInteger(n) || n < 1 || n > SCAN_MAX)
+    throw misuse("scan is 1 to 65,535 (the index reads a uint16 count)");
+  return n;
+};
 
 export interface FileNameInput {
   /** The file (its subject id). */
@@ -51,7 +58,7 @@ export interface FileNameInput {
 export interface FileNamesOpts extends CallOpts {
   /** The Lens for the third choice (default: the client's default Lens). */
   lens?: LensInput;
-  /** The newest backlink entries read per file, 1 to 16 (default 16). */
+  /** The newest backlink entries read per file, 1 to 65,535 (the index's uint16; default 16). */
   scan?: number;
 }
 export interface FileName {
@@ -93,15 +100,20 @@ type Entry = {
   current?: boolean;
 };
 
-/** @internal callsAt, BATCH calls at a time (providers cap batch sizes). */
+/**
+ * @internal callsAt in pieces of the endpoint's own batch size (its `maxBatch`, PM 2026-12-08), each piece one request
+ * with its own timeout, so a read of any size is never one deadline for many batches. A provider with no batch (EIP-1193)
+ * goes DEFAULT_MAX_BATCH (40) at a time: a bound on concurrent requests, the HTTP default.
+ */
 export async function callsIn(
   s: Session,
   blockHash: Hex,
   calls: readonly CallRequest[],
 ): Promise<RpcOutcome[]> {
+  const size = s.port.maxBatch ?? DEFAULT_MAX_BATCH;
   const out: RpcOutcome[] = [];
-  for (let i = 0; i < calls.length; i += BATCH)
-    out.push(...(await callsAt(s, blockHash, calls.slice(i, i + BATCH))));
+  for (let i = 0; i < calls.length; i += size)
+    out.push(...(await callsAt(s, blockHash, calls.slice(i, i + size))));
   return out;
 }
 const isHome = (word: Hex): boolean => /^0x0{24}/.test(word) && !/^0x0{64}$/.test(word);
@@ -113,7 +125,7 @@ const parentRef = (word: Hex): ParentRef =>
 /**
  * Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their
  * home or a folder they created, else its creator's entry, else the first Lens author's, else null. Newest entry first
- * within one author. At most 32 files a call.
+ * within one author. Any number of files: the reads go in the endpoint's batches (callsIn).
  */
 export async function fileNames(
   efs: Efs,
@@ -121,12 +133,9 @@ export async function fileNames(
   o: FileNamesOpts = {},
 ): Promise<FileNamesResult> {
   if (!files.length) throw misuse("fileNames needs at least one file");
-  if (files.length > MAX_FILES) throw misuse(`at most ${MAX_FILES} files a call`);
   for (const f of files)
     if (!/^0x[0-9a-fA-F]{64}$/.test(f.file ?? "")) throw misuse("a file is its 32-byte subject id");
-  const scan = o.scan ?? MAX_SCAN;
-  if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
-    throw misuse(`scan is 1 to ${MAX_SCAN}`);
+  const scan = scanOf(o.scan);
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
   const d = efs.deployment;

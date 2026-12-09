@@ -52,7 +52,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | Cursor de-duplication | 256 things remembered | SDK | memory | no (`bounded: true` on the page) | Flag |
 | Synonym walk | 4 hops, 16 topics, 16 lists, 16 newest entries a list | SDK | spec defaults (synonyms) | lower only | Flag: fixed upper bounds, no budget |
 | Merged page | 8 rounds, 32 list calls, 1,024 swap combinations | SDK | a page always returns | *continue* / `limited: true` | Flag |
-| `fileNames` / `folderNames` | 32 per call; scan 1 to 16 | SDK | — | call again | Flag: no stated reason |
+| `fileNames` / `folderNames` | any count a call, read in the endpoint's batches (`maxBatch`, default 40; 40 at a time for an EIP-1193 provider); `scan` default 16, at most 65,535 | SDK (count, batch) / chain (`scan`: postingSliceOf takes a uint16 count) | the reads are in proportion to what the caller asks; each batch is one request with its own timeout | `scan`; the endpoint's `maxBatch` | |
 | Languages per name read | 8 | SDK | — | no | Flag |
 | Other locations of a file | 32 listed (oldest 16 + newest 16) | SDK | a bound on gateway probes | no (`note` says so) | Flag |
 | File span tree | no depth cap; node budget ⌈length/8160 + 2⌉ × 65 reads (`SPAN_READS_PER_CHUNK`) | SDK | keeps a read's calls in proportion to the bytes asked for; 65 covers any balanced tree of full chunks (at most 51 levels for a uint64 length) | `spanReadsPerChunk` | |

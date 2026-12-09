@@ -87,6 +87,12 @@ export interface RequestEvent {
 export interface RpcPort {
   /** Label or origin, never a URL with a path or query (those often carry API keys). */
   readonly label: string;
+  /**
+   * The most calls this port sends in one JSON-RPC batch (an HTTP endpoint's `maxBatch`). Reads that go out in pieces
+   * (callsIn) cut them at this size, so each piece is one batch with its own timeout. Absent for an EIP-1193 provider,
+   * which has no batch.
+   */
+  readonly maxBatch?: number;
   send(
     requests: readonly RpcRequest[],
     o: { signal?: AbortSignalLike; timeoutMs: number },
@@ -231,6 +237,7 @@ export function httpPort(
   };
   return {
     label,
+    maxBatch,
     // A read larger than the endpoint's batch is sent as consecutive batches, results in the order asked: every call
     // names its own block hash (callsAt), so the pieces read one block. The read has one deadline (each batch gets
     // what the earlier ones left), and after a batch that was not answered (transport, or a 429) nothing more is

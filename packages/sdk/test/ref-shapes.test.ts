@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { createEfs } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Hex, PrincipalId, RecordId, SubjectId } from "../src/core/hex.ts";
+import { folderNames } from "../src/files/foldernames.ts";
 import type { OpenedFile, OpenResult } from "../src/files/index.ts";
 import {
   fileChunks,
@@ -29,6 +30,7 @@ import {
   unverifiedChunks,
 } from "../src/files/index.ts";
 import { acceptSuggestedLens, link, suggestLens } from "../src/names/links.ts";
+import { fileNames } from "../src/tags/filenames.ts";
 import { authorCount, tagAt } from "../src/tags/index.ts";
 import { streamFile, streamUnverified } from "../src/web/stream.ts";
 
@@ -352,5 +354,35 @@ describe("a link's suggested view is accepted or declined, never dropped (PM 202
     expect(await openFile(efs, { kind: "file", subject: SUBJECT })).toMatchObject({
       status: "UNKNOWN",
     });
+  });
+});
+
+describe("fileNames and folderNames: no fixed count a call; scan up to the index's own uint16 (PM 2026-12-08)", () => {
+  const many = Array.from({ length: 33 }, (_, i) => `0x${i.toString(16).padStart(64, "0")}` as Hex);
+  it("33 files or folders, and a scan of 17, go on to read (UNKNOWN here)", async () => {
+    expect(
+      await fileNames(
+        efs,
+        many.map((file) => ({ file })),
+        { scan: 17 },
+      ),
+    ).toMatchObject({
+      status: "UNKNOWN",
+    });
+    expect(
+      await folderNames(
+        efs,
+        many.map((f) => ({ folder: f as RecordId })),
+        { scan: 65_535 },
+      ),
+    ).toMatchObject({ status: "UNKNOWN" });
+  });
+  it.each([0, 65_536, 1.5])("scan %s is MISUSE (the index reads a uint16 count)", async (scan) => {
+    expect((await misuseOf(() => fileNames(efs, [{ file: SUBJECT }], { scan }))).message).toMatch(
+      /scan is 1 to 65,535/,
+    );
+    expect(
+      (await misuseOf(() => folderNames(efs, [{ folder: REVISION }], { scan }))).message,
+    ).toMatch(/scan is 1 to 65,535/);
   });
 });

@@ -8,6 +8,7 @@ import {
   type RpcOutcome,
   type RpcPort,
 } from "../src/chain/rpc.ts";
+import { callsIn } from "../src/tags/filenames.ts";
 
 /** A fake port: `chain` is its chain id; `fail` makes every non-chainId call a transport failure. */
 function fakePort(label: string, chain: number, fail = false): RpcPort & { calls: string[] } {
@@ -342,5 +343,45 @@ describe("http port", () => {
     const port = httpPort("https://slow.example", { fetch });
     const [r] = await port.send([{ method: "m", params: [] }], { timeoutMs: 20 });
     expect(r?.ok === false && r.kind).toBe("transport");
+  });
+});
+
+describe("names reads take their batch size from the transport (PM 2026-12-08)", () => {
+  const session = (maxBatch: number | undefined, sizes: number[]): Session => {
+    const port = {
+      label: "test",
+      ...(maxBatch !== undefined ? { maxBatch } : {}),
+      send: async () => [],
+    };
+    return {
+      port,
+      chainId: 1,
+      send: async (rs) => {
+        sizes.push(rs.length);
+        return rs.map(() => ({ ok: true as const, result: "0x" }));
+      },
+      request: async () => ({ ok: true as const, result: "0x" }),
+    } as unknown as Session;
+  };
+  const calls = (n: number) =>
+    Array.from({ length: n }, () => ({ to: `0x${"11".repeat(20)}`, data: "0x" }) as never);
+  const HASH = `0x${"22".repeat(32)}` as const;
+
+  it("httpPort says its batch size: the default, or the one configured", () => {
+    expect(httpPort("https://node.example", {}).maxBatch).toBe(40);
+    expect(httpPort("https://node.example", { maxBatch: 7 }).maxBatch).toBe(7);
+  });
+
+  it("callsIn sends one request per transport batch, each with its own timeout", async () => {
+    const sizes: number[] = [];
+    const out = await callsIn(session(3, sizes), HASH, calls(7));
+    expect(sizes).toEqual([3, 3, 1]);
+    expect(out).toHaveLength(7);
+  });
+
+  it("a port with no batch (an EIP-1193 provider) goes 40 at a time, the HTTP default", async () => {
+    const sizes: number[] = [];
+    await callsIn(session(undefined, sizes), HASH, calls(95));
+    expect(sizes).toEqual([40, 40, 15]);
   });
 });

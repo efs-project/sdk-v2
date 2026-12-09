@@ -61,7 +61,7 @@
 >   the body read back); one that is not is skipped, counted, and the next author is tried. A failed read is UNKNOWN,
 >   never "no name";
 > - a file's name in a topic (spec §3.7): `fileNames(files, { lens, scan })` reads each file's FOLDER backlink list
->   itself (no chain reader serves its entries): the newest `scan` (≤ 16) entries, each one's author, position, the
+>   itself (no chain reader serves its entries): the newest `scan` (default 16, up to the index's uint16) entries, each one's author, position, the
 >   author's current head there (an entry counts only while it still binds the file) and its name record. Order: the
 >   tagger's own entry in their home or a folder they created, else the creator's, else the first Lens author's, else
 >   null (the client shows media type and a short id); `complete` is false when a null is not proven;
