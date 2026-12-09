@@ -2690,7 +2690,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicItems` | function | A page of things at a place. |
 | `topicItemsMerged` | function | A topic's items with its Lens's synonyms, merged newest first: see the header. |
 | `topicName` | function | Every segment's display name for a topic under a Lens (spec §3.5): a path-level label of that place, else the word-level label (the word's page) in the reader's languages, else the word itself. |
-| `topicPath` | function | A topic's words, root first, read from its path records (at most 64 levels). |
+| `topicPath` | function | A topic's words, root first, read from its path records, at any depth (the chain has no cap). |
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
 | `untagAction` | function | Back to "said nothing": a TAG RELEASE of your own statement. |

@@ -790,8 +790,9 @@ export function rowFault(
 
 /**
  * For each topic, the topics from just below `place` down to it, read up through its path records (each record's id
- * recomputed from its body, so an endpoint can't invent a parent). A topic that never reaches `place` within 64
- * levels is not below it: the endpoint's fault. `parents` caches what was read.
+ * recomputed from its body, so an endpoint can't invent a parent). No depth cap: the walk is hash-linked, so it ends by
+ * itself, at `place` or at a word page (a topic that is not below `place`: the endpoint's fault). `parents` caches
+ * what was read.
  */
 /** @internal */
 export async function chainsBelow(
@@ -805,7 +806,7 @@ export async function chainsBelow(
   const t = topicTypesOf(ctx.efs.deployment);
   const chains = new Map<string, Hex[]>(topics.map((x) => [x, [x]]));
   let open = [...topics];
-  for (let depth = 0; open.length && depth < 64; depth++) {
+  while (open.length) {
     const need = [
       ...new Set(
         open.map((x) => (chains.get(x) as Hex[])[0] as Hex).filter((x) => !parents.has(x)),
@@ -1522,7 +1523,10 @@ export type TopicPathResult =
       evidence: Evidence;
     };
 
-/** A topic's words, root first, read from its path records (at most 64 levels). */
+/**
+ * A topic's words, root first, read from its path records, at any depth (the chain has no cap). Each path record's
+ * body is checked against its id as it is read, so the walk is hash-linked and ends at a word page by itself.
+ */
 export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<TopicPathResult> {
   const t = topicTypesOf(efs.deployment);
   const none: Evidence = { attempts: [], requests: 0 };
@@ -1543,7 +1547,7 @@ export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<To
       const words: string[] = [];
       const ids: TopicId[] = [];
       let at = lower(id);
-      for (let depth = 0; depth < 64; depth++) {
+      for (let depth = 0; ; depth++) {
         ctx.requests += 1;
         const [rec] = await callsAt(s, basis.blockHash, [
           callOf(d.readers.ledgerReads, ledgerReadsAbi, "record", [d.ledger, at]),
@@ -1602,6 +1606,17 @@ export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<To
         const b = await bodies(s, basis, ctx, [at], 64);
         if (!b.ok) return b;
         const body = b.value[0] as Uint8Array;
+        // Hash-linked: the body must give back this record's id, so a parent is never invented (and never a loop).
+        if (body.length !== 64 || lower(recordId(t.path, body)) !== at)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason(
+              "RPC_ERROR",
+              "transient",
+              "a path record's body does not give back its id",
+            ),
+          };
         const parent = lower(bytesToHex(body.subarray(0, 32)));
         const page = lower(bytesToHex(body.subarray(32, 64)));
         const wb = await bodies(s, basis, ctx, [page], 255);
@@ -1616,11 +1631,6 @@ export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<To
         words.unshift(w);
         at = parent;
       }
-      return {
-        ok: false,
-        retryElsewhere: false,
-        reason: reason("LIMIT_EXCEEDED", "never", "a topic deeper than 64 words"),
-      };
     },
     o,
   );

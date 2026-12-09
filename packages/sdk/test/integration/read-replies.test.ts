@@ -284,6 +284,23 @@ describe("topicPath: a parent below the first level is the endpoint's fault when
     expect(await topicPath(lie, child())).toMatchObject({ status: "UNKNOWN" });
   });
 
+  it("a path record whose body names itself as its parent: fail over (UNKNOWN), never a walk with no end", async () => {
+    // The walk has no depth cap (a path can be as deep as the chain holds), so it must be hash-linked: each path
+    // record's body is checked against its id as it is read. This body says "my parent is me": a loop, refused.
+    const self = child().slice(2).toLowerCase();
+    const forChild = (calldata: string) => calldata.toLowerCase().includes(self);
+    const lie = lying(
+      ledgerReadsAbi,
+      "bodySlice",
+      ([st, body, ...rest]) => [st, `0x${self}${String(body).slice(66)}`, ...rest],
+      forChild,
+    );
+    expect(await topicPath(lie, child())).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+  });
+
   it("a parent read as another Type: fail over (UNKNOWN), never INVALID", async () => {
     const lie = lying(
       ledgerReadsAbi,
