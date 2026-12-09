@@ -24,6 +24,7 @@ export type {
 } from "./config.js";
 export {
   AUTHORITY_ROLES,
+  applyViewSources,
   COMMUNITY_KEY,
   LENS_LIST_KEY,
   lensAt,

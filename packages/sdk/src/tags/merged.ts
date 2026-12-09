@@ -22,7 +22,7 @@ import { decodeFunctionResult, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
@@ -217,7 +217,8 @@ export async function topicItemsMerged(
   const view = o.view ?? "everyone";
   if (view !== "mine" && view !== "everyone")
     throw misuse("the merged view needs a Lens: Mine or Everyone (Raw has no synonyms)");
-  const { id, topic } = placeId(efs, place, o.fold);
+  const { id, topic, at } = placeId(efs, place, o.fold);
+  checkViewLensAt(o.lens, at, "topicItemsMerged");
   if (!topic) throw misuse("a home has no synonyms: read it with topicItems");
   const d = efs.deployment;
   const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;

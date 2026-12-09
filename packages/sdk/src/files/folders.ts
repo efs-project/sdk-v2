@@ -17,7 +17,14 @@ import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
+import {
+  checkViewLensAt,
+  type Efs,
+  type Lens,
+  type LensInput,
+  lensArg,
+  refuseViewLens,
+} from "../client.js";
 import { decodeRecord, recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -421,7 +428,16 @@ export const checkParent = (p: ParentRef): ParentRef => {
     throw misuse("that id is an address-shaped word: a home is { kind: 'home', address }");
   return { kind: "folder", directory: lower(p.directory) as RecordId };
 };
-const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
+/** @internal Where a read at a parent is, for a ViewLens's place check: a created folder can't be checked cheaply. */
+const parentAt = (p: ParentRef) =>
+  p.kind === "path" ? { words: p.words } : p.kind === "home" ? { address: p.address } : undefined;
+const lensOf = (
+  efs: Efs,
+  lens: LensInput | undefined,
+  at: ParentRef,
+  what: string,
+): PrincipalId[] => {
+  checkViewLensAt(lens, parentAt(at), what);
   const ps = uniquePrincipals(lensArg(efs, lens).principals);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
   if (ps.length > 64) throw misuse("a Lens names at most 64 principals");
@@ -807,7 +823,7 @@ const rereadable = new WeakSet<Reason>();
 async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): Promise<FolderPage> {
   const dir = checkParent(folder);
   const subject = parentSubject(efs, dir);
-  const principals = lensOf(efs, o.lens);
+  const principals = lensOf(efs, o.lens, dir, "listFolder");
   const kinds: ViewKind[] = o.kinds === undefined ? [] : checkKinds(o.kinds);
   const limit = o.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
@@ -1484,7 +1500,7 @@ export async function lookupEntry(
 ): Promise<EntryLookup> {
   const parent = checkParent(entry?.folder);
   const bytes = validName(entry.name);
-  const principals = lensOf(efs, o.lens);
+  const principals = lensOf(efs, o.lens, parent, "lookupEntry");
   const e: EntryRef = { folder: parent, name: entry.name };
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
@@ -1554,7 +1570,7 @@ export async function resolvePath(
   o: ResolvePathOpts = {},
 ): Promise<PathResolution> {
   const from = checkParent(path.from);
-  const principals = lensOf(efs, o.lens);
+  const principals = lensOf(efs, o.lens, from, "resolvePath");
   const segments = path.segments;
   const none: Evidence = { attempts: [], requests: 0 };
   if (segments.length === 0) throw misuse("a path has at least one segment");
@@ -1971,6 +1987,7 @@ export async function openHome(
 ): Promise<HomeOpen> {
   const home = checkParent({ kind: "home", address }) as HomeRef;
   const { reader, base: baseInput, ...read } = o;
+  refuseViewLens(baseInput, "openHome base");
   // Checked before any request: a wrong base is MISUSE naming `base`.
   const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
   const pin = await efs.at("latest", read);
@@ -2046,6 +2063,7 @@ export async function openPath(
     throw misuse(
       "openPath: lens replaces the default Lens, so reader and base don't apply (efs.lens.mineFirst(reader, lens) puts the reader first)",
     );
+  refuseViewLens(baseInput, "openPath base");
   const given = lensInput === undefined ? undefined : lensArg(efs, lensInput, "lens");
   const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
   if (link.kind === "home" && given) {

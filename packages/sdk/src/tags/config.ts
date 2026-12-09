@@ -28,7 +28,17 @@
 // never opens it: what a config names (a theme, images, a poll) must be read pinned to its author, or anyone attaching
 // a file at a shared path could swap it. A failed read is UNKNOWN, never "not set".
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
+import {
+  type Efs,
+  isViewLens,
+  type Lens,
+  type LensInput,
+  lensArg,
+  refuseViewLens,
+  resolveLens,
+  type ViewLens,
+  type ViewSource,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
@@ -568,6 +578,9 @@ export async function loadConfig(
 ): Promise<ConfigResult> {
   checkKey(key, "loadConfig");
   refuseLens(o, "loadConfig");
+  // A view's sources never reach settings: a ViewLens anywhere in the options is MISUSE, whatever it stands in for.
+  for (const [name, v] of Object.entries((o ?? {}) as object))
+    refuseViewLens(v, `loadConfig ${name}`);
   const checked = checkAuthorities((o as { authorities?: unknown } | undefined)?.authorities);
   if (key === MAINTAINER_KEY && checked.some((c) => c.role !== "user"))
     throw misuse(
@@ -620,14 +633,90 @@ export async function loadView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<
       "loadView reads a view as data, through a Lens, never authorities (use loadConfig for config)",
     );
   if (opts["lens"] === undefined) throw misuse("loadView: pass { lens } (normally lensAt's)");
+  refuseViewLens(opts["lens"], "loadView lens");
   const order = checkOrder(o, "loadView");
   const authors = lensAuthors(efs, o.lens, "loadView");
   const places = walkPlaces(efs, place);
   const k = propertyKey(VIEW_KEY);
-  return configResult(
+  const r = configResult(
     VIEW_KEY,
     await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k, { order })),
   );
+  // The view's author and place as read, kept beside the result: applyViewSources takes them from here, never from
+  // the object's fields, so a copy or an edit can't change who added the sources.
+  viewsRead.set(
+    r,
+    r.status === "PRESENT" && r.found.from === "chain"
+      ? { author: lower(r.found.author) as PrincipalId, place: copyPlace(r.found.place) }
+      : null,
+  );
+  return r;
+}
+
+/** @internal Every result loadView returned: the view's author and place as read, or null when none was found. */
+const viewsRead = new WeakMap<object, { author: PrincipalId; place: PlaceRef } | null>();
+const copyPlace = (p: PlaceRef): PlaceRef =>
+  p.kind === "address"
+    ? { kind: "address", address: lower(p.address) as Address, words: [...p.words] }
+    : { kind: "path", words: [...p.words] };
+
+/**
+ * Apply a view's sources to the explicit Lens (James 2026-12-08, PM D2): an explicit call, never inside a read. The
+ * view is the object loadView returned (PRESENT): who added the sources and where come from it, not from the caller.
+ * The sources are what the client read in the view (the client owns the view format until one is designed): addresses
+ * or principal ids. MISUSE unless the view's author is in the explicit Lens; a ViewLens is not an explicit Lens (a
+ * source never adds sources). The sources go after every explicit author, each once, none already explicit; those the
+ * Lens has no room for (the deployment's maxLensPrincipals) are named in `notAdded`. The ViewLens reads only at the
+ * view's place and below; Plain view uses `explicit`. Nothing here is stored.
+ */
+export function applyViewSources(
+  efs: Efs,
+  lens: LensInput,
+  view: ConfigResult,
+  sources: readonly (Address | PrincipalId)[],
+): ViewLens {
+  if (isViewLens(lens))
+    throw misuse(
+      "applyViewSources: pass the explicit Lens, not a ViewLens: a source never adds sources",
+    );
+  const read = view !== null && typeof view === "object" ? viewsRead.get(view) : undefined;
+  if (read === undefined)
+    throw misuse(
+      "applyViewSources: pass the object loadView returned: who added the sources and where come from it",
+    );
+  if (read === null)
+    throw misuse("applyViewSources: sources come from a view loadView found (status PRESENT)");
+  const explicit = [
+    ...new Set(lensArg(efs, lens).principals.map((p) => lower(p))),
+  ] as PrincipalId[];
+  if (!explicit.includes(read.author))
+    throw misuse(
+      "applyViewSources: the view's author is not in the explicit Lens; only an explicit author's view names sources",
+    );
+  if (!Array.isArray(sources))
+    throw misuse("applyViewSources: sources is a list of addresses or principal ids");
+  const max = efs.deployment.limits.maxLensPrincipals;
+  const principals = [...explicit];
+  const added: ViewSource[] = [];
+  const notAdded: PrincipalId[] = [];
+  for (const p of resolveLens(sources, { principals: [] }, "sources").principals) {
+    const q = lower(p) as PrincipalId;
+    if (principals.includes(q)) continue;
+    if (principals.length >= max) {
+      notAdded.push(q);
+      continue;
+    }
+    principals.push(q);
+    added.push({ principal: q, addedBy: read.author, place: copyPlace(read.place) });
+  }
+  return {
+    kind: "efs.viewLens",
+    principals,
+    explicit,
+    added,
+    ...(notAdded.length ? { notAdded } : {}),
+    place: copyPlace(read.place),
+  };
 }
 
 export interface LensAtOpts extends CallOpts {
@@ -687,6 +776,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
   const checked = checkAuthorities((o as { authorities?: unknown } | undefined)?.authorities);
   const order = checkOrder(o, "lensAt");
   const acceptPublished = checkAccept(o, "lensAt");
+  refuseViewLens(o.base, "lensAt base");
   const reader = o.reader === undefined ? undefined : whoOf(o.reader, "reader");
   const base = lensArg(efs, o.base ?? "default").principals.map((p) => lower(p) as PrincipalId);
   if (base.length + (reader ? 1 : 0) + 1 > 64)

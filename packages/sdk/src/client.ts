@@ -18,6 +18,7 @@ import {
   validateDeploymentManifest,
 } from "./deployment/manifest.js";
 import { PinMemory, type PinResult, pinDeployment } from "./deployment/pin.js";
+import type { PlaceRef } from "./names/links.js";
 import { keyPrincipal, type PrincipalDisplay, principalDisplay } from "./protocol/keys.js";
 
 export interface GatewayConfig {
@@ -97,6 +98,69 @@ export interface Capabilities {
 
 export interface Lens {
   principals: readonly PrincipalId[];
+}
+
+/** One principal a view added to a Lens: who the view's author is (`addedBy`, in the explicit Lens) and where it is. */
+export interface ViewSource {
+  principal: PrincipalId;
+  addedBy: PrincipalId;
+  place: PlaceRef;
+}
+/**
+ * A Lens with a view's sources applied (applyViewSources; James 2026-12-08, PM D2): the explicit Lens, then the
+ * sources after every explicit author, each marked with who added it and where. A read takes it as it takes any Lens,
+ * but only at the view's place and below it: elsewhere it is MISUSE where the read can tell (a path, a home), and the
+ * caller's duty where it can't (a created folder, an object or revision id). It is refused by loadView, loadConfig and
+ * lensAt (a source's own view is never read, and sources never reach settings), and by applyViewSources itself (a
+ * source never adds sources). Plain view uses `explicit`. No SDK call stores it.
+ */
+export interface ViewLens extends Lens {
+  kind: "efs.viewLens";
+  /** The Lens the sources were applied to, as it was: Plain view. */
+  explicit: readonly PrincipalId[];
+  /** The sources added, in the view's order, each once and none already in the explicit Lens. */
+  added: readonly ViewSource[];
+  /** Sources the Lens had no room for (the deployment's maxLensPrincipals), in the view's order: none dropped unsaid. */
+  notAdded?: readonly PrincipalId[];
+  /** The view's place: where the view was set, the top of the subtree the ViewLens reads. */
+  place: PlaceRef;
+}
+
+/** @internal Whether a value is a ViewLens (its kind says so). */
+export const isViewLens = (x: unknown): x is ViewLens =>
+  x !== null && typeof x === "object" && (x as { kind?: unknown }).kind === "efs.viewLens";
+
+/** @internal MISUSE when a ViewLens is passed where only an explicit Lens (or no Lens) belongs. */
+export function refuseViewLens(x: unknown, what: string): void {
+  if (isViewLens(x))
+    throw new EfsFault(
+      "MISUSE",
+      `${what}: a ViewLens carries a view's sources, which never reach settings, views or another Lens (pass its explicit Lens)`,
+    );
+}
+
+/**
+ * @internal MISUSE when a ViewLens is read outside its view's place: `at` is where the read is, as a path's folded words
+ * or a home's address. Undefined `at` (a created folder, an object or revision id) is not checked: the caller's duty.
+ */
+export function checkViewLensAt(
+  lens: unknown,
+  at: { words: readonly string[] } | { address: string } | undefined,
+  what: string,
+): void {
+  if (!isViewLens(lens) || at === undefined) return;
+  const place = lens.place;
+  const inside =
+    place.kind === "address"
+      ? "address" in at && lower(at.address as Hex) === lower(place.address)
+      : "words" in at &&
+        at.words.length >= place.words.length &&
+        place.words.every((w, i) => at.words[i] === w);
+  if (!inside)
+    throw new EfsFault(
+      "MISUSE",
+      `${what}: a ViewLens reads only at its view's place and below; this read is outside the view's place`,
+    );
 }
 
 /**

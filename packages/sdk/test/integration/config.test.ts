@@ -16,12 +16,14 @@ import { ACTION, type ActionData, createWriter, memoryJournal } from "../../src/
 import { createEfs } from "../../src/client.ts";
 import { type Address, type Hex, lower, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
+import { listFolder, openHome, openPath } from "../../src/files/folders.ts";
 import { ledgerAbi, ledgerViewsAbi, lensReaderAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import type { PlaceRef } from "../../src/names/links.ts";
 import { contractPrincipal, keyPrincipal } from "../../src/protocol/keys.ts";
 import { chainStatus } from "../../src/protocol/status.ts";
 import {
+  applyViewSources,
   COMMUNITY_KEY,
   LENS_LIST_KEY,
   lensAt,
@@ -32,6 +34,7 @@ import {
   placesUp,
   VIEW_KEY,
 } from "../../src/tags/config.ts";
+import { topicItems } from "../../src/tags/read.ts";
 import { planLabel } from "../../src/tags/statements.ts";
 import {
   homeId,
@@ -1021,6 +1024,119 @@ describe("loadView: a place's view is data, read through the effective Lens", ()
       status: "ABSENT_PROVEN",
       blocked: { place: FOO, author: F },
     });
+  });
+});
+
+describe("D2 (PM 2026-12-08): view sources are applied by an explicit call, never inside a read", () => {
+  const H = keyPrincipal(hal.address);
+  const viewAt = async () => {
+    const v = await loadView(efs, BAR, { lens: lens(E, F) });
+    if (v.status !== "PRESENT" || v.found.from !== "chain") throw new Error(v.status);
+    return v; // Eve's view at foo (the loadView block above)
+  };
+
+  it("sources go after every explicit author, marked with who added them and where; the SDK's value says which", async () => {
+    const v = await viewAt();
+    const vl = applyViewSources(efs, lens(E, F), v, [G, hal.address, F]);
+    expect(vl).toEqual({
+      kind: "efs.viewLens",
+      principals: [E, F, G, H],
+      explicit: [E, F],
+      added: [
+        { principal: G, addedBy: E, place: FOO },
+        { principal: H, addedBy: E, place: FOO },
+      ],
+      // F is already explicit: not added again, and nothing names her as a source.
+      place: FOO,
+    });
+    // Nothing to add: still a ViewLens over the explicit Lens (the app shows it the same way).
+    expect(applyViewSources(efs, lens(E, F), v, [])).toMatchObject({
+      principals: [E, F],
+      added: [],
+    });
+  });
+
+  it("only loadView's own PRESENT result, by an author in the explicit Lens; a source never adds sources", async () => {
+    const v = await viewAt();
+    // A copy, or an edited author, is not the SDK's value.
+    expect(() => applyViewSources(efs, lens(E, F), { ...v }, [G])).toThrow(/loadView returned/);
+    expect(() =>
+      applyViewSources(efs, lens(E, F), { ...v, found: { ...v.found, author: F } } as never, [G]),
+    ).toThrow(/loadView returned/);
+    // A loadConfig result is not a view.
+    const c = await loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E) });
+    expect(() => applyViewSources(efs, lens(E), c as never, [G])).toThrow(/loadView returned/);
+    // The view's author must be in the explicit Lens it is applied to.
+    expect(() => applyViewSources(efs, lens(F), v, [G])).toThrow(/explicit Lens/);
+    // No view found: nothing to apply.
+    const none = await loadView(efs, BAR, { lens: lens(F, E) });
+    expect(none.status).toBe("ABSENT_PROVEN");
+    expect(() => applyViewSources(efs, lens(F, E), none, [G])).toThrow(/a view loadView found/);
+    // Sources can't add sources: a ViewLens is not an explicit Lens.
+    const vl = applyViewSources(efs, lens(E, F), v, [G]);
+    expect(() => applyViewSources(efs, vl, v, [H])).toThrow(/explicit Lens, not a ViewLens/);
+    // A source that is neither an address nor a principal id.
+    expect(() => applyViewSources(efs, lens(E, F), v, ["nobody" as never])).toThrow(/sources\[0\]/);
+  });
+
+  it("a full Lens names the sources it could not add; nothing is dropped silently", async () => {
+    const v = await viewAt();
+    const max = efs.deployment.limits.maxLensPrincipals;
+    const many = Array.from(
+      { length: max },
+      (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}` as Address,
+    );
+    const vl = applyViewSources(efs, lens(E, F), v, many);
+    expect(vl.principals).toHaveLength(max);
+    expect(vl.added).toHaveLength(max - 2);
+    expect(vl.notAdded).toEqual(many.slice(max - 2).map((a) => keyPrincipal(a)));
+  });
+
+  it("a ViewLens is refused by loadView, loadConfig and lensAt: a source's own view is never read", async () => {
+    const vl = applyViewSources(efs, lens(E, F), await viewAt(), [G]);
+    await expect(loadView(efs, BAR, { lens: vl })).rejects.toThrow(/ViewLens/);
+    await expect(
+      loadConfig(efs, BAR, VIEW_KEY, { authorities: auth(E), lens: vl } as never),
+    ).rejects.toThrow(/never a Lens/);
+    await expect(loadConfig(efs, BAR, VIEW_KEY, { authorities: vl } as never)).rejects.toThrow(
+      /ViewLens/,
+    );
+    await expect(lensAt(efs, BAR, { authorities: auth(E), base: vl })).rejects.toThrow(/ViewLens/);
+    await expect(openHome(efs, eve.address, { base: vl })).rejects.toThrow(/ViewLens/);
+  });
+
+  it("a read with a ViewLens outside its place's subtree is MISUSE; a created folder is the caller's duty", async () => {
+    const vl = applyViewSources(efs, lens(E, F), await viewAt(), [G]);
+    // Inside foo's subtree: reads as any Lens does.
+    expect(
+      (await listFolder(efs, { kind: "path", words: ["nmcfg", "foo", "bar"] }, { lens: vl })).kind,
+    ).toBe("efs.folderPage");
+    expect(
+      (await listFolder(efs, { kind: "path", words: ["nmcfg", "foo"] }, { lens: vl })).kind,
+    ).toBe("efs.folderPage");
+    // Outside: the parent, a sibling, a home.
+    for (const at of [
+      { kind: "path", words: ["nmcfg"] },
+      { kind: "path", words: ["nmcfg", "food"] },
+      { kind: "home", address: eve.address },
+    ] as const)
+      await expect(listFolder(efs, at, { lens: vl })).rejects.toThrow(/outside the view's place/);
+    await expect(topicItems(efs, ["nmcfg", "other"], { lens: vl })).rejects.toThrow(
+      /outside the view's place/,
+    );
+    await expect(
+      openPath(efs, { kind: "home", address: eve.address, names: ["x.txt"] }, { lens: vl }),
+    ).rejects.toThrow(/outside the view's place/);
+    // A created folder (a files-directory/1 record): no cheap check, so the caller keeps the Lens to its place.
+    expect(
+      (
+        await listFolder(
+          efs,
+          { kind: "folder", directory: `0x${"ab".repeat(32)}` as never },
+          { lens: vl },
+        )
+      ).kind,
+    ).toBe("efs.folderPage");
   });
 });
 

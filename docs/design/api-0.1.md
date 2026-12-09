@@ -495,6 +495,20 @@ string that an app places in its route, for example after `#/files/`:
   - `loadView(efs, place, { order, lens })`: a place's view (`VIEW_KEY`, `efs/view`) is data, so it is read through a Lens,
     normally `lensAt`'s, by the same walk, with no roles; authorities in its place are MISUSE. Everyone's views are
     not read (the chain lists no PROPERTY authors yet; then only on the caller's explicit ask).
+  - `applyViewSources(efs, lens, view, sources)` (James 2026-12-08, PM D2): a view's sources, applied by an explicit
+    call, never inside a read. The SDK owns the trust rules; the client owns the view format until one is designed,
+    so `sources` (addresses or principal ids) are what the client read in the view. `view` is the object `loadView`
+    returned (PRESENT): who added the sources and where are taken from what the SDK read, never from the object's
+    fields, so a copy or an edited author is MISUSE. MISUSE too when the view's author is not in the explicit `lens`,
+    or `lens` is a ViewLens (a source never adds sources). The `ViewLens` is the explicit Lens, then the sources after
+    every explicit author, each once and none already explicit, each marked `{ principal, addedBy, place }`; sources
+    past the deployment's `maxLensPrincipals` are named in `notAdded`, never dropped unsaid. Plain view uses
+    `explicit`. A ViewLens reads only at the view's place and below: a path or home read outside it is MISUSE
+    (listFolder, lookupEntry, resolvePath, openPath from a home, topicItems, topicItemsMerged, tagAt). Where the read
+    is at a created folder or an id (a folder link, openFile, openObject, fileVersions, otherLocations, the write
+    planners), the SDK can't check cheaply, and keeping the ViewLens to its place is the caller's duty. A ViewLens is
+    refused by `loadView`, `loadConfig` (any option), `lensAt`'s and `openHome`'s and `openPath`'s `base`: a source's
+    own view is never read, and sources never reach settings or permissions. No SDK call stores it.
   - Every address given (an authority, the reader, a community, an address place) is its author identity at the
     read's block (`Keys.principalFor`: a key account's key principal, a contract's Realm principal), so a Safe or a
     DAO counts as itself; a principal id is used as it is. `placeRefId` gives a place's id. The answer names the value
@@ -2375,6 +2389,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TypeId` | type |  |
 | `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
 | `ViewKind` | type |  |
+| `ViewLens` | interface | A Lens with a view's sources applied (applyViewSources; James 2026-12-08, PM D2): the explicit Lens, then the sources after every explicit author, each marked with who added it and where. |
+| `ViewSource` | interface | One principal a view added to a Lens: who the view's author is (`addedBy`, in the explicit Lens) and where it is. |
 | `WalletMismatch` | interface | The wallet moved off the plan's chain or account. |
 | `WordDetail` | type | Why a topic segment is refused (LinkParse `detail` for `bad-word`): the chain's word rules (each with its `code`) and the link grammar's own fold-independent ones, or "fold-refused" when the caller's fold refused the segment. |
 
@@ -2685,6 +2701,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
+| `applyViewSources` | function | Apply a view's sources to the explicit Lens (James 2026-12-08, PM D2): an explicit call, never inside a read. |
 | `authorCount` | function | A (place, thing) pair's two counts: the authors who ever stated anything there, and how many say yes now. |
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |

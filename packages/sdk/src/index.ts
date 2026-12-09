@@ -20,6 +20,8 @@ export type {
   Lens,
   LensInput,
   LensTools,
+  ViewLens,
+  ViewSource,
 } from "./client.js";
 export { createEfs } from "./client.js";
 export type { LocatorRule } from "./content/carriers.js";

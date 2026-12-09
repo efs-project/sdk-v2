@@ -17,7 +17,7 @@ import { gasPlanFor } from "../actions/split.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type RpcOutcome, throttled } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -268,7 +268,11 @@ export function kindsQuery(o: { kinds?: readonly ViewKind[]; kindsExact?: boolea
 }
 
 /** A place's id (and whether it is a topic). MISUSE for refused words. */
-export function placeId(efs: Efs, p: TopicPlace, fold?: FoldStep): { id: Hex; topic: boolean } {
+export function placeId(
+  efs: Efs,
+  p: TopicPlace,
+  fold?: FoldStep,
+): { id: Hex; topic: boolean; at?: { words: readonly string[] } | { address: string } } {
   if (Array.isArray(p)) {
     const t = topicTypesOf(efs.deployment);
     const step = fold ?? foldWord;
@@ -277,14 +281,19 @@ export function placeId(efs: Efs, p: TopicPlace, fold?: FoldStep): { id: Hex; to
       if (!f.ok) throw misuse(`word ${i} does not fold (${f.rule})`, { index: i });
       return f.word;
     });
-    return { id: pathId(t, words), topic: true };
+    return { id: pathId(t, words), topic: true, at: { words } };
   }
   const q = p as { kind: string; id?: Hex; address?: Address };
   if (q.kind === "topic") {
     if (!/^0x[0-9a-fA-F]{64}$/.test(q.id ?? "")) throw misuse("a topic id is 32 bytes of hex");
     return { id: lower(q.id as Hex), topic: true };
   }
-  if (q.kind === "home") return { id: homeId(q.address as Address), topic: false };
+  if (q.kind === "home")
+    return {
+      id: homeId(q.address as Address),
+      topic: false,
+      at: { address: q.address as Address },
+    };
   throw misuse("a place is a list of words, { kind: 'topic', id } or { kind: 'home', address }");
 }
 
@@ -386,7 +395,8 @@ export async function topicItems(
   o: TopicItemsOpts = {},
 ): Promise<TopicPage> {
   const view = o.view ?? "everyone";
-  const { id, topic } = placeId(efs, place, o.fold);
+  const { id, topic, at } = placeId(efs, place, o.fold);
+  checkViewLensAt(o.lens, at, "topicItems");
   if (o.below && !topic) throw misuse("a home has nothing below it: `below` is for topics");
   const d = efs.deployment;
   const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
