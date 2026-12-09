@@ -241,17 +241,24 @@ describe("a read is never older than one this client has read", () => {
     expect(read.basis.blockNumber >= visible.blockNumber).toBe(true);
   });
 
-  it("a journal's floor from chain A is ignored on chain B (same chain id and ledger, another genesis)", async () => {
+  it("a journal's save from chain A is not offered on chain B (same chain id and ledger, another genesis)", async () => {
     const { journal, visible } = shared;
     if (!journal || !visible) throw new Error("needs the save above");
     expect(chainB.deployment["chainId"]).toBe(deploymentA.chainId);
     expect(String(chainB.deployment["ledger"]).toLowerCase()).toBe(
       String(deploymentA.ledger).toLowerCase(),
     );
+    // Seeded apart, the two deploy documents name different genesis block hashes: the journal scope (lockKey).
+    const hashOf = (doc: unknown) =>
+      String((doc as { genesis: { blockHash: string } }).genesis.blockHash).toLowerCase();
+    expect(hashOf(chainB.deployment)).not.toBe(hashOf(deploymentA));
     const e = endpoints(chainB.rpcUrl);
     const onB = client(chainB.deployment, e, [e.FRESH]);
-    const listed = await openJournal(onB, { journal }).pendingSequences();
-    expect(listed.length).toBeGreaterThan(0); // the journal offers A's save here too
+    // A's save is not offered on B at all (the scope), so it seeds nothing here; on A it still is.
+    expect(await openJournal(onB, { journal }).pendingSequences()).toEqual([]);
+    const ea = endpoints(fixture.rpcUrl);
+    const onA = client(deploymentA, ea, [ea.FRESH]);
+    expect((await openJournal(onA, { journal }).pendingSequences()).length).toBeGreaterThan(0);
     const read = await onB.at();
     if (read.status !== "VERIFIED") throw new Error(`${read.status}`);
     // Chain B is below A's save: had the seed bound, this read would be BEHIND.

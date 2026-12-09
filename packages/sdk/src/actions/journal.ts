@@ -71,9 +71,24 @@ export interface AttemptRecord {
   extensions?: Record<string, unknown>;
 }
 
-/** The lock key: one submission at a time per (chain, realm, deployment, account). */
-export function lockKey(plan: Pick<Plan, "chainId" | "realmId" | "ledger" | "account">): string {
-  return `efs:${plan.chainId}:${plan.realmId}:${plan.ledger}:${plan.account}`.toLowerCase();
+/**
+ * The journal scope of a deployment: `efs:<chain id>@<genesis block hash>:<realm>:<ledger>`, or without `@…` when its
+ * document names no genesis.blockHash. A dev chain seeded again keeps the chain id, realm and ledger, never that hash,
+ * so its scope is new and an earlier chain's records stay inert. Records written before the hash joined the key
+ * (`efs:<chain id>:…`) share no scope that names one.
+ */
+export function journalScope(
+  d: Pick<Plan, "chainId" | "realmId" | "ledger" | "genesisBlockHash">,
+): string {
+  const chain = d.genesisBlockHash ? `${d.chainId}@${d.genesisBlockHash}` : `${d.chainId}`;
+  return `efs:${chain}:${d.realmId}:${d.ledger}`.toLowerCase();
+}
+
+/** The lock key: one submission at a time per (chain, realm, deployment, account), in the journal scope. */
+export function lockKey(
+  plan: Pick<Plan, "chainId" | "realmId" | "ledger" | "genesisBlockHash" | "account">,
+): string {
+  return `${journalScope(plan)}:${plan.account}`.toLowerCase();
 }
 
 /**

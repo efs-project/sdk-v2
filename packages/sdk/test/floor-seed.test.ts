@@ -6,14 +6,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { memoryJournal, openJournal } from "../src/actions/index.ts";
+import { lockKey, memoryJournal, openJournal } from "../src/actions/index.ts";
 import type { SequenceRecord } from "../src/actions/journal.ts";
 import { createEfs } from "../src/client.ts";
 import type { Hex } from "../src/core/hex.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
-) as { chainId: number; realmId: Hex; ledger: Hex };
+) as { chainId: number; realmId: Hex; ledger: Hex; genesis: { blockHash: Hex } };
 const word = (c: string) => `0x${c.repeat(64)}` as Hex;
 const GOOD = { blockNumber: 500n, blockHash: word("b") };
 
@@ -25,7 +25,13 @@ function record(
   return {
     schema: "efs-sdk-sequence/1",
     sequenceId: word(id),
-    lock: `efs:${deployment.chainId}:${deployment.realmId}:${ledger}:0x${"1".repeat(40)}`.toLowerCase(),
+    lock: lockKey({
+      chainId: deployment.chainId,
+      realmId: deployment.realmId,
+      ledger,
+      genesisBlockHash: deployment.genesis.blockHash.toLowerCase() as Hex,
+      account: `0x${"1".repeat(40)}`,
+    }),
     chainId: over.chainId ?? deployment.chainId,
     realmId: deployment.realmId,
     ledger,

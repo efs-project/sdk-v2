@@ -127,12 +127,7 @@ export async function createWriter(
   }
   void o;
   const principal = keyPrincipal(account);
-  const lock = lockKey({
-    chainId: efs.deployment.chainId,
-    realmId: efs.deployment.realmId,
-    ledger: efs.deployment.ledger,
-    account,
-  });
+  const lock = lockKey({ ...efs.deployment, account });
   const writer: EfsWriter = {
     account,
     principal,

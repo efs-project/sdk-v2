@@ -31,6 +31,7 @@ import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
   type AttemptStage,
   type Journal,
+  journalScope,
   lockKey,
   type PartUnit,
   plausibleBlock,
@@ -1516,16 +1517,11 @@ export interface JournalView {
 export function openJournal(efs: Efs, config: { journal: Journal }): JournalView {
   const core = sequenceCore(efs, config.journal);
   const d = efs.deployment;
-  const prefix = `efs:${d.chainId}:${d.realmId}:${d.ledger}:`.toLowerCase();
+  const prefix = `${journalScope(d)}:`;
   return {
     async pendingSequences(o = {}) {
       const lock = o.account
-        ? lockKey({
-            chainId: d.chainId,
-            realmId: d.realmId,
-            ledger: d.ledger,
-            account: o.account.toLowerCase() as Address,
-          })
+        ? lockKey({ ...d, account: o.account.toLowerCase() as Address })
         : undefined;
       const open = await config.journal.openSequences(lock);
       return Promise.all(

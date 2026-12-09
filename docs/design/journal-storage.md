@@ -56,7 +56,13 @@ each with its `tip` figures as tagged bigints. They are written with the write-a
 plan is sent again after a funds refusal (absent when that send met none). Sending a `SUBMITTED` attempt again returns
 them. A record without the field (written before it) has no notices.
 
-The lock key is `efs:<chainId>:<realmId>:<ledger>:<account>`, all lowercase, from `lockKey(plan)`.
+The lock key is `efs:<chainId>@<genesisBlockHash>:<realmId>:<ledger>:<account>`, all lowercase, from `lockKey(plan)`.
+`<genesisBlockHash>` is the deployment document's `genesis.blockHash` (the block the ledger was deployed in;
+`plan.genesisBlockHash`); a document that names none gives `efs:<chainId>:<realmId>:<ledger>:<account>`. A dev chain
+seeded again keeps its chain id, realm and ledger address but never that hash, so its journal starts empty: a save
+journaled on the earlier chain is never listed, resumed or reconciled there, and `checkPlan` refuses its plans
+(`RECORD_DAMAGED`, `genesis block`). Records written before the hash joined the key (`efs:<chainId>:…`) match no
+scope that names one: they stay in the store, inert (no v2 deployment was live when the key changed).
 
 ## The sequence record (`efs-sdk-sequence/1`)
 

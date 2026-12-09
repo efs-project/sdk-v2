@@ -288,7 +288,7 @@ describe("SequenceProgress.effect", () => {
   const record = (extra: Partial<SequenceRecord>): SequenceRecord => ({
     schema: "efs-sdk-sequence/1",
     sequenceId: `0x${"cc".repeat(32)}`,
-    lock: lockKey({ chainId: d.chainId, realmId: d.realmId, ledger: d.ledger, account }),
+    lock: lockKey({ ...d, account }),
     chainId: d.chainId,
     realmId: d.realmId,
     ledger: d.ledger,

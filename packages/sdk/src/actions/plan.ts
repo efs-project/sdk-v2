@@ -74,6 +74,9 @@ export function checkPlan(efs: Efs, plan: Plan): void {
   if (plan.chainId !== d.chainId) wrong.push("chain id");
   if (lower(plan.ledger) !== lower(d.ledger)) wrong.push("ledger");
   if (lower(plan.realmId) !== lower(d.realmId)) wrong.push("realm");
+  // The same chain id, realm and ledger on a dev chain seeded again: the deploy block tells the two chains apart.
+  const gh = plan.genesisBlockHash;
+  if ((typeof gh === "string" ? lower(gh) : gh) !== d.genesisBlockHash) wrong.push("genesis block");
   // A damaged account is RECORD_DAMAGED like any other field, never keyPrincipal's MISUSE.
   if (!isAddress(plan.account) || lower(plan.principal) !== keyPrincipal(plan.account))
     wrong.push("principal");
@@ -373,6 +376,7 @@ export async function planPublication(
     chainId: d.chainId,
     realmId: d.realmId,
     ledger: d.ledger,
+    ...(d.genesisBlockHash ? { genesisBlockHash: d.genesisBlockHash } : {}),
     principal,
     account,
     nonce: r.value.nonce,

@@ -1241,7 +1241,7 @@ twelve, nothing wider than an EVM word counts, and "0x" or null never throws. An
 (`RPC_ERROR`, `retry: "transient"`) and the next endpoint is tried; for the tip alone it counts as no answer (1 gwei).
 
 **Journal (`@efs/sdk/web/journal`, `@efs/sdk/node`):**
-- The lock key is `(chainId, realmId, deploymentId, account)`. The lock is taken *before* an attempt is created, and the journal is re-read once it is held.
+- The lock key is `(chainId, genesis block hash, realmId, ledger, account)`: the genesis block hash is the deployment document's `genesis.blockHash`, so a dev chain seeded again (same chain id, realm and ledger) starts with an empty journal (journal-storage.md). The lock is taken *before* an attempt is created, and the journal is re-read once it is held.
 - Each record stores the plan, every stage transition (including the write-ahead `SUBMISSION_POSSIBLE`), the tx hash and the nonce.
 - Unknown fields are preserved.
 - JSON codecs are exported: `encodeJournalRecord` / `decodeJournalRecord`, with bigint written as decimal strings.
@@ -2725,7 +2725,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `kernelQuote` | function | The kernel's quote (LedgerIngress._foldAndQuote, formula 3), exactly as gas-plan.mjs `quote()` computes it: fresh slots for each new record (with its references and digest specs) and each publish's rewrites; for each BIND, UNBIND or RELEASE the work model's row of its class (classesOf), with the surcharge's row when its purpose is the work model's `surchargePurpose` (the kernel's own test: the words are equal, zero included); every WITHDRAW after the first adds the later row; and the prefix floor and final reserve they price. |
 | `limitMayExceedCap` | function | Whether the gas limit a send signs for this publication could go over txGasCapOf(deployment), decided from the planner's figures alone (no I/O), so a client asks writer.review (an eth_estimateGas) only for the parts it flags. |
 | `localLocks` | function | Locks for this JavaScript context only: callers queue in order, and `wait` is false (BUSY at once if held), true (queue until free) or a number of milliseconds (BUSY if not acquired in time). |
-| `lockKey` | function | The lock key: one submission at a time per (chain, realm, deployment, account). |
+| `lockKey` | function | The lock key: one submission at a time per (chain, realm, deployment, account), in the journal scope. |
 | `MAX_SPLIT_DEPTH` | const | How many times a planned part may be re-split, at most (each level at least doubles its pieces). |
 | `memoryJournal` | function | In-memory journal with an in-process lock. |
 | `openJournal` | function | Open a journal without a writer: what an app shows after a reload, before the person reconnects ("Partially saved (2 of 5) — Continue"). |

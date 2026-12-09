@@ -75,6 +75,12 @@ export interface DeploymentInfo {
    * below it is behind the deploy, never a sign the deployment is absent.
    */
   genesisBlock?: bigint;
+  /**
+   * The hash of that block (genesis.blockHash, lowercase), when the document names it. A dev chain seeded again keeps
+   * its chain id, realm and ledger address but never this hash, so it scopes the journal (lockKey): a save journaled
+   * on the earlier chain is never listed, resumed or signed on the new one. Fixed for the life of a deployment.
+   */
+  genesisBlockHash?: Hex;
   realmId: Hex;
   realmOrigin: Hex;
   layoutId: Hex;
@@ -356,10 +362,15 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
   else if (typeof g === "string" && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(g)) genesisBlock = BigInt(g);
   else if (g !== undefined && g !== null)
     problems.push("genesis.blockNumber must be a non-negative integer");
+  const gh = obj(d["genesis"])?.["blockHash"];
+  if (gh !== undefined && gh !== null && !isWord(gh))
+    problems.push("genesis.blockHash must be a 32-byte hex block hash");
+  const genesisBlockHash = isWord(gh) ? lower(gh as Hex) : undefined;
   const deployment: DeploymentInfo = {
     chainId: num("chainId", d["chainId"]),
     chain,
     ...(genesisBlock !== undefined ? { genesisBlock } : {}),
+    ...(genesisBlockHash !== undefined ? { genesisBlockHash } : {}),
     realmId: word("realmId", d["realmId"]),
     realmOrigin: word("realmOrigin", d["realmOrigin"]),
     layoutId: word("layoutId", d["layoutId"]),

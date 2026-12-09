@@ -122,12 +122,7 @@ describe("faults out of runSequence and resume", () => {
     const record: SequenceRecord = {
       schema: "efs-sdk-sequence/1",
       sequenceId: `0x${"33".repeat(32)}`,
-      lock: lockKey({
-        chainId: d.chainId,
-        realmId: d.realmId,
-        ledger: d.ledger,
-        account: account.address.toLowerCase() as Hex,
-      }),
+      lock: lockKey({ ...d, account: account.address.toLowerCase() as Hex }),
       chainId: d.chainId,
       realmId: d.realmId,
       ledger: d.ledger,

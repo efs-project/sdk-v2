@@ -38,6 +38,12 @@ export interface Plan {
   chainId: number;
   realmId: Hex;
   ledger: Address;
+  /**
+   * The deployment's genesis.blockHash (DeploymentInfo.genesisBlockHash), when its document names one: part of the
+   * lock key, so a plan made on a dev chain since seeded again is never listed or signed on the new one (checkPlan
+   * refuses it). Not part of the digest.
+   */
+  genesisBlockHash?: Hex;
   principal: PrincipalId;
   account: Address;
   nonce: bigint;
