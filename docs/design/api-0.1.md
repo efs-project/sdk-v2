@@ -2148,7 +2148,9 @@ Biomapper (`test/integrations-boundary.test.ts`).
   have adopted it), and `subject` is the keccak256 of the file's exact bytes. `pollIdOf` computes it and matches the
   contract's own vectors. The id is never written in the file: a reader recomputes it. The counter computes the same
   id from the same five fields on every vote, so every vote under an id passed that id's gate in that scope.
-  Publishing the same bytes as someone else gives another id and an empty tally, and any edit makes a new poll.
+  Publishing the same bytes as someone else gives another id and an empty tally, and any edit makes a new poll. The
+  id holds no record id, by design: one author publishing byte-identical poll files (in two folders, or twice) has
+  one poll with one tally, wherever the files sit.
 - **`openPoll(efs, FileRef | RevisionRef, o?)`** opens the file, reads its bytes (verified), parses them, recomputes
   the key, and labels the gate from reads at the open's block. Every choice must be a revision at that block. It
   returns PRESENT `{ poll: { file, poll, author, subject, pollId, gate, counter? } }`, INVALID
@@ -2202,7 +2204,12 @@ Biomapper (`test/integrations-boundary.test.ts`).
 - **`planVote(efs, { account, poll, choice })`** and **`planRetract(efs, { account, poll })`** plan one plain call to
   the counter, outside the EFS gas model and its journal. Before anything is signed they read the account's vote and
   estimate the call. The counter's refusals are named: NOT_ELIGIBLE (the gate does not let the account in) and
-  UNCHANGED (already this vote, or no vote to take back). PLANNED carries the review: `text` ("Vote "Dawn"", "Change
+  UNCHANGED (already this vote, or no vote to take back). They are named only when the code that could have said
+  them is pinned: a vote calls the gate, and a gate's revert data passes straight through the counter, so any gate
+  can answer with the counter's own errors and made-up arguments. A vote's refusal is trusted only when the counter
+  and the gate are both pinned code (`KNOWN_COUNTERS`, and a TEST or VERIFIED_HUMANS entry of `KNOWN_GATES`); a
+  retract never calls the gate, so only the counter must be. Otherwise the plan is REFUSED with `said`, the decoded
+  error's name: show it as the gate's word ("the gate refused this vote"), never as a fact. PLANNED carries the review: `text` ("Vote "Dawn"", "Change
   your vote from "Dawn" to "Dusk""), `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
   (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.

@@ -19,6 +19,7 @@ import { type Address, type Hex, isAddress, lower, quantityOf } from "../../core
 import { setTimer } from "../../core/platform.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { gatedPollAbi } from "./abi.js";
+import { KNOWN_COUNTERS, KNOWN_GATES } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
 import { pollTuple } from "./result.js";
@@ -96,6 +97,20 @@ export type VotePlanResult =
       evidence: Evidence;
     }
   | {
+      /**
+       * The call reverts, and its words can't be trusted: the counter, or for a vote the gate, is not code this SDK
+       * pins. A gate's revert data passes straight through the counter, so any gate can answer a vote with the
+       * counter's own errors (SameChoice, NotEligible) and made-up arguments. `said` is the error's name as decoded: show it as the gate's word, never as
+       * a fact ("the gate refused this vote").
+       */
+      kind: "biomapper.votePlan";
+      status: "REFUSED";
+      gate: OpenedPoll["gate"];
+      said: string;
+      basis: Basis;
+      evidence: Evidence;
+    }
+  | {
       /** The gate does not let this account vote in this poll's scope (for Biomapper: not biomapped in its generation). */
       kind: "biomapper.votePlan";
       status: "NOT_ELIGIBLE";
@@ -155,6 +170,29 @@ export interface VoteOpts extends CallOpts {
    * profile), and the plan is for that chain, so a wallet on any other chain is refused (WALLET_MISMATCH).
    */
   count?: CountReader;
+}
+
+/**
+ * A refusal's words are the counter's own only when the code that could have said them is code this SDK pins (a
+ * KNOWN_COUNTERS code hash, and a TEST or VERIFIED_HUMANS entry's, read at the open). A vote calls the gate, whose
+ * revert data passes straight through the counter: both must be pinned. A retract never calls the gate (GatedPoll
+ * retract reads only the account's vote): the counter alone. The node does not matter here, only the code that
+ * answered. (PM 2026-12-08, from the vote contracts review.)
+ */
+function wordsTrusted(poll: OpenedPoll, action: "vote" | "retract"): boolean {
+  const gate = poll.gate.codehash?.toLowerCase();
+  const counter = poll.counter?.codehash?.toLowerCase();
+  if (!counter || !KNOWN_COUNTERS.some((c) => c.codehash === counter)) return false;
+  if (action === "retract") return true;
+  return (
+    !!gate &&
+    KNOWN_GATES.some(
+      (g) =>
+        g.kind === "eligibility" &&
+        (g.label === "TEST" || g.label === "VERIFIED_HUMANS") &&
+        g.codehash === gate,
+    )
+  );
 }
 
 const revertData = (d: unknown): Hex | undefined => {
@@ -312,6 +350,8 @@ async function planCall(
   if (!r.ok) return { kind, status: "UNKNOWN", reason: r.reason, basis, evidence };
   const got = r.value;
   if (got.outcome === "revert") {
+    if (!wordsTrusted(poll, action))
+      return { kind, status: "REFUSED", gate: poll.gate, said: got.name, basis, evidence };
     if (got.name === "NotEligible")
       return { kind, status: "NOT_ELIGIBLE", gate: poll.gate, basis, evidence };
     if (got.name === "SameChoice" || got.name === "NoVote")

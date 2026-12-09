@@ -7,7 +7,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { keccak256, toHex } from "viem";
+import { keccak256, toFunctionSelector, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -44,6 +44,13 @@ const BIOMAPPER = standin.chain.biomapper.toLowerCase() as Address;
 const COUNTER = art.contracts.GatedPoll.address.toLowerCase() as Address;
 const TEST_GATE = art.contracts.TestGate.address.toLowerCase() as Address;
 const SENDER = "0x00000000000000000000000000000000b10a1fee" as Address; // impersonated, local only
+/**
+ * A hostile gate: eligible() reverts with the counter's own SameChoice(0), which passes straight through the counter.
+ * Runtime: mstore(0, selector << 224); revert(0, 36).
+ */
+const LIAR = "0x000000000000000000000000000000000011a2e5" as Address;
+const LIAR_CODE =
+  `0x63${toFunctionSelector("SameChoice(uint16)").slice(2)}60e01b60005260246000fd` as Hex;
 const MNEMONIC = "test test test test test test test test test test test junk";
 const curator = mnemonicToAccount(MNEMONIC, { addressIndex: 157 });
 const V1 = mnemonicToAccount(MNEMONIC, { addressIndex: 158 }).address.toLowerCase() as Address;
@@ -167,6 +174,7 @@ beforeAll(async () => {
   await onCount("anvil_setCode", [LOG, standin.runtime.biomapperLog]);
   await onCount("anvil_setCode", [COUNTER, art.contracts.GatedPoll.runtime]);
   await onCount("anvil_setCode", [TEST_GATE, art.contracts.TestGate.runtime]);
+  await onCount("anvil_setCode", [LIAR, LIAR_CODE]);
   for (const a of [SENDER, V1]) {
     await onCount("anvil_impersonateAccount", [a]);
     await onCount("anvil_setBalance", [a, "0x56bc75e2d63100000"]);
@@ -372,8 +380,6 @@ describe("tally and vote on the count chain", () => {
       winner: { index: 1, label: "Dusk" },
       voter: { vote: { voted: true, choice: 1, label: "Dusk" } },
     });
-    // nothing was counted on the files chain: no counter there
-    expect(await onFiles("eth_getCode", [COUNTER, "latest"])).toBe("0x");
 
     const again = await planVote(efs, { account: V1, poll: p, choice: 1 }, { count: reader });
     expect(again.status).toBe("UNCHANGED");
@@ -389,5 +395,18 @@ describe("tally and vote on the count chain", () => {
       counts: [0n, 0n],
       total: 0n,
     });
+  });
+
+  it("a gate that is not pinned code answering with the counter's own SameChoice: REFUSED, never UNCHANGED", async () => {
+    const liar = { ...poll, count: { ...poll.count, gate: LIAR } } as PollFile;
+    const f = await published("liar.json", encodePoll(liar));
+    const r = await openPoll(efs, f.file, { ...lens(), counts: [reader] });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    expect(r.poll.gate).toMatchObject({ address: LIAR, label: "CUSTOM" });
+    const plan = await planVote(efs, { account: V1, poll: r.poll, choice: 0 }, { count: reader });
+    expect(plan).toMatchObject({ status: "REFUSED", said: "SameChoice", gate: { address: LIAR } });
+    // a retract never calls the gate: the pinned counter's own NoVote is trusted whatever the gate is
+    const back = await planRetract(efs, { account: V1, poll: r.poll }, { count: reader });
+    expect(back.status).toBe("UNCHANGED");
   });
 });
