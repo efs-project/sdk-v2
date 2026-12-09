@@ -298,12 +298,36 @@ describe("otherLocations", () => {
     for (let i = 0; i < n; i++) at = await add(wd, bytes, `https://dave.example/n${i}`);
     const r = await otherLocations(efs, file, { lens: { principals: [A, D] }, atLeast: at });
     if (r.status !== "PRESENT") throw new Error(r.status);
-    expect(r.coverage).toEqual({ state: "PARTIAL", why: "LIMIT" });
+    expect(r.coverage).toEqual({
+      state: "PARTIAL",
+      why: "LIMIT",
+      listed: n,
+      oldest: MAX_SIBLINGS / 2,
+      newest: MAX_SIBLINGS / 2,
+    });
     const half = MAX_SIBLINGS / 2;
     const want = [...Array(n).keys()]
       .filter((i) => i < half || i >= n - half)
       .map((i) => `https://dave.example/n${i}`);
     expect(uris(r)).toEqual(want);
+    // the scan is a raisable default: one more entry reads the whole list, COMPLETE
+    const all = await otherLocations(efs, file, {
+      lens: { principals: [A, D] },
+      atLeast: at,
+      scan: n,
+    });
+    if (all.status !== "PRESENT") throw new Error(all.status);
+    expect(all.coverage).toEqual({ state: "COMPLETE" });
+    expect(uris(all)).toEqual([...Array(n).keys()].map((i) => `https://dave.example/n${i}`));
+    // and a smaller one reads less: the oldest two and the newest one
+    const few = await otherLocations(efs, file, {
+      lens: { principals: [A, D] },
+      atLeast: at,
+      scan: 3,
+    });
+    if (few.status !== "PRESENT") throw new Error(few.status);
+    expect(uris(few)).toEqual([0, 1, n - 1].map((i) => `https://dave.example/n${i}`));
+    await expect(otherLocations(efs, file, { scan: 0 })).rejects.toThrow(/at least 1/);
   }, 180_000);
 
   it("the index's word on the list is the coverage: INDEX_PARTIAL, or UNKNOWN when it does not vouch", async () => {

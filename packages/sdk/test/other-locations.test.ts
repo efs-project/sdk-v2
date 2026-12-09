@@ -12,12 +12,23 @@ import type { Hex, PrincipalId, RecordId, SubjectId } from "../src/core/hex.ts";
 import { type OpenedFile, readBytes } from "../src/files/bytes.ts";
 import type { Sibling, SiblingCandidate, SiblingsResult } from "../src/files/siblings.ts";
 
-const stub: { result: SiblingsResult } = { result: { ok: true, siblings: [] } };
+const stub: { result: SiblingsResult; scans: number[] } = {
+  result: { ok: true, siblings: [] },
+  scans: [],
+};
 vi.mock("../src/files/siblings.ts", async (original) => {
   const real = await original<typeof import("../src/files/siblings.ts")>();
-  return { ...real, digestSiblings: async () => stub.result };
+  return {
+    ...real,
+    digestSiblings: async (_e: unknown, _f: unknown, _o: unknown, scan: number) => {
+      stub.scans.push(scan);
+      return stub.result;
+    },
+  };
 });
-const { MAX_SIBLINGS, orderSiblings, siblingCoverage } = await import("../src/files/siblings.ts");
+const { MAX_SIBLINGS, orderSiblings, siblingCoverage, siblingRanges, siblingScanOf } = await import(
+  "../src/files/siblings.ts"
+);
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -160,8 +171,25 @@ describe("siblingCoverage", () => {
     expect(siblingCoverage(3, MAX_SIBLINGS)).toEqual({ state: "COMPLETE" });
   });
 
-  it("more entries than one read scans: PARTIAL LIMIT", () => {
-    expect(siblingCoverage(3, MAX_SIBLINGS + 1)).toEqual({ state: "PARTIAL", why: "LIMIT" });
+  it("more entries than one read scans: PARTIAL LIMIT, saying how many were listed and read", () => {
+    expect(siblingCoverage(3, MAX_SIBLINGS + 1)).toEqual({
+      state: "PARTIAL",
+      why: "LIMIT",
+      listed: MAX_SIBLINGS + 1,
+      oldest: 16,
+      newest: 16,
+    });
+  });
+
+  it("the scan is a raisable default: a larger scan reads the whole list, COMPLETE", () => {
+    expect(siblingCoverage(3, 40, 40)).toEqual({ state: "COMPLETE" });
+    expect(siblingCoverage(3, 40, 39)).toEqual({
+      state: "PARTIAL",
+      why: "LIMIT",
+      listed: 40,
+      oldest: 20,
+      newest: 19,
+    });
   });
 
   it("the index's own word comes first: INDEX_PARTIAL, or UNKNOWN when it does not vouch at all", () => {
@@ -175,6 +203,40 @@ describe("siblingCoverage", () => {
       state: "UNKNOWN",
       reason: { code: "NOT_YET_DECIDABLE", retry: "transient" },
     });
+  });
+});
+
+describe("siblingRanges: the oldest and the newest halves, in slices the index takes (n is a uint16)", () => {
+  it("the whole list when the scan covers it; else the oldest ceil(scan/2) and the newest floor(scan/2)", () => {
+    expect(siblingRanges(0, 32)).toEqual([]);
+    expect(siblingRanges(32, 32)).toEqual([[0, 32]]);
+    expect(siblingRanges(40, 32)).toEqual([
+      [0, 16],
+      [24, 16],
+    ]);
+    expect(siblingRanges(100, 33)).toEqual([
+      [0, 17],
+      [84, 16],
+    ]);
+    expect(siblingRanges(5, 1)).toEqual([[0, 1]]);
+  });
+  it("no slice longer than 65,535 entries, however large the scan", () => {
+    expect(siblingRanges(70_000, 100_000)).toEqual([
+      [0, 65_535],
+      [65_535, 4_465],
+    ]);
+    expect(siblingRanges(300_000, 140_000)).toEqual([
+      [0, 65_535],
+      [65_535, 4_465],
+      [230_000, 65_535],
+      [295_535, 4_465],
+    ]);
+  });
+  it("a scan is a whole number of at least 1 (default MAX_SIBLINGS)", () => {
+    expect(siblingScanOf(undefined)).toBe(MAX_SIBLINGS);
+    expect(siblingScanOf(1_000)).toBe(1_000);
+    for (const bad of [0, -1, 1.5, Number.NaN, "32" as unknown as number])
+      expect(() => siblingScanOf(bad)).toThrow(/whole number of at least 1/);
   });
 });
 
@@ -230,6 +292,19 @@ describe("reads with other locations", () => {
   beforeEach(() => {
     hits = [];
     stub.result = { ok: true, siblings: [] };
+    stub.scans = [];
+  });
+
+  it("otherLocationsScan: the fallback reads that many entries (default MAX_SIBLINGS); a bad one is MISUSE first", async () => {
+    const efs = client(() => respond(504), { ipfs: ["https://ipfs.example"] });
+    await readBytes(efs, file(`ipfs://${CID}`));
+    await readBytes(efs, file(`ipfs://${CID}`), { otherLocationsScan: 500 });
+    expect(stub.scans).toEqual([MAX_SIBLINGS, 500]);
+    hits = [];
+    await expect(readBytes(efs, file(`ipfs://${CID}`), { otherLocationsScan: 0 })).rejects.toThrow(
+      /at least 1/,
+    );
+    expect(hits).toEqual([]);
   });
 
   it("a stranger's failing location never hides why the file's own one is blocked (name a Bee)", async () => {

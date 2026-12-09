@@ -678,7 +678,7 @@ tier. The result has four parts:
 
 ### Reading by path (`readPath`, `readText`, `readJson`, 0.1)
 
-`readPath(efs, path, { from?, lens?, maxSegments?, maxBytes?, allowOrigins?, otherLocations? })` resolves the names
+`readPath(efs, path, { from?, lens?, maxSegments?, maxBytes?, allowOrigins?, otherLocations?, otherLocationsScan? })` resolves the names
 (`resolvePath`), opens what they name (`openFile`, at a block no older than the path's) and reads its bytes
 (`readBytes`), in one call. `path` is `"/a/b.txt"`, `"a/b.txt"` or `["a", "b.txt"]`: names are split on "/" and taken
 as written, with no percent-decoding. A path that is not a string or a list of strings, an empty name (`"a//b"`, a
@@ -908,8 +908,9 @@ against the file's length and sha256:
    A location is listed once, at its best place, by its one spelling (`canonicalLocator`): records that spell one
    location differently (an Arweave id's free bits, a CID's base) are one, and one the revision already names in
    another spelling is left out;
-4. at most 32 list entries, the oldest 16 and the newest 16 when there are more (anyone can append entries for a
-   public sha256); a list the index does not vouch for, or one that cannot be read, means "nothing more to try",
+4. `otherLocationsScan` list entries (default 32, `MAX_SIBLINGS`; a whole number of at least 1, no fixed most): the
+   whole list when it holds no more, else the oldest ceil(scan / 2) and the newest floor(scan / 2) (anyone can
+   append entries for a public sha256); a list the index does not vouch for, or one that cannot be read, means "nothing more to try",
    never "no other location" (a failed list read is an attempt named `digest-list`; a partial one is noted in the
    failure's `reason.detail`);
 5. six timeouts in all for the whole pass.
@@ -922,15 +923,15 @@ against the file's length and sha256:
 - **Cost:** only when the own location fails, a few batched RPC reads (the list, then each entry's admission,
   publisher and record), then those locations. `otherLocations: false` (BytesOpts) reads the revision's own location
   only.
-- **Listing them (F2):** `otherLocations(efs, file, { lens?, atLeast? })` reads the same list as its own read, for
+- **Listing them (F2):** `otherLocations(efs, file, { lens?, atLeast?, scan? })` reads the same list as its own read, for
   an app that shows "also at": PRESENT with `locations` (each `{ location, publisher, onLedger?, stranger?,
   withdrawn? }`) in the order a whole-file read tries them, under `lens` (default: the client's default Lens, the one
   `readBytes` orders by), with `coverage`, `basis` and `evidence`. Not listed: the file's own locations, a location an
   outside author published that is not a carrier locator, and a record no read could use (encrypted, remote-only,
   another length). A location whose every publication was withdrawn is listed last with `withdrawn: true`, only
   because a whole-file read may still try it. `coverage` has FolderCoverage's shape: COMPLETE; PARTIAL with `why`
-  INDEX_PARTIAL (the index cannot vouch for the whole list) or LIMIT (more than `MAX_SIBLINGS` entries: the oldest 16
-  and the newest 16 are read; there is no `next`); or UNKNOWN with a `reason` (the index does not vouch yet). The
+  INDEX_PARTIAL (the index cannot vouch for the whole list) or LIMIT `{ listed, oldest, newest }` (more entries than
+  `scan`, default `MAX_SIBLINGS`: the oldest and the newest were read; there is no `next`, raise `scan` for more); or UNKNOWN with a `reason` (the index does not vouch yet). The
   index's word comes first: a list it does not vouch for is UNKNOWN or INDEX_PARTIAL, however long. **Not COMPLETE
   never means "no other location."** The statuses: PRESENT; INVALID when the deployment keeps no digest list (or every
   endpoint names another live index); UNKNOWN when the deployment isn't verified or no endpoint gave a reply that
@@ -2520,14 +2521,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_HISTORY_PAGE` | const | The largest `max` revisionHistory accepts (MISUSE above; default 32): a bound per call, not on the history; pass `next` to continue. |
 | `MAX_HISTORY_VERSIONS` | const | The chain's own bound on one walk: LedgerViews.historyAt counts its hops in a uint16 and walks from the live head, and this walk asks two hops a version (the version, and the hops a mask takes to find its last BIND's kind), so a history read back as far as ⌊65,535 / 2⌋ versions in all. |
 | `MAX_MEDIA_TYPE_BYTES` | const | The longest media type the chain accepts, in bytes (release constants.files.mediaType.maxLength). |
-| `MAX_SIBLINGS` | const | The most digest-list entries one read scans for other locations. |
+| `MAX_SIBLINGS` | const | The digest-list entries one read scans for other locations by default (`scan` raises it; no fixed most). |
 | `MAX_VERSIONS_PAGE` | const | The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). |
 | `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |
 | `openFile` | function | Resolve a file's HEAD revision under the Lens, then its content layout. |
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
 | `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
-| `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
+| `otherLocations` | function |  |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
 | `planAdoptRevision` | function | Plan making `revision` your version of `file` (one BIND of your HEAD, nothing published), for writer.runSequence. |
 | `planCreateFile` | function | Plan a new file `name` in `folder`: one review, one prompt in the common case (large content splits into parts, the finish kept in one publication so the file appears whole). |
@@ -2639,6 +2640,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OtherLocation` | interface | One other location of a file's bytes, as otherLocations lists it. |
 | `OtherLocations` | type | What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. |
 | `OtherLocationsCoverage` | type | How much of the digest list otherLocations vouches for, in FolderCoverage's shape. |
+| `OtherLocationsOpts` | interface | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `ParentRef` | type | Where entries live: a folder (a files-directory/1 record), a home (an address) or a shared path (a topic). |
 | `PathInput` | type | A path: "/a/b.txt" or "a/b.txt" (names split on "/", taken as written), or the names themselves. |
 | `PathOpen` | type |  |

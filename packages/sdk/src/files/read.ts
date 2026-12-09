@@ -28,7 +28,7 @@ export type PathInput = string | readonly string[];
 /** readPath's options: resolvePath's (the Lens, `maxSegments`), readBytes' byte options, and where the path starts. */
 export interface ReadPathOpts
   extends ResolvePathOpts,
-    Pick<BytesOpts, "maxBytes" | "allowOrigins" | "otherLocations"> {
+    Pick<BytesOpts, "maxBytes" | "allowOrigins" | "otherLocations" | "otherLocationsScan"> {
   /** The folder or home the path starts in (default: the Realm's root folder, from the deployment document). */
   from?: ParentRef;
 }
@@ -121,7 +121,7 @@ function namesOf(path: PathInput): string[] {
  */
 export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}): Promise<PathRead> {
   const segments = namesOf(path);
-  const { from, maxBytes, allowOrigins, otherLocations, ...resolveOpts } = o;
+  const { from, maxBytes, allowOrigins, otherLocations, otherLocationsScan, ...resolveOpts } = o;
   const root = efs.deployment.root;
   const start: ParentRef = from ?? {
     kind: "folder",
@@ -157,6 +157,7 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
     ...(maxBytes !== undefined ? { maxBytes } : {}),
     ...(allowOrigins ? { allowOrigins } : {}),
     ...(otherLocations !== undefined ? { otherLocations } : {}),
+    ...(otherLocationsScan !== undefined ? { otherLocationsScan } : {}),
     ...(o.signal ? { signal: o.signal } : {}),
   });
   if (read.grade !== "VERIFIED" || !read.bytes)

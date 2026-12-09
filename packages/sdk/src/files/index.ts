@@ -165,7 +165,12 @@ export type {
   RemovedRow,
 } from "./removed.js";
 export { HISTORY_WALK_VERSIONS, listRemoved, MAX_HISTORY_VERSIONS } from "./removed.js";
-export type { OtherLocation, OtherLocations, OtherLocationsCoverage } from "./siblings.js";
+export type {
+  OtherLocation,
+  OtherLocations,
+  OtherLocationsCoverage,
+  OtherLocationsOpts,
+} from "./siblings.js";
 export { MAX_SIBLINGS, otherLocations } from "./siblings.js";
 export type { FileChunks, StreamFailure, StreamOpts } from "./stream.js";
 export { fileChunks } from "./stream.js";

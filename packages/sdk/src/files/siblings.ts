@@ -11,7 +11,9 @@
 //     oldest first, and a location whose every publication was withdrawn (occurrences 0) last;
 //   - from an author outside the Lens only a carrier locator (ipfs://, ar://, bzz://) is followed, resolved through the
 //     app's own gateways: never an https:, http:, data: or web3:// one;
-//   - at most MAX_SIBLINGS list entries are read: all of them, or the oldest and the newest MAX_SIBLINGS / 2;
+//   - `scan` list entries are read (default MAX_SIBLINGS, raisable): all of them, or the oldest ceil(scan / 2) and the
+//     newest floor(scan / 2), so strangers appending to a public sha256's list can't push the author's later location
+//     out of a read that only looked at one end;
 //   - every location still goes through the client's gateway policy.
 // Only whole-file reads use these (readBytes, readRange of an external file, fileChunks); unverifiedChunks never does.
 // A list that cannot be read, or that the index does not vouch for, is "no more to try", never "no other location".
@@ -26,15 +28,46 @@ import { carrierFor } from "../content/carriers.js";
 import { CARRIER, decodeContent, decodeExternal } from "../content/codec.js";
 import { canonicalOf, checkLocator } from "../content/locator.js";
 import { readRecords } from "../content/records.js";
-import { type CallOpts, type Reason, reason } from "../core/errors.js";
+import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, type RecordId, ZERO_WORD } from "../core/hex.js";
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { chainStatus, strictlyIncreasing } from "../protocol/status.js";
 import type { Evidence, Location, OpenedFile, ReadOpts } from "./bytes.js";
 import { openedOf } from "./refs.js";
 
-/** The most digest-list entries one read scans for other locations. */
+/**
+ * The digest-list entries one read scans for other locations by default (`scan` raises it; no fixed most). Each entry
+ * is a record read, so the default keeps a whole-file read's fallback, and a list strangers can append to, cheap.
+ */
 export const MAX_SIBLINGS = 32;
+/** The index's own bound: `postingSliceOf` takes its count as a uint16, so a longer range is read in slices. */
+const SLICE_MAX = 65_535;
+
+/** @internal A scan, checked: a whole number of at least 1 (default MAX_SIBLINGS). */
+export function siblingScanOf(scan: number | undefined): number {
+  if (scan === undefined) return MAX_SIBLINGS;
+  if (!Number.isSafeInteger(scan) || scan < 1)
+    throw misuse("scan (other locations) is a whole number of at least 1");
+  return scan;
+}
+
+/**
+ * @internal The digest-list ranges a read of `scan` entries reads, as [from, count]: the whole list when `scan` covers
+ * it, else the oldest ceil(scan / 2) and the newest floor(scan / 2); each cut into slices of at most 65,535 entries.
+ */
+export function siblingRanges(listed: number, scan: number): [number, number][] {
+  const want: [number, number][] =
+    listed <= scan
+      ? [[0, listed]]
+      : [
+          [0, Math.ceil(scan / 2)],
+          [listed - Math.floor(scan / 2), Math.floor(scan / 2)],
+        ];
+  const out: [number, number][] = [];
+  for (const [from, n] of want)
+    for (let at = 0; at < n; at += SLICE_MAX) out.push([from + at, Math.min(SLICE_MAX, n - at)]);
+  return out;
+}
 const COMPLETE = 3; // Coverage.COMPLETE
 
 /** An other location of a file's bytes. */
@@ -220,8 +253,9 @@ export async function digestSiblings(
   efs: Efs,
   file: OpenedFile,
   o: CallOpts = {},
+  scan: number = MAX_SIBLINGS,
 ): Promise<SiblingsResult> {
-  const r = await readDigestList(efs, file, o, efs.lens.default);
+  const r = await readDigestList(efs, file, o, efs.lens.default, scan);
   if (!r.ok) return { ok: false, reason: r.reason };
   return { ok: true, siblings: r.siblings, ...(r.note ? { note: r.note } : {}) };
 }
@@ -231,6 +265,7 @@ async function readDigestList(
   file: OpenedFile,
   o: CallOpts,
   lensOf: Lens,
+  scan: number,
 ): Promise<DigestList> {
   const d = efs.deployment;
   const family = d.index.digestFamily;
@@ -311,20 +346,13 @@ async function readDigestList(
         notes.push(`the index does not vouch for this digest list (coverage ${coverage})`);
       // The oldest and the newest half: anyone can append entries for a public sha256, so a bound read from one end
       // alone could be filled by strangers ahead of the author's own later location.
-      const half = MAX_SIBLINGS / 2;
-      const ranges: [number, number][] =
-        count <= MAX_SIBLINGS
-          ? [[0, count]]
-          : [
-              [0, half],
-              [count - half, half],
-            ];
-      if (count > MAX_SIBLINGS)
+      const ranges = siblingRanges(count, scan);
+      if (count > scan)
         notes.push(
-          `${count} locations are listed; the oldest ${half} and newest ${half} were read`,
+          `${count} locations are listed; the oldest ${Math.ceil(scan / 2)} and newest ${Math.floor(scan / 2)} were read (raise scan for more)`,
         );
       const note = notes.length ? { note: notes.join("; ") } : {};
-      const n = Math.min(count, MAX_SIBLINGS);
+      const n = Math.min(count, scan);
       const listed = { coverage: Number(coverage), count };
       if (n === 0) return { ok: true, value: { siblings: [], ...listed, ...note } };
 
@@ -479,11 +507,16 @@ async function readDigestList(
 export type OtherLocationsCoverage =
   | { state: "COMPLETE" }
   /**
-   * INDEX_PARTIAL: the index cannot vouch that its list holds every location (the locations listed are real). LIMIT:
-   * the list holds more than MAX_SIBLINGS entries, and one read scans its oldest 16 and newest 16; there is no `next`.
-   * The index's own word comes first: a list it does not vouch for is UNKNOWN or INDEX_PARTIAL, however long.
+   * INDEX_PARTIAL: the index cannot vouch that its list holds every location (the locations listed are real). The
+   * index's own word comes first: a list it does not vouch for is UNKNOWN or INDEX_PARTIAL, however long.
    */
-  | { state: "PARTIAL"; why: "INDEX_PARTIAL" | "LIMIT" }
+  | { state: "PARTIAL"; why: "INDEX_PARTIAL" }
+  /**
+   * LIMIT: the list holds `listed` entries, more than the read's `scan`, and it read the `oldest` and the `newest`
+   * (the two ends, so strangers appending can't push out the author's later location). There is no `next`: raise
+   * `scan` (otherLocations) or `otherLocationsScan` (whole-file reads) to read more.
+   */
+  | { state: "PARTIAL"; why: "LIMIT"; listed: number; oldest: number; newest: number }
   /** The index does not vouch for the list yet: the locations listed are real, but "that's all" is not known. */
   | { state: "UNKNOWN"; reason: Reason };
 
@@ -491,7 +524,11 @@ export type OtherLocationsCoverage =
  * @internal The coverage of one digest-list read: the index's own word first (Coverage: 1 UNKNOWN, 3 COMPLETE, any
  * other PARTIAL, as a folder listing reads it), then the bound on what one read scans.
  */
-export function siblingCoverage(coverage: number, listed: number): OtherLocationsCoverage {
+export function siblingCoverage(
+  coverage: number,
+  listed: number,
+  scan: number = MAX_SIBLINGS,
+): OtherLocationsCoverage {
   if (coverage === 1)
     return {
       state: "UNKNOWN",
@@ -502,7 +539,14 @@ export function siblingCoverage(coverage: number, listed: number): OtherLocation
       ),
     };
   if (coverage !== COMPLETE) return { state: "PARTIAL", why: "INDEX_PARTIAL" };
-  if (listed > MAX_SIBLINGS) return { state: "PARTIAL", why: "LIMIT" };
+  if (listed > scan)
+    return {
+      state: "PARTIAL",
+      why: "LIMIT",
+      listed,
+      oldest: Math.ceil(scan / 2),
+      newest: Math.floor(scan / 2),
+    };
   return { state: "COMPLETE" };
 }
 
@@ -574,14 +618,23 @@ export type OtherLocations =
  *
  * MISUSE: `file` not an OpenedFile (pass an open result's `file`, not the result).
  */
+export interface OtherLocationsOpts extends ReadOpts {
+  /**
+   * How many digest-list entries to read (default MAX_SIBLINGS, 32; a whole number of at least 1, no fixed most): the
+   * whole list when it holds no more, else the oldest ceil(scan / 2) and the newest floor(scan / 2). Each entry is a
+   * record read.
+   */
+  scan?: number;
+}
+
 export async function otherLocations(
   efs: Efs,
   file: OpenedFile,
-  o: ReadOpts = {},
+  o: OtherLocationsOpts = {},
 ): Promise<OtherLocations> {
   const opened = openedOf(file, "file");
-  const { lens, ...call } = o;
-  const r = await readDigestList(efs, opened, call, lensArg(efs, lens));
+  const { lens, scan, ...call } = o;
+  const r = await readDigestList(efs, opened, call, lensArg(efs, lens), siblingScanOf(scan));
   if (!r.ok)
     return {
       kind: "efs.otherLocations",
@@ -600,7 +653,7 @@ export async function otherLocations(
       ...(x.stranger ? { stranger: true as const } : {}),
       ...(x.withdrawn ? { withdrawn: true as const } : {}),
     })),
-    coverage: siblingCoverage(r.coverage, r.count),
+    coverage: siblingCoverage(r.coverage, r.count, siblingScanOf(o.scan)),
     basis: r.basis,
     evidence: r.evidence,
   };

@@ -57,7 +57,7 @@ import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
 import { publishersAt } from "./publisher.js";
 import { openedOf, openTargetOf } from "./refs.js";
-import { digestSiblings, externalLocation } from "./siblings.js";
+import { digestSiblings, externalLocation, siblingScanOf } from "./siblings.js";
 import { readWeb3 } from "./web3read.js";
 
 export { externalLocation };
@@ -641,6 +641,11 @@ export interface BytesOpts extends CallOpts {
   /** Refuse files larger than this (default 50 MiB). */
   maxBytes?: bigint;
   /**
+   * When the revision's own location fails, how many entries of the file's digest list to read for other locations
+   * (default MAX_SIBLINGS, 32; a whole number of at least 1, no fixed most): see otherLocations' `scan`.
+   */
+  otherLocationsScan?: number;
+  /**
    * The span walk's reads per 8,160-byte chunk asked for (default SPAN_READS_PER_CHUNK, 65): raise it for a tree built
    * of small chunks or as a long chain, which a read refuses with LIMIT_EXCEEDED naming this option.
    */
@@ -1055,6 +1060,7 @@ export async function fetchExternal(
   blockedOrigins?: string[];
 }> {
   const attempts: LocationAttempt[] = [];
+  const scan = siblingScanOf(o.otherLocationsScan); // checked before any request, used only if the own location fails
   const blocked = new Blocked();
   const policy = gatewayPolicyOf(efs, o.allowOrigins);
   const max = o.maxBytes ?? efs.gateways.maxBytes ?? 50n * 1024n * 1024n;
@@ -1136,7 +1142,7 @@ export async function fetchExternal(
       siblingsRead = true;
       own = { attempts: attempts.length, sawSupported, lastBlocked };
       throwIfAborted(o.signal);
-      const sib = await digestSiblings(efs, file, o);
+      const sib = await digestSiblings(efs, file, o, scan);
       if (!sib.ok)
         attempts.push({
           location: "digest-list",
