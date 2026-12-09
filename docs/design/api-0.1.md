@@ -523,8 +523,10 @@ string that an app places in its route, for example after `#/files/`:
     and never opens it.
   - **Writing one** (PM 2026-12-09): `planSetting(efs, writer, { place, key, value | release | block }, o?)` plans
     your PROPERTY statement of `key` at `place` (a path of folded words, or an address with `words: []`), for
-    `writer.runSequence`. Exactly one of: `value` (publish; a `TagTarget`: `VIEW_KEY` and `LENS_LIST_KEY` take a
-    file, `COMMUNITY_KEY` and `MAINTAINER_KEY` an address, any other key any target; MISUSE otherwise), `release:
+    `writer.runSequence`. The key is non-empty and never `label:…` (a label is planLabel's); `COMMUNITY_KEY` at an
+    address place is MISUSE (its entry is the address itself). Exactly one of: `value` (publish; a `TagTarget`:
+    `VIEW_KEY` and `LENS_LIST_KEY` take a file, `COMMUNITY_KEY` and `MAINTAINER_KEY` an address, any other key any
+    target; a topic this plan registers counts as existing; MISUSE otherwise), `release:
     true` (take yours back, a value or a block: the level inherits again), or `block: true` ("none here, and don't
     use my parent's", an UNBIND with no target: the readers' `blocked`). A path's missing word pages and path records
     are registered first, parents first, in the same publication (none for a release). REFUSED `UNCHANGED` (you

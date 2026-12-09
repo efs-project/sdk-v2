@@ -105,7 +105,8 @@ describe("planSetting: publish, release and block a setting at a place", () => {
     expect(p.review.notice).toMatch(/public/);
     expect(p.review.notice).toMatch(/permanent/);
     expect(p.review.newTopics.map((x) => x.words)).toEqual([["nmset"], ["nmset", "foo"]]);
-    expect(p.parts.at(-1)?.effects[0]?.text).toMatch(/^Publish .*\(public and permanent\)$/);
+    for (const part of p.parts)
+      for (const e of part.effects) expect(e.text).toMatch(/^Publish.*\(public and permanent\)$/);
     expect(sequenceEffect(p.parts)).toEqual({
       kind: "settings.setting",
       place: placeRefId(efs, FOO),
@@ -235,6 +236,17 @@ describe("planSetting: publish, release and block a setting at a place", () => {
     });
   });
 
+  it("a topic this same plan registers is a value that exists: the registration lands first", async () => {
+    const at = path("nmset2", "x");
+    const parent = { kind: "topic", id: placeRefId(efs, path("nmset2")) } as const;
+    const p = await planSetting(efs, wi, { place: at, key: "nmtest/related", value: parent });
+    expect(p.status).toBe("PLANNED");
+    await send(wi, p);
+    expect(
+      await loadConfig(efs, at, "nmtest/related", { authorities: { efsDefaults: I } }),
+    ).toMatchObject({ status: "PRESENT", found: { target: parent.id } });
+  });
+
   it("a value that does not exist is refused before anything is sent", async () => {
     expect(
       await planSetting(efs, wi, {
@@ -260,5 +272,23 @@ describe("planSetting: publish, release and block a setting at a place", () => {
     );
     await bad({ place: TOP, key: COMMUNITY_KEY, value: file(fileI) }, /efs\/community.*an address/);
     await bad({ place: path("NmSet"), key: VIEW_KEY, value: file(fileI) }, /folded/);
+    await bad({ place: TOP, key: "", value: file(fileI) }, /non-empty/);
+    await bad({ place: TOP, key: "", block: true }, /non-empty/);
+    // A label's key is planLabel's: a setting never writes over a label (or masks one).
+    await bad({ place: TOP, key: "label:en", value: file(fileI) }, /planLabel/);
+    await bad({ place: TOP, key: "label:en", block: true }, /planLabel/);
+    await bad(
+      { place: TOP, key: VIEW_KEY, value: null },
+      /one of value, release or block|a TagTarget|is not a file/,
+    );
+    // An address place's entry is the address itself: lensAt never reads a community there.
+    await bad(
+      {
+        place: { kind: "address", address: jon.address, words: [] },
+        key: COMMUNITY_KEY,
+        value: address(kit.address),
+      },
+      /address place/,
+    );
   });
 });

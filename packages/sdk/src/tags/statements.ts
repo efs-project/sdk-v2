@@ -310,7 +310,11 @@ export async function planSetting(
     throw misuse("planSetting takes exactly one of value, release or block");
   if (i["release"] !== undefined && i["release"] !== true) throw misuse("release is true");
   if (i["block"] !== undefined && i["block"] !== true) throw misuse("block is true");
-  if (typeof input.key !== "string") throw misuse("a setting's key is a string");
+  // The readers' own key rule (loadConfig's checkKey); a label's key is planLabel's, never a setting's.
+  if (typeof input.key !== "string" || input.key === "")
+    throw misuse("planSetting: a key is a non-empty string");
+  if (input.key.startsWith("label:"))
+    throw misuse("planSetting: a label: key is a topic's label; write it with planLabel");
   const keyId = propertyKey(input.key);
   placesUp(input.place); // the place's own checks: a path's words, or an address with no words below it
   const place = input.place;
@@ -318,8 +322,16 @@ export async function planSetting(
     place.kind === "address" ? { kind: "home", address: place.address } : place.words;
   const verb = verbs[0] ? "state" : verbs[1] ? "remove" : "block";
   let value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
+  if (place.kind === "address" && input.key === COMMUNITY_KEY)
+    throw misuse(
+      "planSetting: an address place's entry is the address itself; lensAt never reads efs/community there",
+    );
   if (verb === "state") {
     const want = KEY_VALUE[input.key];
+    if (input.value === null || typeof input.value !== "object")
+      throw misuse(
+        "planSetting: a value is a TagTarget (a file, revision, folder, topic or address)",
+      );
     const kind = (input.value as { kind?: unknown }).kind;
     if (want === "file" && kind !== "file")
       throw misuse(`${input.key} is a file: { kind: "file", subject }`);
@@ -645,7 +657,10 @@ async function plan(
     value &&
     !(
       value.proof === "address" ||
-      (value.proof === "record" ? present.has(lower(value.thing)) : created === true)
+      (value.proof === "record"
+        ? // a topic this plan registers (the place or a parent) lands before the statement
+          present.has(lower(value.thing)) || seenIds.has(lower(value.thing))
+        : created === true)
     )
   )
     return refused("TARGET_ABSENT");
@@ -818,7 +833,10 @@ async function plan(
                 parts: String(total),
                 stage: "register",
               },
-              text: `${spec.purpose === "setting" ? "Publish: register" : "Register"} ${subjectText}${otherText ? ` and ${otherText}` : ""}`,
+              text:
+                spec.purpose === "setting"
+                  ? `Publish: register ${subjectText} (public and permanent)`
+                  : `Register ${subjectText}${otherText ? ` and ${otherText}` : ""}`,
             },
     ];
     const heads = partGuardOf(part.actions);
