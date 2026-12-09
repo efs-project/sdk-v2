@@ -406,7 +406,8 @@ string that an app places in its route, for example after `#/files/`:
   `[~<app>/][@<lens>/]<link>[;<view>][?<params>]`, each part only when needed, after the realm.
   - `~<app>`: the app that opens the link, an id of lowercase letters, digits and hyphens (no length cap).
     `~efs` keeps its meaning (`~browser/~efs/o/<id>` is the browser opening an object); `~root` and `~home` are
-    `reserved-name`; a bad id, a second app, or an app after the Lens is `bad-app`. Deeper in a link a name that
+    `reserved-name`, because as app ids they would read as places (the root, a home). A reserved id can be released
+    later; one in use can't be taken back; a bad id, a second app, or an app after the Lens is `bad-app`. Deeper in a link a name that
     starts with `~` is a name (files-name/3 allows it until the next contracts release).
   - `@<lens>`: the sender's suggested view, a comma list where order is precedence, 1 to `MAX_LINK_LENS` (64)
     principals, each once: a 20-byte address for an account, else a 32-byte principal id (ENS names are
@@ -470,12 +471,20 @@ string that an app places in its route, for example after `#/files/`:
   The nearest order is `LensReader.resolveManyAt`'s over the same places and list; a differential test on the
   fixture holds the two together. All at one block: address probes in one batch, then one `headsAt` per place in
   one batch, every reply checked before any is used. The walk ends at a path's first word (the root has no id yet)
-  or at the address. The device layer is the client's.
-  - `loadConfig(efs, place, key, { order, authorities })`: config, from a fixed list,
-    `{ user, osMaintainer, efsDefaults }` (`ConfigAuthorities`, checked in that order whatever the key order; any may
-    be absent; one principal in two roles counts once). Never the Lens and never everyone ("config is sensitive …
-    data and config are different"); a Lens, a list or an unknown role is MISUSE. Keys: `LENS_LIST_KEY`
-    (`efs/lenslist`) and `COMMUNITY_KEY` (`efs/community`, an address that belongs to a place).
+  or at the address.
+  - `loadConfig(efs, place, key, { order?, authorities, device?, acceptPublished? })`: config, from a fixed list,
+    `{ user, osMaintainer, efsDefaults }` (`ConfigAuthorities`; any may be absent; one principal in two roles counts
+    once). Never the Lens and never everyone ("config is sensitive … data and config are different"); a Lens, a list
+    or an unknown role is MISUSE. At each place the order is the user's device value (`device`, the client's own
+    store, passed in), the user's published value, the OS maintainer's, then EFS defaults' (`FOLDER_ORDER`); then one
+    place up. `order` defaults to `"nearest"` (James 2026-12-08, for every setting, trust settings included). The
+    user's own published value applies only with `acceptPublished` (per call); without it, it is passed over and
+    reported in `offered`, as is a passed-over block. `found` says where the value came from: `from: "device"` with
+    the place, or `from: "chain"` with the place, author and role. Keys: `LENS_LIST_KEY` (`efs/lenslist`),
+    `COMMUNITY_KEY` (`efs/community`, an address that belongs to a place) and `MAINTAINER_KEY` (`efs/osmaintainer`).
+  - **Who the maintainer is** comes only from the device or the reader's own accepted value: `MAINTAINER_KEY` read
+    with an `osMaintainer` or `efsDefaults` authority is MISUSE. A default for a reader who never chose is the
+    client's shipped config (a device-tier default), never a chain read.
   - `lensAt(efs, place, { reader, base, authorities, order })`: the effective Lens at a place: the reader, then the place's
     own entry, then `base` (default: the client's), each principal once in its first place. For a path, the entry is
     its community (`efs/community` by `loadConfig`'s walk under `authorities`); for an address place, the address
