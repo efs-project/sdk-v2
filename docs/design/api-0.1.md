@@ -1827,6 +1827,23 @@ it, `acceptSuggestedLens`; then it reads no owner first) or that default. An add
 takes a home as a parent (create, move to or from it, `via` from it, remove, restore, hide, unhide), and
 `listRemoved` lists a home's removed entries. In effects and reviews' `folder` words a home is its padded address.
 
+**Shared paths.** Wherever a folder parent is taken, a shared path is too: `{ kind: "path", words }` (`PathRef`, the
+same shape as a `PlaceRef` path; the union is `ParentRef`). It is a registered topic as a place for named entries
+(contracts 382ca33, the shared-paths release): `/cars/tesla/readme.txt` is the FOLDER binding (the id of `/cars/tesla`,
+keccak("readme.txt")) → the file. Nobody owns one: it has no `owner`, anyone may enter a name there, and the Lens
+decides whose entries show (there is no owner-first default; pass `lens`). `words` are 1 to 32 words already folded
+and in the topic grammar, else MISUSE before anything is read. A path exists once its word pages and path records are
+registered: a listing or lookup of one that is not is ABSENT_PROVEN ("this shared path is not registered"), never an
+empty folder. The chain admits an entry at a path only when the topic was registered STRICTLY BEFORE it (an earlier
+action of the same publication counts), on every BIND and on a first hide, so every planner that places a name
+(create a file or folder, move or link into it, the test-only lone hide) registers each missing word page, then each
+missing path record, root first, at the front of that entry's own publication, once per batch, and counts them in
+`review.records`; the bind is priced as a folder entry. A path's sub-paths are not rows of its listing: read them
+with `topicChildren` and merge them in the view. Its tags are another list (`topicItems`). Not in this release: a
+folder that is itself a shared path, a root place, words below an address, a roll-up of named entries, and gateway
+reads (web3:// answers 501 for a topic path). `resolvePath` may start from a path (`from: { kind: "path", words }`),
+and a move of a folder into one takes `via: { from: <the path>, segments: [] }`.
+
 **Kinds, one vocabulary in every view** (`VIEW_KINDS` and `ViewKind` from `@efs/sdk`). The same `kinds` array works
 in `listFolder` (folders and homes), `topicItems` and `topicItemsMerged`, so one filter control serves them all. A
 kind that can't occur in a view matches nothing there, and is counted with what the filter left out
@@ -2432,7 +2449,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `EntryCandidate` | interface | One author's live entry at a name. |
 | `EntryKind` | type | What a row is. |
 | `EntryLookup` | type |  |
-| `EntryRef` | interface | One name in one folder or home. |
+| `EntryRef` | interface | One name in one folder, home or shared path. |
 | `EntryRefusal` | interface | Why one entry of a plan was refused. |
 | `EntryTarget` | type | What a folder entry points at: a file (subject) or a folder (directory record). |
 | `ExternalContent` | interface | Content stored elsewhere: the revision names a files-external/1 locator and its sha256. |
@@ -2487,10 +2504,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OtherLocation` | interface | One other location of a file's bytes, as otherLocations lists it. |
 | `OtherLocations` | type | What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. |
 | `OtherLocationsCoverage` | type | How much of the digest list otherLocations vouches for, in FolderCoverage's shape. |
-| `ParentRef` | type | Where entries live: a folder (a files-directory/1 record) or a home (an address). |
+| `ParentRef` | type | Where entries live: a folder (a files-directory/1 record), a home (an address) or a shared path (a topic). |
 | `PathInput` | type | A path: "/a/b.txt" or "a/b.txt" (names split on "/", taken as written), or the names themselves. |
 | `PathOpen` | type |  |
 | `PathRead` | type | What readPath read: VERIFIED bytes, or the first step that did not succeed (`stage`) with that step's result. |
+| `PathRef` | interface | A shared path (contracts 382ca33, the shared-paths release): a registered topic as a place for named entries. |
 | `PathResolution` | type |  |
 | `PathStep` | interface |  |
 | `PublicVersions` | type | The public tier: everyone else, newest first author first (by first HEAD statement, never by latest edit). |

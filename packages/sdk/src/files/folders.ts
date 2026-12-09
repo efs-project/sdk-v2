@@ -42,8 +42,10 @@ import {
 import { FILES, PURPOSES } from "../generated/constants.js";
 import type { HomeLink, PathLink } from "../names/links.js";
 import { checkName, decodeScalars, NAME_PROFILE, type NameRule } from "../names/name.js";
+import { checkWord } from "../names/word.js";
 import { contractPrincipal, keyPrincipal, positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
+import { pathId, topicTypesOf } from "../tags/topics.js";
 import {
   type Ctx,
   decodeHead,
@@ -89,9 +91,22 @@ export interface HomeRef {
    */
   owner?: PrincipalId;
 }
-/** Where entries live: a folder (a files-directory/1 record) or a home (an address). */
-export type ParentRef = FolderRef | HomeRef;
-/** One name in one folder or home. */
+/**
+ * A shared path (contracts 382ca33, the shared-paths release): a registered topic as a place for named entries.
+ * `/humanode/projects/` is `{ kind: "path", words: ["humanode", "projects"] }`, the folded words (a PlaceRef path).
+ * Nobody owns it: its id is its words' topic id (pathId), anyone may enter a name there, and the Lens decides whose
+ * entries show. It exists once its word pages and path records are registered; the write planners register what is
+ * missing, parents first, in the same publication and before the entry. Its sub-paths are not rows of its listing
+ * (topicChildren lists them), and its tags are another list.
+ */
+export interface PathRef {
+  kind: "path";
+  /** The folded words, root first: 1 to 32 words of the topic grammar. */
+  words: readonly string[];
+}
+/** Where entries live: a folder (a files-directory/1 record), a home (an address) or a shared path (a topic). */
+export type ParentRef = FolderRef | HomeRef | PathRef;
+/** One name in one folder, home or shared path. */
 export interface EntryRef {
   folder: ParentRef;
   name: string;
@@ -342,13 +357,26 @@ const TARGET_RECORD = FILES.targetKind.RECORD;
 const TARGET_SUBJECT = FILES.targetKind.SUBJECT;
 const ZERO = `0x${"0".repeat(64)}` as Hex;
 
-/** @internal The word a parent's entries are keyed by: a folder's record id, a home's left-padded address. */
-export const parentSubject = (p: ParentRef): Hex =>
-  p.kind === "home" ? (keyPrincipal(p.address) as Hex) : lower(p.directory);
+/**
+ * @internal The word a parent's entries are keyed by: a folder's record id, a home's left-padded address, a shared
+ * path's topic id.
+ */
+export const parentSubject = (efs: Pick<Efs, "deployment">, p: ParentRef): Hex =>
+  p.kind === "home"
+    ? (keyPrincipal(p.address) as Hex)
+    : p.kind === "path"
+      ? lower(pathId(topicTypesOf(efs.deployment), p.words))
+      : lower(p.directory);
 
 /** @internal The FOLDER position of `name` in `folder`. */
-export const entryPosition = (folder: ParentRef, nameBytes: Uint8Array): Hex =>
-  positionKey(PURPOSES.folder, parentSubject(folder), keccak256(nameBytes));
+export const entryPosition = (
+  efs: Pick<Efs, "deployment">,
+  folder: ParentRef,
+  nameBytes: Uint8Array,
+): Hex => positionKey(PURPOSES.folder, parentSubject(efs, folder), keccak256(nameBytes));
+
+/** The deepest shared path a parent may name, in words. */
+export const MAX_PATH_WORDS = 32;
 
 /** @internal A binding target as a typed ref. */
 export const targetRef = (targetKind: number, target: Hex): EntryTarget | null =>
@@ -359,10 +387,27 @@ export const targetRef = (targetKind: number, target: Hex): EntryTarget | null =
       : null;
 
 /**
- * @internal A parent as the reads key it (lowercase, no owner), or MISUSE: a folder is `{ kind: "folder", directory }`
- * and a home `{ kind: "home", address }` with a nonzero 20-byte address (the kernel never admits a zero subject).
+ * @internal A parent as the reads key it (lowercase, no owner), or MISUSE: a folder is `{ kind: "folder", directory }`,
+ * a home `{ kind: "home", address }` with a nonzero 20-byte address (the kernel never admits a zero subject), and a
+ * shared path `{ kind: "path", words }`: 1 to 32 words, each already folded and in the topic grammar.
  */
 export const checkParent = (p: ParentRef): ParentRef => {
+  if (p?.kind === "path") {
+    const words = (p as { words?: unknown }).words;
+    if (!Array.isArray(words) || words.length === 0 || words.length > MAX_PATH_WORDS)
+      throw misuse(
+        `a shared path is { kind: 'path', words }: 1 to ${MAX_PATH_WORDS} folded words, root first`,
+      );
+    words.forEach((w: unknown, i) => {
+      const c = typeof w === "string" ? checkWord(w) : null;
+      if (!c?.ok)
+        throw misuse(
+          `shared path word ${i} is not a topic word${c && !c.ok ? ` (${c.rule})` : ""}`,
+          { segment: i },
+        );
+    });
+    return { kind: "path", words: [...(words as string[])] };
+  }
   if (p?.kind === "home") {
     if (!/^0x[0-9a-fA-F]{40}$/.test(p.address ?? "") || /^0x0{40}$/.test(p.address))
       throw misuse("a home is { kind: 'home', address: <a nonzero 20-byte address> }");
@@ -462,25 +507,40 @@ export const decodePrincipal = (efs: Efs, address: Address, out: Outcome): Step<
     return { ok: true, value: keyPrincipal(address) };
   return { ok: true, value: contractPrincipal(efs.deployment.realmOrigin, address) };
 };
-/** @internal The call that proves a parent and names its owner: a folder's record, a home's code probe. */
-export const parentCall = (efs: Efs, p: ParentRef): CallRequest =>
-  p.kind === "home" ? principalProbe(p.address) : recordCall(efs.deployment, lower(p.directory));
 /**
- * @internal `parentCall`'s answer: PRESENT with the owner (a folder's creator, a home's author identity),
- * ABSENT_PROVEN (no record has a folder's id) or NOT_A_FOLDER (a record of another Type). A home is always PRESENT.
+ * @internal The call that proves a parent and names its owner: a folder's record, a home's code probe, a shared
+ * path's own record (its word page, or its last path record).
+ */
+export const parentCall = (efs: Efs, p: ParentRef): CallRequest =>
+  p.kind === "home" ? principalProbe(p.address) : recordCall(efs.deployment, parentSubject(efs, p));
+/**
+ * @internal `parentCall`'s answer: PRESENT with the owner (a folder's creator, a home's author identity; a shared path
+ * has none), ABSENT_PROVEN (no record has a folder's id; a shared path not registered) or NOT_A_FOLDER (a record of
+ * another Type). A home is always PRESENT.
  */
 export const decodeParent = (
   efs: Efs,
   p: ParentRef,
   out: Outcome,
 ): Step<
-  | { status: "PRESENT"; owner: PrincipalId }
+  | { status: "PRESENT"; owner?: PrincipalId }
   | { status: "ABSENT_PROVEN" }
   | { status: "NOT_A_FOLDER" }
 > => {
   if (p.kind === "home") {
     const o = decodePrincipal(efs, p.address, out);
     return o.ok ? { ok: true, value: { status: "PRESENT", owner: o.value } } : o;
+  }
+  if (p.kind === "path") {
+    const r = decodeRecord(parentSubject(efs, p), out);
+    if (!r.ok) return r;
+    if (r.value.status === "ABSENT_PROVEN") return { ok: true, value: { status: "ABSENT_PROVEN" } };
+    if (r.value.status !== "PRESENT") return badReply(`record (${r.value.status})`);
+    const t = topicTypesOf(efs.deployment);
+    const want = p.words.length === 1 ? t.word : t.path;
+    // A topic id commits to its Type, so another Type here is a reply a sound node can't give.
+    if (lower(r.value.typeId as Hex) !== want) return badReply("the shared path's record");
+    return { ok: true, value: { status: "PRESENT" } };
   }
   const r = decodeFolderRecord(efs, p.directory, out);
   if (!r.ok) return r;
@@ -560,12 +620,17 @@ const toRow = (r: RawRow, author: PrincipalId): FolderRow | null => {
   };
 };
 
-const queryOf = (folder: ParentRef, principals: readonly Hex[], kinds: readonly string[]): Hex =>
+const queryOf = (
+  efs: Efs,
+  folder: ParentRef,
+  principals: readonly Hex[],
+  kinds: readonly string[],
+): Hex =>
   keccak256(
     utf8Encode(
       JSON.stringify([
         "efs-sdk/folder-cursor/1",
-        parentSubject(folder),
+        parentSubject(efs, folder),
         principals,
         [...kinds].sort(),
       ]),
@@ -742,13 +807,13 @@ const rereadable = new WeakSet<Reason>();
 
 async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): Promise<FolderPage> {
   const dir = checkParent(folder);
-  const subject = parentSubject(dir);
+  const subject = parentSubject(efs, dir);
   const principals = lensOf(efs, o.lens);
   const kinds: ViewKind[] = o.kinds === undefined ? [] : checkKinds(o.kinds);
   const limit = o.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
     throw misuse(`limit is a whole number from 1 to ${MAX_LIST_LIMIT}`);
-  const query = queryOf(dir, principals, kinds);
+  const query = queryOf(efs, dir, principals, kinds);
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor continues another listing (another folder, Lens or kinds)");
   const pin = await efs.at("latest", o);
@@ -809,7 +874,13 @@ async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): P
           value: {
             kind: "refused",
             status: "ABSENT_PROVEN",
-            reason: reason("NOT_YET_DECIDABLE", "never", "no folder has this record id"),
+            reason: reason(
+              "NOT_YET_DECIDABLE",
+              "never",
+              dir.kind === "path"
+                ? "this shared path is not registered"
+                : "no folder has this record id",
+            ),
           },
         };
       if (me.status === "NOT_A_FOLDER")
@@ -1118,7 +1189,7 @@ async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): P
         ok: true,
         value: {
           kind: "page",
-          folder: { ...dir, owner },
+          folder: owner ? { ...dir, owner } : dir,
           rows,
           hidden,
           filtered,
@@ -1222,7 +1293,7 @@ export async function lookupAt(
   folderSeen?: { owner?: PrincipalId },
 ): Promise<Step<Looked>> {
   const d = ctx.efs.deployment;
-  const position = entryPosition(folder, nameBytes);
+  const position = entryPosition(ctx.efs, folder, nameBytes);
   const role = keccak256(nameBytes);
   ctx.requests += (full ? 2 : 1) + (verifyFolder ? 1 : 0);
   const calls: CallRequest[] = [
@@ -1241,7 +1312,7 @@ export async function lookupAt(
         data: encodeFunctionData({
           abi: filesPageReaderAbi,
           functionName: "lookupName",
-          args: [parentSubject(folder), role, principals as Hex[], EMPTY_BASIS],
+          args: [parentSubject(ctx.efs, folder), role, principals as Hex[], EMPTY_BASIS],
         }),
       }) - 1
     : -1;
@@ -1257,7 +1328,7 @@ export async function lookupAt(
     const x = fr.value;
     if (x.status === "ABSENT_PROVEN") return { ok: true, value: { status: "NO_RECORD" } };
     if (x.status !== "PRESENT") return { ok: true, value: { status: "NOT_A_FOLDER" } };
-    if (folderSeen) folderSeen.owner = x.owner;
+    if (folderSeen && x.owner) folderSeen.owner = x.owner;
   }
   let status: number;
   let selectedIndex: number;
@@ -1549,7 +1620,7 @@ export async function resolvePath(
         if (!step.ok) return step;
         // The folder's creator came with the record that proves it is a folder: put it on this step's folder and
         // on the step that pointed here, so every folder on the way carries its owner.
-        if (seen.owner !== undefined) {
+        if (seen.owner !== undefined && folder.kind !== "path") {
           folder = { ...folder, owner: seen.owner };
           const prev = chain[i - 1];
           if (prev?.target.kind === "folder")

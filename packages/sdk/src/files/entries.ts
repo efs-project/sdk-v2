@@ -49,6 +49,13 @@ import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
 import { checkName, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, recordId, subjectId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, neverBoundHead } from "../protocol/status.js";
+import {
+  pathIds,
+  pathRecordAction,
+  topicTypesOf,
+  wordPageAction,
+  wordPageId,
+} from "../tags/topics.js";
 import { type Ctx, decodeHead, type FileRef, headCall } from "./bytes.js";
 import {
   checkParent,
@@ -59,6 +66,7 @@ import {
   type FolderRef,
   lookupAt,
   type ParentRef,
+  type PathRef,
   parentSubject,
   subjectInfoCall,
   targetRef,
@@ -565,7 +573,7 @@ function typesOf(efs: Efs): Types {
   };
 }
 /** A place from a folder or home and a name, or MISUSE with checkName's rule. */
-function placeOf(folder: ParentRef, name: string, index: number): Place {
+function placeOf(efs: Efs, folder: ParentRef, name: string, index: number): Place {
   const c = checkName(name);
   if (c.status !== "VALID")
     throw misuse(`not a ${NAME_PROFILE} name: ${c.status === "INVALID" ? c.rule : c.status}`, {
@@ -576,7 +584,7 @@ function placeOf(folder: ParentRef, name: string, index: number): Place {
         : {}),
     });
   const parent = checkParent(folder);
-  const dir = parentSubject(parent);
+  const dir = parentSubject(efs, parent);
   const role = keccak256(c.bytes);
   return {
     parent,
@@ -588,12 +596,78 @@ function placeOf(folder: ParentRef, name: string, index: number): Place {
   };
 }
 const entryOf = (p: Place): EntryRef => ({ folder: p.parent, name: p.name });
-/** The record ids that prove places' parents: a folder's record (a home always exists and has none). */
-const parentIds = (ps: readonly Place[]): Hex[] =>
-  ps.filter((p) => p.parent.kind === "folder").map((p) => p.folder);
-/** A home always exists; a folder must be a files-directory/1 record at the basis (its hash-checked record). */
+/** A shared path's word pages and path records (ids[0] is the root word's page), lowercase. */
+const pathTopics = (efs: Efs, parent: PathRef) => {
+  const t = topicTypesOf(efs.deployment);
+  return {
+    t,
+    pages: parent.words.map((w) => lower(wordPageId(t, w)) as Hex),
+    ids: pathIds(t, parent.words).map((x) => lower(x) as Hex),
+  };
+};
+/**
+ * The record ids that prove places' parents: a folder's record (a home always exists and has none), and a shared
+ * path's word pages and path records (what is missing is registered first).
+ */
+const parentIds = (efs: Efs, ps: readonly Place[]): Hex[] =>
+  ps.flatMap((p) => {
+    if (p.parent.kind === "folder") return [p.folder];
+    if (p.parent.kind !== "path") return [];
+    const x = pathTopics(efs, p.parent);
+    return [...x.pages, ...x.ids];
+  });
+/**
+ * A home always exists, and a shared path does once registered (the plan registers what is missing, see
+ * registrations); a folder must be a files-directory/1 record at the basis (its hash-checked record).
+ */
 const parentExists = (p: Place, folders: ReadonlyMap<Hex, boolean>): boolean =>
-  p.parent.kind === "home" || folders.get(lower(p.folder)) === true;
+  p.parent.kind !== "folder" || folders.get(lower(p.folder)) === true;
+/**
+ * The registration each place's statement needs first (contracts 382ca33: a shared path is a topic registered
+ * STRICTLY BEFORE the statement; an earlier action of the same publication counts): each missing word page, then
+ * each missing path record, root first, as planTag registers. A topic shared by several places is registered once,
+ * with the first place that needs it. `take(p)` returns that place's actions (empty for a folder, a home, or a path
+ * already registered at the basis), in the publication group given.
+ */
+const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
+  const done = new Set<Hex>();
+  const topics: Hex[] = [];
+  const take = (p: Place, group?: number): PlannedAction[] => {
+    if (p.parent.kind !== "path") return [];
+    const { t, pages, ids } = pathTopics(efs, p.parent);
+    const words = p.parent.words;
+    const missing = (id: Hex) => !done.has(id) && records.get(id)?.present !== true;
+    const out: PlannedAction[] = [];
+    pages.forEach((id, i) => {
+      if (!missing(id)) return;
+      done.add(id);
+      if (i === 0) topics.push(id);
+      const a = wordPageAction(t, words[i] as string);
+      out.push({
+        action: a.action,
+        body: a.body,
+        shape: "topic-word/1",
+        ...(group !== undefined ? { group } : {}),
+      });
+    });
+    // ids[0] is the root word's page, handled above: path records start at two words.
+    ids.slice(1).forEach((id, k) => {
+      const i = k + 1;
+      if (!missing(id)) return;
+      done.add(id);
+      topics.push(id);
+      const a = pathRecordAction(t, ids[i - 1] as Hex, words[i] as string);
+      out.push({
+        action: a.action,
+        body: a.body,
+        shape: "topic/1",
+        ...(group !== undefined ? { group } : {}),
+      });
+    });
+    return out;
+  };
+  return { take, topics };
+};
 const nameRecord = (types: Types, p: Place): Hex => lower(recordFromHash(types.name, p.role));
 const TARGET_RECORD = FILES.targetKind.RECORD;
 const targetOf = (h: RawHead): EntryTarget =>
@@ -852,7 +926,7 @@ export async function planCreateFile(
   o: FolderPlanOpts = {},
 ): Promise<CreateFilePlanResult> {
   const types = typesOf(efs);
-  const place = placeOf(input.folder, input.name, 0);
+  const place = placeOf(efs, input.folder, input.name, 0);
   const mediaType = askedMediaType(input.mediaType) ?? "";
   checkContent(input.content);
   const salt = checkSalt(input.salt);
@@ -889,7 +963,7 @@ export async function planCreateFile(
       me,
       principals,
       [place],
-      [...parentIds([place]), nameId],
+      [...parentIds(efs, [place]), nameId],
       [file],
       { snapshots: guard.on },
     );
@@ -906,7 +980,8 @@ export async function planCreateFile(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const FINISH = 1;
-    const finish: PlannedAction[] = [];
+    const reg = registrations(efs, seen.records);
+    const finish: PlannedAction[] = reg.take(place, FINISH);
     if (built.descriptor)
       finish.push(
         publish(built.descriptor.typeId, built.descriptor.body, built.descriptor.shape, FINISH),
@@ -1025,7 +1100,7 @@ export async function planCreateFolder(
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<CreateFolderReview>> {
   const types = typesOf(efs);
-  const place = placeOf(input.folder, input.name, 0);
+  const place = placeOf(efs, input.folder, input.name, 0);
   const salt = checkSalt(input.salt);
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
@@ -1043,7 +1118,7 @@ export async function planCreateFolder(
       me,
       principals,
       [place],
-      [...parentIds([place]), nameId, directory],
+      [...parentIds(efs, [place]), nameId, directory],
       [],
       { snapshots: guard.on },
     );
@@ -1059,7 +1134,9 @@ export async function planCreateFolder(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
+    const reg = registrations(efs, seen.records).take(place, 1);
     const actions: PlannedAction[] = [
+      ...reg,
       publish(types.directory, dirBody, "files-directory/1", 1),
       ...(nameExists ? [] : [publish(types.name, place.nameBytes, NAME_PROFILE, 1)]),
       plain(
@@ -1107,7 +1184,7 @@ export async function planCreateFolder(
           }),
           me,
           basis,
-          nameExists ? 1 : 2,
+          (nameExists ? 1 : 2) + reg.length,
           guard.on ? seen.snapshots : null,
         ),
     };
@@ -1155,7 +1232,7 @@ async function pathFolders(
   via: Via,
   to: Hex,
 ): Promise<Step<Hex[] | null>> {
-  const folders: Hex[] = [parentSubject(via.from)];
+  const folders: Hex[] = [parentSubject(ctx.efs, via.from)];
   let at: ParentRef = via.from;
   for (const name of via.names) {
     const r = await lookupAt(ctx, s, basis, principals, at, name, false, true);
@@ -1253,8 +1330,8 @@ export async function planMoveEntries(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const moves = input.moves.map((m, i) => {
-    const from = placeOf(m.from.folder, m.from.name, i);
-    const to = placeOf(m.to.folder ?? m.from.folder, m.to.name ?? m.from.name, i);
+    const from = placeOf(efs, m.from.folder, m.from.name, i);
+    const to = placeOf(efs, m.to.folder ?? m.from.folder, m.to.name ?? m.from.name, i);
     if (from.position === to.position)
       throw misuse("a move needs a new folder or a new name", { index: i });
     return { from, to, via: viaOf(m.to.via, i) };
@@ -1268,7 +1345,9 @@ export async function planMoveEntries(
     dests.add(m.to.position);
   }
   const places = moves.flatMap((m) => [m.from, m.to]);
-  const ids = [...new Set(moves.flatMap((m) => [...parentIds([m.to]), nameRecord(types, m.to)]))];
+  const ids = [
+    ...new Set(moves.flatMap((m) => [...parentIds(efs, [m.to]), nameRecord(types, m.to)])),
+  ];
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
@@ -1282,6 +1361,7 @@ export async function planMoveEntries(
     const units: Unit[] = [];
     const namesPublished = new Set<Hex>();
     const folderMoves: { index: number; target: Hex; to: Hex; folders: readonly Hex[] }[] = [];
+    const reg = registrations(efs, seen.records);
     let records = 0;
     for (const [i, m] of moves.entries()) {
       const from = seen.places.get(m.from.position) as PlaceState;
@@ -1322,7 +1402,10 @@ export async function planMoveEntries(
       if (needName) namesPublished.add(nameId);
       const group = i + 1;
       const row = folderBindRow(to.mine, target.kind === "folder");
+      const registers = reg.take(m.to, group);
+      records += registers.length;
       const actions: PlannedAction[] = [
+        ...registers,
         ...(needName ? [publish(types.name, m.to.nameBytes, NAME_PROFILE, group)] : []),
         plain(
           {
@@ -1524,7 +1607,7 @@ export async function planRemoveEntries(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const hide = input.hide === true;
-  const places = input.entries.map((e, i) => placeOf(e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const guard = guardingOf(efs, writer);
@@ -1619,7 +1702,7 @@ export async function planUnhideEntries(
   if (!input.entries?.length) throw misuse("planUnhideEntries needs at least one entry");
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
-  const places = input.entries.map((e, i) => placeOf(e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const guard = guardingOf(efs, writer);
@@ -1763,7 +1846,7 @@ export async function planHideEntries(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const places = input.entries.map((e, i) => placeOf(e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const nameIds = [...new Set(places.map((p) => nameRecord(types, p)))];
@@ -1855,7 +1938,7 @@ export async function planOtherEntry(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const p = placeOf(input.folder, input.name, 0);
+  const p = placeOf(efs, input.folder, input.name, 0);
   const salt = checkSalt(input.salt);
   const subject = lower(subjectId(me, salt)) as SubjectId;
   const nameId = nameRecord(types, p);
@@ -1869,7 +1952,7 @@ export async function planOtherEntry(
       me,
       principals,
       [p],
-      [...parentIds([p]), nameId],
+      [...parentIds(efs, [p]), nameId],
       [subject],
       { snapshots: guard.on },
     );
@@ -1885,7 +1968,9 @@ export async function planOtherEntry(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, false);
+    const reg = registrations(efs, seen.records).take(p, 1);
     const actions: PlannedAction[] = [
+      ...reg,
       plain({ kind: ACTION.CREATE, saltOrStrength: salt }, { group: 1 }),
       ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, 1)] : []),
       plain(
@@ -1926,7 +2011,7 @@ export async function planOtherEntry(
           (base) => ({ kind: "efs.otherEntryReview", ...base, entry: entryOf(p), subject }),
           me,
           basis,
-          needName ? 1 : 0,
+          (needName ? 1 : 0) + reg.length,
           guard.on ? seen.snapshots : null,
         ),
     };
@@ -1966,7 +2051,7 @@ export async function planFolderEntry(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const p = placeOf(input.folder, input.name, 0);
+  const p = placeOf(efs, input.folder, input.name, 0);
   const target = lower(input.target?.directory ?? "") as RecordId;
   if (!/^0x[0-9a-f]{64}$/.test(target))
     throw misuse("target is a folder: { kind: 'folder', directory }");
@@ -1974,9 +2059,19 @@ export async function planFolderEntry(
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
-    const r = await readSeen(ctx, s, basis, me, principals, [p], [...parentIds([p]), nameId], [], {
-      snapshots: guard.on,
-    });
+    const r = await readSeen(
+      ctx,
+      s,
+      basis,
+      me,
+      principals,
+      [p],
+      [...parentIds(efs, [p]), nameId],
+      [],
+      {
+        snapshots: guard.on,
+      },
+    );
     if (!r.ok) return r;
     const seen = r.value;
     // The target's own record, hash-checked: it must be a files-directory/1 record at the basis.
@@ -1996,7 +2091,9 @@ export async function planFolderEntry(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
+    const reg = registrations(efs, seen.records).take(p, 1);
     const actions: PlannedAction[] = [
+      ...reg,
       ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, 1)] : []),
       plain(
         {
@@ -2038,7 +2135,7 @@ export async function planFolderEntry(
           }),
           me,
           basis,
-          needName ? 1 : 0,
+          (needName ? 1 : 0) + reg.length,
           guard.on ? seen.snapshots : null,
         ),
     };
@@ -2075,14 +2172,24 @@ export async function planLoneHide(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const p = placeOf(input.folder, input.name, 0);
+  const p = placeOf(efs, input.folder, input.name, 0);
   const nameId = nameRecord(types, p);
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
-    const r = await readSeen(ctx, s, basis, me, principals, [p], [nameId], [], {
-      snapshots: guard.on,
-    });
+    const r = await readSeen(
+      ctx,
+      s,
+      basis,
+      me,
+      principals,
+      [p],
+      [...parentIds(efs, [p]), nameId],
+      [],
+      {
+        snapshots: guard.on,
+      },
+    );
     if (!r.ok) return r;
     const st = r.value.places.get(p.position) as PlaceState;
     const state = headState(st.mine.state);
@@ -2100,7 +2207,9 @@ export async function planLoneHide(
       if (last.value.last !== "NEVER_BOUND") return notLone("you placed something there before");
     }
     const needName = !(r.value.records.get(nameId)?.present ?? false);
-    const units = [hideUnit(types, p, st.mine, needName, 1, {})];
+    const reg = registrations(efs, r.value.records).take(p, 1);
+    const hide = hideUnit(types, p, st.mine, needName, 1, {});
+    const units = [{ ...hide, actions: [...reg, ...hide.actions] }];
     const item = { entry: entryOf(p), shownAfter: shownAfter(principals, st, me, "MASKED") };
     return {
       ok: true,
@@ -2112,7 +2221,7 @@ export async function planLoneHide(
           (base) => ({ kind: "efs.loneHideReview", ...base, ...item }),
           me,
           basis,
-          needName ? 1 : 0,
+          (needName ? 1 : 0) + reg.length,
           guard.on ? r.value.snapshots : null,
         ),
     };
@@ -2334,7 +2443,7 @@ export async function planRestoreEntries(
   if (!input.entries?.length) throw misuse("planRestoreEntries needs at least one entry");
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
-  const places = input.entries.map((e, i) => placeOf(e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const vias = input.entries.map((e, i) => viaOf(e.via, i));
@@ -2540,7 +2649,7 @@ export async function planLinkEntries(
     const subject = typeof t?.subject === "string" ? lower(t.subject) : "";
     if (t?.kind !== "file" || !/^0x[0-9a-f]{64}$/.test(subject))
       throw misuse("a link's target is a file: { kind: 'file', subject }", { index: i });
-    return { place: placeOf(e.folder, e.name, i), subject: subject as SubjectId };
+    return { place: placeOf(efs, e.folder, e.name, i), subject: subject as SubjectId };
   });
   const positions = new Set<Hex>();
   for (const [i, l] of links.entries()) {
@@ -2550,7 +2659,7 @@ export async function planLinkEntries(
   }
   const places = links.map((l) => l.place);
   const subjects = [...new Set(links.map((l) => l.subject))];
-  const ids = [...new Set(places.flatMap((p) => [...parentIds([p]), nameRecord(types, p)]))];
+  const ids = [...new Set(places.flatMap((p) => [...parentIds(efs, [p]), nameRecord(types, p)]))];
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   return atOneBasis(efs, o, async (ctx, s, basis) => {
@@ -2601,6 +2710,7 @@ export async function planLinkEntries(
     const items: LinkReviewItem[] = [];
     const units: Unit[] = [];
     const namesPublished = new Set<Hex>();
+    const reg = registrations(efs, seen.records);
     let records = 0;
     for (const [i, { place: p, subject }] of links.entries()) {
       const st = seen.places.get(p.position) as PlaceState;
@@ -2626,6 +2736,8 @@ export async function planLinkEntries(
       }
       const group = i + 1;
       const row = folderBindRow(st.mine, false);
+      const registers = reg.take(p, group);
+      records += registers.length;
       const args = effectArgs(p, { target: subject });
       units.push({
         effect: (stage, part, parts) => ({
@@ -2634,6 +2746,7 @@ export async function planLinkEntries(
           text: `Link ${p.name} here too`,
         }),
         actions: [
+          ...registers,
           ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, group)] : []),
           plain(
             {

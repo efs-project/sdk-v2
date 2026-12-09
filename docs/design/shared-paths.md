@@ -1,6 +1,12 @@
 # Shared paths: what the SDK changes (analysis, 2026-12-08)
 
-Status: analysis only, nothing built. Written against sdk-v2 main f333cec and the PM's reading of James's direction,
+Status (later, on feat/2026-12-08-places over the contracts 382ca33 re-vendor): the Files side now takes a shared
+path as a parent, `{ kind: "path", words }` (`PathRef`): listFolder, lookupEntry and resolvePath read at its topic
+id, and every planner that places a name registers the missing word pages and path records first, in the entry's
+own publication (api-0.1.md, "Shared paths"). planAttach, planDetach and planReattach are planLinkEntries,
+planRemoveEntries and planMoveEntries with a path parent. Not built: a merged listing of entries and sub-paths (the
+consumer merges `topicChildren`), the everyone view of named entries, address paths with words, and lens.place
+without an owner (held). The analysis below is unchanged. It was first written as analysis only, against sdk-v2 main f333cec and the PM's reading of James's direction,
 version 1 (planning 3b2daca: `Designs/efsv2/owner-rulings.md` 2026-12-08 and
 `Brainstorms/2026-12-08-folder-tag-community-space.md`, "Later the same night"). Version 1 is not confirmed yet;
 section 3 lists what moves if it changes.

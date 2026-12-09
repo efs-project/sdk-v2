@@ -121,7 +121,9 @@ describe("folder writes (fixture)", () => {
     });
     const empty = await listFolder(efs, folder, { lens: both });
     expect(empty).toMatchObject({ status: "PRESENT", rows: [], coverage: { state: "COMPLETE" } });
-    expect(empty.status === "PRESENT" && empty.folder.owner).toBe(A);
+    expect(empty.status === "PRESENT" && empty.folder.kind === "folder" && empty.folder.owner).toBe(
+      A,
+    );
 
     const a = await run(
       w,

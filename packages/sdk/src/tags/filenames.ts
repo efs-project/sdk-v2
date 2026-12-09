@@ -347,7 +347,7 @@ export async function fileNames(
       for (const [k, p] of folderParents.entries()) {
         const pr = decodeParent(efs, { kind: "folder", directory: p as RecordId }, out6[k]);
         if (!pr.ok) return pr;
-        owners.set(p, pr.value.status === "PRESENT" ? pr.value.owner : null);
+        owners.set(p, pr.value.status === "PRESENT" ? (pr.value.owner ?? null) : null);
       }
       const ownParent = (e: Entry, who: PrincipalId): boolean =>
         isHome(e.parent as Hex) ? e.parent === who : owners.get(e.parent as Hex) === who;

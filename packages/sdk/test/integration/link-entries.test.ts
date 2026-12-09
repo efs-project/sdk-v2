@@ -170,7 +170,7 @@ describe("planLinkEntries (fixture)", () => {
     expect((await journal.getSequence(linked.sequenceId))?.effect).toEqual({
       kind: "files.link",
       entries: [
-        { folder: parentSubject(homeA), name, target: file.subject },
+        { folder: parentSubject(efs, homeA), name, target: file.subject },
         { folder: shelf.directory, name, target: file.subject },
       ],
     });

@@ -7,7 +7,7 @@
  * `base` from the OpenedFile being edited), planAdoptRevision (make an existing revision, anyone's, your version of the
  * file: one HEAD bind, nothing published), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
- * Folders and homes (an address as a folder parent, HomeRef): listFolder, lookupEntry and resolvePath read one under
+ * Folders, homes (an address as a folder parent, HomeRef) and shared paths (a registered topic, PathRef): listFolder, lookupEntry and resolvePath read one under
  * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link;
  * planCreateFile, planCreateFolder, planMoveEntries, planRemoveEntries, planRestoreEntries, planUnhideEntries and
  * planLinkEntries (a hardlink: one more entry for an existing file) plan the writer's own entries, and planHideEntries hides other authors' entries for views that put the writer first, for
@@ -110,6 +110,7 @@ export type {
   OpenPathOpts,
   ParentRef,
   PathOpen,
+  PathRef,
   PathResolution,
   PathStep,
   ResolvePathOpts,

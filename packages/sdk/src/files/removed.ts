@@ -163,7 +163,7 @@ export async function listRemoved(
   o: ListRemovedOpts = {},
 ): Promise<RemovedPage> {
   const folder = checkParent(input.folder);
-  const subject = parentSubject(folder);
+  const subject = parentSubject(efs, folder);
   if (!/^0x[0-9a-fA-F]{64}$/.test(input.author ?? ""))
     throw misuse("author is a 32-byte principal id");
   const limit = o.limit ?? 50;
