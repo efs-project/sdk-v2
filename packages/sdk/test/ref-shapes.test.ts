@@ -386,3 +386,20 @@ describe("fileNames and folderNames: no fixed count a call; scan up to the index
     ).toMatch(/scan is 1 to 65,535/);
   });
 });
+
+describe("a ViewLens's address place has no words, or the read fails loudly (PM 2026-12-08)", () => {
+  it("an address place with words is MISUSE at every place check, never read as the whole home", async () => {
+    const address = `0x${"61".repeat(20)}`;
+    const forged = {
+      kind: "efs.viewLens",
+      principals: [writer.principal],
+      explicit: [writer.principal],
+      added: [],
+      place: { kind: "address", address, words: ["a"] },
+    };
+    const e = await misuseOf(() =>
+      listFolder(efs, { kind: "home", address } as never, { lens: forged } as never),
+    );
+    expect(e.message).toMatch(/address place with words/);
+  });
+});

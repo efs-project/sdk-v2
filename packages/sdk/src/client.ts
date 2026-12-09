@@ -150,6 +150,14 @@ export function checkViewLensAt(
 ): void {
   if (!isViewLens(lens) || at === undefined) return;
   const place = lens.place;
+  // An address place is the whole home only because an address place has no words (checkPlace refuses them today).
+  // If that ever changes, this fails loudly instead of reading a whole home under a ViewLens made for a path in it.
+  const words = (place as { words?: unknown }).words;
+  if (place.kind === "address" && Array.isArray(words) && words.length > 0)
+    throw new EfsFault(
+      "MISUSE",
+      `${what}: a ViewLens with an address place with words: the SDK reads an address place as the whole home, so it can't check this one`,
+    );
   const inside =
     place.kind === "address"
       ? "address" in at && lower(at.address as Hex) === lower(place.address)

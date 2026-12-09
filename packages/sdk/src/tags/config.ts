@@ -45,7 +45,7 @@ import type { Ctx, Evidence } from "../files/bytes.js";
 import { decodePrincipal, principalProbe } from "../files/folders.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import type { PlaceRef } from "../names/links.js";
+import { isAcceptedSuggestion, type PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
@@ -678,6 +678,13 @@ export function applyViewSources(
   if (isViewLens(lens))
     throw misuse(
       "applyViewSources: pass the explicit Lens, not a ViewLens: a source never adds sources",
+    );
+  // PM 2026-12-08, the PM's reading of James's "the reader's EXPLICIT lens" (may be loosened later): a suggestion the
+  // reader accepted is the sender's view, so its authors' views add no sources. The mark is on the SDK's own object: a
+  // caller that copies its principals into a Lens of its own gets past this, and keeping it out is the caller's duty.
+  if (isAcceptedSuggestion(lens))
+    throw misuse(
+      "applyViewSources: a suggested Lens (acceptSuggestedLens) is the sender's view, never the reader's explicit Lens: pass the reader's own Lens",
     );
   const read = view !== null && typeof view === "object" ? viewsRead.get(view) : undefined;
   if (read === undefined)

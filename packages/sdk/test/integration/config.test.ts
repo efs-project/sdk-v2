@@ -19,7 +19,7 @@ import { planCreateFile } from "../../src/files/entries.ts";
 import { listFolder, openHome, openPath } from "../../src/files/folders.ts";
 import { ledgerAbi, ledgerViewsAbi, lensReaderAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
-import type { PlaceRef } from "../../src/names/links.ts";
+import { acceptSuggestedLens, type PlaceRef, suggestLens } from "../../src/names/links.ts";
 import { contractPrincipal, keyPrincipal } from "../../src/protocol/keys.ts";
 import { chainStatus } from "../../src/protocol/status.ts";
 import {
@@ -1077,6 +1077,17 @@ describe("D2 (PM 2026-12-08): view sources are applied by an explicit call, neve
     expect(() => applyViewSources(efs, vl, v, [H])).toThrow(/explicit Lens, not a ViewLens/);
     // A source that is neither an address nor a principal id.
     expect(() => applyViewSources(efs, lens(E, F), v, ["nobody" as never])).toThrow(/sources\[0\]/);
+  });
+
+  it("a suggested Lens the reader accepted is the sender's view, never the reader's explicit Lens (PM's reading)", async () => {
+    const v = await viewAt();
+    const accepted = acceptSuggestedLens(suggestLens(lens(E, F)));
+    expect(() => applyViewSources(efs, accepted, v, [G])).toThrow(/suggested Lens/);
+    // The mark is on the SDK's object: a caller who copies the principals into a Lens of its own gets past it, so
+    // keeping a suggestion out of the explicit Lens is the caller's duty (documented).
+    expect(
+      applyViewSources(efs, { principals: [...accepted.principals] }, v, [G]).added,
+    ).toHaveLength(1);
   });
 
   it("a full Lens names the sources it could not add; nothing is dropped silently", async () => {

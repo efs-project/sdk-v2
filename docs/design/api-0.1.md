@@ -500,10 +500,16 @@ string that an app places in its route, for example after `#/files/`:
     so `sources` (addresses or principal ids) are what the client read in the view. `view` is the object `loadView`
     returned (PRESENT): who added the sources and where are taken from what the SDK read, never from the object's
     fields, so a copy or an edited author is MISUSE. MISUSE too when the view's author is not in the explicit `lens`,
-    or `lens` is a ViewLens (a source never adds sources). The `ViewLens` is the explicit Lens, then the sources after
+    or `lens` is a ViewLens (a source never adds sources), or `lens` is the Lens `acceptSuggestedLens` returned: a
+    suggestion the reader accepted is the sender's view, never the reader's explicit Lens (the PM's reading of James's
+    "the reader's EXPLICIT lens", 2026-12-08; it may be loosened later). The mark is on the SDK's own object, so a
+    caller that copies a suggestion's principals into a Lens of its own gets past it: keeping a suggestion out of the
+    explicit Lens is then the caller's duty. The `ViewLens` is the explicit Lens, then the sources after
     every explicit author, each once and none already explicit, each marked `{ principal, addedBy, place }`; sources
     past the deployment's `maxLensPrincipals` are named in `notAdded`, never dropped unsaid. Plain view uses
-    `explicit`. A ViewLens reads only at the view's place and below: a path or home read outside it is MISUSE
+    `explicit`. A ViewLens reads only at the view's place and below (an address place is the whole home, as an
+    address place has no words; a ViewLens whose address place has words is MISUSE at every check, so the day address
+    places gain words this fails loudly): a path or home read outside it is MISUSE
     (listFolder, lookupEntry, resolvePath, openPath from a home, topicItems, topicItemsMerged, tagAt). Where the read
     is at a created folder or an id (a folder link, openFile, openObject, fileVersions, otherLocations, the write
     planners), the SDK can't check cheaply, and keeping the ViewLens to its place is the caller's duty. A ViewLens is

@@ -456,11 +456,20 @@ export function suggestLens(lens: Lens): SuggestedLens {
 /**
  * The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's
  * `{ lens }`. Call it only on the reader's choice ("use the sender's view"); never save the result as the reader's
- * own lens. MISUSE for anything but a SuggestedLens.
+ * own lens. MISUSE for anything but a SuggestedLens. The Lens it returns is marked: applyViewSources refuses it, as it
+ * is the sender's view and never the reader's explicit Lens (PM 2026-12-08).
  */
 export function acceptSuggestedLens(suggested: SuggestedLens): Lens {
-  return { principals: [...senderOf(suggested, "acceptSuggestedLens")] };
+  const lens = { principals: [...senderOf(suggested, "acceptSuggestedLens")] };
+  acceptedSuggestions.add(lens);
+  return lens;
 }
+
+/** The Lenses acceptSuggestedLens returned (the SDK's own objects; a copy is not marked). */
+const acceptedSuggestions = new WeakSet<object>();
+/** @internal Is `x` a Lens acceptSuggestedLens returned (a suggestion the reader accepted, not their explicit Lens)? */
+export const isAcceptedSuggestion = (x: unknown): boolean =>
+  x !== null && typeof x === "object" && acceptedSuggestions.has(x);
 
 /** The `@` segment's text for a suggested view (`0x…,0x…`, without the `@`), or "" for none. */
 function lensSegment(suggested: SuggestedLens | undefined): string {

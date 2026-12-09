@@ -24,7 +24,8 @@
 // The domain separator is the endpoint's (describe() at the basis), but the Intent is rebuilt with the realm id and
 // origin from the pinned deployment, so a signature recovers to the author only if the author signed an intent naming
 // this realm, these actions and this nonce: a foreign separator can make a real signature fail (unknown), never pass
-// one made for another realm or chain.
+// one made for another realm. realmOrigin hashes the realm's genesis chain and core, so a copy of the realm elsewhere
+// can carry the author's real signature over its own separator, and that is "signed" as meant.
 import { concat, encodeAbiParameters, keccak256, recoverAddress, toHex } from "viem";
 import { callsAt } from "../chain/basis.js";
 import type { Basis } from "../chain/pool.js";
