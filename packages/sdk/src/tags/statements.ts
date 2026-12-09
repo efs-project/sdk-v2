@@ -2,7 +2,8 @@
 // Topic statements (the tag release, contracts step 2): planLabel ("this topic or home is called <text> in <lang>",
 // a PROPERTY bind to a text/1 record), planSame ("this topic is the same as that one") and planBroader ("this topic
 // is narrower than that one"). Each reads, at one block, which word pages, path records and text record already
-// exist and the writer's own head at the statement's position; then it plans:
+// exist and the writer's own head at the statement's position; then it plans. planSetting (PM 2026-12-09) shares the
+// same core for a setting or a view at a place (a PROPERTY statement of a config key: publish, release or block):
 //   - registration first (word pages, then path records, parent first, for both ends), so a first SAME or BROADER
 //     finds both topics registered strictly before it (FilesFinalValidator codes 10 and 11; an earlier action of the
 //     same publication counts);
@@ -26,6 +27,7 @@ import type { Efs } from "../client.js";
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx } from "../files/bytes.js";
+import { decodeCreator, subjectInfoCall } from "../files/folders.js";
 import {
   consistentSnapshot,
   decodeHeadSnapshots,
@@ -39,6 +41,8 @@ import {
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
+import { foldWord } from "../names/fold.js";
+import type { FoldStep, PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -47,6 +51,7 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
+import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, placesUp, VIEW_KEY } from "./config.js";
 import {
   badReply,
   callOf,
@@ -56,13 +61,17 @@ import {
   type TagPlace,
   type TagPlanOpts,
   type TagReview,
+  type TagTarget,
+  thingOf,
 } from "./plan.js";
 import {
+  blockAction,
   broaderAction,
   checkText,
   labelKey,
   pathRecordAction,
   propertyAction,
+  propertyKey,
   releaseAction,
   sameAction,
   type TopicId,
@@ -158,7 +167,7 @@ export async function planLabel(
     const c = checkText(input.text ?? "");
     if (!c.ok) throw misuse(`not a text the chain admits (code ${c.code}: ${c.rule})`);
   }
-  return plan(
+  return statementPlan(
     efs,
     writer,
     { purpose: "label", topic: input.topic, lang, text: input.text },
@@ -173,7 +182,7 @@ export function planSame(
   input: SameInput,
   o: TagPlanOpts = {},
 ): Promise<TopicStatementPlanResult> {
-  return plan(
+  return statementPlan(
     efs,
     writer,
     { purpose: "same", topic: input.topic, other: input.other },
@@ -188,7 +197,7 @@ export function planBroader(
   input: BroaderInput,
   o: TagPlanOpts = {},
 ): Promise<TopicStatementPlanResult> {
-  return plan(
+  return statementPlan(
     efs,
     writer,
     { purpose: "broader", topic: input.topic, other: input.broader },
@@ -197,9 +206,175 @@ export function planBroader(
   );
 }
 
+/** What to publish at a place (planSetting): exactly one of `value`, `release` or `block`. */
+export interface SettingInput {
+  /**
+   * Where: a path of folded words (as loadConfig, loadView and lensAt read it; MISUSE for a word that is not its own
+   * fold) or an address (`{ kind: "address", address, words: [] }`).
+   */
+  place: PlaceRef;
+  /**
+   * The key: VIEW_KEY (a file), LENS_LIST_KEY (a file), COMMUNITY_KEY or MAINTAINER_KEY (an address), or another
+   * key (any value).
+   */
+  key: string;
+  /** Publish this value: your statement of the key at the place. It must exist (REFUSED TARGET_ABSENT otherwise). */
+  value?: TagTarget;
+  /** Take your statement back (a value or a block): you say nothing here again, and the level inherits. */
+  release?: true;
+  /** Block: "none here, and don't use my parent's". Readers stop at it with no value, and the app's default applies. */
+  block?: true;
+}
+
+/** What a setting plan does, for the person to read before they sign. */
+export interface SettingReview {
+  kind: "efs.settingReview";
+  author: PrincipalId;
+  /** Every one of them is a publication: public, and permanent (a later one replaces it, nothing erases it). */
+  action: "publish" | "release" | "block";
+  /** Says, in words, that the statement is published: public, and permanent. */
+  notice: string;
+  place: PlaceRef;
+  placeId: Hex;
+  key: string;
+  keyId: Hex;
+  /** publish: the value as given, and the word it states. */
+  value?: TagTarget;
+  target?: Hex;
+  /** Your statement there before: its state and target, or null (you said nothing there). */
+  before: { state: "BOUND" | "MASKED"; target: Hex } | null;
+  /** The topics this registers first, root first (a path's missing word pages and path records). */
+  newTopics: readonly { words: readonly string[]; id: TopicId }[];
+  records: number;
+  parts: number;
+  prompts: { sequential: number; atomicBatch: number };
+  gas: { perPart: readonly number[]; schedule: string };
+}
+
+export type SettingPlanResult =
+  | {
+      kind: "efs.settingPlan";
+      status: "PLANNED";
+      parts: SequencePartInput[];
+      review: SettingReview;
+      basis: Basis;
+    }
+  | {
+      kind: "efs.settingPlan";
+      /**
+       * UNCHANGED: you already state this value, or already block here. NOT_STATED: release, and you say nothing here.
+       * TARGET_ABSENT: the value names a file, record or topic the chain does not have.
+       */
+      status: "REFUSED";
+      code: "UNCHANGED" | "NOT_STATED" | "TARGET_ABSENT";
+      basis: Basis;
+    }
+  | { kind: "efs.settingPlan"; status: "TOO_LARGE"; reason: Reason }
+  /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
+  | { kind: "efs.settingPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
+
+/** The value each known key takes: a file or an address. Other keys take any value. */
+const KEY_VALUE: Readonly<Record<string, "file" | "address">> = {
+  [VIEW_KEY]: "file",
+  [LENS_LIST_KEY]: "file",
+  [COMMUNITY_KEY]: "address",
+  [MAINTAINER_KEY]: "address",
+};
+const SETTING_NOTICE =
+  "Published on the chain: public, and permanent. A later statement replaces it or takes it back; nothing erases it.";
+/** A word as the readers take it: already its own fold (placeRefId hashes the words as given). */
+const asFolded: FoldStep = (w) => {
+  const f = foldWord(w);
+  return f.ok && f.word === w
+    ? f
+    : { ok: false, rule: "not folded: pass the folded word, as loadConfig reads the place" };
+};
+
+/**
+ * Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement
+ * back (`release`), or block (`block`). A path's missing topics are registered first, as the entry planners do; a
+ * release registers nothing. loadConfig, loadView and lensAt read the result (a block as `blocked`). The words
+ * "publish", "public" and "permanent" are in the review (`notice`) and in every part's effect text.
+ */
+export async function planSetting(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: SettingInput,
+  o: Omit<TagPlanOpts, "fold"> = {},
+): Promise<SettingPlanResult> {
+  const i = input as unknown as Record<string, unknown> | null;
+  if (i === null || typeof i !== "object")
+    throw misuse("planSetting takes { place, key, value | release | block }");
+  const verbs = [i["value"] !== undefined, i["release"] !== undefined, i["block"] !== undefined];
+  if (verbs.filter(Boolean).length !== 1)
+    throw misuse("planSetting takes exactly one of value, release or block");
+  if (i["release"] !== undefined && i["release"] !== true) throw misuse("release is true");
+  if (i["block"] !== undefined && i["block"] !== true) throw misuse("block is true");
+  if (typeof input.key !== "string") throw misuse("a setting's key is a string");
+  const keyId = propertyKey(input.key);
+  placesUp(input.place); // the place's own checks: a path's words, or an address with no words below it
+  const place = input.place;
+  const topic: TagPlace =
+    place.kind === "address" ? { kind: "home", address: place.address } : place.words;
+  const verb = verbs[0] ? "state" : verbs[1] ? "remove" : "block";
+  let value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
+  if (verb === "state") {
+    const want = KEY_VALUE[input.key];
+    const kind = (input.value as { kind?: unknown }).kind;
+    if (want === "file" && kind !== "file")
+      throw misuse(`${input.key} is a file: { kind: "file", subject }`);
+    if (want === "address" && kind !== "address")
+      throw misuse(`${input.key} is an address: { kind: "address", address }`);
+    value = thingOf(input.value as TagTarget, "the value");
+  }
+  const r = await plan(
+    efs,
+    writer,
+    { purpose: "setting", topic, key: input.key, keyId, value },
+    verb,
+    { ...o, fold: asFolded },
+  );
+  if (r.status !== "PLANNED") return { kind: "efs.settingPlan", ...r };
+  const c = r.core;
+  return {
+    kind: "efs.settingPlan",
+    status: "PLANNED",
+    parts: r.parts,
+    basis: r.basis,
+    review: {
+      kind: "efs.settingReview",
+      author: c.author,
+      action: verb === "state" ? "publish" : verb === "remove" ? "release" : "block",
+      notice: SETTING_NOTICE,
+      place,
+      placeId: c.subject.id,
+      key: input.key,
+      keyId,
+      ...(verb === "state"
+        ? { value: input.value as TagTarget, target: (value as { thing: Hex }).thing }
+        : {}),
+      before: c.before,
+      newTopics: c.newTopics,
+      records: c.records,
+      parts: c.parts,
+      prompts: c.prompts,
+      gas: c.gas,
+    },
+  };
+}
+
 type Spec =
   | { purpose: "label"; topic: TagPlace; lang: string; text: string | undefined }
-  | { purpose: "same" | "broader"; topic: readonly string[]; other: readonly string[] };
+  | { purpose: "same" | "broader"; topic: readonly string[]; other: readonly string[] }
+  | {
+      purpose: "setting";
+      topic: TagPlace;
+      key: string;
+      keyId: Hex;
+      value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
+    };
+/** state: say it; remove: take yours back (RELEASE); block: a setting's mask (UNBIND, no target). */
+type Verb = "state" | "remove" | "block";
 type RawHead = {
   state: number;
   revision: bigint;
@@ -211,21 +386,82 @@ const PURPOSE = {
   label: PURPOSES.property,
   same: PURPOSES.same,
   broader: PURPOSES.broader,
+  setting: PURPOSES.property,
 } as const;
+
+/** @internal A planned statement, before its public review is shaped. */
+type Core = {
+  author: PrincipalId;
+  subject: TagReview["place"];
+  other?: { words: readonly string[]; id: TopicId };
+  before: { state: "BOUND" | "MASKED"; target: Hex } | null;
+  newTopics: { words: readonly string[]; id: TopicId }[];
+  records: number;
+  parts: number;
+  prompts: { sequential: number; atomicBatch: number };
+  gas: { perPart: readonly number[]; schedule: string };
+};
+type CoreResult =
+  | { status: "PLANNED"; parts: SequencePartInput[]; core: Core; basis: Basis }
+  | { status: "REFUSED"; code: "UNCHANGED" | "NOT_STATED" | "TARGET_ABSENT"; basis: Basis }
+  | { status: "TOO_LARGE"; reason: Reason }
+  | { status: "UNKNOWN"; reason: Reason; basis?: Basis };
+
+/** @internal A topic statement's public result, from the shared core (never TARGET_ABSENT: no target to prove). */
+async function statementPlan(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  spec: Extract<Spec, { purpose: "label" | "same" | "broader" }>,
+  remove: boolean,
+  o: TagPlanOpts,
+): Promise<TopicStatementPlanResult> {
+  const r = await plan(efs, writer, spec, remove ? "remove" : "state", o);
+  if (r.status === "REFUSED") {
+    if (r.code === "TARGET_ABSENT")
+      throw new EfsFault("INVARIANT", "a topic statement has no target to prove");
+    return { kind: "efs.topicStatementPlan", status: "REFUSED", code: r.code, basis: r.basis };
+  }
+  if (r.status !== "PLANNED") return { kind: "efs.topicStatementPlan", ...r };
+  const c = r.core;
+  const review: TopicStatementReview = {
+    kind: "efs.topicStatementReview",
+    author: c.author,
+    purpose: spec.purpose,
+    subject: c.subject,
+    ...(spec.purpose === "label"
+      ? { lang: spec.lang, ...(remove ? {} : { text: spec.text as string }) }
+      : { other: c.other as { words: readonly string[]; id: TopicId } }),
+    remove,
+    before: c.before,
+    newTopics: c.newTopics,
+    records: c.records,
+    parts: c.parts,
+    prompts: c.prompts,
+    gas: c.gas,
+  };
+  return {
+    kind: "efs.topicStatementPlan",
+    status: "PLANNED",
+    parts: r.parts,
+    review,
+    basis: r.basis,
+  };
+}
 
 async function plan(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   spec: Spec,
-  remove: boolean,
+  verb: Verb,
   o: TagPlanOpts,
-): Promise<TopicStatementPlanResult> {
+): Promise<CoreResult> {
+  const remove = verb === "remove";
   const d = efs.deployment;
   const t = topicTypesOf(d);
   const me = lower(writer.principal) as PrincipalId;
   const subject = placeOf(t, spec.topic, o.fold, !remove);
   const other =
-    spec.purpose === "label"
+    spec.purpose === "label" || spec.purpose === "setting"
       ? undefined
       : (() => {
           if (!Array.isArray(spec.other))
@@ -234,7 +470,7 @@ async function plan(
           if (p.place.kind !== "topic") throw misuse("both ends are topics");
           return p;
         })();
-  if (spec.purpose !== "label" && subject.place.kind !== "topic")
+  if ((spec.purpose === "same" || spec.purpose === "broader") && subject.place.kind !== "topic")
     throw misuse(`${spec.purpose} is said about a topic (a list of words), never a home`);
   const subjectId = subject.place.id;
   const otherId = other?.place.id as Hex | undefined;
@@ -245,7 +481,14 @@ async function plan(
   const textId =
     spec.purpose === "label" && !remove ? textRecordId(t, spec.text as string) : undefined;
   const purpose = PURPOSE[spec.purpose];
-  const role = spec.purpose === "label" ? labelKey(spec.lang) : (otherId as Hex);
+  const role =
+    spec.purpose === "label"
+      ? labelKey(spec.lang)
+      : spec.purpose === "setting"
+        ? spec.keyId
+        : (otherId as Hex);
+  // A setting's value, proven to exist in the same read: a record (or topic) by records(), a file by its creator.
+  const value = spec.purpose === "setting" ? spec.value : undefined;
   const position = lower(positionKey(purpose, subjectId, role));
   // Both ends' chains of topics, root first, each id once: the registration order.
   const chains = [subject, ...(other ? [other] : [])];
@@ -266,21 +509,30 @@ async function plan(
       });
     });
   const recordIds = [
-    ...new Set([...pageIds, ...seenIds, ...(textId ? [lower(textId)] : [])]),
+    ...new Set([
+      ...pageIds,
+      ...seenIds,
+      ...(textId ? [lower(textId)] : []),
+      ...(value?.proof === "record" ? [lower(value.thing)] : []),
+    ]),
   ] as Hex[];
 
   const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.topicStatementPlan", status: "UNKNOWN", reason: guard.reason };
+  if (!guard.ok) return { status: "UNKNOWN", reason: guard.reason };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
-      kind: "efs.topicStatementPlan",
       status: "UNKNOWN",
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
   const basis = pin.basis;
   const ctx: Ctx = { efs, requests: 0 };
-  const r = await onEndpoint<{ present: Set<string>; head: RawHead; snapshot?: Snapshot }>(
+  const r = await onEndpoint<{
+    present: Set<string>;
+    head: RawHead;
+    snapshot?: Snapshot;
+    created?: boolean;
+  }>(
     efs._internal.pool,
     async (s: Session) => {
       const calls: CallRequest[] = [];
@@ -301,6 +553,8 @@ async function plan(
         ) - 1;
       // The guard's read, in the same batch: the endpoint's snapshot and stored target of your head here.
       const si = guard.on ? calls.push(headSnapshotsCall(d, [me], [position])) - 1 : -1;
+      const vi =
+        value?.proof === "subject" ? calls.push(subjectInfoCall(efs, value.thing)) - 1 : -1;
       ctx.requests += calls.length;
       const outs = await callsAt(s, basis.blockHash, calls);
       const present = new Set<string>();
@@ -359,23 +613,45 @@ async function plan(
         if (!v.ok) return v;
         snapshot = v.value;
       }
-      return { ok: true, value: { present, head, ...(snapshot ? { snapshot } : {}) } };
+      let created: boolean | undefined;
+      if (vi >= 0) {
+        const cr = decodeCreator(outs[vi]);
+        if (!cr.ok) return cr;
+        created = cr.value !== null;
+      }
+      return {
+        ok: true,
+        value: {
+          present,
+          head,
+          ...(snapshot ? { snapshot } : {}),
+          ...(created !== undefined ? { created } : {}),
+        },
+      };
     },
     o,
   );
-  if (!r.ok) return { kind: "efs.topicStatementPlan", status: "UNKNOWN", reason: r.reason, basis };
-  const { present, head, snapshot } = r.value;
+  if (!r.ok) return { status: "UNKNOWN", reason: r.reason, basis };
+  const { present, head, snapshot, created } = r.value;
   const state = headState(head.state);
   const before = state === "BOUND" || state === "MASKED" ? { state, target: head.target } : null;
-  const refused = (code: "UNCHANGED" | "NOT_STATED"): TopicStatementPlanResult => ({
-    kind: "efs.topicStatementPlan",
+  const refused = (code: "UNCHANGED" | "NOT_STATED" | "TARGET_ABSENT"): CoreResult => ({
     status: "REFUSED",
     code,
     basis,
   });
   if (remove && !before) return refused("NOT_STATED");
-  const target = textId ?? otherId;
-  if (!remove && state === "BOUND" && head.target === lower(target as Hex))
+  if (
+    value &&
+    !(
+      value.proof === "address" ||
+      (value.proof === "record" ? present.has(lower(value.thing)) : created === true)
+    )
+  )
+    return refused("TARGET_ABSENT");
+  if (verb === "block" && state === "MASKED") return refused("UNCHANGED");
+  const target = textId ?? value?.thing ?? otherId;
+  if (verb === "state" && state === "BOUND" && head.target === lower(target as Hex))
     return refused("UNCHANGED");
 
   // ---- registration (not for a removal: a statement you made was about registered topics)
@@ -406,37 +682,50 @@ async function plan(
   const rev = head.revision;
   const statement = remove
     ? releaseAction(purpose, subjectId, role, rev)
-    : spec.purpose === "label"
-      ? propertyAction(subjectId, role, textId as Hex, rev)
-      : spec.purpose === "same"
-        ? sameAction(subjectId, otherId as Hex, rev)
-        : broaderAction(subjectId, otherId as Hex, rev);
+    : verb === "block"
+      ? blockAction(subjectId, role, rev)
+      : spec.purpose === "label" || spec.purpose === "setting"
+        ? propertyAction(subjectId, role, target as Hex, rev)
+        : spec.purpose === "same"
+          ? sameAction(subjectId, otherId as Hex, rev)
+          : broaderAction(subjectId, otherId as Hex, rev);
   // Each statement is priced by its measured row, chosen from your head (gas/model.json laterRows.rule; contracts
   // 0fb4804, 04526b1). A first SAME takes bindSameFreshWord, the dearer of the two first-SAME rows (word ↔ word and
   // path ↔ path differ by about 100 gas). A later bind on a BOUND head is a re-bind (a label's new text); on a MASKED
   // or RELEASED one it is a yes after a lone no where you never said yes (bind<P>AfterNo), else a restore.
+  // A block is an UNBIND: of your own value or block-taken-back (`unbindProperty`), or a lone negative on a head you
+  // never wrote, which has no measured row yet: it goes unrowed, priced at the dearest UNBIND row (split.actionGas).
   const first = !remove && state === "UNSET";
-  const P = spec.purpose === "label" ? "Property" : spec.purpose === "same" ? "Same" : "Broader";
-  const row: BindRow = remove
+  const P =
+    spec.purpose === "label" || spec.purpose === "setting"
+      ? "Property"
+      : spec.purpose === "same"
+        ? "Same"
+        : "Broader";
+  const row: BindRow | undefined = remove
     ? `release${P}`
-    : first
-      ? P === "Property"
-        ? "bindPropertyFresh"
-        : P === "Same"
-          ? "bindSameFreshWord"
-          : "bindBroaderFresh"
-      : state === "BOUND" && P === "Property"
-        ? "bindPropertyRebind"
-        : neverBoundHead(head)
-          ? `bind${P}AfterNo`
-          : `restore${P}`;
+    : verb === "block"
+      ? first
+        ? undefined
+        : "unbindProperty"
+      : first
+        ? P === "Property"
+          ? "bindPropertyFresh"
+          : P === "Same"
+            ? "bindSameFreshWord"
+            : "bindBroaderFresh"
+        : state === "BOUND" && P === "Property"
+          ? "bindPropertyRebind"
+          : neverBoundHead(head)
+            ? `bind${P}AfterNo`
+            : `restore${P}`;
   if (guard.on && !snapshot)
     throw new EfsFault("INVARIANT", "a head this plan writes was not read for its guard");
   actions.push({
     action: statement,
     body: "0x",
     firstStatement: first,
-    bindRow: row,
+    ...(row ? { bindRow: row } : {}),
     // a guarded plan guards the head this statement writes
     ...(snapshot
       ? { guard: [guardHead(me, position, snapshot, writtenTerm(statement.kind, head))] }
@@ -445,7 +734,7 @@ async function plan(
 
   // ---- parts
   const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return { kind: "efs.topicStatementPlan", status: "UNKNOWN", reason: g.reason, basis };
+  if (!g.ok) return { status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
   const split = splitPublications(actions, {
     model: gas.model,
@@ -456,12 +745,10 @@ async function plan(
     typeNames: gas.typeNames,
     firstWrite: true,
   });
-  if (!split.ok)
-    return { kind: "efs.topicStatementPlan", status: "TOO_LARGE", reason: split.reason };
+  if (!split.ok) return { status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
-      kind: "efs.topicStatementPlan",
       status: "TOO_LARGE",
       reason: {
         ...reason(
@@ -475,40 +762,64 @@ async function plan(
   const subjectText =
     subject.place.kind === "topic" ? `/${subject.words.join("/")}` : subject.place.address;
   const otherText = other ? `/${other.words.join("/")}` : "";
-  const text = remove
-    ? `Take back your ${spec.purpose === "label" ? `${spec.lang} label` : spec.purpose} on ${subjectText}`
-    : spec.purpose === "label"
-      ? `Name ${subjectText} "${spec.text}" (${spec.lang})`
-      : spec.purpose === "same"
-        ? `${subjectText} is the same as ${otherText}`
-        : `${subjectText} is narrower than ${otherText}`;
+  const text =
+    spec.purpose === "setting"
+      ? `Publish ${
+          remove
+            ? `a take-back of your ${spec.key} at ${subjectText}: the level inherits again`
+            : verb === "block"
+              ? `a block of ${spec.key} at ${subjectText}: none here, and don't use the parent's`
+              : `${spec.key} at ${subjectText}: ${target as Hex}`
+        } (public and permanent)`
+      : remove
+        ? `Take back your ${spec.purpose === "label" ? `${spec.lang} label` : spec.purpose} on ${subjectText}`
+        : spec.purpose === "label"
+          ? `Name ${subjectText} "${spec.text}" (${spec.lang})`
+          : spec.purpose === "same"
+            ? `${subjectText} is the same as ${otherText}`
+            : `${subjectText} is narrower than ${otherText}`;
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
     const finishes = part.actions.includes(actions[actions.length - 1] as PlannedAction);
     const effects: EffectView[] = [
-      finishes
+      finishes && spec.purpose === "setting"
         ? {
-            code: `tags.${spec.purpose}`,
+            code: "settings.setting",
             args: {
-              subject: subjectId,
-              ...(spec.purpose === "label" ? { lang: spec.lang } : { other: otherId as Hex }),
-              remove: String(remove),
+              place: subjectId,
+              key: spec.keyId,
+              name: spec.key,
+              action: remove ? "release" : verb === "block" ? "block" : "publish",
+              ...(verb === "state" ? { target: target as Hex } : {}),
               part: String(k + 1),
               parts: String(total),
               stage: "finish",
             },
             text,
           }
-        : {
-            code: "tags.register",
-            args: {
-              topic: subjectId,
-              part: String(k + 1),
-              parts: String(total),
-              stage: "register",
+        : finishes && spec.purpose !== "setting"
+          ? {
+              code: `tags.${spec.purpose}`,
+              args: {
+                subject: subjectId,
+                ...(spec.purpose === "label" ? { lang: spec.lang } : { other: otherId as Hex }),
+                remove: String(remove),
+                part: String(k + 1),
+                parts: String(total),
+                stage: "finish",
+              },
+              text,
+            }
+          : {
+              code: "tags.register",
+              args: {
+                topic: subjectId,
+                part: String(k + 1),
+                parts: String(total),
+                stage: "register",
+              },
+              text: `${spec.purpose === "setting" ? "Publish: register" : "Register"} ${subjectText}${otherText ? ` and ${otherText}` : ""}`,
             },
-            text: `Register ${subjectText}${otherText ? ` and ${otherText}` : ""}`,
-          },
     ];
     const heads = partGuardOf(part.actions);
     return {
@@ -520,15 +831,10 @@ async function plan(
       ...batchGasOf(part),
     };
   });
-  const review: TopicStatementReview = {
-    kind: "efs.topicStatementReview",
+  const core: Core = {
     author: me,
-    purpose: spec.purpose,
     subject: subject.place,
-    ...(spec.purpose === "label"
-      ? { lang: spec.lang, ...(remove ? {} : { text: spec.text as string }) }
-      : { other: { words: other?.words as string[], id: otherId as TopicId } }),
-    remove,
+    ...(other ? { other: { words: other.words, id: otherId as TopicId } } : {}),
     before,
     newTopics,
     records,
@@ -536,5 +842,5 @@ async function plan(
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
-  return { kind: "efs.topicStatementPlan", status: "PLANNED", parts, review, basis };
+  return { status: "PLANNED", parts, core, basis };
 }

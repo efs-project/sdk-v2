@@ -235,6 +235,34 @@ describe("sequenceEffect for tag saves", () => {
     ).toEqual({ kind: "tags.broader", subject: TOPIC, other: OTHER, remove: false });
   });
 
+  it("a setting names its place, key and what was published; its registration parts fold into it", () => {
+    const fin = { part: "2", parts: "2", stage: "finish" };
+    const KEY = `0x${"cc".repeat(32)}` as Hex;
+    const set = (args: Record<string, string>) =>
+      fx("settings.setting", { place: TOPIC, key: KEY, name: "efs/view", ...args, ...fin });
+    expect(sequenceEffect([part(reg), part(set({ action: "publish", target: OTHER }))])).toEqual({
+      kind: "settings.setting",
+      place: TOPIC,
+      key: KEY,
+      name: "efs/view",
+      action: "publish",
+      target: OTHER,
+    });
+    for (const action of ["release", "block"] as const)
+      expect(sequenceEffect([part(set({ action }))])).toEqual({
+        kind: "settings.setting",
+        place: TOPIC,
+        key: KEY,
+        name: "efs/view",
+        action,
+      });
+    // Malformed: a publish with no target, a release with one, an unknown action, no name.
+    expect(sequenceEffect([part(set({ action: "publish" }))])).toBeUndefined();
+    expect(sequenceEffect([part(set({ action: "release", target: OTHER }))])).toBeUndefined();
+    expect(sequenceEffect([part(set({ action: "erase" }))])).toBeUndefined();
+    expect(sequenceEffect([part(set({ action: "block", name: "" }))])).toBeUndefined();
+  });
+
   it("is undefined for a malformed tag effect, two numbers, two topics, or tags mixed with files", () => {
     expect(sequenceEffect([part(tag("tags.tag", A, "one"))])).toBeUndefined();
     expect(

@@ -88,7 +88,7 @@ const run = async (
   expect((await writer.runSequence(p.parts as never)).state).toBe("COMPLETE");
   return p as Record<string, unknown>;
 };
-/** One raw PROPERTY statement (no planner yet: writes wait on the contracts note), committed. */
+/** One raw PROPERTY statement, committed (planSetting is tested in place-settings.test.ts). */
 const state = async (writer: typeof we, action: ActionData) => {
   const p = await writer.planActions({
     actions: [action],

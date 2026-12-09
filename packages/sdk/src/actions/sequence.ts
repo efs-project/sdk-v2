@@ -284,8 +284,11 @@ const WORD = /^0x[0-9a-fA-F]{64}$/;
 export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEffect | undefined {
   const all = parts
     .flatMap((p) => p.effects)
-    .filter((e) => e.code.startsWith("files.") || e.code.startsWith("tags."));
-  // A tag save's registration-only parts (tags.register) fold into its statements' kind.
+    .filter(
+      (e) =>
+        e.code.startsWith("files.") || e.code.startsWith("tags.") || e.code.startsWith("settings."),
+    );
+  // A tag or setting save's registration-only parts (tags.register) fold into its statements' kind.
   const statements = all.filter((e) => e.code !== "tags.register");
   const effects = statements.length ? statements : all;
   if (effects.length === 0) return undefined;
@@ -481,6 +484,23 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
           : undefined;
       });
       return v ? { kind: "files.withdrawLocation", ...v } : undefined;
+    }
+    case "settings.setting": {
+      const v = same((e) => {
+        const place = word(e, "place");
+        const key = word(e, "key");
+        const name = text(e, "name");
+        const action = e.args["action"];
+        if (!place || !key || !name) return undefined;
+        if (action === "publish") {
+          const target = word(e, "target");
+          return target ? { place, key, name, action: "publish" as const, target } : undefined;
+        }
+        return (action === "release" || action === "block") && e.args["target"] === undefined
+          ? { place, key, name, action: action as "release" | "block" }
+          : undefined;
+      });
+      return v ? { kind: "settings.setting", ...v } : undefined;
     }
     case "tags.same":
     case "tags.broader": {

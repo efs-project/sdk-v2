@@ -202,6 +202,18 @@ export type SequenceEffect =
   /** "Same as" or "broader than" between two topics, or (remove) its RELEASE. */
   | { kind: "tags.same" | "tags.broader"; subject: Hex; other: Hex; remove: boolean }
   /**
+   * A setting at a place (planSetting): the place's id, the key (its propertyKey id and its name), and what was
+   * published: a value (`target`), a release of yours, or a block.
+   */
+  | {
+      kind: "settings.setting";
+      place: Hex;
+      key: Hex;
+      name: string;
+      action: "publish" | "release" | "block";
+      target?: Hex;
+    }
+  /**
    * Another location published for bytes (planAddLocation): its files-external/1 record, the locator as published,
    * and the bytes' sha256 and size (a decimal string). Any file whose revision has that sha256 and size can be read
    * from it.

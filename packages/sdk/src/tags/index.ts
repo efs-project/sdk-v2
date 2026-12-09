@@ -98,10 +98,13 @@ export type {
   BroaderInput,
   LabelInput,
   SameInput,
+  SettingInput,
+  SettingPlanResult,
+  SettingReview,
   TopicStatementPlanResult,
   TopicStatementReview,
 } from "./statements.js";
-export { langTag, planBroader, planLabel, planSame } from "./statements.js";
+export { langTag, planBroader, planLabel, planSame, planSetting } from "./statements.js";
 export type {
   BroaderResult,
   Joined,
@@ -113,6 +116,7 @@ export type {
 export { topicBroader, topicSynonyms } from "./synonyms.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
+  blockAction,
   broaderAction,
   checkText,
   checkWord,

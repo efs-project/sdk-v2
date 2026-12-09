@@ -449,8 +449,10 @@ string that an app places in its route, for example after `#/files/`:
   A last segment that is neither is the name's refusal (`bad-name`); other path words refuse as `bad-word`.
   `canonical` folds the path words and keeps the name; a place-only link ends with `/`. `link()` writes `name` when
   given, else `place`. System links (`~efs/…`) are unchanged, folder path links included. The flag needs a fold
-  (`fold: null` is MISUSE). How a file carries its name at a path (a name tag or a name on the attachment) is still
-  open; the link carries only the text. Shared folders can't be renamed, only aliased (ruled 2026-12-08). Design
+  (`fold: null` is MISUSE). How a file carries its name at a path is built: a named entry at the path's topic
+  (contracts 382ca33, the shared-paths release; `PathRef`, the entry planners, `listFolder` and `lookupEntry` at a
+  path). James has not yet confirmed the model, so it stays behind the `paths` flag. The link carries only the
+  text. Shared folders can't be renamed, only aliased (ruled 2026-12-08). Design
   note: `docs/design/shared-paths.md`.
 - **Settings that cascade, and a place's view** (`@efs/sdk/tags`; James 2026-12-08, planning 7351a02 and 366e175;
   the PM's working defaults in planning `Reviews/2026-12-08-shared-paths-options.md`). One walker, two kinds of
@@ -518,7 +520,22 @@ string that an app places in its route, for example after `#/files/`:
   - Every address given (an authority, the reader, a community, an address place) is its author identity at the
     read's block (`Keys.principalFor`: a key account's key principal, a contract's Realm principal), so a Safe or a
     DAO counts as itself; a principal id is used as it is. `placeRefId` gives a place's id. The answer names the value
-    and never opens it. Writes wait on the contracts release.
+    and never opens it.
+  - **Writing one** (PM 2026-12-09): `planSetting(efs, writer, { place, key, value | release | block }, o?)` plans
+    your PROPERTY statement of `key` at `place` (a path of folded words, or an address with `words: []`), for
+    `writer.runSequence`. Exactly one of: `value` (publish; a `TagTarget`: `VIEW_KEY` and `LENS_LIST_KEY` take a
+    file, `COMMUNITY_KEY` and `MAINTAINER_KEY` an address, any other key any target; MISUSE otherwise), `release:
+    true` (take yours back, a value or a block: the level inherits again), or `block: true` ("none here, and don't
+    use my parent's", an UNBIND with no target: the readers' `blocked`). A path's missing word pages and path records
+    are registered first, parents first, in the same publication (none for a release). REFUSED `UNCHANGED` (you
+    already state that value, or already block), `NOT_STATED` (a release where you say nothing) or `TARGET_ABSENT`
+    (the value's file, record or topic is not on the chain), each with nothing sent. The review
+    (`efs.settingReview`) names `action` (`publish`, `release` or `block`), the place and its id, the key and its
+    id, the value and the word it states, your statement `before`, `newTopics`, parts, prompts and gas, and a
+    `notice` that it is published: public, and permanent. Every part's effect text starts "Publish" and ends
+    "(public and permanent)"; a save in progress reads as the journal effect `settings.setting` (place, key, name,
+    action, target). A first block where you never stated the key has no measured gas row yet, so it is priced at
+    the dearest UNBIND row. `blockAction` is the raw action. Device values are the client's own and never written.
 - **Names (files-name/3, contracts 04526b1; `checkName`):** 1–255 bytes of strict UTF-8, byte-exact and
   case-sensitive; no control, none of `/ \ # ? % < > " | : * ;` (a pasted link keeps its meaning, and EFS URL
   syntax keeps its delimiters), no bidi, invisible or noncharacter scalar, no Unicode white space first or last, not
@@ -2780,6 +2797,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `applyViewSources` | function | Apply a view's sources to the explicit Lens (James 2026-12-08, PM D2): an explicit call, never inside a read. |
 | `authorCount` | function | A (place, thing) pair's two counts: the authors who ever stated anything there, and how many say yes now. |
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
+| `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
@@ -2808,6 +2826,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planDeny` | const | Plan "not this" for each target at this topic (or home), with number n < 0 (default −1). |
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
+| `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
@@ -2873,6 +2892,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |
+| `SettingInput` | interface | What to publish at a place (planSetting): exactly one of `value`, `release` or `block`. |
+| `SettingPlanResult` | type |  |
+| `SettingReview` | interface | What a setting plan does, for the person to read before they sign. |
 | `Spliced` | type | What lensAt put after the reader: the place's community (with where it was set), or an address place's address. |
 | `SynonymOpts` | interface |  |
 | `SynonymsResult` | type |  |

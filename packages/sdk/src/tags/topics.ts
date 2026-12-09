@@ -307,6 +307,13 @@ export function releaseAction(
 ): ActionData {
   return bindKind(ACTION.RELEASE, purpose, subject, role, ZERO_WORD, expectedRevision, 0);
 }
+/**
+ * A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a
+ * lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`.
+ */
+export function blockAction(subject: Hex, key: Hex, expectedRevision: bigint): ActionData {
+  return bindKind(ACTION.UNBIND, PURPOSES.property, subject, key, ZERO_WORD, expectedRevision, 0);
+}
 /** "subject is the same topic as other": (SAME, subject, other) → other. */
 export const sameAction = (subject: Hex, other: Hex, expectedRevision: bigint): ActionData =>
   bindKind(ACTION.BIND, PURPOSES.same, subject, other, other, expectedRevision, 0);
