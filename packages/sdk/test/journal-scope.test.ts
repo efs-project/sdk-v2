@@ -7,9 +7,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
+import { sendPlansAsBatch } from "../src/actions/batch.ts";
 import { createWriter, lockKey, memoryJournal, openJournal } from "../src/actions/index.ts";
 import type { SequenceRecord } from "../src/actions/journal.ts";
 import { checkPlan } from "../src/actions/plan.ts";
+import { reconcileAttempt } from "../src/actions/reconcile.ts";
+import { sendPlan } from "../src/actions/send.ts";
+import type { Plan } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Hex } from "../src/core/hex.ts";
@@ -174,5 +178,107 @@ describe("a plan made on another chain", () => {
     void _g;
     expect(() => checkPlan(bare, plan)).not.toThrow();
     expect(() => checkPlan(efsA, plan)).toThrow(/genesis block/);
+  });
+});
+
+// The plan id is the ledger's intent digest: realm, principal, nonce, deadline, expectations, guard and actions. It
+// names no chain id, ledger or genesis, so the same publication planned at the same nonce and deadline on a chain
+// seeded again has the same id. A record under that id from the earlier chain is not this chain's: never "already
+// sent", never settled against this ledger.
+describe("an attempt journaled on a chain since seeded again, under the same plan id", () => {
+  const onA: Plan = { ...SAMPLE.plan, genesisBlockHash: efsA.deployment.genesisBlockHash as Hex };
+  const onB: Plan = { ...SAMPLE.plan, genesisBlockHash: RESET };
+  const TX = `0x${"7a".repeat(32)}` as Hex;
+  const sentOnA = async () => {
+    const journal = memoryJournal();
+    await journal.put({ ...SAMPLE, plan: onA, stage: "SUBMITTED", txHash: TX });
+    return journal;
+  };
+
+  it("a record whose plan can't be read is never taken as another chain's (fail closed: it may have gone out)", async () => {
+    const { attemptIn, journalScope } = await import("../src/actions/journal.ts");
+    const here = journalScope(efsB.deployment);
+    const { chainId, realmId, ledger } = onA;
+    for (const plan of [
+      undefined,
+      null,
+      {},
+      "a plan",
+      { chainId: String(chainId), realmId, ledger },
+      { chainId, realmId: 7, ledger },
+      { chainId, realmId, ledger: null },
+      { chainId, realmId, ledger, genesisBlockHash: 5 },
+    ]) {
+      const r = { ...SAMPLE, plan } as never;
+      expect(await attemptIn({ get: async () => r }, onB.id, here)).toBe(r);
+    }
+    const elsewhere = { ...SAMPLE, plan: onA };
+    expect(await attemptIn({ get: async () => elsewhere }, onB.id, here)).toBeUndefined();
+  });
+
+  it("is the same id on both chains (the case this guards)", () => {
+    expect(onB.id).toBe(onA.id);
+    expect(() => checkPlan(efsB, onB)).not.toThrow();
+  });
+
+  it("send: is not this plan's earlier attempt (never SUBMITTED with A's transaction)", async () => {
+    const journal = await sentOnA();
+    const r = await sendPlan(
+      efsB,
+      journal,
+      { kind: "local", profile: "direct", account },
+      onB,
+    ).catch((e: unknown) => e);
+    expect(r).not.toMatchObject({ status: "SUBMITTED" });
+    expect(JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? String(v) : v))).not.toContain(
+      "ALREADY_ATTEMPTED",
+    );
+    // and on A it still is
+    expect(
+      await sendPlan(efsA, journal, { kind: "local", profile: "direct", account }, onA),
+    ).toMatchObject({ status: "SUBMITTED", txHash: TX });
+  });
+
+  it("batch: is not this plan's earlier attempt (never ALREADY_ATTEMPTED)", async () => {
+    const journal = await sentOnA();
+    const provider = {
+      request: async () => {
+        throw Object.assign(new Error("refused in the test"), { code: 4001 });
+      },
+    };
+    const r = await sendPlansAsBatch(efsB, journal, provider, [onB]).catch((e: unknown) => e);
+    expect(JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? String(v) : v))).not.toContain(
+      "ALREADY_ATTEMPTED",
+    );
+    const onAgain = await sendPlansAsBatch(efsA, journal, provider, [onA]);
+    expect(onAgain).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "ALREADY_ATTEMPTED" },
+    });
+  });
+
+  it("sequence: a part on this chain is never decided by the earlier chain's attempt", async () => {
+    const journal = await sentOnA();
+    const lockB = lockKey({ ...scope(efsB), account: who });
+    const r: SequenceRecord = {
+      ...record(lockB, 9),
+      parts: [{ actions: [], bodies: [], effects: [], planId: onB.id }],
+      state: "IN_FLIGHT",
+    };
+    await journal.putSequence(r);
+    // No attempt for the part on B: it was never broadcast here, so it is planned again (NOT_STARTED), never in flight.
+    expect(await openJournal(efsB, { journal }).reconcileSequence(r.sequenceId)).toMatchObject({
+      state: "NOT_STARTED",
+    });
+    expect((await journal.getSequence(r.sequenceId))?.parts[0]?.planId).toBeUndefined();
+  });
+
+  it("reconcile: is not in this chain's journal (NOT_IN_JOURNAL), never settled against this ledger", async () => {
+    const journal = await sentOnA();
+    expect(await reconcileAttempt(efsB, journal, onB.id)).toMatchObject({
+      outcome: "UNKNOWN",
+      reason: { code: "NOT_IN_JOURNAL" },
+    });
+    expect((await journal.get(onA.id))?.stage).toBe("SUBMITTED");
   });
 });

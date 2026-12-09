@@ -261,7 +261,8 @@ describe("a read is never older than one this client has read", () => {
     expect((await openJournal(onA, { journal }).pendingSequences()).length).toBeGreaterThan(0);
     const read = await onB.at();
     if (read.status !== "VERIFIED") throw new Error(`${read.status}`);
-    // Chain B is below A's save: had the seed bound, this read would be BEHIND.
+    // Chain B is below A's save, and its read is not held there. Since the scope, A's save never reaches B's floor at
+    // all; the floor's own guard (a seed from another genesis is ignored) is covered by floor-seed.test.ts.
     expect(read.basis.blockNumber < visible.blockNumber).toBe(true);
     expect(onB.readFloor().latest?.blockNumber).toBe(read.basis.blockNumber);
   });

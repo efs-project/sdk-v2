@@ -39,6 +39,7 @@ import {
   type SequencePart,
   type SequenceRecord,
   type SequenceState,
+  scopedJournal,
   storedNotices,
 } from "./journal.js";
 import { actionsHash, type PlanInput } from "./plan.js";
@@ -618,7 +619,9 @@ function saveNotices(r: SequenceRecord): Reason[] {
   return out;
 }
 
-function sequenceCore(efs: Efs, journal: Journal) {
+function sequenceCore(efs: Efs, all: Journal) {
+  // A part's plan id is answered only by an attempt in this deployment's journal scope (attemptIn).
+  const journal = scopedJournal(all, journalScope(efs.deployment));
   const derive = (r: SequenceRecord): SequenceState => {
     if (r.state === "ABANDONED") return "ABANDONED";
     const k = r.parts.filter((p) => p.committed).length;
@@ -840,7 +843,8 @@ const staleReason = (sent: { reasons: readonly string[]; revert?: RevertInfo }):
 };
 
 export function sequenceOps(d: Deps) {
-  const { efs, journal } = d;
+  const { efs } = d;
+  const journal = scopedJournal(d.journal, journalScope(efs.deployment));
   const { save, progress, snapshot, reconcileParts } = sequenceCore(efs, journal);
 
   /**

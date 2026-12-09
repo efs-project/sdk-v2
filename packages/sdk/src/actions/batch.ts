@@ -9,7 +9,14 @@ import { EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.j
 import type { Hex } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import { planGasLimit } from "./gaslimit.js";
-import { type AttemptRecord, type AttemptStage, type Journal, lockKey } from "./journal.js";
+import {
+  type AttemptRecord,
+  type AttemptStage,
+  attemptIn,
+  type Journal,
+  journalScope,
+  lockKey,
+} from "./journal.js";
 import { checkPlan } from "./plan.js";
 import { scheduleCheck } from "./schedule.js";
 import {
@@ -104,7 +111,7 @@ export async function sendPlansAsBatch(
       o.waitForLock ?? false,
       async (): Promise<BatchSendResult> => {
         for (const p of plans) {
-          const prior = await journal.get(p.id);
+          const prior = await attemptIn(journal, p.id, journalScope(p));
           if (prior && prior.stage !== "PLANNED" && prior.stage !== "NOT_SENT")
             return {
               kind: "efs.sendBatch",

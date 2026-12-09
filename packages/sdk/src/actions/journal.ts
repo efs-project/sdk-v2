@@ -84,6 +84,53 @@ export function journalScope(
   return `efs:${chain}:${d.realmId}:${d.ledger}`.toLowerCase();
 }
 
+/**
+ * The attempt journaled under `planId` in this journal scope, or undefined (none, or another scope's). A plan id is
+ * the ledger's intent digest and names no chain id, ledger or genesis: on a dev chain seeded again the same
+ * publication at the same nonce and deadline has the same id, and the earlier chain's record must never answer for it.
+ */
+export async function attemptIn(
+  journal: Pick<Journal, "get">,
+  planId: Hex,
+  scope: string,
+): Promise<AttemptRecord | undefined> {
+  const r = await journal.get(planId);
+  return r && !inOtherScope(r.plan, scope) ? r : undefined;
+}
+
+/**
+ * True only when a stored plan names a scope, well formed, that is not `scope`. A record whose plan can't be read
+ * (absent, damaged, from a custom journal) is never taken as another chain's: it may have gone out, so it still
+ * answers (fail closed: no second send, no re-split of a part a wallet may hold).
+ */
+const inOtherScope = (plan: unknown, scope: string): boolean => {
+  const p = plan as Partial<Plan> | null | undefined;
+  if (!p) return false;
+  const { chainId, realmId, ledger, genesisBlockHash: g } = p;
+  if (typeof chainId !== "number" || typeof realmId !== "string" || typeof ledger !== "string")
+    return false;
+  if (g !== undefined && typeof g !== "string") return false;
+  return (
+    journalScope({ chainId, realmId, ledger, ...(g ? { genesisBlockHash: g } : {}) }) !== scope
+  );
+};
+
+/** `journal`, with `get` answering only for attempts in this journal scope (attemptIn). */
+export function scopedJournal(journal: Journal, scope: string): Journal {
+  return { ...bound(journal), get: (planId) => attemptIn(journal, planId, scope) };
+}
+
+const bound = (j: Journal): Journal => ({
+  durable: j.durable,
+  put: (r) => j.put(r),
+  get: (id) => j.get(id),
+  unresolved: (lock) => j.unresolved(lock),
+  putSequence: (r) => j.putSequence(r),
+  getSequence: (id) => j.getSequence(id),
+  openSequences: (lock) => j.openSequences(lock),
+  withLock: (lock, wait, fn) => j.withLock(lock, wait, fn),
+});
+
 /** The lock key: one submission at a time per (chain, realm, deployment, account), in the journal scope. */
 export function lockKey(
   plan: Pick<Plan, "chainId" | "realmId" | "ledger" | "genesisBlockHash" | "account">,

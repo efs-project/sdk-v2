@@ -26,6 +26,7 @@ import { ingressAbi } from "../../src/generated/abis.ts";
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   root: { directoryRecordId: RecordId };
+  genesis: { blockHash: string };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
@@ -64,6 +65,8 @@ async function sendWithinFloor(planned: Promise<{ status: string }>): Promise<nu
   for (const part of (p as unknown as { parts: Parts }).parts) {
     const pl = await w.planActions(part as never);
     if (pl.status !== "PLANNED") throw new Error(pl.status);
+    // planPublication puts the deployment's genesis block hash on the plan: the journal scope (lockKey).
+    expect(pl.plan.genesisBlockHash).toBe(deployment.genesis.blockHash.toLowerCase());
     const est = Number(
       BigInt(
         (await rpc("eth_estimateGas", [

@@ -62,7 +62,14 @@ The lock key is `efs:<chainId>@<genesisBlockHash>:<realmId>:<ledger>:<account>`,
 seeded again keeps its chain id, realm and ledger address but never that hash, so its journal starts empty: a save
 journaled on the earlier chain is never listed, resumed or reconciled there, and `checkPlan` refuses its plans
 (`RECORD_DAMAGED`, `genesis block`). Records written before the hash joined the key (`efs:<chainId>:…`) match no
-scope that names one: they stay in the store, inert (no v2 deployment was live when the key changed).
+scope that names one: they stay in the store, inert. So a save in flight when its deployment document gains the
+hash is no longer listed, and no longer guarded against a duplicate send (its attempt is not this scope's); a tab on
+an older build and a tab on a newer one also take different locks. That is acceptable only because no v2 deployment
+was live when the key changed. Lookups by plan id are scoped too (`attemptIn`): a plan id is the ledger's intent
+digest and names no chain, so on a chain seeded again the same publication at the same nonce and deadline has the
+same id, and the earlier chain's record never answers for it (send, batch, reconcile and sequences treat it as absent;
+reconcile says `NOT_IN_JOURNAL`). A record whose plan can't be read is never taken as another chain's: it may have
+gone out, so it still answers (fail closed).
 
 ## The sequence record (`efs-sdk-sequence/1`)
 

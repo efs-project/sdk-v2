@@ -20,7 +20,9 @@ import { planGasLimit } from "./gaslimit.js";
 import {
   type AttemptRecord,
   type AttemptStage,
+  attemptIn,
   type Journal,
+  journalScope,
   lockKey,
   storedNotices,
 } from "./journal.js";
@@ -807,7 +809,7 @@ export async function sendPlan(
     got = await journal.withLock(lock, o.waitForLock ?? false, async (): Promise<SendResult> => {
       // Re-read the journal under the lock: an attempt for this exact plan is never sent twice, except the same plan
       // after a funds refusal, while its deadline is far enough ahead (fundsResendable, resendWindow).
-      const prior = await journal.get(plan.id);
+      const prior = await attemptIn(journal, plan.id, journalScope(plan));
       const resending =
         prior !== undefined && fundsResendable(prior) && (await resendWindow(efs, prior.plan, o));
       if (prior && prior.stage !== "PLANNED" && prior.stage !== "NOT_SENT" && !resending) {

@@ -14,7 +14,7 @@ import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
-import { type BlockRef, type Journal, plausibleBlock } from "./journal.js";
+import { attemptIn, type BlockRef, type Journal, journalScope, plausibleBlock } from "./journal.js";
 import type { Plan, ReconcileResult } from "./types.js";
 
 export type ReconcileOpts = CallOpts;
@@ -102,7 +102,7 @@ export async function reconcileAttempt(
   planId: Hex,
   o: ReconcileOpts = {},
 ): Promise<ReconcileResult> {
-  const record = await journal.get(planId);
+  const record = await attemptIn(journal, planId, journalScope(efs.deployment));
   if (!record)
     return {
       kind: "efs.reconcile",

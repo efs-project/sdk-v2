@@ -177,6 +177,7 @@ export type PinResult =
 
 export interface DeploymentInfo {
   chainId: number;
+  genesisBlockHash?: Hex;   // the document's genesis.blockHash (lowercase), when named: the journal scope (lockKey)
   realmId: Hex;
   ledger: Address;
   readers: { ledgerReads: Address; ledgerViews: Address; lens: Address; filesPage: Address };
@@ -1159,6 +1160,7 @@ export interface Plan {
   id: Hex;                                // = digest
   digest: Hex;
   chainId: number; realmId: Hex; ledger: Address;
+  genesisBlockHash?: Hex;                 // the deployment's, when its document names one: in the lock key, not the digest
   principal: PrincipalId; account: Address;
   nonce: bigint; deadline: bigint; executionSet: Hex; acceptanceProfile: Hex;
   actions: readonly ActionData[]; bodies: readonly Hex[];
