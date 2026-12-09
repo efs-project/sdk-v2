@@ -27,6 +27,7 @@ import {
   lensAt,
   loadConfig,
   loadView,
+  MAINTAINER_KEY,
   placeRefId,
   placesUp,
   VIEW_KEY,
@@ -158,7 +159,11 @@ describe("loadConfig (fixture)", () => {
   });
 
   it("nothing set anywhere on the walk: ABSENT_PROVEN, one call per place", async () => {
-    const r = await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) });
+    const r = await loadConfig(efs, BAR, VIEW_KEY, {
+      order: "nearest",
+      acceptPublished: true,
+      authorities: auth(E, F),
+    });
     expect(r).toMatchObject({ kind: "efs.config", status: "ABSENT_PROVEN" });
     expect("blocked" in r).toBe(false);
     expect(r.evidence.requests).toBe(3);
@@ -166,7 +171,11 @@ describe("loadConfig (fixture)", () => {
 
   it("a setting above the place is found, and says where it came from", async () => {
     await set(we, TOP, VIEW_KEY, fileE);
-    const r = await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(F, E) });
+    const r = await loadConfig(efs, BAR, VIEW_KEY, {
+      order: "nearest",
+      acceptPublished: true,
+      authorities: auth(F, E),
+    });
     expect(r).toMatchObject({
       status: "PRESENT",
       found: {
@@ -180,7 +189,11 @@ describe("loadConfig (fixture)", () => {
     expect(r.status === "PRESENT" && r.basis.blockNumber > 0n).toBe(true);
     // An author outside the Lens never counts.
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(F) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(F),
+      }),
     ).toMatchObject({
       status: "ABSENT_PROVEN",
     });
@@ -189,7 +202,11 @@ describe("loadConfig (fixture)", () => {
   it("the place comes before the Lens: a deeper place's setting wins over an earlier author's higher up", async () => {
     await set(wf, FOO, VIEW_KEY, fileF);
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       status: "PRESENT",
       found: { place: FOO, author: F, target: fileF },
@@ -197,12 +214,20 @@ describe("loadConfig (fixture)", () => {
     // At one place, Lens order decides.
     await set(we, FOO, VIEW_KEY, fileE);
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       found: { place: FOO, author: E },
     });
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(F, E) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(F, E),
+      }),
     ).toMatchObject({
       found: { place: FOO, author: F },
     });
@@ -211,36 +236,60 @@ describe("loadConfig (fixture)", () => {
   it("a mask is a block: it ends the read with no value and says who blocked it (PM ruling A)", async () => {
     // Fay unbinds her own value at foo: ranked first, her block ends the read there, and the top's value is not used.
     await mask(wf, FOO, VIEW_KEY, 1n);
-    const r = await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(F, E) });
+    const r = await loadConfig(efs, BAR, VIEW_KEY, {
+      order: "nearest",
+      acceptPublished: true,
+      authorities: auth(F, E),
+    });
     expect(r).toMatchObject({
       status: "ABSENT_PROVEN",
       blocked: { place: FOO, placeId: placeRefId(efs, FOO), author: F, role: "user" },
     });
     expect("found" in r).toBe(false);
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(F) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(F),
+      }),
     ).toMatchObject({ status: "ABSENT_PROVEN", blocked: { place: FOO, author: F } });
     // Ranked after Eve, at the same place: Eve's value at foo comes first and decides.
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({ status: "PRESENT", found: { place: FOO, author: E } });
   });
 
   it("keys are independent: the lens list is its own setting, cascading the same way", async () => {
     expect(
-      await loadConfig(efs, BAR, LENS_LIST_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, LENS_LIST_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       status: "ABSENT_PROVEN",
     });
     await set(wf, TOP, LENS_LIST_KEY, fileF);
     expect(
-      await loadConfig(efs, BAR, LENS_LIST_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, LENS_LIST_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       found: { place: TOP, author: F, target: fileF },
     });
     // The view is unchanged by it.
     expect(
-      await loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       found: { place: FOO, author: E },
     });
@@ -249,7 +298,11 @@ describe("loadConfig (fixture)", () => {
   it("a place with nothing above it: only itself; an address too, where anyone may state a setting", async () => {
     await set(wf, path("nmcfg2", "x"), VIEW_KEY, fileF);
     expect(
-      await loadConfig(efs, path("nmcfg2"), VIEW_KEY, { order: "nearest", authorities: auth(F) }),
+      await loadConfig(efs, path("nmcfg2"), VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(F),
+      }),
     ).toMatchObject({
       status: "ABSENT_PROVEN",
     });
@@ -258,6 +311,7 @@ describe("loadConfig (fixture)", () => {
     expect(
       await loadConfig(efs, at, VIEW_KEY, {
         order: "nearest",
+        acceptPublished: true,
         authorities: auth(keyPrincipal(fay.address), E),
       }),
     ).toMatchObject({ status: "PRESENT", found: { place: at, author: E, target: fileE } });
@@ -271,7 +325,11 @@ describe("loadConfig (fixture)", () => {
       fetch: tampered({ [sel(ledgerViewsAbi, "headsAt")]: fail }),
     });
     expect(
-      await loadConfig(sick, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E) }),
+      await loadConfig(sick, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E),
+      }),
     ).toMatchObject({
       kind: "efs.config",
       status: "UNKNOWN",
@@ -296,7 +354,11 @@ describe("loadConfig (fixture)", () => {
       }),
     });
     expect(
-      await loadConfig(short, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(short, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR" },
@@ -324,7 +386,11 @@ describe("loadConfig (fixture)", () => {
       }),
     });
     expect(
-      await loadConfig(odd, BAR, VIEW_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(odd, BAR, VIEW_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
   });
 
@@ -335,15 +401,16 @@ describe("loadConfig (fixture)", () => {
       placeRefId(efs, { kind: "address", address: eve.address, words: ["notes"] }),
     ).toThrow(/address path/);
     await expect(
-      loadConfig(efs, BAR, "", { order: "nearest", authorities: auth(E) }),
+      loadConfig(efs, BAR, "", { order: "nearest", acceptPublished: true, authorities: auth(E) }),
     ).rejects.toThrow(/key/);
     await expect(
-      loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", authorities: {} }),
+      loadConfig(efs, BAR, VIEW_KEY, { order: "nearest", acceptPublished: true, authorities: {} }),
     ).rejects.toThrow(/at least one/);
   });
 
   it("never takes a Lens: a Lens, a list or an unknown role in its place is MISUSE", async () => {
-    const as = (x: unknown) => ({ order: "nearest", authorities: x }) as never;
+    const as = (x: unknown) =>
+      ({ order: "nearest", acceptPublished: true, authorities: x }) as never;
     await expect(loadConfig(efs, BAR, VIEW_KEY, as(lens(E)))).rejects.toThrow(/never a Lens/);
     await expect(loadConfig(efs, BAR, VIEW_KEY, as([E]))).rejects.toThrow(/never a Lens/);
     await expect(loadConfig(efs, BAR, VIEW_KEY, as({ user: E, everyone: true }))).rejects.toThrow(
@@ -352,6 +419,7 @@ describe("loadConfig (fixture)", () => {
     await expect(
       loadConfig(efs, BAR, VIEW_KEY, {
         order: "nearest",
+        acceptPublished: true,
         authorities: auth(E),
         lens: lens(E),
       } as never),
@@ -363,6 +431,7 @@ describe("loadConfig (fixture)", () => {
     // Fay (efsDefaults) has a lens-list setting at the top; Eve (user) has none there: Fay's wins, as efsDefaults.
     const r = await loadConfig(efs, BAR, LENS_LIST_KEY, {
       order: "nearest",
+      acceptPublished: true,
       authorities: { efsDefaults: F, user: E },
     });
     expect(r).toMatchObject({ found: { place: TOP, author: F, role: "efsDefaults" } });
@@ -370,12 +439,14 @@ describe("loadConfig (fixture)", () => {
     expect(
       await loadConfig(efs, BAR, VIEW_KEY, {
         order: "nearest",
+        acceptPublished: true,
         authorities: { efsDefaults: F, user: E },
       }),
     ).toMatchObject({ found: { place: FOO, author: E, role: "user" } });
     expect(
       await loadConfig(efs, BAR, LENS_LIST_KEY, {
         order: "nearest",
+        acceptPublished: true,
         authorities: { user: F, osMaintainer: F },
       }),
     ).toMatchObject({ found: { author: F, role: "user" }, evidence: { requests: 3 } });
@@ -383,6 +454,7 @@ describe("loadConfig (fixture)", () => {
     expect(
       await loadConfig(efs, BAR, VIEW_KEY, {
         order: "nearest",
+        acceptPublished: true,
         authorities: { user: F, osMaintainer: F },
       }),
     ).toMatchObject({ status: "ABSENT_PROVEN", blocked: { place: FOO, author: F, role: "user" } });
@@ -411,6 +483,7 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
         VIEW_KEY,
         {
           order: "nearest",
+          acceptPublished: true,
           authorities: auth(E, F),
         },
       ),
@@ -423,6 +496,7 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
         VIEW_KEY,
         {
           order: "nearest",
+          acceptPublished: true,
           authorities: auth(E, F),
         },
       ),
@@ -441,42 +515,69 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
     await mask(we, BAR, LENS_LIST_KEY, 0n);
     // Fay's lens list at the top is not inherited: blocked at bar, by Eve, and the app's default applies.
     expect(
-      await loadConfig(efs, BAR, LENS_LIST_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, LENS_LIST_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({
       status: "ABSENT_PROVEN",
       blocked: { place: BAR, placeId: placeRefId(efs, BAR), author: E, role: "user" },
     });
     // Eve's block counts only where Eve is an authority.
     expect(
-      await loadConfig(efs, BAR, LENS_LIST_KEY, { order: "nearest", authorities: auth(F) }),
+      await loadConfig(efs, BAR, LENS_LIST_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(F),
+      }),
     ).toMatchObject({ status: "PRESENT", found: { place: TOP, author: F } });
     // Read at foo (above the block), Fay's value is still found.
     expect(
-      await loadConfig(efs, FOO, LENS_LIST_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, FOO, LENS_LIST_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({ found: { place: TOP, author: F } });
     // Eve releases it: bar says nothing again and inherits Fay's.
     await release(we, BAR, LENS_LIST_KEY, 1n);
     expect(
-      await loadConfig(efs, BAR, LENS_LIST_KEY, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, LENS_LIST_KEY, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({ status: "PRESENT", found: { place: TOP, author: F } });
   });
 
-  it("c: the order is the caller's (no default): nearest place first, or the most trusted author first", async () => {
+  it("c: nearest place first (the default, James 2026-12-08), or the most trusted author first", async () => {
     const K = "test/order";
     await set(wf, FOO, K, fileF);
     await set(we, TOP, K, fileE);
     const read = (order: "nearest" | "author", ...ps: PrincipalId[]) =>
-      loadConfig(efs, BAR, K, { order, authorities: auth(...ps) });
+      loadConfig(efs, BAR, K, { order, acceptPublished: true, authorities: auth(...ps) });
     expect(await read("nearest", E, F)).toMatchObject({ found: { place: FOO, author: F } });
     expect(await read("author", E, F)).toMatchObject({ found: { place: TOP, author: E } });
     expect(await read("author", F, E)).toMatchObject({ found: { place: FOO, author: F } });
-    await expect(loadConfig(efs, BAR, K, { authorities: auth(E) } as never)).rejects.toThrow(
-      /order/,
+    // No order: nearest (James 2026-12-08), on loadConfig and loadView alike (timings aside).
+    const bare = ({ evidence: _, ...r }: { evidence: unknown }) => r;
+    expect(
+      bare(await loadConfig(efs, BAR, K, { acceptPublished: true, authorities: auth(E, F) })),
+    ).toEqual(bare(await read("nearest", E, F)));
+    expect(bare(await loadView(efs, BAR, { lens: lens(E, F) }))).toEqual(
+      bare(await loadView(efs, BAR, { order: "nearest", lens: lens(E, F) })),
     );
     await expect(
-      loadConfig(efs, BAR, K, { order: "deepest", authorities: auth(E) } as never),
+      loadConfig(efs, BAR, K, {
+        order: "deepest",
+        acceptPublished: true,
+        authorities: auth(E),
+      } as never),
     ).rejects.toThrow(/order/);
-    await expect(loadView(efs, BAR, { lens: lens(E) } as never)).rejects.toThrow(/order/);
+    await expect(loadView(efs, BAR, { lens: lens(E), order: "up" } as never)).rejects.toThrow(
+      /order/,
+    );
   });
 
   it("c: a block ends the read in either order; by author, never on a less trusted author's value", async () => {
@@ -485,11 +586,15 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
     await set(wf, FOO, K, fileF);
     await set(wf, TOP, K, fileF);
     for (const order of ["author", "nearest"] as const) {
-      expect(await loadConfig(efs, BAR, K, { order, authorities: auth(E, F) })).toMatchObject({
+      expect(
+        await loadConfig(efs, BAR, K, { order, acceptPublished: true, authorities: auth(E, F) }),
+      ).toMatchObject({
         status: "ABSENT_PROVEN",
         blocked: { place: FOO, author: E, role: "user" },
       });
-      expect(await loadConfig(efs, BAR, K, { order, authorities: auth(F, E) })).toMatchObject({
+      expect(
+        await loadConfig(efs, BAR, K, { order, acceptPublished: true, authorities: auth(F, E) }),
+      ).toMatchObject({
         status: "PRESENT",
         found: { place: FOO, author: F },
       });
@@ -500,10 +605,18 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
     // By author, Eve (first) blocked at foo: the read ends there, never on Fay's value at bar. Nearest first, Fay's at
     // bar comes first.
     expect(
-      await loadConfig(efs, BAR, B, { order: "author", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, B, {
+        order: "author",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({ status: "ABSENT_PROVEN", blocked: { place: FOO, author: E } });
     expect(
-      await loadConfig(efs, BAR, B, { order: "nearest", authorities: auth(E, F) }),
+      await loadConfig(efs, BAR, B, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E, F),
+      }),
     ).toMatchObject({ status: "PRESENT", found: { place: BAR, author: F } });
   });
 
@@ -516,10 +629,12 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
     for (const order of ["nearest", "author"] as const) {
       const r = await loadConfig(efs, BAR, K, {
         order,
+        acceptPublished: true,
         authorities: auth(E, F, wh.principal),
       });
       expect(r).toMatchObject({ status: "ABSENT_PROVEN" });
       expect(r.status === "ABSENT_PROVEN" && r.blocked).toEqual({
+        from: "chain",
         place: FOO,
         placeId: placeRefId(efs, FOO),
         author: E,
@@ -605,8 +720,12 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
     };
     /** The SDK's walk, in the same shape. */
     const sdk = async (ps: PrincipalId[]) => {
-      const r = await loadConfig(efs, BAR, K, { order: "nearest", authorities: auth(...ps) });
-      if (r.status === "PRESENT")
+      const r = await loadConfig(efs, BAR, K, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(...ps),
+      });
+      if (r.status === "PRESENT" && r.found.from === "chain")
         return {
           block: r.basis.blockNumber,
           got: {
@@ -619,11 +738,12 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
       if (r.status === "ABSENT_PROVEN")
         return {
           block: r.basis.blockNumber,
-          got: r.blocked
-            ? { status: "BLOCKED", place: r.blocked.place, author: lower(r.blocked.author) }
-            : { status: "ABSENT_PROVEN" },
+          got:
+            r.blocked?.from === "chain"
+              ? { status: "BLOCKED", place: r.blocked.place, author: lower(r.blocked.author) }
+              : { status: "ABSENT_PROVEN" },
         };
-      throw new Error(`UNKNOWN: ${r.reason.code}`);
+      throw new Error(r.status === "UNKNOWN" ? `UNKNOWN: ${r.reason.code}` : "a device value");
     };
     const orders: PrincipalId[][] = [
       [E, F, H],
@@ -667,6 +787,7 @@ describe("authorities given as addresses: each one's author identity at the read
     expect(
       await loadConfig(efs, BAR, LENS_LIST_KEY, {
         order: "nearest",
+        acceptPublished: true,
         authorities: { user: fay.address },
       }),
     ).toMatchObject({ found: { place: TOP, author: F, role: "user" }, evidence: { requests: 4 } });
@@ -682,12 +803,17 @@ describe("authorities given as addresses: each one's author identity at the read
       expect(
         await loadConfig(efs, BAR, LENS_LIST_KEY, {
           order: "nearest",
+          acceptPublished: true,
           authorities: { user: fay.address },
         }),
       ).toMatchObject({ status: "ABSENT_PROVEN" });
       // Her principal id, given as an id, is used as it is.
       expect(
-        await loadConfig(efs, BAR, LENS_LIST_KEY, { order: "nearest", authorities: { user: F } }),
+        await loadConfig(efs, BAR, LENS_LIST_KEY, {
+          order: "nearest",
+          acceptPublished: true,
+          authorities: { user: F },
+        }),
       ).toMatchObject({ found: { author: F } });
     } finally {
       await rpc("anvil_setCode", [fay.address, "0x"]);
@@ -701,6 +827,7 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       order: "nearest",
       reader: F,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(E),
     });
     expect(r).toMatchObject({ kind: "efs.lensAt", status: "PRESENT", spliced: null });
@@ -713,6 +840,7 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       order: "nearest",
       reader: F,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(E),
     });
     expect(r).toMatchObject({
@@ -727,12 +855,19 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
     expect(r.status === "PRESENT" && r.lens.principals).toEqual([F, G, E]);
     // Only an authority's community counts: Fay's, outside the authorities, never does.
     expect(
-      await lensAt(efs, BAR, { order: "nearest", reader: F, base: lens(E), authorities: auth(F) }),
+      await lensAt(efs, BAR, {
+        order: "nearest",
+        reader: F,
+        base: lens(E),
+        acceptPublished: true,
+        authorities: auth(F),
+      }),
     ).toMatchObject({ spliced: null });
     // No reader: the community first; one already in the base counts once, in its first place.
     const noReader = await lensAt(efs, BAR, {
       order: "nearest",
       base: lens(E, G),
+      acceptPublished: true,
       authorities: auth(E),
     });
     expect(noReader.status === "PRESENT" && noReader.lens.principals).toEqual([G, E]);
@@ -744,6 +879,7 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       order: "nearest",
       reader: F,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(E),
     });
     const C = contractPrincipal(efs.deployment.realmOrigin, efs.deployment.ledger);
@@ -757,6 +893,7 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       order: "nearest",
       reader: E,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(F),
     });
     expect(r).toMatchObject({
@@ -773,6 +910,7 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       order: "nearest",
       reader: F,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(E),
     });
     expect(r).toMatchObject({ spliced: { from: "address", principal: G } });
@@ -785,6 +923,7 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       order: "nearest",
       reader: F,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(E),
     });
     expect(r).toMatchObject({ spliced: null, blocked: { place: BAR, author: E, role: "user" } });
@@ -799,20 +938,33 @@ describe("lensAt: the effective Lens at a place (the base, with the place's comm
       fetch: tampered({ [sel(ledgerViewsAbi, "headsAt")]: fail }),
     });
     expect(
-      await lensAt(sick, BAR, { order: "nearest", reader: F, base: lens(E), authorities: auth(E) }),
+      await lensAt(sick, BAR, {
+        order: "nearest",
+        reader: F,
+        base: lens(E),
+        acceptPublished: true,
+        authorities: auth(E),
+      }),
     ).toMatchObject({ kind: "efs.lensAt", status: "UNKNOWN" });
     const many = Array.from(
       { length: 63 },
       (_, i) => `0x${"0".repeat(24)}${(i + 1).toString(16).padStart(40, "0")}` as PrincipalId,
     );
     await expect(
-      lensAt(efs, BAR, { order: "nearest", reader: F, base: lens(...many), authorities: auth(E) }),
+      lensAt(efs, BAR, {
+        order: "nearest",
+        reader: F,
+        base: lens(...many),
+        acceptPublished: true,
+        authorities: auth(E),
+      }),
     ).rejects.toThrow(/64/);
     await expect(
       lensAt(efs, BAR, {
         order: "nearest",
         reader: F,
         base: lens(E),
+        acceptPublished: true,
         authorities: lens(E),
       } as never),
     ).rejects.toThrow(/never a Lens/);
@@ -833,14 +985,23 @@ describe("loadView: a place's view is data, read through the effective Lens", ()
       found: { place: FOO, author: E },
     });
     await expect(
-      loadView(efs, BAR, { order: "nearest", authorities: auth(E) } as never),
+      loadView(efs, BAR, {
+        order: "nearest",
+        acceptPublished: true,
+        authorities: auth(E),
+      } as never),
     ).rejects.toThrow(/a Lens, never authorities/);
     await expect(loadView(efs, BAR, {} as never)).rejects.toThrow(/lens/);
   });
 
   it("through lensAt: the effective Lens's view, and a reader's own block comes first", async () => {
     // The effective Lens at bar, read without Fay: Eve's view at foo.
-    const at = await lensAt(efs, BAR, { order: "nearest", base: lens(E), authorities: auth(E) });
+    const at = await lensAt(efs, BAR, {
+      order: "nearest",
+      base: lens(E),
+      acceptPublished: true,
+      authorities: auth(E),
+    });
     if (at.status !== "PRESENT") throw new Error(at.status);
     expect(at.lens.principals).toEqual([E]); // the community is blocked at bar (Eve's block, above): no splice
     expect(await loadView(efs, BAR, { order: "nearest", lens: at.lens })).toMatchObject({
@@ -852,12 +1013,165 @@ describe("loadView: a place's view is data, read through the effective Lens", ()
       order: "nearest",
       reader: F,
       base: lens(E),
+      acceptPublished: true,
       authorities: auth(E),
     });
     if (mine.status !== "PRESENT") throw new Error(mine.status);
     expect(await loadView(efs, BAR, { order: "nearest", lens: mine.lens })).toMatchObject({
       status: "ABSENT_PROVEN",
       blocked: { place: FOO, author: F },
+    });
+  });
+});
+
+describe("D1 (PM 2026-12-08): device values, the user's published values, the maintainer key", () => {
+  const PLACE = path("nmcfg", "foo", "bar");
+  it("the user's own published value is offered, never applied, until the call accepts it", async () => {
+    const K = "test/d1-offer";
+    await set(we, FOO, K, fileE); // the user (Eve) at foo
+    await set(wf, TOP, K, fileF); // the maintainer (Fay) at the top
+    const r = await loadConfig(efs, PLACE, K, { authorities: auth(E, F) });
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      found: { from: "chain", place: TOP, author: F, role: "osMaintainer", target: fileF },
+      offered: { from: "chain", place: FOO, author: E, role: "user", target: fileE },
+    });
+    const yes = await loadConfig(efs, PLACE, K, { acceptPublished: true, authorities: auth(E, F) });
+    expect(yes).toMatchObject({ found: { place: FOO, author: E, role: "user" } });
+    expect("offered" in yes).toBe(false);
+    // Only the user's own statements wait for the yes: the maintainer's and EFS defaults' apply.
+    expect(await loadConfig(efs, PLACE, K, { authorities: auth(undefined, E, F) })).toMatchObject({
+      found: { place: FOO, author: E, role: "osMaintainer" },
+    });
+  });
+
+  it("a published block is offered too, and blocks only once accepted", async () => {
+    const K = "test/d1-block";
+    await mask(we, FOO, K, 0n);
+    await set(wf, TOP, K, fileF);
+    const r = await loadConfig(efs, PLACE, K, { authorities: auth(E, F) });
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      found: { place: TOP, author: F },
+      offered: { from: "chain", place: FOO, author: E, role: "user" },
+    });
+    expect(r.status === "PRESENT" && r.offered && "target" in r.offered).toBe(false);
+    expect(
+      await loadConfig(efs, PLACE, K, { acceptPublished: true, authorities: auth(E, F) }),
+    ).toMatchObject({ status: "ABSENT_PROVEN", blocked: { from: "chain", place: FOO, author: E } });
+  });
+
+  it("device values: first at their place, but a nearer maintainer value beats a farther device value (James's arcade case)", async () => {
+    const K = "test/d1-device";
+    await set(wf, FOO, K, fileF); // the maintainer at foo (the specific place)
+    // The user's device value at the top (general): the maintainer's nearer value wins.
+    const general = [{ place: TOP, value: { theme: "dark" } }];
+    expect(
+      await loadConfig(efs, PLACE, K, { authorities: auth(E, F), device: general }),
+    ).toMatchObject({ found: { from: "chain", place: FOO, author: F } });
+    // At the same place the device comes first.
+    const here = [{ place: FOO, value: "mine" }];
+    expect(
+      await loadConfig(efs, PLACE, K, { authorities: auth(E, F), device: here }),
+    ).toMatchObject({
+      found: { from: "device", place: FOO, placeId: placeRefId(efs, FOO), value: "mine" },
+    });
+    // A device block ends the read; a device value at a place off the walk is ignored.
+    expect(
+      await loadConfig(efs, PLACE, K, {
+        authorities: auth(E, F),
+        device: [
+          { place: FOO, block: true },
+          { place: path("elsewhere"), value: 1 },
+        ],
+      }),
+    ).toMatchObject({ status: "ABSENT_PROVEN", blocked: { from: "device", place: FOO } });
+    // By author, the device is the first column: its value anywhere on the walk wins.
+    expect(
+      await loadConfig(efs, PLACE, K, {
+        order: "author",
+        authorities: auth(E, F),
+        device: general,
+      }),
+    ).toMatchObject({ found: { from: "device", place: TOP } });
+  });
+
+  it("an offer is only what the walk passed over: a device value that decides first leaves nothing offered", async () => {
+    const K = "test/d1-reach";
+    await set(we, TOP, K, fileE);
+    const r = await loadConfig(efs, PLACE, K, {
+      authorities: auth(E),
+      device: [{ place: FOO, value: 7 }],
+    });
+    expect(r).toMatchObject({ found: { from: "device", place: FOO } });
+    expect("offered" in r).toBe(false);
+  });
+
+  it("refuses: a malformed device value, two for one place, a non-boolean acceptPublished", async () => {
+    const K = "test/d1-misuse";
+    const o = (x: Record<string, unknown>) => ({ authorities: auth(E), ...x }) as never;
+    await expect(loadConfig(efs, PLACE, K, o({ device: {} }))).rejects.toThrow(/device/);
+    await expect(loadConfig(efs, PLACE, K, o({ device: [{ place: FOO }] }))).rejects.toThrow(
+      /device\[0\]/,
+    );
+    await expect(
+      loadConfig(efs, PLACE, K, o({ device: [{ place: FOO, value: 1, block: true }] })),
+    ).rejects.toThrow(/device\[0\]/);
+    await expect(
+      loadConfig(efs, PLACE, K, o({ device: [{ place: FOO, block: false }] })),
+    ).rejects.toThrow(/device\[0\]/);
+    await expect(
+      loadConfig(
+        efs,
+        PLACE,
+        K,
+        o({
+          device: [
+            { place: TOP, value: 1 },
+            { place: TOP, value: 2 },
+          ],
+        }),
+      ),
+    ).rejects.toThrow(/twice/);
+    await expect(loadConfig(efs, PLACE, K, o({ acceptPublished: "yes" }))).rejects.toThrow(
+      /acceptPublished/,
+    );
+  });
+
+  it("the maintainer key is read from the device and the user only: any other authority is MISUSE", async () => {
+    for (const a of [auth(E, F), auth(undefined, F), auth(E, undefined, F)])
+      await expect(loadConfig(efs, PLACE, MAINTAINER_KEY, { authorities: a })).rejects.toThrow(
+        /device and the user only/,
+      );
+    expect(await loadConfig(efs, PLACE, MAINTAINER_KEY, { authorities: auth(E) })).toMatchObject({
+      status: "ABSENT_PROVEN",
+    });
+  });
+
+  it("lensAt: the user's own published community is offered, not spliced, until accepted; a device community splices", async () => {
+    const place = path("nmcfg", "d1c");
+    await set(
+      we,
+      place,
+      COMMUNITY_KEY,
+      `0x${"00".repeat(12)}${gil.address.slice(2).toLowerCase()}` as Hex,
+    );
+    const r = await lensAt(efs, place, { authorities: auth(E) });
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      spliced: null,
+      offered: { from: "chain", author: E, role: "user" },
+    });
+    expect(await lensAt(efs, place, { authorities: auth(E), acceptPublished: true })).toMatchObject(
+      { spliced: { from: "community", principal: G } },
+    );
+    expect(
+      await lensAt(efs, place, {
+        authorities: auth(E),
+        device: [{ place, value: gil.address }],
+      }),
+    ).toMatchObject({
+      spliced: { from: "community", principal: G, source: { from: "device", value: gil.address } },
     });
   });
 });

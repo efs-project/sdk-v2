@@ -2668,7 +2668,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | Export | Kind | Summary |
 | --- | --- | --- |
 | `authorCount` | function | A (place, thing) pair's two counts: the authors who ever stated anything there, and how many say yes now. |
-| `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them. |
+| `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
@@ -2684,7 +2684,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
 | `lensAt` | function | The effective Lens at a place (the PM's working default, 2026-12-08): the base, with the place's own entry spliced in right after the reader, the same splice an address page gets. |
 | `lensTagsOf` | function | A page of the places `thing` is filed at, under a Lens (see the file's header). |
-| `loadConfig` | function | One setting, cascading (James 2026-12-08): the place and each place above it, and the authorities in order (the user, the OS maintainer, EFS defaults), walked in the caller's `order` (no default); the first statement found wins, with where it came from and whose role, or a block ("none here, and don't use my parent's") ends the read. |
+| `loadConfig` | function | One setting, cascading (James 2026-12-08, "config is local first"): at the place, the user's device value, then the user's published value, then the OS maintainer's, then EFS defaults' (FOLDER_ORDER); then one place up, to the root ("nearest", the default; `order: "author"` swaps the loops). |
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
@@ -2722,11 +2722,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `VIEW_KEY` | const | A place's view (efs-view/1): data, read through a Lens by loadView. |
 | `wordPage` | function | Every place whose own word is `word`: its root topic /<word> first, then each registered path ending in it. |
 | `wordPageId` | function | A word's page (and the root-level topic /<word>): the topic-word/1 record of its bytes. |
-| `AuthorityRole` | type | The roles a config read checks, in this order at every place. |
+| `AuthorityRole` | type | The roles a config read checks on chain. |
 | `BroaderInput` | interface |  |
 | `BroaderResult` | type |  |
 | `ConfigAuthorities` | interface | Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked in that order whatever the object's key order. |
-| `ConfigBlock` | interface | A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an unbind of their own value), that ended the read. |
+| `ConfigBlock` | type | A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an unbind of their own value), that ended the read. |
 | `ConfigOpts` | interface |  |
 | `ConfigResult` | type |  |
 | `ConfigSource` | interface | Where a setting was found: the place and its id, the author who stated it, and what it points at. |
@@ -2757,7 +2757,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NameOpts` | interface |  |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
-| `ReadOrder` | type | Which comes first in a walk (James 2026-11-25: chosen per kind of setting; open with James, so there is no default): - "nearest": the place outer, the authors inner: the nearest place with any author's statement wins; - "author": the authors outer, the places inner: the first author (in order) with a statement anywhere on the walk wins, at their nearest place. |
+| `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |

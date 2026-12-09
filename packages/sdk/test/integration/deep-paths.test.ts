@@ -108,10 +108,17 @@ describe("a 100-word path", () => {
     const got = await loadConfig(efs, deep, "test/deep", {
       order: "nearest",
       authorities: { user: A },
+      acceptPublished: true,
     });
     expect(got).toMatchObject({
       status: "PRESENT",
       found: { place: { kind: "path", words: ["dp-0"] }, author: A, target: file },
+    });
+    // Unaccepted (D1), the same walk passes the published value over and offers it, from the same folder.
+    const offered = await loadConfig(efs, deep, "test/deep", { authorities: { user: A } });
+    expect(offered).toMatchObject({
+      status: "ABSENT_PROVEN",
+      offered: { place: { kind: "path", words: ["dp-0"] }, author: A, target: file },
     });
   });
 

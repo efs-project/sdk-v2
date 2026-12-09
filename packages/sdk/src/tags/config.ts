@@ -2,7 +2,7 @@
 // Settings that cascade, and a place's view (James 2026-12-08, planning 7351a02 and 366e175; the PM's working
 // defaults in Reviews/2026-12-08-shared-paths-options.md; behind the shared-path model until it is confirmed). A
 // setting is one author's PROPERTY statement (place, propertyKey(key)) → its value: a file, a record or an address.
-// The client looks on this device first; the chain part is here. One walker, two kinds of author list that can't be
+// The user's device values come in as an option (`device`) and are asked first at each place (FOLDER_ORDER). One walker, two kinds of author list that can't be
 // mixed up:
 //   - config (loadConfig): a fixed authority list, `{ user, osMaintainer, efsDefaults }`, checked in that order. Never
 //     the Lens and never everyone: "config is sensitive … data and config are different". Keys: efs/lenslist,
@@ -10,7 +10,7 @@
 //   - data (loadView, efs/view): a Lens, in Lens order; normally the effective Lens at the place (lensAt).
 // The walk (James's three rules, planning Ideas.md "Settings inherit down a path", 2026-11-25): the place itself and
 // each place above it, deepest first (`/foo/bar/` reads bar, then foo), and each author in order, in the caller's
-// order ("nearest": places outer; "author": authors outer; no default). The first statement found decides (PM ruling
+// order ("nearest": places outer, the default, James 2026-12-08; "author": authors outer). The first statement found decides (PM ruling
 // A, 2026-12-08, after the rule's own text: T-4's lone negative is the primitive): a value sets the setting, and the
 // answer says which place, which author (and for config, which role); a mask (a lone negative, or an unbind of one's
 // own value) is a block, "none here, and don't use my parent's", which ends the read with no value and says who
@@ -48,9 +48,16 @@ export const VIEW_KEY = "efs/view";
 export const LENS_LIST_KEY = "efs/lenslist";
 /** The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). */
 export const COMMUNITY_KEY = "efs/community";
+/**
+ * The reader's OS maintainer (James 2026-12-08: a device setting, optionally published under the reader's own
+ * address, never read from the maintainer). loadConfig reads it from the device and the user only: MISUSE with any
+ * other authority, so the rule never depends on the client remembering it.
+ */
+export const MAINTAINER_KEY = "efs/osmaintainer";
 
 /**
- * Which comes first in a walk (James 2026-11-25: chosen per kind of setting; open with James, so there is no default):
+ * Which comes first in a walk. James 2026-12-08 (owner-rulings.md, planning 9649b9f): "nearest" for every setting,
+ * trust settings included, and the default. "author" is kept because it costs nothing; nothing uses it.
  *   - "nearest": the place outer, the authors inner: the nearest place with any author's statement wins;
  *   - "author": the authors outer, the places inner: the first author (in order) with a statement anywhere on the walk
  *     wins, at their nearest place.
@@ -98,10 +105,25 @@ export function placeRefId(efs: Efs, place: PlaceRef): Hex {
   return pathIds(topicTypesOf(efs.deployment), place.words).at(-1) as Hex;
 }
 
-/** The roles a config read checks, in this order at every place. */
+/** The roles a config read checks on chain. */
 export type AuthorityRole = "user" | "osMaintainer" | "efsDefaults";
-/** Every AuthorityRole, in the order a config read checks them. */
-export const AUTHORITY_ROLES: readonly AuthorityRole[] = ["user", "osMaintainer", "efsDefaults"];
+/** Who a config read asks at one place: the user's device, then the authorities on chain. */
+export type ConfigLayer = "device" | AuthorityRole;
+/**
+ * The order a config read asks at ONE place: the user's device value, then the user's published value, then the OS
+ * maintainer's, then EFS defaults'. The PM's reading of James's ruling (2026-12-08), not his words: this constant is
+ * the only place it lives, so a change is one line.
+ */
+export const FOLDER_ORDER: readonly ConfigLayer[] = [
+  "device",
+  "user",
+  "osMaintainer",
+  "efsDefaults",
+];
+/** Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). */
+export const AUTHORITY_ROLES: readonly AuthorityRole[] = FOLDER_ORDER.filter(
+  (l): l is AuthorityRole => l !== "device",
+);
 /**
  * Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked
  * in that order whatever the object's key order. Any may be absent, at least one is given. A named object, never a
@@ -114,39 +136,62 @@ export interface ConfigAuthorities {
   osMaintainer?: Address | PrincipalId;
   efsDefaults?: Address | PrincipalId;
 }
+/**
+ * One of the user's values on this device, for the key read: a value at a place, or a block there ("none here, and
+ * don't use my parent's"). The SDK never stores it and never reads it from anywhere but this option. A place not on
+ * the walk is ignored; two for one place are MISUSE.
+ */
+export type DeviceSetting = { place: PlaceRef; value: unknown } | { place: PlaceRef; block: true };
 export interface ConfigOpts extends CallOpts {
-  /** Which comes first, the nearer place or the more trusted author. Required: no default until James rules. */
-  order: ReadOrder;
+  /** Which comes first, the nearer place or the more trusted author. Default "nearest" (James 2026-12-08). */
+  order?: ReadOrder;
   /** Whose settings count: the fixed authority list. Never a Lens. */
   authorities: ConfigAuthorities;
+  /** The user's values for this key on this device: asked first at each place (FOLDER_ORDER). */
+  device?: readonly DeviceSetting[];
+  /**
+   * Apply the user's own published statements (`authorities.user`'s, on chain). Default false: a published value or
+   * block is passed over and reported as `offered`, so the app asks once (James 2026-12-08: a saved value is never
+   * applied on its own); after the reader's yes, pass true for this key. Per call: the client keeps its yes per key.
+   */
+  acceptPublished?: boolean;
 }
 /**
  * Where a setting was found: the place and its id, the author who stated it, and what it points at. `role` is the
  * author's role when the read was by authorities (absent for a view read through a Lens).
  */
 export interface ConfigSource {
+  from: "chain";
   place: PlaceRef;
   placeId: Hex;
   author: PrincipalId;
   role?: AuthorityRole;
   target: Hex;
 }
+/** A setting found on this device (the caller's `device` option): the place and the value as given. */
+export interface DeviceSource {
+  from: "device";
+  place: PlaceRef;
+  placeId: Hex;
+  value: unknown;
+}
 /**
  * A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an
  * unbind of their own value), that ended the read. A release takes it back.
  */
-export interface ConfigBlock {
-  place: PlaceRef;
-  placeId: Hex;
-  author: PrincipalId;
-  role?: AuthorityRole;
-}
+export type ConfigBlock =
+  | { from: "chain"; place: PlaceRef; placeId: Hex; author: PrincipalId; role?: AuthorityRole }
+  | { from: "device"; place: PlaceRef; placeId: Hex };
+/** The user's own published statement a read passed over (no `acceptPublished`): a value or a block. */
+export type ConfigOffer = ConfigSource | Extract<ConfigBlock, { from: "chain" }>;
 export type ConfigResult =
   | {
       kind: "efs.config";
       status: "PRESENT";
       key: string;
-      found: ConfigSource;
+      found: ConfigSource | DeviceSource;
+      /** The user's own published value or block the read passed over, nearest first in the walk (ask once). */
+      offered?: ConfigOffer;
       basis: Basis;
       evidence: Evidence;
     }
@@ -159,6 +204,7 @@ export type ConfigResult =
       status: "ABSENT_PROVEN";
       key: string;
       blocked?: ConfigBlock;
+      offered?: ConfigOffer;
       basis: Basis;
       evidence: Evidence;
     }
@@ -179,7 +225,17 @@ type RawHead = { state: number; target: Hex };
 type Authors =
   | { kind: "authorities"; principals: readonly PrincipalId[]; roles: readonly AuthorityRole[] }
   | { kind: "lens"; principals: readonly PrincipalId[] };
-type Walk = { found: ConfigSource | null; blocked?: ConfigBlock };
+type Walk = {
+  found: ConfigSource | DeviceSource | null;
+  blocked?: ConfigBlock;
+  offered?: ConfigOffer;
+};
+/** @internal How a walk reads: its order, and for config the device values (by place id) and the published rule. */
+type WalkOpts = {
+  order: ReadOrder;
+  device?: ReadonlyMap<Hex, DeviceSetting>;
+  acceptPublished?: boolean;
+};
 
 /** @internal The walk on one endpoint at the basis: one headsAt per place, in one batch, then the cascade. */
 async function walkAt(
@@ -189,7 +245,7 @@ async function walkAt(
   authors: Authors,
   places: readonly { place: PlaceRef; id: Hex }[],
   key: Hex,
-  order: ReadOrder,
+  wo: WalkOpts,
 ): Promise<Step<Walk>> {
   const d = ctx.efs.deployment;
   const { principals } = authors;
@@ -228,31 +284,70 @@ async function walkAt(
       return badReply("headsAt (a head state)");
     all.push(h.value[3]);
   }
-  // The cascade over the grid all[place][author] (PM ruling A, 2026-12-08; Ideas.md "Settings inherit down a path",
-  // rule 2: T-4's lone negative is the primitive). The first head that says something, in the read's order, decides:
-  // BOUND is the value; MASKED is a block, which ends the read with no value. UNSET and RELEASED say nothing.
-  const who = (k: number, i: number) => ({
+  // The cascade over the grid all[place][column] (PM ruling A, 2026-12-08; Ideas.md "Settings inherit down a path",
+  // rule 2: T-4's lone negative is the primitive). A config read's columns are FOLDER_ORDER (the device, then each
+  // authority by role); a data read's are its Lens authors. The first cell that says something, in the read's order,
+  // decides: a value sets the setting; a block ends the read with no value. UNSET and RELEASED say nothing. The user's
+  // own published statement says nothing without `acceptPublished`: it is passed over and offered.
+  type Col = { device: true } | { author: number };
+  const cols: Col[] =
+    roles === null
+      ? principals.map((_, i) => ({ author: i }))
+      : FOLDER_ORDER.flatMap((layer): Col[] => {
+          if (layer === "device") return wo.device ? [{ device: true }] : [];
+          const i = roles.indexOf(layer);
+          return i < 0 ? [] : [{ author: i }];
+        });
+  const where = (k: number) => ({
     place: (places[k] as { place: PlaceRef }).place,
     placeId: (places[k] as { id: Hex }).id,
+  });
+  const who = (k: number, i: number) => ({
+    from: "chain" as const,
+    ...where(k),
     author: principals[i] as PrincipalId,
     ...(roles ? { role: roles[i] as AuthorityRole } : {}),
   });
   const head = (k: number, i: number) => (all[k] as readonly RawHead[])[i] as RawHead;
   const state = (k: number, i: number) => headState(Number(head(k, i).state));
-  const decide = (k: number, i: number): Step<Walk> =>
-    state(k, i) === "MASKED"
-      ? { ok: true, value: { found: null, blocked: who(k, i) } }
-      : { ok: true, value: { found: { ...who(k, i), target: lower(head(k, i).target) } } };
-  const says = (k: number, i: number) => state(k, i) === "BOUND" || state(k, i) === "MASKED";
-  const n = principals.length;
-  if (order === "nearest") {
+  let offered: ConfigOffer | undefined;
+  const withOffer = (w: Walk): Step<Walk> => ({ ok: true, value: offered ? { ...w, offered } : w });
+  /** The cell's decision, or null when it says nothing (or is the user's published statement, not accepted). */
+  const cell = (k: number, c: Col): Walk | null => {
+    if ("device" in c) {
+      const d = wo.device?.get((places[k] as { id: Hex }).id);
+      if (!d) return null;
+      return "block" in d
+        ? { found: null, blocked: { from: "device", ...where(k) } }
+        : { found: { from: "device", ...where(k), value: d.value } };
+    }
+    const i = c.author;
+    const st = state(k, i);
+    if (st !== "BOUND" && st !== "MASKED") return null;
+    const w: Walk =
+      st === "MASKED"
+        ? { found: null, blocked: who(k, i) }
+        : { found: { ...who(k, i), target: lower(head(k, i).target) } };
+    if (roles?.[i] === "user" && !wo.acceptPublished) {
+      offered ??= (w.found ?? w.blocked) as ConfigOffer;
+      return null;
+    }
+    return w;
+  };
+  if (wo.order === "nearest") {
     for (let k = 0; k < all.length; k++)
-      for (let i = 0; i < n; i++) if (says(k, i)) return decide(k, i);
+      for (const c of cols) {
+        const w = cell(k, c);
+        if (w) return withOffer(w);
+      }
   } else {
-    for (let i = 0; i < n; i++)
-      for (let k = 0; k < all.length; k++) if (says(k, i)) return decide(k, i);
+    for (const c of cols)
+      for (let k = 0; k < all.length; k++) {
+        const w = cell(k, c);
+        if (w) return withOffer(w);
+      }
   }
-  return { ok: true, value: { found: null } };
+  return withOffer({ found: null });
 }
 
 /** @internal An address to probe at the read's block, or a principal id as it is. MISUSE for anything else. */
@@ -379,13 +474,14 @@ function configResult(key: string, r: Awaited<ReturnType<typeof atLatest<Walk>>>
       ...(r.basis ? { basis: r.basis } : {}),
       evidence: r.evidence,
     };
-  const { found } = r.value;
+  const { found, offered } = r.value;
   return found
     ? {
         kind: "efs.config",
         status: "PRESENT",
         key,
         found,
+        ...(offered ? { offered } : {}),
         basis: r.basis,
         evidence: r.evidence,
       }
@@ -394,6 +490,7 @@ function configResult(key: string, r: Awaited<ReturnType<typeof atLatest<Walk>>>
         status: "ABSENT_PROVEN",
         key,
         ...(r.value.blocked ? { blocked: r.value.blocked } : {}),
+        ...(offered ? { offered } : {}),
         basis: r.basis,
         evidence: r.evidence,
       };
@@ -401,11 +498,48 @@ function configResult(key: string, r: Awaited<ReturnType<typeof atLatest<Walk>>>
 
 const checkOrder = (o: unknown, what: string): ReadOrder => {
   const v = ((o ?? {}) as Record<string, unknown>)["order"];
+  if (v === undefined) return "nearest"; // James 2026-12-08: nearest for every setting
   if (v !== "nearest" && v !== "author")
     throw misuse(
-      `${what}: pass order: "nearest" (the nearer place first) or "author" (the more trusted author first); there is no default`,
+      `${what}: order is "nearest" (the nearer place first, the default) or "author" (the more trusted author first)`,
     );
   return v;
+};
+/** @internal The device values on the walk, by place id. MISUSE for a malformed one or two for one place. */
+function deviceMap(
+  efs: Efs,
+  device: unknown,
+  places: readonly { id: Hex }[],
+  what: string,
+): Map<Hex, DeviceSetting> | undefined {
+  if (device === undefined) return undefined;
+  if (!Array.isArray(device))
+    throw misuse(`${what}: device is a list of { place, value } or { place, block: true }`);
+  const on = new Set(places.map((p) => p.id));
+  const out = new Map<Hex, DeviceSetting>();
+  const seen = new Set<Hex>();
+  for (const [i, d] of device.entries()) {
+    const ok =
+      d !== null &&
+      typeof d === "object" &&
+      "place" in d &&
+      ("block" in d ? d.block === true && !("value" in d) : "value" in d && d.value !== undefined);
+    if (!ok)
+      throw misuse(`${what}: device[${i}] is { place, value } or { place, block: true }`, {
+        index: i,
+      });
+    const id = placeRefId(efs, (d as DeviceSetting).place);
+    if (seen.has(id)) throw misuse(`${what}: device names one place twice`, { index: i });
+    seen.add(id);
+    if (on.has(id)) out.set(id, d as DeviceSetting);
+  }
+  return out;
+}
+const checkAccept = (o: unknown, what: string): boolean => {
+  const v = ((o ?? {}) as Record<string, unknown>)["acceptPublished"];
+  if (v !== undefined && typeof v !== "boolean")
+    throw misuse(`${what}: acceptPublished is a boolean`);
+  return v === true;
 };
 const checkKey = (key: unknown, what: string) => {
   if (typeof key !== "string" || key === "") throw misuse(`${what}: a key is a non-empty string`);
@@ -417,12 +551,14 @@ const refuseLens = (o: unknown, what: string) => {
 };
 
 /**
- * One setting, cascading (James 2026-12-08): the place and each place above it, and the authorities in order (the
- * user, the OS maintainer, EFS defaults), walked in the caller's `order` (no default); the first statement found
- * wins, with where it came from and whose role, or a block ("none here, and don't use my parent's") ends the read.
- * Never a Lens, never everyone. ABSENT_PROVEN: the app's default. A place that can't be read stops the walk: UNKNOWN,
- * never a higher place's value. At one block: the address probes, then one read per place. The device layer is the
- * client's: look there first.
+ * One setting, cascading (James 2026-12-08, "config is local first"): at the place, the user's device value, then the
+ * user's published value, then the OS maintainer's, then EFS defaults' (FOLDER_ORDER); then one place up, to the root
+ * ("nearest", the default; `order: "author"` swaps the loops). The first statement found wins, with where it came from
+ * (`found.from`, the place, the author and role), or a block ("none here, and don't use my parent's") ends the read.
+ * The user's own published statement applies only with `acceptPublished`; without it, it is passed over and named in
+ * `offered`. Never a Lens, never everyone. ABSENT_PROVEN: the app's default. A place that can't be read stops the
+ * walk: UNKNOWN, never a higher place's value. At one block: the address probes, then one read per place.
+ * MAINTAINER_KEY is read with `authorities.user` only (MISUSE otherwise).
  */
 export async function loadConfig(
   efs: Efs,
@@ -433,20 +569,32 @@ export async function loadConfig(
   checkKey(key, "loadConfig");
   refuseLens(o, "loadConfig");
   const checked = checkAuthorities((o as { authorities?: unknown } | undefined)?.authorities);
+  if (key === MAINTAINER_KEY && checked.some((c) => c.role !== "user"))
+    throw misuse(
+      `loadConfig: ${MAINTAINER_KEY} is read from the device and the user only, never from the maintainer or EFS defaults`,
+    );
   const order = checkOrder(o, "loadConfig");
+  const acceptPublished = checkAccept(o, "loadConfig");
   const places = walkPlaces(efs, place);
+  const device = deviceMap(efs, (o as { device?: unknown }).device, places, "loadConfig");
   const k = propertyKey(key);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const authors = await authoritiesAt(ctx, s, basis, checked);
-    return authors.ok ? walkAt(ctx, s, basis, authors.value, places, k, order) : authors;
+    return authors.ok
+      ? walkAt(ctx, s, basis, authors.value, places, k, {
+          order,
+          ...(device ? { device } : {}),
+          acceptPublished,
+        })
+      : authors;
   });
   return configResult(key, r);
 }
 
 /** loadView's options: the Lens to read the view through (normally lensAt's). Never authorities. */
 export interface ViewOpts extends CallOpts {
-  /** Which comes first, the nearer place or the more trusted author. Required: no default until James rules. */
-  order: ReadOrder;
+  /** Which comes first, the nearer place or the more trusted author. Default "nearest" (James 2026-12-08). */
+  order?: ReadOrder;
   lens: LensInput;
 }
 
@@ -478,7 +626,7 @@ export async function loadView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<
   const k = propertyKey(VIEW_KEY);
   return configResult(
     VIEW_KEY,
-    await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k, order)),
+    await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k, { order })),
   );
 }
 
@@ -489,12 +637,21 @@ export interface LensAtOpts extends CallOpts {
   base?: LensInput;
   /** Whose efs/community setting counts (config: a fixed authority list, never a Lens). */
   authorities: ConfigAuthorities;
-  /** The order of the community read. Required: no default until James rules. */
-  order: ReadOrder;
+  /** The order of the community read. Default "nearest" (James 2026-12-08). */
+  order?: ReadOrder;
+  /** The user's efs/community values on this device (an address each), asked first at each place. */
+  device?: readonly DeviceSetting[];
+  /** Apply the user's own published community (default false: offered, as loadConfig does). */
+  acceptPublished?: boolean;
 }
 /** What lensAt put after the reader: the place's community (with where it was set), or an address place's address. */
 export type Spliced =
-  | { from: "community"; address: Address; principal: PrincipalId; source: ConfigSource }
+  | {
+      from: "community";
+      address: Address;
+      principal: PrincipalId;
+      source: ConfigSource | DeviceSource;
+    }
   | { from: "address"; address: Address; principal: PrincipalId };
 export type LensAtResult =
   | {
@@ -504,9 +661,11 @@ export type LensAtResult =
       lens: Lens;
       spliced: Spliced | null;
       /** A community setting found first whose value is not an address: not used (a stranger never joins). */
-      ignored?: ConfigSource;
+      ignored?: ConfigSource | DeviceSource;
       /** A block ("none here, and don't use my parent's") that ended the community read: no community is spliced. */
       blocked?: ConfigBlock;
+      /** The user's own published community the read passed over (no `acceptPublished`): ask once. */
+      offered?: ConfigOffer;
       basis: Basis;
       evidence: Evidence;
     }
@@ -527,6 +686,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
   refuseLens({ lens: (o as unknown as Record<string, unknown> | undefined)?.["lens"] }, "lensAt");
   const checked = checkAuthorities((o as { authorities?: unknown } | undefined)?.authorities);
   const order = checkOrder(o, "lensAt");
+  const acceptPublished = checkAccept(o, "lensAt");
   const reader = o.reader === undefined ? undefined : whoOf(o.reader, "reader");
   const base = lensArg(efs, o.base ?? "default").principals.map((p) => lower(p) as PrincipalId);
   if (base.length + (reader ? 1 : 0) + 1 > 64)
@@ -534,6 +694,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
       "lensAt: the base leaves no room for the reader and the place's entry within 64 principals",
     );
   const places = walkPlaces(efs, place);
+  const device = deviceMap(efs, (o as { device?: unknown }).device, places, "lensAt");
   const k = propertyKey(COMMUNITY_KEY);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const rd = reader
@@ -541,8 +702,9 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
       : { ok: true as const, value: [] };
     if (!rd.ok) return rd;
     let spliced: Spliced | null = null;
-    let ignored: ConfigSource | undefined;
+    let ignored: ConfigSource | DeviceSource | undefined;
     let blocked: ConfigBlock | undefined;
+    let offered: ConfigOffer | undefined;
     if (place.kind === "address") {
       const p = await resolveWho(ctx, s, basis, [{ address: lower(place.address) as Address }]);
       if (!p.ok) return p;
@@ -554,11 +716,22 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     } else {
       const authors = await authoritiesAt(ctx, s, basis, checked);
       if (!authors.ok) return authors;
-      const w = await walkAt(ctx, s, basis, authors.value, places, k, order);
+      const w = await walkAt(ctx, s, basis, authors.value, places, k, {
+        order,
+        ...(device ? { device } : {}),
+        acceptPublished,
+      });
       if (!w.ok) return w;
       const found = w.value.found;
-      const address = found ? addressWord(found.target) : null;
+      const address = !found
+        ? null
+        : found.from === "chain"
+          ? addressWord(found.target)
+          : typeof found.value === "string" && /^0x[0-9a-fA-F]{40}$/.test(found.value)
+            ? (lower(found.value as Hex) as Address)
+            : null;
       if (w.value.blocked) blocked = w.value.blocked;
+      if (w.value.offered) offered = w.value.offered;
       if (found && !address) ignored = found;
       if (found && address) {
         const p = await resolveWho(ctx, s, basis, [{ address }]);
@@ -574,7 +747,10 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     const principals = [
       ...new Set([...rd.value, ...(spliced ? [spliced.principal] : []), ...base]),
     ] as PrincipalId[];
-    return { ok: true as const, value: { lens: { principals }, spliced, ignored, blocked } };
+    return {
+      ok: true as const,
+      value: { lens: { principals }, spliced, ignored, blocked, offered },
+    };
   });
   if (!r.ok)
     return {
@@ -591,6 +767,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     spliced: r.value.spliced,
     ...(r.value.ignored ? { ignored: r.value.ignored } : {}),
     ...(r.value.blocked ? { blocked: r.value.blocked } : {}),
+    ...(r.value.offered ? { offered: r.value.offered } : {}),
     basis: r.basis,
     evidence: r.evidence,
   };
