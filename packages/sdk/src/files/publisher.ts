@@ -17,6 +17,30 @@ import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
 import { badReply, callOf, decoded, wrongReply } from "./siblings.js";
 
+/** @internal One publication's evidence row as LedgerReads.evidence decodes it (contracts Views.sol `Evidence`). */
+export interface EvidenceRow {
+  principalId: Hex;
+  author: Hex;
+  submitter: Hex;
+  proofKind: number;
+  principalKind: number;
+  verifierProfile: number;
+  nonce: bigint;
+  deadline: bigint;
+  executionSet: Hex;
+  intentDigest: Hex;
+  actionsHash: Hex;
+  acceptanceProfile: Hex;
+  indexObligations: Hex;
+  readSetHash: Hex;
+  witness0: Hex;
+  witness1: Hex;
+  v: number;
+  imported: boolean;
+  guarded: boolean;
+  retention: number;
+}
+
 /**
  * @internal The principal that first published each record, at `basis`. `firstAdmission` is the record header's,
  * where the caller already read it at this basis (absent: read here). Every id must be a record PRESENT at the basis;
@@ -31,8 +55,27 @@ export async function publishersAt(
   /** Called once per batched round trip sent (a caller's request count). */
   onRound: () => void = () => {},
 ): Promise<Step<PrincipalId[]>> {
+  const rows = await evidenceRowsAt(efs, s, basis, records, onRound);
+  return rows.ok
+    ? { ok: true, value: rows.value.map((r) => lower(r.row.principalId) as PrincipalId) }
+    : rows;
+}
+
+/**
+ * @internal Each record's first publication and its evidence row, at `basis` (the reads publishersAt makes: header,
+ * admission, evidence). The same rules: all of them or a failed step, never a partial answer.
+ */
+export async function evidenceRowsAt(
+  efs: Efs,
+  s: Session,
+  basis: Basis,
+  records: readonly { id: Hex; firstAdmission?: bigint | undefined }[],
+  onRound: () => void = () => {},
+): Promise<Step<{ publication: bigint; row: EvidenceRow }[]>> {
   const d = efs.deployment;
-  const out: (PrincipalId | undefined)[] = records.map(() => undefined);
+  const out: ({ publication: bigint; row: EvidenceRow } | undefined)[] = records.map(
+    () => undefined,
+  );
   const todo = records.map((r, i) => ({ ...r, i }));
   if (todo.length === 0) return { ok: true, value: [] };
   const at = basis.blockHash;
@@ -97,13 +140,12 @@ export async function publishersAt(
     ),
   );
   for (let k = 0; k < todo.length; k++) {
-    const ev = decoded<[number, { principalId: Hex }]>(ledgerReadsAbi, "evidence", evs[k]);
+    const ev = decoded<[number, EvidenceRow]>(ledgerReadsAbi, "evidence", evs[k]);
     if (!ev.ok) return ev;
     if (chainStatus(ev.value[0]) !== "PRESENT")
       return badReply("evidence (a publication that is not present)");
-    const principal = lower(ev.value[1].principalId) as PrincipalId;
     const r = todo[k] as { id: Hex; i: number };
-    out[r.i] = principal;
+    out[r.i] = { publication: publications[k] as bigint, row: ev.value[1] };
   }
-  return { ok: true, value: out as PrincipalId[] };
+  return { ok: true, value: out as { publication: bigint; row: EvidenceRow }[] };
 }

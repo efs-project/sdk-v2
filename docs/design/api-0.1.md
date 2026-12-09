@@ -738,6 +738,28 @@ ordinary edit and for a revert to your own revision.
 - **Never a fallback:** a publisher that can't be read fails the read like any other (`UNKNOWN`, with the reason);
   the field is never dropped or copied from `author`.
 
+### Who stands behind a revision (`revisionAuthorship`, 0.1)
+
+`revisionAuthorship(efs, revisions)` (PM 2026-12-08, section 8 recommendation 1) labels each revision from the
+evidence row of the publication that first published it (the publisher's, not a later adopter's), one row per revision
+in order, all at one basis in four batched round trips:
+
+- `"signed"`: signed by the author. A signed-lane row (verifier profile 1, an EOA) kept in state, and the SDK itself
+  rebuilds the Intent, checks the stored intent digest and recovers the author's key from the EIP-712 signing digest
+  (low s, v 27 or 28, the author's key principal = the row's principal), so a copy on another chain can show it.
+  `submitter` may be anyone.
+- `"this-chain"`: sent by the author, this chain only (the native lane). `submitter` is the author (the chain keeps
+  none for a native row).
+- `"unknown"`, with `why`: `"log-only"` (a guarded signed row: its read-set preimage lives only in logs, so contracts
+  design §7.4 grades its portability UNKNOWN even though the signature recovers), `"unverified"` (the row does not
+  recover to its author, which the chain never admits: an endpoint is wrong, and a label is never raised on its word),
+  `"verifier"` (ERC-1271 and reserved profiles) or `"imported"` (not designed yet).
+
+A read that fails is UNKNOWN for the whole call (`status`), never a label. The row commits to the publication's
+actions by hash only; checking that the revision's PUBLISH is among them needs the transaction or the logs, which 0.1
+does not read. No deployment enables the signed lane yet (capability SIGNED_SECP256K1 needs an activation), so every
+live row today reads `"this-chain"`; the tests serve signed rows signed over the chain's own `signingDigest`.
+
 ### A revision's history (`revisionHistory`, 0.1)
 
 `OpenedFile.parent` is the revision an edit was made from (the parent word of a files-child/1 record); a file's first
@@ -2479,6 +2501,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `readRange` | function | Read [offset, offset + length) of an opened file, verified. |
 | `readText` | function | readPath, then the bytes as UTF-8 text: VERIFIED with `text`, or NOT_TEXT (stage "decode", with the bytes) when they are not valid UTF-8 (never decoded with replacement characters). |
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
+| `revisionAuthorship` | function | Who stands behind each revision (PM 2026-12-08): "signed" (signed by the author, checked by the SDK from the evidence row), "this-chain" (sent by the author, this chain only) or "unknown" with `why`. |
 | `revisionHistory` | function | A file's revision history from `from`: that revision, then the revision it was edited from (OpenedFile.parent), and so on to the file's first revision, newest first, every one read at one block (one pin, one endpoint), up to `max`. |
 | `revisionOf` | function | The RevisionRef of an opened file's revision: what planEditFile takes as `base` and revisionHistory as `from`, and what openFile opens to read that exact revision again. |
 | `SPAN_READS_PER_CHUNK` | const | The span walk's node budget, per 8,160-byte chunk asked for (plus two for the range's ends): a default, raised by `spanReadsPerChunk`. |
@@ -2492,6 +2515,10 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AdoptReview` | interface | What the review dialog shows. |
 | `AdoptRevisionInput` | interface |  |
 | `AdoptRevisionOpts` | interface |  |
+| `Authorship` | type | Who stands behind a revision: signed by the author, sent by the author on this chain only, or unknown. |
+| `AuthorshipResult` | type |  |
+| `AuthorshipRow` | interface |  |
+| `AuthorshipWhy` | type | Why a revision's authorship is unknown. |
 | `ByteGrade` | type |  |
 | `ByteRangeResult` | interface |  |
 | `BytesOpts` | interface |  |

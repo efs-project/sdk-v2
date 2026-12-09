@@ -22,6 +22,13 @@ export type {
 } from "./adopt.js";
 export { planAdoptRevision } from "./adopt.js";
 export type {
+  Authorship,
+  AuthorshipResult,
+  AuthorshipRow,
+  AuthorshipWhy,
+} from "./authorship.js";
+export { revisionAuthorship } from "./authorship.js";
+export type {
   ByteGrade,
   ByteRangeResult,
   BytesOpts,
