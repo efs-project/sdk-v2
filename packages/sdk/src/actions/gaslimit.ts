@@ -29,7 +29,13 @@ export const TX_GAS_HARD_MAX: bigint = 2n ** 32n - 1n;
 /** Gas to aim for per publication when splitting (contracts' guidance: about 14M, headroom under the cap). */
 const SPLIT_TARGET = 14_000_000n;
 
-/** The margin on the model's figures (its error is under 8% on every schedule today; the headroom check guards it). */
+/**
+ * The margin on the model's figures. The model can be low: contracts-v2 tools/RELEASE.md, "Known gaps in the gas
+ * model" (e51cfe9): for 64 new names its execution figure is about 20% low on prague and shanghai, and on Sepolia's
+ * schedule its state gas is 19.8M against 35.9M measured; a refit is the next gas release. Every limit still starts
+ * from the node's estimate (gasLimitOf): the model's figures can only raise a limit, or make the cap check refuse
+ * sooner, never set a limit alone.
+ */
 const MARGIN_PERCENT = 115n;
 
 const ceilPercent = (x: bigint, percent: bigint): bigint => (x * percent + 99n) / 100n;
@@ -131,8 +137,10 @@ export function reservoirProfile(d: DeploymentInfo): boolean {
  * planner's figures alone (no I/O), so a client asks writer.review (an eth_estimateGas) only for the parts it flags.
  * False on a profile without the reservoir (prague, osaka): the limit is clamped at the cap. On a reservoir profile
  * the limit is max(estimate × 1.25, model total × 1.15) (gasLimitOf); taking the estimate as at most the model's total
- * with the same margin (the model's error is under 8%), it can pass the cap only when ⌊⌈total × 1.15⌉ × 5 / 4⌋ is over
- * it: a total of 11,671,107 gas or more at 2^24. True when the publication carries no figures (nothing rules it out);
+ * with the same margin, it can pass the cap only when ⌊⌈total × 1.15⌉ × 5 / 4⌋ is over it: a total of 11,671,107 gas
+ * or more at 2^24. Advisory only: the model can be low by more than the margin (MARGIN_PERCENT), so a part it does not
+ * flag can still be asked for a limit over the cap; the send itself is decided by the estimate. True when the
+ * publication carries no figures (nothing rules it out);
  * false when the block gas limit is at or under the cap, since the limit never goes above it. Takes a plan
  * (`plannedGas`) or a sequence part (`gas`, `total`).
  */
