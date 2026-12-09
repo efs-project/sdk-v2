@@ -18,6 +18,7 @@
 //   A synonym list the chain refuses is named in `missing` (never retried in this listing); the page stays PRESENT
 //   with coverage PARTIAL and `complete: false`. The topic's own list refused, or any list's basis gone stale, is the
 //   page's own status.
+
 import { decodeFunctionResult, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -38,6 +39,7 @@ import { PURPOSES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
+import { scanOf } from "./filenames.js";
 import { badReply, callOf, decoded, READ_IDS } from "./plan.js";
 import {
   bounds,
@@ -64,7 +66,7 @@ import {
   type TopicPlace,
   type TopicRow,
 } from "./read.js";
-import { topicSynonyms } from "./synonyms.js";
+import { atLeast, topicSynonyms } from "./synonyms.js";
 import { pathId, topicTypesOf } from "./topics.js";
 
 /** How a list joined the merge: the topic itself, a "same" the Lens states, or a word swap of the topic's path. */
@@ -139,9 +141,10 @@ export interface MergedItemsOpts extends CallOpts {
   fold?: FoldStep;
   kinds?: readonly ViewKind[];
   kindsExact?: boolean;
-  /** How far the synonym set reaches: hops 1 to 4 (default 4), lists 1 to 16 with the topic (default 16), and the
-   *  newest entries topicSynonyms reads per list, 1 to 16 (default 16). Read on the first page only. */
-  synonyms?: { maxHops?: number; maxLists?: number; scan?: number };
+  /** How far the synonym set reaches, each a raisable default: hops (default 4), lists with the topic (default 16), the
+   *  newest entries topicSynonyms reads per list (default 16, up to the index's 65,535), and the word-swap combinations
+   *  walked before the set says `limited` (default 1,024). Read on the first page only. */
+  synonyms?: { maxHops?: number; maxLists?: number; scan?: number; swapWalk?: number };
 }
 
 export type MergedPage =
@@ -187,16 +190,18 @@ export type MergedPage =
       evidence: Evidence;
     };
 
-const MAX_HOPS = 4;
-const MAX_LISTS = 16;
-/** Read rounds a page makes at most (each one batch of list calls). */
+// The synonym set's reach: raisable defaults (PM 2026-12-08 limits pass), no upper bound.
+const HOPS_DEFAULT = 4;
+const LISTS_DEFAULT = 16;
+/** Swap combinations walked by default before the set is reported `limited` (raisable: `synonyms.swapWalk`). */
+const SWAP_WALK_DEFAULT = 1024;
+// A page's budget, continued by cursor (a page always returns; more comes from `next`):
+/** Read rounds one page makes at most (each one batch of list calls). */
 const MAX_ROUNDS = 8;
-/** List calls a page makes at most, across its rounds. */
+/** List calls one page makes at most, across its rounds. */
 const MAX_LIST_CALLS = 32;
-/** Word-swap paths considered at most (nearest first): one records call checks which are registered. */
+/** Word-swap paths checked (nearest first): one records call of the reader's maxReadIds; past it, `limited`. */
 const MAX_SWAPS = READ_IDS;
-/** Swap combinations walked at most before the set is reported `limited`. */
-const MAX_SWAP_WALK = 1024;
 
 /** Evidence as it is gathered (attempts appended). */
 type Tally = { attempts: Evidence["attempts"][number][]; requests: number };
@@ -227,13 +232,10 @@ export async function topicItemsMerged(
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, lensList.length);
   const { filter, exact } = kindsQuery(o);
-  const maxHops = o.synonyms?.maxHops ?? MAX_HOPS;
-  const maxLists = o.synonyms?.maxLists ?? MAX_LISTS;
-  const scanEach = o.synonyms?.scan ?? 16;
-  if (!Number.isInteger(maxHops) || maxHops < 1 || maxHops > MAX_HOPS)
-    throw misuse(`synonyms.maxHops is 1 to ${MAX_HOPS}`);
-  if (!Number.isInteger(maxLists) || maxLists < 1 || maxLists > MAX_LISTS)
-    throw misuse(`synonyms.maxLists is 1 to ${MAX_LISTS}`);
+  const maxHops = atLeast("synonyms.maxHops", o.synonyms?.maxHops ?? HOPS_DEFAULT, 1);
+  const maxLists = atLeast("synonyms.maxLists", o.synonyms?.maxLists ?? LISTS_DEFAULT, 1);
+  const swapWalk = atLeast("synonyms.swapWalk", o.synonyms?.swapWalk ?? SWAP_WALK_DEFAULT, 1);
+  const scanEach = scanOf(o.synonyms?.scan);
   const below = o.below === true;
   const sample = o.sample ?? 0;
   const queryOf = (lists: readonly MergedList[]) =>
@@ -282,7 +284,7 @@ export async function topicItemsMerged(
     lists = c.lists.map((l) => ({ place: lower(l.place), how: l.how, hops: l.hops }));
     synonyms = c.synonyms;
   } else {
-    const g = await gather(efs, place, id, lensList, maxHops, maxLists, scanEach, o);
+    const g = await gather(efs, place, id, lensList, maxHops, maxLists, scanEach, swapWalk, o);
     evidence.attempts.push(...g.evidence.attempts);
     evidence.requests += g.evidence.requests;
     if (!g.ok) return fail(g.status, g.reason, g.basis);
@@ -805,6 +807,7 @@ async function gather(
   maxHops: number,
   maxLists: number,
   scan: number,
+  swapWalk: number,
   o: MergedItemsOpts,
 ): Promise<
   | { ok: true; lists: MergedList[]; limited: boolean; complete: boolean; evidence: Evidence }
@@ -823,7 +826,8 @@ async function gather(
     {
       lens: { principals: lens },
       maxHops,
-      maxTopics: MAX_LISTS,
+      // The default 16 topics, or more when more lists are asked for (the lists come from them).
+      maxTopics: Math.max(LISTS_DEFAULT, maxLists),
       scan,
       ...(o.fold ? { fold: o.fold } : {}),
       ...(o.signal ? { signal: o.signal } : {}),
@@ -864,7 +868,7 @@ async function gather(
     const swaps: { words: string[]; hops: number; at: number[] }[] = [];
     let walked = 0;
     const walk = (k: number, chosen: string[], hops: number, at: number[]) => {
-      if (walked > MAX_SWAP_WALK) return;
+      if (walked > swapWalk) return;
       if (k === words.length) {
         walked++;
         if (at.length) swaps.push({ words: [...chosen], hops, at: [...at] });
@@ -875,7 +879,7 @@ async function gather(
         if (hops + a.hops <= maxHops) walk(k + 1, [...chosen, a.word], hops + a.hops, [k, ...at]);
     };
     walk(0, [], 0, []);
-    if (walked > MAX_SWAP_WALK) limited = true;
+    if (walked > swapWalk) limited = true;
     // Nearest first; at equal hops, the swap that changes later words first (last word first).
     swaps.sort((a, b) => a.hops - b.hops || lastWordFirst(a.at, b.at));
     // Only swaps that could still change the set use a slot: never the topic itself, a place already at as few hops,

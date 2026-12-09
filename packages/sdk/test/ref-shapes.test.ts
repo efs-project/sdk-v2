@@ -31,7 +31,14 @@ import {
 } from "../src/files/index.ts";
 import { acceptSuggestedLens, link, suggestLens } from "../src/names/links.ts";
 import { fileNames } from "../src/tags/filenames.ts";
-import { authorCount, tagAt, tagsOf, wordPage } from "../src/tags/index.ts";
+import {
+  authorCount,
+  tagAt,
+  tagsOf,
+  topicItemsMerged,
+  topicSynonyms,
+  wordPage,
+} from "../src/tags/index.ts";
 import { streamFile, streamUnverified } from "../src/web/stream.ts";
 
 const deployment = JSON.parse(
@@ -417,5 +424,36 @@ describe("lookup pages: a limit past the reader's own page is MISUSE, never clam
     expect(await tagsOf(efs, SUBJECT, limit === undefined ? {} : { limit })).toMatchObject({
       status: "UNKNOWN",
     });
+  });
+});
+
+describe("synonym walks: raisable defaults, no fixed upper bound (PM 2026-12-08)", () => {
+  it("raised past the old 4 hops, 16 topics, 16 entries and 1,024 swaps, the reads go on (UNKNOWN here)", async () => {
+    expect(
+      await topicSynonyms(efs, ["a"], { maxHops: 9, maxTopics: 200, scan: 1000 }),
+    ).toMatchObject({ status: "UNKNOWN" });
+    expect(
+      await topicItemsMerged(efs, ["a", "b"], {
+        synonyms: { maxHops: 9, maxLists: 40, scan: 1000, swapWalk: 50_000 },
+      }),
+    ).toMatchObject({ status: "UNKNOWN" });
+  });
+  it.each([
+    ["maxHops 0", { maxHops: 0 }, /maxHops is a whole number of at least 1/],
+    ["maxTopics 1", { maxTopics: 1 }, /maxTopics is a whole number of at least 2/],
+    ["scan 0", { scan: 0 }, /scan is 1 to 65,535/],
+    ["maxHops 1.5", { maxHops: 1.5 }, /maxHops is a whole number/],
+  ])("topicSynonyms: %s is MISUSE", async (_n, o, message) => {
+    expect((await misuseOf(() => topicSynonyms(efs, ["a"], o as never))).message).toMatch(message);
+  });
+  it.each([
+    ["maxHops 0", { maxHops: 0 }, /synonyms.maxHops is a whole number of at least 1/],
+    ["maxLists 0", { maxLists: 0 }, /synonyms.maxLists is a whole number of at least 1/],
+    ["swapWalk 0", { swapWalk: 0 }, /synonyms.swapWalk is a whole number of at least 1/],
+    ["scan 65,536", { scan: 65_536 }, /scan is 1 to 65,535/],
+  ])("topicItemsMerged: %s is MISUSE", async (_n, synonyms, message) => {
+    expect(
+      (await misuseOf(() => topicItemsMerged(efs, ["a", "b"], { synonyms } as never))).message,
+    ).toMatch(message);
   });
 });

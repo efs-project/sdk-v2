@@ -8,7 +8,7 @@
 // An edge is found from either side: from each Lens author's own SAME statements about a topic (their scope list), and
 // from the SAME statements that name it (Keys.backlinkList(SAME, topic)). Whether it holds is the Lens law at its
 // position: the first Lens author with a stance there decides (BOUND: the same, MASKED: not), whoever filed the entry.
-// At most 4 hops, cycle-safe, at most 16 topics, at most 16 newest entries per list; a view that hit a bound says so.
+// By default 4 hops, cycle-safe, 16 topics, the 16 newest entries per list, each raisable; a view that hit a bound says so.
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -27,23 +27,32 @@ import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, scopeKey } from "../protocol/keys.js";
 import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../protocol/status.js";
-import { callsIn } from "./filenames.js";
+import { callsIn, scanOf } from "./filenames.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import { topicPath } from "./read.js";
 import { checkWord, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
 
-const MAX_HOPS = 4;
-const MAX_TOPICS = 16;
-const MAX_SCAN = 16;
+// Raisable defaults (PM 2026-12-08 limits pass), no upper bound: the walk is cycle-safe and stops at `maxTopics`, so
+// these bound only the reads the caller asks for, and a view that hit one says so (`limited`).
+/** Hops from the topic by default (synonyms spec default). */
+const HOPS_DEFAULT = 4;
+/** Topics gathered per closure by default, the topic itself included. */
+const TOPICS_DEFAULT = 16;
+/** @internal A whole number of at least `min`, else MISUSE naming it. */
+export const atLeast = (name: string, v: number, min: number): number => {
+  if (!Number.isSafeInteger(v) || v < min)
+    throw misuse(`${name} is a whole number of at least ${min}`);
+  return v;
+};
 
 export interface SynonymOpts extends CallOpts {
   lens?: LensInput;
   fold?: FoldStep;
-  /** Hops from the topic, 1 to 4 (default 4). */
+  /** Hops from the topic, at least 1 (default 4): raisable, the walk is cycle-safe. */
   maxHops?: number;
-  /** Topics gathered per closure, the topic itself included, 2 to 16 (default 16). */
+  /** Topics gathered per closure, the topic itself included, at least 2 (default 16): raisable. */
   maxTopics?: number;
-  /** Newest entries read per list, 1 to 16 (default 16). */
+  /** Newest entries read per list, 1 to 65,535 (the index's uint16; default 16). */
   scan?: number;
 }
 /** One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. */
@@ -375,15 +384,9 @@ export async function topicSynonyms(
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, principals.length);
-  const maxHops = o.maxHops ?? MAX_HOPS;
-  const maxTopics = o.maxTopics ?? MAX_TOPICS;
-  const scan = o.scan ?? MAX_SCAN;
-  if (!Number.isInteger(maxHops) || maxHops < 1 || maxHops > MAX_HOPS)
-    throw misuse(`maxHops is 1 to ${MAX_HOPS}`);
-  if (!Number.isInteger(maxTopics) || maxTopics < 2 || maxTopics > MAX_TOPICS)
-    throw misuse(`maxTopics is 2 to ${MAX_TOPICS}`);
-  if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
-    throw misuse(`scan is 1 to ${MAX_SCAN}`);
+  const maxHops = atLeast("maxHops", o.maxHops ?? HOPS_DEFAULT, 1);
+  const maxTopics = atLeast("maxTopics", o.maxTopics ?? TOPICS_DEFAULT, 2);
+  const scan = scanOf(o.scan);
   const named = await wordsOf(efs, topic, o);
   if (!named.ok) return { kind: "efs.synonyms", ...named.failed };
   const { words, extra } = named;
@@ -619,9 +622,7 @@ export async function topicBroader(
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, principals.length);
-  const scan = o.scan ?? MAX_SCAN;
-  if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
-    throw misuse(`scan is 1 to ${MAX_SCAN}`);
+  const scan = scanOf(o.scan);
   const named = await wordsOf(efs, topic, o);
   if (!named.ok) return { kind: "efs.broader", ...named.failed };
   const { words, extra } = named;

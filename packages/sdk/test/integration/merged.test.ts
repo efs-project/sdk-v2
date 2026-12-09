@@ -358,6 +358,17 @@ describe("topicItemsMerged (fixture)", () => {
       }),
     );
     expect(near.lists.map((l) => l.hops)).toEqual([0, 1, 1]);
+    // The swap walk is a raisable default (PM 2026-12-08): walked short, the set says it was cut.
+    expect(page.synonyms.limited).toBe(false);
+    const short = present(
+      await topicItemsMerged(efs, ["mcarz", "mtsl"], {
+        view: "mine",
+        lens: lens(E),
+        synonyms: { swapWalk: 1 },
+      }),
+    );
+    expect(short.synonyms.limited).toBe(true);
+    expect(short.complete).toBe(false);
   });
 
   it("a place reached both ways is listed at its fewest hops: a one-word swap beats a two-hop 'same'", async () => {

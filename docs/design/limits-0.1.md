@@ -50,8 +50,8 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch; TopicLookupReader BY_NAME_MAX) | the reader's own page | *continue* | |
 | Calls per topic page | 8 reader calls, 4 out-of-gas halvings | SDK | a padded list returns a page, never loops | *continue* | |
 | Cursor de-duplication | 256 things remembered | SDK | memory | no (`bounded: true` on the page) | Flag |
-| Synonym walk | 4 hops, 16 topics, 16 lists, 16 newest entries a list | SDK | spec defaults (synonyms) | lower only | Flag: fixed upper bounds, no budget |
-| Merged page | 8 rounds, 32 list calls, 1,024 swap combinations | SDK | a page always returns | *continue* / `limited: true` | Flag |
+| Synonym walk | 4 hops, 16 topics, 16 newest entries a list by default; the merged page walks 1,024 word-swap combinations by default | SDK (defaults) / chain (`scan`: the index's uint16) | spec defaults (synonyms); the walk is cycle-safe and stops at `maxTopics`, so each bounds only the reads the caller asks for, and a set that hit one says `limited` | `maxHops`, `maxTopics`, `scan` (to 65,535); merged: `synonyms.maxHops`, `maxLists`, `scan`, `swapWalk` | |
+| Merged page | 8 rounds and 32 list calls a page; 64 word-swap paths checked | SDK (page budget) / chain (one records call of `maxReadIds`) | a page always returns; more comes from `next`; swaps past one records call say `limited` | *continue* / `limited: true` | |
 | `fileNames` / `folderNames` | any count a call, read in the endpoint's batches (`maxBatch`, default 40; 40 at a time for an EIP-1193 provider); `scan` default 16, at most 65,535 | SDK (count, batch) / chain (`scan`: postingSliceOf takes a uint16 count) | the reads are in proportion to what the caller asks; each batch is one request with its own timeout | `scan`; the endpoint's `maxBatch` | |
 | Languages per name read | 8 | SDK | — | no | Flag |
 | Other locations of a file | 32 listed (oldest 16 + newest 16) | SDK | a bound on gateway probes | no (`note` says so) | Flag |
