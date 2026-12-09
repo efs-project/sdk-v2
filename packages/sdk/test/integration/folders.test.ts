@@ -281,7 +281,7 @@ describe("folder reads (fixture)", () => {
     expect(
       await resolvePath(efs, { from: docs, segments: ["readme.txt"] }, { lens: nobody }),
     ).toMatchObject({ status: "ABSENT_PROVEN", segment: 0 });
-    // A link's suggested view is never used on its own: the default Lens finds the file.
+    // A link's suggested view is never used on its own: declined, the default Lens finds the file; ignored, MISUSE.
     const shared = parseLink(
       link({
         kind: "path",
@@ -291,7 +291,10 @@ describe("folder reads (fixture)", () => {
       }),
     );
     if (shared.status !== "OK" || shared.target.kind !== "path") throw new Error(shared.status);
-    expect(await openPath(efs, shared.target)).toMatchObject({ status: "PRESENT" });
+    await expect(openPath(efs, shared.target)).rejects.toThrow(/declineSuggested/);
+    expect(await openPath(efs, shared.target, { declineSuggested: true })).toMatchObject({
+      status: "PRESENT",
+    });
     // Once the reader accepts it, the caller passes it: used as it is, with no creator added.
     const accepted = acceptSuggestedLens(shared.target.suggested as never);
     expect(await openPath(efs, shared.target, { lens: accepted })).toMatchObject({

@@ -25,13 +25,13 @@
 // origin from the pinned deployment, so a signature recovers to the author only if the author signed an intent naming
 // this realm, these actions and this nonce: a foreign separator can make a real signature fail (unknown), never pass
 // one made for another realm or chain.
-import { type Address, concat, encodeAbiParameters, keccak256, recoverAddress, toHex } from "viem";
+import { concat, encodeAbiParameters, keccak256, recoverAddress, toHex } from "viem";
 import { callsAt } from "../chain/basis.js";
 import type { Basis } from "../chain/pool.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, type RecordId } from "../core/hex.js";
+import { type Address, type Hex, lower, type PrincipalId, type RecordId } from "../core/hex.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { keyPrincipal } from "../protocol/keys.js";
 import type { Evidence } from "./bytes.js";
