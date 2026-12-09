@@ -532,7 +532,7 @@ string that an app places in its route, for example after `#/files/`:
     are registered first, parents first, in the same publication (none for a release). REFUSED `UNCHANGED` (you
     already state that value, or already block), `NOT_STATED` (a release where you say nothing) or `TARGET_ABSENT`
     (the value's file, record or topic is not on the chain), each with nothing sent. The review
-    (`efs.settingReview`) names `action` (`publish`, `release` or `block`), the place and its id, the key and its
+    (`kind: "efs.settingReview"`) names `action` (`publish`, `release` or `block`), the place and its id, the key and its
     id, the value and the word it states, your statement `before`, `newTopics`, parts, prompts and gas, and a
     `notice` that it is published: public, and permanent. Every part's effect text starts "Publish" and ends
     "(public and permanent)"; a save in progress reads as the journal effect `settings.setting` (place, key, name,
