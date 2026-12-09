@@ -1220,17 +1220,23 @@ export function sequenceOps(d: Deps) {
       return { done: false, reason: why };
     };
 
-    // batchMax only falls, and at 1 nothing is batched: that re-groups a few times at most. A re-split adds pieces
-    // that are re-split at most MAX_SPLIT_DEPTH levels, so it has its own, larger bound.
-    for (let replans = 0, splits = 0; ; ) {
+    // No fixed count (PM 2026-12-08 limits pass): the loop goes again only on progress that can't go on forever. A
+    // re-group strictly lowers batchMax (a smaller batch than the one refused), which stops at 1; a re-split strictly
+    // adds parts, cut between units (so at most the save's units) and at most MAX_SPLIT_DEPTH levels deep. An `again`
+    // with neither stops here with its reason, so a wallet that refuses everything can never loop the save.
+    for (;;) {
       const remaining = r.parts.flatMap((p, i) => (p.committed ? [] : [i]));
       let again = false;
       for (const g of await groupsFor(r, remaining, o)) {
         mode = g.length > 1 ? "batch" : "sequential";
+        const before = { batchMax: r.batchMax ?? Number.POSITIVE_INFINITY, parts: r.parts.length };
         const out: { done: boolean; reason?: Reason; again?: boolean; resplit?: boolean } =
           g.length > 1 ? await sendBatch(g) : await sendOne(g[0] as number);
         if (out.done) continue;
-        if (out.again && (out.resplit ? splits++ < 512 : replans++ < 32)) {
+        const progressed = out.resplit
+          ? r.parts.length > before.parts
+          : (r.batchMax ?? Number.POSITIVE_INFINITY) < before.batchMax;
+        if (out.again && progressed) {
           again = true;
           break;
         }

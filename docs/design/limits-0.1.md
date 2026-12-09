@@ -32,7 +32,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | Plan deadline | 900 s after the basis block | SDK | a stale plan expires instead of landing on moved state | `deadlineSeconds` | |
 | Clock skew allowed | 900 s | SDK | a device clock far ahead of the chain is a fault | no | |
 | Tip ceiling | 100 gwei | SDK | caps what a node's suggestion can make the user pay | `tipCeiling` | |
-| Re-split depth / count | 6 levels; 512 re-splits, 32 re-groupings per save | SDK | stops a wallet that refuses everything from looping | no | Flag: 512 and 32 have no stated reason |
+| Re-split depth / count | 6 levels (`MAX_SPLIT_DEPTH`); no fixed count of re-splits or re-groupings | SDK | each level at least doubles a part's pieces, and a re-split cuts between units, so the depth bounds the work; the loop goes again only on progress that can't repeat forever (a re-group strictly lowers `batchMax`, which stops at 1; a re-split strictly adds parts, at most the save's units), so a wallet that refuses everything can't loop a save | `resplit: "continue"` (the person's choice) | |
 | Resend margin | 60 s before the deadline | SDK | a resend that can't land in time is not sent | no | |
 
 ## Reads
