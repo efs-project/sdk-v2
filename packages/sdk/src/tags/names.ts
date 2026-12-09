@@ -33,9 +33,8 @@ import {
   wordPageId,
 } from "./topics.js";
 
-/** The most languages one read tries, and the most subjects one batch names. */
+/** The most languages one read tries. */
 const MAX_LANGS = 8;
-const MAX_SUBJECTS = 64;
 
 export interface NameOpts extends CallOpts {
   /** Whose labels count, in order (default: the client's default Lens). */
@@ -311,8 +310,7 @@ export async function topicName(
       };
     words = [...p.words];
   }
-  if (words.length * 2 > MAX_SUBJECTS)
-    throw misuse(`a topic of at most ${MAX_SUBJECTS / 2} words is named in one read`);
+  // No depth cap: a topic is as deep as the chain holds, and the transport batches the reads (two subjects a word).
   const ids = pathIds(t, words).map((x) => lower(x) as TopicId);
   const pages = words.map((w) => lower(wordPageId(t, w)));
   // Subjects: every place below the root (path level), then every word's page (word level; the root is one).

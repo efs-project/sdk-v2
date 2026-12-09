@@ -16,6 +16,7 @@ import { planCreateFile } from "../../src/files/entries.ts";
 import { listFolder, lookupEntry, type PathRef, resolvePath } from "../../src/files/folders.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { loadConfig, placeRefId } from "../../src/tags/config.ts";
+import { topicName } from "../../src/tags/names.ts";
 import { planTag } from "../../src/tags/plan.ts";
 import { topicItems, topicPath } from "../../src/tags/read.ts";
 import { pathId, propertyAction, propertyKey, topicTypesOf } from "../../src/tags/topics.ts";
@@ -130,6 +131,11 @@ describe("a 100-word path", () => {
     expect(rolled.status === "PRESENT" && rolled.rows.map((r) => r.thing)).toEqual([file]);
     const words = await topicPath(efs, pathId(t, DEEP));
     expect(words).toMatchObject({ status: "PRESENT", words: DEEP });
+    // Its name at that depth, by words and by id (no "at most 32 words" refusal): every segment unlabelled here.
+    for (const topic of [DEEP, { kind: "topic" as const, id: pathId(t, DEEP) }]) {
+      const named = await topicName(efs, topic, { langs: ["en"], lens: [A] });
+      expect(named.status === "PRESENT" && named.segments.map((x) => x.word)).toEqual(DEEP);
+    }
   });
 
   it("only a single action the gas model can't fit is refused, with the model's figure, never a depth constant", async () => {
