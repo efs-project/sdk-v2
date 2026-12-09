@@ -205,6 +205,8 @@ export const GAS_RESERVE = 1_000_000n;
 const MAX_CALLS = 8;
 /** How many times one page halves a call's bounds after the node refuses it (out of gas). */
 export const MAX_BACKOFFS = 4;
+/** The lookup reader's own page (TopicLookupReader BY_NAME_MAX): the chain's bound, continued by cursor. */
+const LOOKUP_PAGE_MAX = 64;
 /** The things a cursor remembers for de-duplication. */
 export const SEEN_MAX = 256;
 /** @internal */
@@ -1118,7 +1120,7 @@ export function rowOf(
 // ---- the lookups
 
 export interface PlacesOpts extends CallOpts {
-  /** Rows per call (default 32, at most 64). */
+  /** Rows per call (default 32, at most 64: the lookup reader's own page; more rows by `cursor`). Else MISUSE. */
   limit?: number;
   cursor?: { v: 1; query: Hex; next: Hex };
   /** tagsOf: the newest authors sampled per row (default 0). */
@@ -1211,7 +1213,13 @@ async function paged<R, X>(
   );
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor belongs to another lookup");
-  const limit = Math.max(1, Math.min(64, o.limit ?? 32));
+  // The lookup reader's own page (TopicLookupReader BY_NAME_MAX, 64): it clamps a larger limit itself, so a larger one
+  // is MISUSE here rather than a page silently shorter than asked (PM 2026-12-08). More rows come by `cursor`.
+  const limit = o.limit ?? 32;
+  if (!Number.isInteger(limit) || limit < 1 || limit > LOOKUP_PAGE_MAX)
+    throw misuse(
+      `limit is 1 to ${LOOKUP_PAGE_MAX}, the lookup reader's own page (more rows by cursor)`,
+    );
   const none: Evidence = { attempts: [], requests: 0 };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")

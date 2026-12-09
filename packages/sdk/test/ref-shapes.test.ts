@@ -31,7 +31,7 @@ import {
 } from "../src/files/index.ts";
 import { acceptSuggestedLens, link, suggestLens } from "../src/names/links.ts";
 import { fileNames } from "../src/tags/filenames.ts";
-import { authorCount, tagAt } from "../src/tags/index.ts";
+import { authorCount, tagAt, tagsOf, wordPage } from "../src/tags/index.ts";
 import { streamFile, streamUnverified } from "../src/web/stream.ts";
 
 const deployment = JSON.parse(
@@ -401,5 +401,21 @@ describe("a ViewLens's address place has no words, or the read fails loudly (PM 
       listFolder(efs, { kind: "home", address } as never, { lens: forged } as never),
     );
     expect(e.message).toMatch(/address place with words/);
+  });
+});
+
+describe("lookup pages: a limit past the reader's own page is MISUSE, never clamped (PM 2026-12-08)", () => {
+  it.each([65, 0, 1.5, -1])("limit %s is MISUSE naming 1 to 64", async (limit) => {
+    expect((await misuseOf(() => tagsOf(efs, SUBJECT, { limit }))).message).toMatch(
+      /limit is 1 to 64/,
+    );
+    expect((await misuseOf(() => wordPage(efs, "a", { limit }))).message).toMatch(
+      /limit is 1 to 64/,
+    );
+  });
+  it.each([1, 64, undefined])("limit %s goes on to read (UNKNOWN here)", async (limit) => {
+    expect(await tagsOf(efs, SUBJECT, limit === undefined ? {} : { limit })).toMatchObject({
+      status: "UNKNOWN",
+    });
   });
 });

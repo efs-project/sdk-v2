@@ -47,7 +47,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | History walk in all | 32,767 versions (`MAX_HISTORY_VERSIONS`) | chain (`LedgerViews.historyAt` counts hops in a uint16, two a version) | the reader's own bound | no | |
 | `revisionHistory` page | 1 to 100, default 32 | SDK | a bound per call | *continue* | Flag: 100 has no stated reason |
 | `fileVersions` page | 1 to 150 | gas (`reads.recommended.prague.maxRows`) | | *continue* | always the prague row, whatever the schedule |
-| Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch) | | *continue* | the lookup page clamps over 64 silently; the others refuse with MISUSE |
+| Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch; TopicLookupReader BY_NAME_MAX) | the reader's own page | *continue* | |
 | Calls per topic page | 8 reader calls, 4 out-of-gas halvings | SDK | a padded list returns a page, never loops | *continue* | |
 | Cursor de-duplication | 256 things remembered | SDK | memory | no (`bounded: true` on the page) | Flag |
 | Synonym walk | 4 hops, 16 topics, 16 lists, 16 newest entries a list | SDK | spec defaults (synonyms) | lower only | Flag: fixed upper bounds, no budget |
