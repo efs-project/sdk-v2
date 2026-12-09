@@ -104,10 +104,11 @@ const TESTNET5_NAME =
  * PM ruling 2026-12-08: Humanode says Testnet 5's Biomapper is not a real check, on purpose (there is no mock: the real
  * one is on mainnet, 5234). Both Testnet 5 entries are TEST: they never earn VERIFIED_HUMANS.
  *
- * Mainnet's counter and BiomapperGate are not listed yet: mainnet has no CREATE2 factory, so their addresses come from
- * James's deploy, through the contracts poll artifact. Until then a counter poll on 5234 is TEST behind the test gate
- * and CUSTOM otherwise. Each entry will be address AND code hash (R1): a code hash alone is no pin, as init code can
- * pre-write storage under the same runtime code (fake counts).
+ * Mainnet's BiomapperGate (5234) is listed from the contracts poll artifact (contracts-v2 main e51cfe9,
+ * pins.gates and safeFactory.byChain["5234"]): its address is predicted through the Safe singleton factory and is
+ * "predicted" until James's deploy is recorded. Until its code is there, a gate with no code is CUSTOM, never
+ * VERIFIED_HUMANS. Each entry is address AND code hash (R1): a code hash alone is no pin, as init code can pre-write
+ * storage under the same runtime code (fake counts).
  */
 export const KNOWN_GATES: readonly KnownGate[] = deepFreeze([
   {
@@ -139,6 +140,20 @@ export const KNOWN_GATES: readonly KnownGate[] = deepFreeze([
     log: {
       address: "0x3f2b3e471b207475519989369d5e4f2cabd0a39f",
       codehash: "0x0ab983579708e4fad917e40fe39d1bbb2d46f655090182bf2eff604aeba9642b",
+    },
+  },
+  {
+    // contracts-v2 integrations/poll BiomapperGate for mainnet's log, at its address through the Safe singleton factory
+    // (same salt; artifact pins.gates, predicted until James's deploy). No code there yet: CUSTOM until there is.
+    chainId: 5234,
+    address: "0xb16a3a4a25b9e120239648f54633b7dbdb452154",
+    codehash: "0x33e4ce92e5f1c5bcb5b5c3529ebefaa1d1309e98acb9111305a42bab06e9734b",
+    label: "VERIFIED_HUMANS",
+    kind: "eligibility",
+    name: "Humanode Biomapper",
+    log: {
+      address: "0x877bb6c2d22918563c4688e68b62c2f678cc0bfd",
+      codehash: "0x705b7ef234767bd6917de9215955288b677c1ea7110e81e3d422d2b8f29589ad",
     },
   },
   {
@@ -178,13 +193,20 @@ export interface KnownCounter {
 
 /**
  * The counters this SDK vouches for (see KnownCounter): contracts-v2 GatedPoll at its CREATE2 address. Mainnet's (5234)
- * is added, by address and code hash, when James deploys it (no CREATE2 factory there): data only, beside its
- * BiomapperGate in KNOWN_GATES; with both, a poll counted on mainnet earns VERIFIED_HUMANS (James 2026-12-08).
+ * is at its address through the Safe singleton factory, from the contracts poll artifact (contracts-v2 main e51cfe9,
+ * predicted until James's deploy), beside its BiomapperGate in KNOWN_GATES; with both deployed, a poll counted on
+ * mainnet earns VERIFIED_HUMANS (James 2026-12-08). No code at the address is never VERIFIED_HUMANS.
  */
 export const KNOWN_COUNTERS: readonly KnownCounter[] = deepFreeze([
   {
     chainId: 14853,
     address: "0x9011b7c70d4e433251d37be9bde23ae90e4c20e8",
+    codehash: "0x762ca740fd15bd78ebc75ef66de3c3f440cd33ef61f8e33242c5c5c8246571c9",
+    name: "GatedPoll (contracts-v2 integrations/poll)",
+  },
+  {
+    chainId: 5234,
+    address: "0xa2e2791f822607072ee58ca8f4b1acb88dac9de8",
     codehash: "0x762ca740fd15bd78ebc75ef66de3c3f440cd33ef61f8e33242c5c5c8246571c9",
     name: "GatedPoll (contracts-v2 integrations/poll)",
   },

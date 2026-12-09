@@ -133,9 +133,11 @@ describe("the integration matches contracts-v2's GatedPoll artifact", () => {
     const codehash = art.contracts["GatedPoll"]?.runtimeCodeHash;
     const testGate = art.contracts["TestGate"]?.runtimeCodeHash;
     if (!codehash || !testGate) throw new Error("the artifact lacks GatedPoll or TestGate");
-    expect(art.pins.counters.map((c) => c.runtimeCodeHash.toLowerCase())).toEqual([
-      codehash.toLowerCase(),
-    ]);
+    // Every pinned counter (Testnet 5's, mainnet's) is GatedPoll's code, and there is at least one.
+    expect(art.pins.counters.length).toBeGreaterThan(0);
+    expect(art.pins.counters.map((c) => c.runtimeCodeHash.toLowerCase())).toEqual(
+      art.pins.counters.map(() => codehash.toLowerCase()),
+    );
     expect(KNOWN_COUNTERS).toEqual(
       art.pins.counters.map((c) =>
         expect.objectContaining({

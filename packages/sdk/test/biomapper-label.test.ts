@@ -207,6 +207,7 @@ describe("decideLabel: R2 and R3", () => {
   it("the shipped lists are the artifact's pins: the counter by chain, address and code hash", () => {
     expect(KNOWN_COUNTERS).toEqual([
       expect.objectContaining({ chainId: T5, address: COUNTER, codehash: COUNTER_HASH }),
+      expect.objectContaining({ chainId: MAIN, address: MAIN_COUNTER, codehash: COUNTER_HASH }),
     ]);
     expect(
       KNOWN_GATES.filter((g) => g.label === "VERIFIED_HUMANS").map((g) => g.chainId),
@@ -292,6 +293,98 @@ function endpoint(fault: Fault = "none", chainId = T5) {
   };
 }
 const target = { gate: GATE, scope: scopeOfGeneration(GEN), counter: COUNTER };
+
+// Humanode mainnet (5234): the pins come from the contracts poll artifact, its addresses predicted through the Safe
+// singleton factory until James's deploy. These read through the SHIPPED lists (no `known`): deployed as pinned, a
+// poll counted there is VERIFIED_HUMANS; with no code at the counter it never is.
+const MAIN = 5234;
+const MAIN_PINS = art.safeFactory.byChain["5234"].contracts;
+const MAIN_GATE = (MAIN_PINS.BiomapperGate.address as string).toLowerCase() as Address;
+const MAIN_COUNTER = (MAIN_PINS.GatedPoll.address as string).toLowerCase() as Address;
+const MAIN_LOG = (MAIN_PINS.BiomapperGate.biomapperLog as string).toLowerCase() as Address;
+const MAIN_PROXY = `0x${readFileSync(
+  join(import.meta.dirname, "integration/biomapper/biomapperlog-5234.runtime.hex"),
+  "utf8",
+)
+  .trim()
+  .replace(/^0x/, "")}` as Hex;
+function mainnet(counterCode: "deployed" | "none") {
+  const deployment = {
+    ...JSON.parse(
+      readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
+    ),
+    chainId: MAIN,
+  };
+  const answer = (m: { id: number; method: string; params: unknown[] }) => {
+    const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
+    const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
+    if (m.method === "eth_chainId") return ok(`0x${MAIN.toString(16)}`);
+    if (m.method === "eth_getBlockByNumber")
+      return ok({ number: "0x10", hash: BASIS.blockHash, timestamp: "0x1" });
+    if (m.method === "web3_clientVersion") return ok("Humanode/v0.1.0");
+    if (m.method === "eth_getCode") {
+      const a = (m.params[0] as string).toLowerCase();
+      if (a === MAIN_GATE) return ok(art.contracts.BiomapperGate.byChain["5234"].runtime);
+      if (a === MAIN_COUNTER)
+        return ok(counterCode === "deployed" ? art.contracts.GatedPoll.runtime : "0x");
+      if (a === MAIN_LOG) return ok(MAIN_PROXY);
+      return ok("0x");
+    }
+    if (m.method === "eth_call") {
+      const [call] = m.params as [{ to: string; data: string }];
+      if (call.to.toLowerCase() !== MAIN_LOG) return no;
+      const sel = call.data.slice(0, 10);
+      if (sel === "0x14c78bba") return ok(word(GEN));
+      if (sel === "0x87edc579")
+        return ok(
+          encodeAbiParameters(
+            [{ type: "bytes32" }, { type: "uint256" }, { type: "uint256" }],
+            [`0x${"0".repeat(64)}`, GEN - 100n, 0n],
+          ),
+        );
+    }
+    return no;
+  };
+  const fetch = async (_url: string, init: { body?: string }) => {
+    const body = JSON.parse(init.body ?? "null");
+    const out = Array.isArray(body) ? body.map(answer) : answer(body);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => JSON.stringify(out),
+      json: async () => out,
+      arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(out)).buffer,
+    };
+  };
+  return createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch: fetch as never });
+}
+const mainTarget = { gate: MAIN_GATE, scope: scopeOfGeneration(GEN), counter: MAIN_COUNTER };
+const MAIN_BASIS: Basis = { ...BASIS, chainId: MAIN };
+
+describe("Humanode mainnet (5234), through the shipped lists", () => {
+  it("the vendored mainnet log bytes are the code hash the SDK pins", () => {
+    expect(keccak256(MAIN_PROXY)).toBe(
+      (MAIN_PINS.BiomapperGate.biomapperLogRuntimeCodeHash as string).toLowerCase(),
+    );
+  });
+  it("deployed as pinned: VERIFIED_HUMANS", async () => {
+    const r = await readLabel(
+      countSide(mainnet("deployed"), MAIN, undefined, "test") as CountSide,
+      mainTarget,
+      MAIN_BASIS,
+    );
+    expect(r.label).toMatchObject({ label: "VERIFIED_HUMANS", generation: GEN });
+  });
+  it("no code at the counter's address is never VERIFIED_HUMANS", async () => {
+    const r = await readLabel(
+      countSide(mainnet("none"), MAIN, undefined, "test") as CountSide,
+      mainTarget,
+      MAIN_BASIS,
+    );
+    expect(r.label).not.toMatchObject({ label: "VERIFIED_HUMANS" });
+  });
+});
 
 describe("readLabel: every fact read at the basis; a failed read is UNKNOWN (R4)", () => {
   it("the vendored proxy bytes are the code hash the SDK pins, and the stand-in's are not", () => {

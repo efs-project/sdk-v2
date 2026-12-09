@@ -16,7 +16,8 @@
       "!protocol-inputs",
       "!packages/sdk/src/generated",
       "!conformance/vectors",
-      "!packages/sdk/fixtures"
+      "!packages/sdk/fixtures",
+      "!packages/sdk/test/integration/biomapper/poll-artifacts.json"
     ]
   },
   "formatter": {

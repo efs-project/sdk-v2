@@ -15,14 +15,66 @@
     "saltPreimage": "efs.integrations.poll/1",
     "rule": "address = CREATE2(factory, salt, creation code followed by the ABI-encoded constructor arguments)"
   },
+  "safeFactory": {
+    "rule": "On a chain listed here Arachnid's proxy cannot exist, and the Safe singleton factory is there: the same 69-byte runtime (runtimeCodeHash below) at its own address. BiomapperGate and GatedPoll go through it with the same salt and the same rule as `factory`, so their addresses are known before the deployment: `predicted: true` says no deployment has been recorded here yet. Whether a contract is deployed is decided only by finding its runtime code hash at its address on that chain, never by this file. The proof of each contract is state anyone can read: the factory's runtime code hash is the proxy's (it keeps and reads no state, so its code is all it is); each contract's address is CREATE2(factory, salt, its published creation code with the constructor argument shown); its runtime code hash matches. Transaction hashes are information, not the proof. The factory is open to anyone: anyone can create these same contracts at these same addresses first, which changes nothing (same code, no constructor state but the gate's BiomapperLog address). The TEST gate is never deployed on these chains by this tool; anyone can create it through the same factory, so a reader never gives it more than its \"test\" badge.",
+    "factory": {
+      "name": "safe-singleton-factory",
+      "address": "0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7",
+      "runtimeCodeHash": "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989",
+      "runtimeBytes": 69,
+      "source": "github.com/safe-global/safe-singleton-factory: the same runtime as Arachnid's proxy at 0x4e59b44847b379578588920cA78FbF26c0B4956C"
+    },
+    "byChain": {
+      "5234": {
+        "chain": "Humanode mainnet",
+        "realMoney": true,
+        "testGate": "never deployed on this chain by deploy.mjs: it refuses it",
+        "factorySeen": {
+          "block": 21041034,
+          "runtimeBytes": 69,
+          "runtimeCodeHash": "0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989"
+        },
+        "contracts": {
+          "BiomapperGate": {
+            "address": "0xb16A3a4a25B9E120239648F54633b7DbDb452154",
+            "predicted": true,
+            "initcodeHash": "0x40acd150b96133a970a49907205ee02fdbde18e2bd136b9b27629a67a80e4810",
+            "runtimeCodeHash": "0x33e4ce92e5f1c5bcb5b5c3529ebefaa1d1309e98acb9111305a42bab06e9734b",
+            "runtimeBytes": 841,
+            "constructorArgs": [
+              "0x877Bb6c2d22918563c4688e68b62c2F678Cc0BFD"
+            ],
+            "biomapperLog": "0x877Bb6c2d22918563c4688e68b62c2F678Cc0BFD",
+            "biomapperLogRuntimeCodeHash": "0x705b7ef234767bd6917de9215955288b677c1ea7110e81e3d422d2b8f29589ad",
+            "transaction": null
+          },
+          "GatedPoll": {
+            "address": "0xA2e2791F822607072ee58CA8F4B1Acb88dAc9de8",
+            "predicted": true,
+            "initcodeHash": "0x32fe4dcb502a3bc4ba64762aa477befb86c16064f411a726c4f3e80a5baf1ad8",
+            "runtimeCodeHash": "0x762ca740fd15bd78ebc75ef66de3c3f440cd33ef61f8e33242c5c5c8246571c9",
+            "runtimeBytes": 2852,
+            "constructorArgs": [],
+            "transaction": null
+          }
+        }
+      }
+    }
+  },
   "pollDomain": "0x7394dfd87266b670bbea713d82e39abb635aca47dea9d994711eb0bf57b4f1d5",
   "pollIdRule": "pollId = keccak256(abi.encode(pollDomain, bytes32 author, address gate, bytes32 scope, uint16 choices, bytes32 subject))",
   "pins": {
+    "identity": "A contract is pinned by its chain, its ADDRESS and its runtime code hash together, never by the code hash alone: creation code can write storage before it returns the same runtime, so a contract with the pinned hash at another address can hold other counts. A pin says where a contract is or will be: it is deployed only where a reader finds the pinned runtime code hash at that address on that chain, never because this file lists it.",
     "rule": "\"verified-humans\" needs all of: the chain is listed here; the counter's address and runtime code hash match; the gate's address and runtime code hash match; the code at the gate's biomapperLog has biomapperLogRuntimeCodeHash (the local stand-in at that address does not); the node does not answer web3_clientVersion as anvil or Hardhat; the poll's scope is a generation of that BiomapperLog. A failed read is unknown, never a badge. A gate's KIND() is a courtesy and proves nothing.",
     "counters": [
       {
         "chainId": 14853,
         "address": "0x9011B7C70D4E433251d37be9Bde23AE90e4C20e8",
+        "runtimeCodeHash": "0x762ca740fd15bd78ebc75ef66de3c3f440cd33ef61f8e33242c5c5c8246571c9"
+      },
+      {
+        "chainId": 5234,
+        "address": "0xA2e2791F822607072ee58CA8F4B1Acb88dAc9de8",
         "runtimeCodeHash": "0x762ca740fd15bd78ebc75ef66de3c3f440cd33ef61f8e33242c5c5c8246571c9"
       }
     ],
@@ -43,6 +95,26 @@
             "implementation": "0xC952d69db3dD7926fE181B5012b444D86865016C",
             "implementationRuntimeCodeHash": "0xdf9b5c559ac2f22f9f5188a2594901b54c9d88aa36675df37dfafde0b422780b",
             "admin": "0x5eB55A8b564C2295b2E786F3A9bd9128950D2291"
+          },
+          "note": "the hash is of the proxy's own code; its admin can change the implementation, and the one seen at that block is recorded only so that a change can be noticed"
+        }
+      },
+      {
+        "chainId": 5234,
+        "address": "0xb16A3a4a25B9E120239648F54633b7DbDb452154",
+        "runtimeCodeHash": "0x33e4ce92e5f1c5bcb5b5c3529ebefaa1d1309e98acb9111305a42bab06e9734b",
+        "kind": "efs.gate.biomapper/1",
+        "badge": "verified-humans",
+        "biomapperLog": "0x877Bb6c2d22918563c4688e68b62c2F678Cc0BFD",
+        "biomapperLogRuntimeCodeHash": "0x705b7ef234767bd6917de9215955288b677c1ea7110e81e3d422d2b8f29589ad",
+        "biomapperLogIs": {
+          "runtimeBytes": 2206,
+          "proxy": "EIP-1967",
+          "seen": {
+            "block": 21040781,
+            "implementation": "0x5ea41fA2D1f2E9C858F995a34c0Bb54EB19B9EcA",
+            "implementationRuntimeCodeHash": "0x77f85f8de70b72696ad3dfea883fd0b1c8a269331671eca089e5403c09e160bc",
+            "admin": "0xf732e8d18e1AE1f629ff5bdaDbb443Dc6fBc6621"
           },
           "note": "the hash is of the proxy's own code; its admin can change the implementation, and the one seen at that block is recorded only so that a change can be noticed"
         }
@@ -755,6 +827,15 @@
       },
       "runtimeTemplate": "0x608060405234801561000f575f5ffd5b506004361061004a575f3560e01c806310f5e0141461004e57806362c754951461007657806385bf9f9b146100c2578063c872da3c146100d8575b5f5ffd5b61006161005c366004610287565b610121565b60405190151581526020015b60405180910390f35b61009d7f000000000000000000000000000000000000000000000000000000000000000081565b60405173ffffffffffffffffffffffffffffffffffffffff909116815260200161006d565b6100ca6101f4565b60405190815260200161006d565b6101146040518060400160405280601481526020017f6566732e676174652e62696f6d61707065722f3100000000000000000000000081525081565b60405161006d91906102c9565b5f81808203610133575f9150506101ee565b6040517f35d12af500000000000000000000000000000000000000000000000000000000815273ffffffffffffffffffffffffffffffffffffffff8581166004830152602482018390527f000000000000000000000000000000000000000000000000000000000000000016906335d12af590604401602060405180830381865afa1580156101c4573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906101e89190610332565b15159150505b92915050565b5f7f000000000000000000000000000000000000000000000000000000000000000073ffffffffffffffffffffffffffffffffffffffff166314c78bba6040518163ffffffff1660e01b8152600401602060405180830381865afa15801561025e573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906102829190610332565b919050565b5f5f60408385031215610298575f5ffd5b823573ffffffffffffffffffffffffffffffffffffffff811681146102bb575f5ffd5b946020939093013593505050565b602081525f82518060208401525f5b818110156102f557602081860181015160408684010152016102d8565b505f6040828501015260407fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0601f83011684010191505092915050565b5f60208284031215610342575f5ffd5b505191905056",
       "byChain": {
+        "5234": {
+          "chain": "Humanode mainnet",
+          "biomapperLog": "0x877Bb6c2d22918563c4688e68b62c2F678Cc0BFD",
+          "biomapperLogRuntimeCodeHash": "0x705b7ef234767bd6917de9215955288b677c1ea7110e81e3d422d2b8f29589ad",
+          "address": "0xb16A3a4a25B9E120239648F54633b7DbDb452154",
+          "runtime": "0x608060405234801561000f575f5ffd5b506004361061004a575f3560e01c806310f5e0141461004e57806362c754951461007657806385bf9f9b146100c2578063c872da3c146100d8575b5f5ffd5b61006161005c366004610287565b610121565b60405190151581526020015b60405180910390f35b61009d7f000000000000000000000000877bb6c2d22918563c4688e68b62c2f678cc0bfd81565b60405173ffffffffffffffffffffffffffffffffffffffff909116815260200161006d565b6100ca6101f4565b60405190815260200161006d565b6101146040518060400160405280601481526020017f6566732e676174652e62696f6d61707065722f3100000000000000000000000081525081565b60405161006d91906102c9565b5f81808203610133575f9150506101ee565b6040517f35d12af500000000000000000000000000000000000000000000000000000000815273ffffffffffffffffffffffffffffffffffffffff8581166004830152602482018390527f000000000000000000000000877bb6c2d22918563c4688e68b62c2f678cc0bfd16906335d12af590604401602060405180830381865afa1580156101c4573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906101e89190610332565b15159150505b92915050565b5f7f000000000000000000000000877bb6c2d22918563c4688e68b62c2f678cc0bfd73ffffffffffffffffffffffffffffffffffffffff166314c78bba6040518163ffffffff1660e01b8152600401602060405180830381865afa15801561025e573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906102829190610332565b919050565b5f5f60408385031215610298575f5ffd5b823573ffffffffffffffffffffffffffffffffffffffff811681146102bb575f5ffd5b946020939093013593505050565b602081525f82518060208401525f5b818110156102f557602081860181015160408684010152016102d8565b505f6040828501015260407fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0601f83011684010191505092915050565b5f60208284031215610342575f5ffd5b505191905056",
+          "runtimeCodeHash": "0x33e4ce92e5f1c5bcb5b5c3529ebefaa1d1309e98acb9111305a42bab06e9734b",
+          "deployedThrough": "the Safe singleton factory 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7: safeFactory.byChain"
+        },
         "14853": {
           "chain": "Humanode Testnet 5",
           "biomapperLog": "0x3f2B3E471b207475519989369d5E4F2cAbd0A39F",
