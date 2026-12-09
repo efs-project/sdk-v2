@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   type BindRow,
+  firstUseGas,
   type GasConstants,
   type GasModel,
   modelGas,
@@ -109,6 +110,7 @@ const NOT_BINDS = new Set([
   "firstWriteSurcharge",
   "tagLevel",
   "historyWordOpen",
+  "laterProbe", // efs-gas-model/2: the short tier's probe term (never charged: the SDK claims no entry count)
 ]);
 /** Constants of the vendored model the SDK deliberately does not carry: each is a measurement, never a row it prices. */
 const NOT_CARRIED = new Set(["restoreTagAtHistoryWord"]);
@@ -256,8 +258,9 @@ describe("the list release's later rows", () => {
       ...(later("bindTagFresh", 1, true, 7n)[0] as PlannedAction),
       firstStatement: true,
     };
-    expect(modelGas([first], P)).toBe(P.fixed + P.bindTagFresh);
-    expect(modelGas(later("unbindTag", 1, true, 0n), P)).toBe(P.fixed + P.unbindTagLongNewPlace);
+    expect(modelGas([first], P)).toBe(P.fixed + firstUseGas([first], P) + P.bindTagFresh);
+    const mask = later("unbindTag", 1, true, 0n);
+    expect(modelGas(mask, P)).toBe(P.fixed + firstUseGas(mask, P) + P.unbindTagLongNewPlace);
   });
 
   // [validation key, row, k, across places, revision before, the model's tier: "long" (as the SDK) or "short"]
@@ -352,10 +355,13 @@ describe("the list release's later rows", () => {
           if (tier === "long") return 0;
           const r = row as string;
           const longNew = c[`${r}LongNewPlace` as keyof GasConstants] as number;
-          const shortNew =
-            (c[`${r}NewPlace` as keyof GasConstants] as number | undefined) ??
-            (c[r as keyof GasConstants] as number);
-          return k * (longNew - shortNew);
+          const shortKey = `${r}NewPlace` in c ? `${r}NewPlace` : r;
+          const shortNew = c[shortKey as keyof GasConstants] as number;
+          // and its first use is the long tier's key's, not the short one's (efs-gas-model/2: once per distinct key)
+          const first = c.first
+            ? (c.first.keys[`${r}LongNewPlace`] as number) - (c.first.keys[shortKey] as number)
+            : 0;
+          return k * (longNew - shortNew) + first;
         };
         expect(modelGas(acts, total), `${name} all gas`).toBe(
           (v["predicted"] as number) + offset(total),

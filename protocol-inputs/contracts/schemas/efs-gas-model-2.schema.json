@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "efs-gas-model/1",
-  "title": "efs-gas-model/1 \u2014 a per-action gas model of one native-lane publication",
+  "$id": "efs-gas-model/2",
+  "title": "efs-gas-model/2 \u2014 a per-action gas model of one native-lane publication",
   "description": "Written by tools/gas-model.mjs from test/integration/GasModel.t.sol. gas(publication) = fixed + \u03a3 cost(action); PUBLISH new = publishNew[shape] + perWord\u00b7ceil(n/32) + perByte\u00b7n; a first TAG on an n-word topic adds tagLevel terms per proper ancestor. Planning only: eth_estimateGas stays the authority before sending. Includes the 21,000 intrinsic cost and the call's calldata (the measured publications are transactions of their own; the model's note); excludes refunds. profiles.<schedule>.floor carries the kernel's index-floor quote inputs and the kernel's own share (design \u00a710.4); planning the rule a planner sizes a publication by: max(E, V) \u2264 floor(txGasCap \u00d7 (100 \u2212 headroomPercent) / 100).",
   "type": "object",
   "required": [
@@ -17,7 +17,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "efs-gas-model/1"
+      "const": "efs-gas-model/2"
     },
     "note": {
       "type": "string"
@@ -32,6 +32,8 @@
         "marginal",
         "slopes",
         "fixed",
+        "firstUse",
+        "laterProbe",
         "tagLevels"
       ]
     },
@@ -207,13 +209,31 @@
                 "bindBroaderAfterNoLongSamePlace",
                 "restorePropertyLongNewPlace",
                 "restorePropertyLongSamePlace",
+                "first",
+                "laterProbe",
                 "firstWriteSurcharge",
                 "tagLevel"
               ],
               "properties": {
                 "fixed": {
                   "type": "integer",
-                  "description": "The median of 2\u00b7gas(k = 1) \u2212 gas(k = 2) over the anchor pairs only (fit.fixedAnchors, frozen in tools/gas-fit.mjs), so a row added later never changes the price of an existing action; fit.impliedFixedByPair keeps every pair's value."
+                  "description": "The cost of a publication before any indexed action: 2\u00b7gas(k = 1) \u2212 gas(k = 2) of the CREATE pair (fit.fixedFrom). Not the efs-gas-model/1 `fixed` (a median over every kind): a prediction adds the first-use terms (`first`, method.firstUse)."
+                },
+                "first": {
+                  "type": "object",
+                  "description": "First use (method.firstUse): what the first action of a kind costs beyond every later one, added once per distinct constant a publication is priced by; anyIndexed, anyPublish and anyBind are what the kinds of a class share, each added once. A term may be negative.",
+                  "required": ["anyIndexed", "anyPublish", "anyBind", "publishNew", "publishExisting", "reuse", "withdraw"],
+                  "properties": {
+                    "publishNew": {
+                      "type": "object",
+                      "additionalProperties": { "type": "integer" }
+                    }
+                  },
+                  "additionalProperties": { "type": "integer" }
+                },
+                "laterProbe": {
+                  "type": "integer",
+                  "description": "One probe of the index's search of the author's list (laterLists.probeRule)."
                 },
                 "perWord": {
                   "type": "integer"
@@ -510,6 +530,8 @@
                     "publishExisting",
                     "reuse",
                     "create",
+                    "first",
+                    "laterProbe",
                     "firstWriteSurcharge",
                     "tagLevel"
                   ]
@@ -519,18 +541,30 @@
             "fit": {
               "type": "object",
               "required": [
-                "fixedAnchors",
+                "fixedFrom",
+                "sharedByPair",
+                "laterProbe",
                 "publishNewBaseBySize",
                 "impliedFixedByPair",
                 "bytesResiduals"
               ],
               "properties": {
-                "fixedAnchors": {
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "type": "string"
+                "fixedFrom": {
+                  "type": "string",
+                  "description": "The pair whose implied fixed cost is `fixed`."
+                },
+                "sharedByPair": {
+                  "type": "object",
+                  "description": "What two kinds share of their first use, per `cross` row, by class; the class figure is the median of its rows.",
+                  "required": ["publish", "bind", "indexed"],
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": { "type": "integer" }
                   }
+                },
+                "laterProbe": {
+                  "type": "object",
+                  "required": ["low", "high", "statements", "probes"]
                 }
               }
             }
@@ -829,6 +863,8 @@
                     "publishExisting",
                     "reuse",
                     "create",
+                    "first",
+                    "laterProbe",
                     "firstWriteSurcharge",
                     "tagLevel"
                   ]
@@ -838,18 +874,30 @@
             "fit": {
               "type": "object",
               "required": [
-                "fixedAnchors",
+                "fixedFrom",
+                "sharedByPair",
+                "laterProbe",
                 "publishNewBaseBySize",
                 "impliedFixedByPair",
                 "bytesResiduals"
               ],
               "properties": {
-                "fixedAnchors": {
-                  "type": "array",
-                  "minItems": 1,
-                  "items": {
-                    "type": "string"
+                "fixedFrom": {
+                  "type": "string",
+                  "description": "The pair whose implied fixed cost is `fixed`."
+                },
+                "sharedByPair": {
+                  "type": "object",
+                  "description": "What two kinds share of their first use, per `cross` row, by class; the class figure is the median of its rows.",
+                  "required": ["publish", "bind", "indexed"],
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": { "type": "integer" }
                   }
+                },
+                "laterProbe": {
+                  "type": "object",
+                  "required": ["low", "high", "statements", "probes"]
                 }
               }
             }
@@ -1099,9 +1147,10 @@
     "laterLists": {
       "type": "object",
       "description": "The list tiers of later statements (tools/gas-plan.mjs laterKey): the short tier when the author's entry count at the place is known and at most shortTierMaxEntries; otherwise the rows measured at entry claimEntries (the cap of the claim, not a third tier).",
-      "required": ["shortTierMaxEntries", "claimEntries", "rule", "note"],
+      "required": ["shortTierMaxEntries", "claimEntries", "probeRule", "rule", "note"],
       "properties": {
         "shortTierMaxEntries": { "type": "integer" },
+        "probeRule": { "type": "string" },
         "claimEntries": { "type": "integer" },
         "rule": { "type": "string" },
         "note": { "type": "string" }

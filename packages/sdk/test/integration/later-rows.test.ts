@@ -46,6 +46,15 @@ const me = mnemonicToAccount("test test test test test test test test test test 
 let w: Awaited<ReturnType<typeof createWriter>>;
 let E: GasConstants; // the fixture's E constants (prague: all gas)
 let K: GasConstants; // the kernel's shares
+/**
+ * What a plan priced by row `a` costs over one priced by row `b` under table `c`: the rows, and their first-use terms
+ * (efs-gas-model/2: each plan here has one statement of its kind, so each pays its key's first use).
+ */
+const rowDiff = (c: GasConstants, a: string, b: string) => {
+  const v = c as unknown as Record<string, number>;
+  const f = c.first?.keys ?? {};
+  return (v[a] as number) - (v[b] as number) + ((f[a] ?? 0) - (f[b] ?? 0));
+};
 
 type Planned = {
   status: string;
@@ -131,8 +140,8 @@ describe("later statements priced by the list release's rows (fixture)", () => {
   it("a yes after a lone no: bindTagAfterNo, against a restore", async () => {
     await run(planDeny(efs, w, on(1)));
     expect(await yesExtra(1)).toEqual({
-      real: K.bindTagAfterNoLongNewPlace - K.restoreTagLongNewPlace,
-      e: E.bindTagAfterNoLongNewPlace - E.restoreTagLongNewPlace,
+      real: rowDiff(K, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace"),
+      e: rowDiff(E, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace"),
     });
   });
 
@@ -140,8 +149,8 @@ describe("later statements priced by the list release's rows (fixture)", () => {
     await run(planDeny(efs, w, on(2)));
     await run(planUntag(efs, w, on(2)));
     expect(await yesExtra(2)).toEqual({
-      real: K.bindTagAfterNoLongNewPlace - K.restoreTagLongNewPlace,
-      e: E.bindTagAfterNoLongNewPlace - E.historyWordOpen - E.restoreTagLongNewPlace,
+      real: rowDiff(K, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace"),
+      e: rowDiff(E, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace") - E.historyWordOpen,
     });
   });
 
@@ -200,7 +209,7 @@ describe("later statements priced by the list release's rows (fixture)", () => {
     const restore = await planned(label("second"));
     const restoreE = gasOf(await planned(label("second", eVisible())));
     // the same text record either way (published by neither plan: "second" is new to both, so both publish it)
-    expect(restoreE - rebind).toBe(E.restorePropertyLongNewPlace - E.bindPropertyRebind);
+    expect(restoreE - rebind).toBe(rowDiff(E, "restorePropertyLongNewPlace", "bindPropertyRebind"));
     await send(restore);
   });
 
@@ -252,13 +261,13 @@ describe("later statements priced by the list release's rows (fixture)", () => {
     await headStatement(ACTION.UNBIND, a, 0n); // a lone "not this": MASKED, never bound, revision 1
     const afterNo = await edit(a, "lr-edit");
     expect(gasOf(await edit(a, "lr-edit", eVisible())) - fresh).toBe(
-      E.bindHeadAfterNo - E.bindHeadFresh,
+      rowDiff(E, "bindHeadAfterNo", "bindHeadFresh"),
     );
     await send(afterNo); // the validator and the kernel admit a yes after a lone no on HEAD
     await headStatement(ACTION.RELEASE, a, 2n); // your version released: RELEASED, it bound, revision 3
     const restore = await edit(a, "lr-edi2"); // a new revision of the same length
     expect(gasOf(await edit(a, "lr-edi2", eVisible())) - fresh).toBe(
-      E.restoreHead - E.bindHeadFresh,
+      rowDiff(E, "restoreHead", "bindHeadFresh"),
     );
     await send(restore);
   });
@@ -286,8 +295,8 @@ describe("later statements priced by the list release's rows (fixture)", () => {
     const atLone = await both("lone");
     const atGone = await both("gone");
     expect({ real: atLone.real - atGone.real, e: atLone.e - atGone.e }).toEqual({
-      real: K.bindFolderAfterNoLongNewPlace - K.restoreFolderLongNewPlace,
-      e: E.bindFolderAfterNoLongNewPlace - E.restoreFolderLongNewPlace,
+      real: rowDiff(K, "bindFolderAfterNoLongNewPlace", "restoreFolderLongNewPlace"),
+      e: rowDiff(E, "bindFolderAfterNoLongNewPlace", "restoreFolderLongNewPlace"),
     });
   });
 });

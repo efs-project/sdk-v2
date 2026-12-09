@@ -280,18 +280,25 @@ const files = {};
   files["constants.ts"] = src;
 }
 
-// ---- Gas model (release.json gasModel, efs-gas-model/1): planning constants per fee schedule. Every row the
+// ---- Gas model (release.json gasModel, efs-gas-model/2; an edition may still carry /1): planning constants per fee
+// schedule. Every row the
 // splitter prices is required, so a renamed or missing row fails codegen instead of pricing an action at zero.
 {
   const releaseOf = (dir) => JSON.parse(readFileSync(join(dir, "release/release.json"), "utf8"));
   const gasModelOf = (release, where) => {
     const gm = release.gasModel;
-    if (gm?.schema !== "efs-gas-model/1")
-      throw new Error(`codegen: ${where}release.json has no efs-gas-model/1 gasModel`);
+    // /2 (contracts 615b511, the first-use release) adds per-kind first-use terms and the later-probe term; /1 (an
+    // edition measured before it) has neither, and its `fixed` carries one median first use: its own formula.
+    if (gm?.schema !== "efs-gas-model/2" && gm?.schema !== "efs-gas-model/1")
+      throw new Error(`codegen: ${where}release.json has no efs-gas-model/2 (or /1) gasModel`);
     return gm;
   };
   const mainRelease = releaseOf(IN);
   const g = gasModelOf(mainRelease, "");
+  if (g.schema !== "efs-gas-model/2")
+    throw new Error(
+      "codegen: the main snapshot's gas model must be efs-gas-model/2 (the first-use release)",
+    );
   const ROWS = [
     "fixed",
     "perWord",
@@ -389,7 +396,34 @@ const files = {};
     ...NEW_PLACE_ROWS.map((r) => `${r}NewPlace`),
     ...LONG_ROWS.flatMap((r) => [`${r}LongNewPlace`, `${r}LongSamePlace`]),
   ];
-  const constants = (where, c) => {
+  // The keys a /2 schedule's `first` must price (gas/model.json method.firstUse): every key a planner action is priced
+  // by, except CREATE (its first use is `fixed`) and the terms that are not actions.
+  const NOT_ACTIONS = new Set([
+    "fixed",
+    "perWord",
+    "perByte",
+    "create",
+    "firstWriteSurcharge",
+    "historyWordOpen",
+  ]);
+  const FIRST_KEYS = [...ROWS.filter((k) => !NOT_ACTIONS.has(k)), ...TIERS];
+  const firstOf = (where, f, publishNew) => {
+    for (const k of ["anyIndexed", "anyPublish", "anyBind", ...FIRST_KEYS])
+      if (typeof f?.[k] !== "number" || !Number.isFinite(f[k]))
+        throw new Error(`codegen: gasModel ${where}.first.${k} must be a number`);
+    const pn = f.publishNew ?? {};
+    for (const shape of Object.keys(publishNew))
+      if (typeof pn[shape] !== "number" || !Number.isFinite(pn[shape]))
+        throw new Error(`codegen: gasModel ${where}.first.publishNew["${shape}"] must be a number`);
+    return {
+      anyIndexed: f.anyIndexed,
+      anyPublish: f.anyPublish,
+      anyBind: f.anyBind,
+      publishNew: Object.fromEntries(Object.keys(publishNew).map((k) => [k, pn[k]])),
+      keys: Object.fromEntries(FIRST_KEYS.map((k) => [k, f[k]])),
+    };
+  };
+  const constants = (where, c, version) => {
     for (const k of [...ROWS, ...TIERS])
       if (typeof c?.[k] !== "number" || !Number.isFinite(c[k]))
         throw new Error(`codegen: gasModel ${where}.${k} must be a number`);
@@ -401,11 +435,19 @@ const files = {};
     const tl = c.tagLevel ?? {};
     for (const k of TAG_LEVELS)
       if (typeof tl[k] !== "number") throw new Error(`codegen: gasModel ${where}.tagLevel.${k}`);
+    if (version === 2 && (typeof c.laterProbe !== "number" || !Number.isFinite(c.laterProbe)))
+      throw new Error(`codegen: gasModel ${where}.laterProbe must be a number`);
     return Object.fromEntries([
       ...ROWS.map((k) => [k, c[k]]),
       ...TIERS.map((k) => [k, c[k]]),
       ["publishNew", pn],
       ["tagLevel", Object.fromEntries(TAG_LEVELS.map((k) => [k, tl[k]]))],
+      ...(version === 2
+        ? [
+            ["first", firstOf(where, c.first, pn)],
+            ["laterProbe", c.laterProbe],
+          ]
+        : []),
     ]);
   };
   // The kernel's floor inputs, per schedule: every field the planning rule reads is required (formula 3, contracts
@@ -436,7 +478,7 @@ const files = {};
     ]),
   ];
   const FLOOR_FORMULA = 3;
-  const floorOf = (where, f) => {
+  const floorOf = (where, f, version) => {
     const num = (path, v) => {
       if (typeof v !== "number" || !Number.isFinite(v))
         throw new Error(`codegen: gasModel ${where}.${path} must be a number`);
@@ -471,11 +513,12 @@ const files = {};
       },
       dispatchOverhead: num("dispatchOverhead", f?.dispatchOverhead),
       types,
-      kernel: constants(`${where}.kernel`, f?.kernel),
+      kernel: constants(`${where}.kernel`, f?.kernel, version),
     };
   };
   // Every schedule a snapshot's gas model carries, read from `dir` (the main snapshot, or an edition's).
   const schedulesFrom = (dir, g) => {
+    const version = g.schema === "efs-gas-model/2" ? 2 : 1;
     // The fitted model itself (gas/model.json, committed to by release.json gasModel.sha256): the under-prediction
     // maxima the headroom check reads and the list tiers' rule, which the release's copy does not carry.
     const modelBytes = readFileSync(join(dir, g.path ?? "gas/model.json"));
@@ -506,11 +549,11 @@ const files = {};
         throw new Error(`codegen: gasModel schedule ${name} names no hardforks`);
       schedules[name] = {
         hardforks: sch.hardforks,
-        constants: constants(`${name}.constants`, sch.constants),
+        constants: constants(`${name}.constants`, sch.constants, version),
         ...(sch.executionGas
-          ? { executionGas: constants(`${name}.executionGas`, sch.executionGas) }
+          ? { executionGas: constants(`${name}.executionGas`, sch.executionGas, version) }
           : {}),
-        floor: floorOf(`${name}.floor`, sch.floor),
+        floor: floorOf(`${name}.floor`, sch.floor, version),
         // The all-gas error; where the cap counts execution gas only (amsterdam), the execution error the cap
         // condition is tested against (gas/model.json planning.headroomCovers).
         maxAbsErrorPercent: sch.maxAbsErrorPercent,

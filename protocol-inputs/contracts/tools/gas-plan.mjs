@@ -7,7 +7,14 @@
 //
 //   max(E, V) ≤ floor(txGasCap × (100 − headroomPercent) / 100)
 //
-// E = the model's execution estimate (prague: constants; amsterdam: split.executionGas), and V the visible execution
+// E = the model's execution estimate (prague: constants; amsterdam: split.executionGas; `estimate` below):
+//
+//   E = fixed + Σ cost(action) + firstUse + laterProbe × Σ probes        (+ firstWriteSurcharge, + the guard's terms)
+//
+// firstUse (constants.first; firstUse below) is what the FIRST action of each kind costs beyond every later one of its
+// kind, counted once per distinct constant the publication is priced by, with what the kinds share counted once;
+// probes (laterProbes below) are the list-search probes of a short-tier later statement beyond the row's one.
+// V is the visible execution
 // gas the kernel's floor checks need (floor.formula): V = max(K + prefixNeed(P), E) + ceil(F·64/63) + T, where K is the
 // kernel's own execution gas (floor.kernel, the same model fitted with the index's callbacks removed), P and F the
 // kernel's own quote (prefix floor and final reserve) from floor.workModel, floor.limits and floor.types, T the kernel
@@ -97,6 +104,44 @@ export function laterKey(has, a, laterLists) {
   return firstAtPlace && has(`${k}NewPlace`) ? `${k}NewPlace` : k;
 }
 
+/** The first-use class of a constants key (a new PUBLISH shape is written "publishNew <shape>"): "publish" for a new
+ *  PUBLISH shape, a repeat PUBLISH (publishExisting) and a REUSE; null for CREATE (it has no first use: `fixed` is its
+ *  own); "indexed" for WITHDRAW; "bind" for every BIND, UNBIND and RELEASE row. */
+export const firstClass = (key) => (key === "create" ? null : key === "withdraw" ? "indexed"
+  : key === "publishExisting" || key === "reuse" || key.startsWith("publishNew ") ? "publish" : "bind");
+
+/** The first-use cost of one publication (`first` = a constants object's `first`; gas/model.json method.firstUse):
+ *  `keys` are the constants its actions are priced by, a new PUBLISH as "publishNew <shape>", a later statement by
+ *  its laterKey; repeats are ignored. Each distinct key adds first[key] once; first.anyIndexed is added once when any
+ *  key but "create" is present, first.anyPublish once when any PUBLISH or REUSE is, first.anyBind once when any BIND,
+ *  UNBIND or RELEASE is. A term may be negative. */
+export function firstUse(first, keys) {
+  let g = 0;
+  const any = { indexed: false, publish: false, bind: false };
+  for (const k of new Set(keys)) {
+    const cls = firstClass(k);
+    if (!cls) continue;
+    any.indexed = true;
+    if (cls !== "indexed") any[cls] = true;
+    const v = k.startsWith("publishNew ") ? first.publishNew[k.slice("publishNew ".length)] : first[k];
+    assert.ok(Number.isFinite(v), `no first-use term for ${k}`);
+    g += v;
+  }
+  return g + (any.indexed ? first.anyIndexed : 0) + (any.publish ? first.anyPublish : 0) + (any.bind ? first.anyBind : 0);
+}
+
+/** The list-search probes `constants.laterProbe` is charged for on one LATER statement (gas/model.json
+ *  laterLists.probeRule): floor(log2(entries)) when it is priced in the short tier (its `entries` known, from 1 to
+ *  shortTierMaxEntries) by a row that searches the author's list (one with list-tier rows: `<cost>LongNewPlace`), else
+ *  0. The index bisects the list (RealmIndex._entryIndex), at most floor(log2(entries)) + 1 probes; every short-tier row
+ *  is measured with one. A long-tier row is measured at the claim's eleven and takes no term; a re-bind never
+ *  searches. */
+export function laterProbes(has, a, laterLists) {
+  if (a.first || !laterLists || !has(`${a.cost}LongNewPlace`)) return 0;
+  if (!Number.isInteger(a.entries) || a.entries < 1 || a.entries > laterLists.shortTierMaxEntries) return 0;
+  return 31 - Math.clz32(a.entries);
+}
+
 /** Whether a binding's history append opens a word at a statement whose head revision before it is `r`
  *  (`PostingStore._append` opens one when the list's count before the append, the revision before, is 1 or a positive
  *  multiple of 5). */
@@ -167,7 +212,12 @@ export function planner(model, schedule) {
       default: throw new Error(`unknown planner action ${a.kind}`);
     }
   };
-  const estimate = (c, actions, firstWrite) => c.fixed + (firstWrite ? c.firstWriteSurcharge : 0) + actions.reduce((s, a) => s + cost(c, a), 0);
+  /** The constants key a planner action is priced by, as firstUse reads it. */
+  const keyOf = (c, a) => (a.kind === "publish" ? (a.fresh ? `publishNew ${a.shape}` : "publishExisting")
+    : a.kind === "bind" ? laterKey((k) => k in c, a, model.laterLists) : a.kind);
+  const estimate = (c, actions, firstWrite) => c.fixed + (firstWrite ? c.firstWriteSurcharge : 0) + actions.reduce((s, a) => s + cost(c, a), 0)
+    + firstUse(c.first, actions.map((a) => keyOf(c, a)))
+    + c.laterProbe * actions.reduce((s, a) => s + (a.kind === "bind" ? laterProbes((k) => k in c, a, model.laterLists) : 0), 0);
 
   assert.equal(wm.formulaVersion, 3, "gas/model.json: the planner implements work-model formula 3");
   /** Adds one row of the work model (formula 3): First, Rebind or Later, and the surcharge's row of the same class. */
@@ -417,6 +467,44 @@ export function shapes(model) {
   };
 }
 
+/** One statement on the deepest topic of a `depth`-word path, by what exists (a planner picks per ancestor; these are
+ *  the uniform cases). The depth enters the model only here: a first TAG statement files at every proper ancestor
+ *  (`tagLevel`). No other action has a depth term: a later TAG statement, a named entry, a HEAD or PROPERTY bind, a
+ *  label and every PUBLISH cost the same at any depth. */
+export const DEPTH_CASES = {
+  firstTagNothingExists: { what: "a first tag at a position no author has stated, every roll-up list at every ancestor empty", cost: "bindTagFresh", levels: ["mineNew", "sharedNew"] },
+  firstTagListsExist: { what: "a first tag at a position no author has stated, the author's and the shared roll-up lists at every ancestor in use (no fresh word)", cost: "bindTagFresh", levels: ["mineExisting", "sharedExisting"] },
+  firstYesPositionExists: { what: "a first yes at a position another author has stated, the author's roll-up lists empty, the shared ones in use", cost: "bindTagSecondAuthor", levels: ["mineNew", "sharedExisting"] },
+  firstYesEverythingExists: { what: "a first yes at a position another author has stated, every roll-up list in use", cost: "bindTagSecondAuthor", levels: ["mineExisting", "sharedExisting"] },
+};
+/** The search stops here; a case that still fits is reported with `reachedSearchLimit`. */
+export const DEPTH_SEARCH_LIMIT = 4096;
+
+/** Per schedule and case, the deepest path one publication of ONE such statement is planned for by the rule (the
+ *  principal has written before), with the rule's figures there and at one word more. The tagLevel terms are measured
+ *  on 2-word and 6-word topics and validated to 64 words; past that the figure is the model's straight line. */
+export function deepestPaths(model) {
+  const out = {};
+  for (const schedule of Object.keys(model.profiles)) {
+    const pl = planner(model, schedule);
+    const rows = {};
+    for (const [name, c] of Object.entries(DEPTH_CASES)) {
+      const at = (depth) => pl.check([{ kind: "bind", cost: c.cost, first: true, levels: depth > 1 ? Object.fromEntries(c.levels.map((k) => [k, depth - 1])) : {} }]);
+      assert.ok(at(1).fits, `${schedule} ${name}: the rule plans no such statement at a one-word path`);
+      let depth = 1;
+      while (depth < DEPTH_SEARCH_LIMIT && at(depth + 1).fits) depth++;
+      const pick = (v) => ({ E: v.E, K: v.K, V: v.V });
+      const next = at(depth + 1);
+      rows[name] = {
+        what: c.what, cost: c.cost, levels: c.levels, depth, budget: at(depth).budget, ...pick(at(depth)),
+        ...(next.fits ? { reachedSearchLimit: true } : { next: { depth: depth + 1, refused: next.refused, ...pick(next) } }),
+      };
+    }
+    out[schedule] = rows;
+  }
+  return out;
+}
+
 /** test/vectors/floor-plan.json: per schedule and shape, the largest planned count and the rule's figures for it and for
  *  one unit more (which the rule must refuse, or which exceeds the action limit). */
 export function planVectors(model) {
@@ -443,5 +531,6 @@ export function planVectors(model) {
     }
     out.schedules[schedule] = rows;
   }
+  out.deepestPaths = deepestPaths(model);
   return out;
 }

@@ -119,11 +119,15 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // 0.9710 (9.68%, tag releases at entry 47 across topics; headroom needed 12.5%), amsterdam 0.9781 (10.52% of
     // execution gas, create file lists exist; needed 13.2%), 0.22 points from firing. At 6d11858 they were 0.9710
     // (9.69%) and 0.9792 (10.65%); at 3ca53ba amsterdam was 0.9789 (10.62%). At 382ca33 (the shared-paths release)
-    // amsterdam is 0.9871 (11.58%: a file at a path registered in the same publication; needed 14.0%), past its
-    // tripwire: reported to the PM 2026-12-08.
-    expect(at("prague")?.fraction).toBeCloseTo(0.971, 3);
-    expect(at("amsterdam")?.fraction).toBeCloseTo(0.9871, 4);
-    expect([at("prague")?.neededPercent, at("amsterdam")?.neededPercent]).toEqual([12.5, 14]);
+    // amsterdam was 0.9871 (11.58%: a file at a path registered in the same publication; needed 14.0%), past its
+    // tripwire: reported to the PM 2026-12-08. At 615b511 (the first-use release, efs-gas-model/2: each kind's first
+    // use priced, so a publication of several kinds is no longer missing their cold state) prague is 0.9154 (3.15%;
+    // needed 6.9%) and amsterdam 0.9178 (3.43% of execution gas; needed 7.2%). The shanghai edition (still
+    // efs-gas-model/1) is 0.9678 (9.31%).
+    expect(at("prague")?.fraction).toBeCloseTo(0.9154, 4);
+    expect(at("amsterdam")?.fraction).toBeCloseTo(0.9178, 4);
+    expect(at("shanghai")?.fraction).toBeCloseTo(0.9678, 4);
+    expect([at("prague")?.neededPercent, at("amsterdam")?.neededPercent]).toEqual([6.9, 7.2]);
     expect(at("prague")?.fraction).toBeLessThan(0.98);
     expect(at("amsterdam")?.fraction).toBeLessThan(0.98);
   });
@@ -150,15 +154,17 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // under-predictions to 9.14 (all gas) and 11.58 (execution gas), and prague's maxAbs 11.15 -> 11.14.
     // Since the list release maxAbs is the larger of under- and over-prediction: amsterdam's 18.42 is an
     // over-prediction of all gas (tag restores at revision 5), which plans below the cap, never above it.
+    // The first-use release (615b511, item 87) moved them again: amsterdam under 3.43 (execution) and 4.45 (all gas),
+    // over 12.78 and 18.03; prague under 3.15, over 10.01.
     expect(vendored["amsterdam"]).toMatchObject({
-      maxUnderExecutionErrorPercent: 11.58,
-      maxUnderErrorPercent: 9.14,
-      maxAbsExecutionErrorPercent: 13.89, // an over-prediction: plans below the cap, never above it
-      maxAbsErrorPercent: 18.42,
+      maxUnderExecutionErrorPercent: 3.43,
+      maxUnderErrorPercent: 4.45,
+      maxAbsExecutionErrorPercent: 12.78, // an over-prediction: plans below the cap, never above it
+      maxAbsErrorPercent: 18.03,
     });
     expect(vendored["prague"]).toMatchObject({
-      maxUnderErrorPercent: 9.68,
-      maxAbsErrorPercent: 11.14,
+      maxUnderErrorPercent: 3.15,
+      maxAbsErrorPercent: 10.01,
     });
     // Figures far over the headroom change nothing while the under-prediction the cap counts fits.
     const others = {

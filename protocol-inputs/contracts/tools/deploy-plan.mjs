@@ -538,7 +538,8 @@ const FAMILY_TABLE = [
 const SALT0 = ZERO;
 const create2From = (factory) => (initcode) => getContractAddress({ opcode: "CREATE2", from: factory, salt: SALT0, bytecode: initcode });
 const createAt = (from, nonce) => getContractAddress({ opcode: "CREATE", from, nonce: BigInt(nonce) });
-const deployData = (name, args = []) => {
+/** The initcode of a release unit: its creation bytecode, then its constructor arguments. */
+export const deployData = (name, args = []) => {
   const a = artifact(name, { file: UNITS[name] });
   return args.length ? encodeDeployData({ abi: a.abi, bytecode: a.bytecode, args }) : a.bytecode;
 };

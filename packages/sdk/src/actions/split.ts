@@ -6,7 +6,12 @@
 //
 // A publication is planned when it is inside the Realm's limits (actions, bind-kind actions, summed PUBLISH body
 // bytes) and max(E, V) ≤ ⌊txGasCap × (100 − headroomPercent) / 100⌋, on the chain's fee schedule:
-//   E  the model's execution estimate: fixed + Σ actions (+ the first-write surcharge on a principal's first write);
+//   E  the model's execution estimate: fixed + Σ actions + firstUse (+ the first-write surcharge on a principal's first
+//      write); firstUse (efs-gas-model/2, contracts 615b511) is what the FIRST action of each kind costs beyond the
+//      later ones, once per distinct constants key, plus the shared anyIndexed / anyPublish / anyBind terms. A schedule
+//      measured before it (an edition on efs-gas-model/1) has no first-use terms: its `fixed` carries one median first
+//      use, its own formula. The later-probe term (laterProbe × ⌊log2 entries⌋) applies only in the short tier, with
+//      a known entry count, which this SDK never claims, so it is always zero here;
 //   V  the visible gas the kernel's floor checks need: max(K + prefixNeed(P), E) + ⌈F·64/63⌉ + kernelTail, where K is
 //      the kernel's own share of E (floor.kernel, the same model with the index's callbacks removed), and P and F the
 //      kernel's own quote (prefix floor, final reserve) from the work model (formula 3).
@@ -155,6 +160,24 @@ export interface GasConstants extends Readonly<Record<TierConstant, number>> {
    * can't price a guarded publication (MISUSE).
    */
   guard?: GuardTerms;
+  /** The first-use terms (efs-gas-model/2); absent on a schedule measured before them (efs-gas-model/1). */
+  first?: FirstUse;
+  /** The short tier's list-probe term (efs-gas-model/2); never charged here (the SDK never claims an entry count). */
+  laterProbe?: number;
+}
+
+/**
+ * The first-use terms of one table (gas/model.json method.firstUse; gas-plan.mjs `firstUse`): `keys[k]` for the
+ * constants key `k` an action is priced by, `publishNew[shape]` for a new PUBLISH, each added once per distinct key;
+ * then `anyIndexed` once when any action but CREATE is present, `anyPublish` once with any PUBLISH or REUSE, `anyBind`
+ * once with any BIND, UNBIND or RELEASE. A term may be negative.
+ */
+export interface FirstUse {
+  anyIndexed: number;
+  anyPublish: number;
+  anyBind: number;
+  publishNew: Readonly<Record<string, number>>;
+  keys: Readonly<Record<string, number>>;
 }
 
 /**
@@ -582,14 +605,80 @@ const placeOf = (a: PlannedAction): string =>
 
 /** Each action's model gas in order, each later statement priced first at its place or not, within this list. */
 function actionGases(actions: readonly PlannedAction[], m: GasConstants): number[] {
+  const at = firstAtPlaces(actions);
+  return actions.map((a, i) => actionGas(a, m, at[i]));
+}
+
+/** For each action, whether it is the first later statement at its place in the list (true for every other action). */
+function firstAtPlaces(actions: readonly PlannedAction[]): boolean[] {
   const places = new Set<string>();
   return actions.map((a) => {
-    if (!isBindLike(a.action.kind) || firstStatement(a)) return actionGas(a, m);
+    if (!isBindLike(a.action.kind) || firstStatement(a)) return true;
     const place = placeOf(a);
-    const firstAtPlace = !places.has(place);
+    const first = !places.has(place);
     places.add(place);
-    return actionGas(a, m, firstAtPlace);
+    return first;
   });
+}
+
+type FirstClass = "publish" | "indexed" | "bind";
+/**
+ * The publication's first-use gas under table `m` (gas-plan.mjs `firstUse`), 0 on a table without first-use terms.
+ * Each action's key is the one actionGas prices it by. An action whose key the plan doesn't know (a PUBLISH of an
+ * unknown shape, a bind-kind action without its row, an unknown kind) takes the dearest term it could have, counted
+ * on its own: never less than the real key's.
+ */
+export function firstUseGas(actions: readonly PlannedAction[], m: GasConstants): number {
+  const f = m.first;
+  if (!f) return 0;
+  const term = (k: string): number => {
+    const v = k.startsWith("publishNew ") ? f.publishNew[k.slice(11)] : f.keys[k];
+    if (typeof v !== "number")
+      throw new EfsFault("INVARIANT", `the gas model has no first-use term for ${k}`);
+    return v;
+  };
+  const keys = new Set<string>();
+  const any = { indexed: false, publish: false, bind: false };
+  let unknown = 0;
+  const add = (cls: FirstClass, k: string | readonly string[]) => {
+    any.indexed = true;
+    if (cls !== "indexed") any[cls] = true;
+    if (typeof k === "string") keys.add(k);
+    else unknown += Math.max(...k.map(term));
+  };
+  const at = firstAtPlaces(actions);
+  /** The action's class and key (or its candidate keys when the plan doesn't know which), null for CREATE. */
+  const keyOf = (a: PlannedAction, i: number): [FirstClass, string | readonly string[]] | null => {
+    const k = a.action.kind;
+    if (k === ACTION.CREATE) return null;
+    if (k === ACTION.PUBLISH) {
+      if (a.exists) return ["publish", "publishExisting"];
+      if (a.shape !== undefined && a.shape in f.publishNew)
+        return ["publish", `publishNew ${a.shape}`];
+      return ["publish", Object.keys(f.publishNew).map((x) => `publishNew ${x}`)];
+    }
+    if (k === ACTION.REUSE) return ["publish", "reuse"];
+    if (k === ACTION.WITHDRAW) return ["indexed", "withdraw"];
+    if (isBindLike(k)) {
+      const later = !firstStatement(a);
+      const first = at[i] as boolean;
+      if (a.bindRow !== undefined) return ["bind", tierKey(a.bindRow, later, first)];
+      return ["bind", rows(k).flatMap((r) => [r, tierKey(r, later, first)])];
+    }
+    return ["bind", Object.keys(f.keys)]; // an unknown kind: the dearest term of any
+  };
+  for (const [i, a] of actions.entries()) {
+    const ck = keyOf(a, i);
+    if (ck) add(ck[0], ck[1]);
+  }
+  let g = unknown;
+  for (const k of keys) g += term(k);
+  return (
+    g +
+    (any.indexed ? f.anyIndexed : 0) +
+    (any.publish ? f.anyPublish : 0) +
+    (any.bind ? f.anyBind : 0)
+  );
 }
 
 /** The guarded heads a list of actions carries, in order. */
@@ -629,7 +718,7 @@ export function modelGas(
   m: GasConstants,
   firstWrite = false,
 ): number {
-  let gas = m.fixed + (firstWrite ? m.firstWriteSurcharge : 0);
+  let gas = m.fixed + (firstWrite ? m.firstWriteSurcharge : 0) + firstUseGas(actions, m);
   for (const g of actionGases(actions, m)) gas += g;
   gas += guardGasOf(guardShapeOf(actions), m);
   return Math.round(gas);
@@ -644,7 +733,7 @@ export function publicationGas(
   m: GasConstants,
   firstWrite = false,
 ): number {
-  let gas = m.fixed + INTRINSIC + CALL_OVERHEAD_BYTES * NONZERO_BYTE;
+  let gas = m.fixed + firstUseGas(actions, m) + INTRINSIC + CALL_OVERHEAD_BYTES * NONZERO_BYTE;
   if (firstWrite) gas += Math.max(0, m.firstWriteSurcharge);
   const each = actionGases(actions, m);
   actions.forEach((a, i) => {

@@ -517,7 +517,11 @@ export async function runPlanSteps({ plan, pub, sender, send, onStep = () => {} 
       why = "the ledger is past revision 0";
     } else if (step.id === "G20b") {
       if ((await read(pub, ledger, "LedgerCore", "revision")) === 1) receipt = await tx(step);
-      assert.equal(await read(pub, ledger, "LedgerCore", "revision"), plan.activation.revision, "G20b revision");
+      const revision = await read(pub, ledger, "LedgerCore", "revision");
+      // a Realm past the plan's last revision was upgraded after its deployment: this plan no longer describes it
+      assert.equal(revision, plan.activation.revision, revision > plan.activation.revision
+        ? `G20b revision: the Realm is at revision ${revision}, past this plan's ${plan.activation.revision}. It was upgraded after its deployment (tools/efs-upgrade.mjs), and this tool describes the deployment only: the Realm's manifest is the one the last upgrade wrote. Nothing more is sent, and no manifest is changed`
+        : "G20b revision");
       assert.equal(await read(pub, ledger, "LedgerCore", "executionSet"), plan.activation.expectedExecutionSet, "G20b executionSet");
       why = `the ledger is at revision ${plan.activation.revision}`;
     } else if (["R3", "R4", "R9", "R10", "R11"].includes(step.id)) {

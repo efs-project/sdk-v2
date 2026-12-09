@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   type BindRow,
   budgetOf,
+  firstUseGas,
   floorMismatch,
   type GasModel,
   gasPlanFor,
@@ -132,8 +133,14 @@ describe("splitPublications", () => {
     expect(publicationGas([publish(8192, "files-bytes/1", { exists: true })], MODEL)).toBeLessThan(
       publicationGas([publish(8192)], MODEL),
     );
-    expect(publicationGas([publish(96, "no-such-shape")], MODEL)).toBe(
-      publicationGas([publish(96, "files-span/1")], MODEL),
+    // Its action at the dearest shape's price, and its first use at the dearest first-use term (efs-gas-model/2):
+    // never below any known shape.
+    const unknown = publicationGas([publish(96, "no-such-shape")], MODEL);
+    for (const shape of Object.keys(MODEL.publishNew))
+      expect(unknown).toBeGreaterThanOrEqual(publicationGas([publish(96, shape)], MODEL));
+    expect(unknown - firstUseGas([publish(96, "no-such-shape")], MODEL)).toBe(
+      publicationGas([publish(96, "files-span/1")], MODEL) -
+        firstUseGas([publish(96, "files-span/1")], MODEL),
     );
   });
 
@@ -155,7 +162,9 @@ describe("splitPublications", () => {
       ...plain(ACTION.BIND),
       ...(row ? { bindRow: row } : {}),
     });
-    const g = (a: PlannedAction) => publicationGas([a], MODEL) - publicationGas([], MODEL);
+    // The action's own price (its first use is tested on its own, below).
+    const g = (a: PlannedAction) =>
+      publicationGas([a], MODEL) - publicationGas([], MODEL) - firstUseGas([a], MODEL);
     expect(g(head("bindHeadRebind"))).toBeLessThan(g(head("bindHeadFresh")));
     // No row: the dearest BIND row there is, tag rows included.
     const rows = [
@@ -194,7 +203,8 @@ describe("the list tiers: every later statement at the long tier, first at its p
     firstStatement: first,
   });
   /** What modelGas charges for these actions above the fixed term. */
-  const priced = (list: PlannedAction[]) => modelGas(list, C) - Math.round(C.fixed);
+  const priced = (list: PlannedAction[]) =>
+    modelGas(list, C) - Math.round(C.fixed + firstUseGas(list, C));
   const mask = (p: number, q: number) => at(ACTION.UNBIND, "unbindTag", p, q);
 
   it("a later statement whose row has long tiers: LongNewPlace when first at its place, LongSamePlace after", () => {
@@ -264,7 +274,12 @@ describe("the list tiers: every later statement at the long tier, first at its p
     for (const p of r.parts) {
       const n = p.actions.length;
       expect(p.rule.E).toBe(
-        Math.round(C.fixed + C.unbindTagLongNewPlace + (n - 1) * C.unbindTagLongSamePlace),
+        Math.round(
+          C.fixed +
+            firstUseGas(p.actions, C) +
+            C.unbindTagLongNewPlace +
+            (n - 1) * C.unbindTagLongSamePlace,
+        ),
       );
     }
   });
@@ -420,11 +435,11 @@ const FLOORED = {
 const releases = (n: number) => Array.from({ length: n }, () => plain(ACTION.RELEASE));
 
 describe("the kernel's floor (formula 3)", () => {
-  it("a 64-entry remove is 54 + 10 on prague: bound by the floor V, as contracts 04526b1 item 51 says (58 at 6d11858, 64 at 3ca53ba)", () => {
+  it("a 64-entry remove is 55 + 9 on prague: bound by the floor V (54 + 10 at 04526b1 item 51, 58 at 6d11858, 64 at 3ca53ba; 615b511 item 87: tagReleases 54 -> 55)", () => {
     const limits = { ...LIMITS, maxBindsPerPublication: 64 };
     const r = splitPublications(releases(64), { model: FLOORED, limits, txGasCap: CAP });
     if (!r.ok) throw new Error(r.reason.code);
-    expect(r.parts.map((p) => p.actions.length)).toEqual([54, 10]);
+    expect(r.parts.map((p) => p.actions.length)).toEqual([55, 9]);
     const rule = r.parts[0]?.rule;
     expect(rule?.V).toBeGreaterThan(rule?.E ?? 0);
     expect(Math.max(rule?.E ?? 0, rule?.V ?? 0)).toBeLessThanOrEqual(r.budget);
@@ -611,5 +626,75 @@ describe("the kernel's floor (formula 3)", () => {
     expect(priceAsNew(1)).toBe(true);
     expect(priceAsNew(2)).toBe(false);
     expect(priceAsNew(10)).toBe(true);
+  });
+});
+
+describe("first use (efs-gas-model/2, contracts 615b511 items 85 to 87; gas-plan.mjs firstUse)", () => {
+  const X = GAS_SCHEDULES.amsterdam.executionGas as unknown as GasModel;
+  const F = (X as { first: NonNullable<GasModel["first"]> }).first;
+  const bind = (row: BindRow): PlannedAction => ({
+    ...plain(ACTION.BIND),
+    bindRow: row,
+    firstStatement: true,
+  });
+  // tools/RELEASE.md's worked example, amsterdam execution gas: "create file" is CREATE, PUBLISH root form 0 (82 bytes),
+  // PUBLISH name (10 bytes), BIND HEAD, BIND FOLDER.
+  const createFile = [
+    plain(ACTION.CREATE),
+    publish(82, "files-root/1 form 0"),
+    publish(10, "files-name/3"),
+    bind("bindHeadFresh"),
+    bind("bindFolderFreshFile"),
+  ];
+
+  it("the release's worked example: 233,310 on amsterdam's execution gas", () => {
+    expect(firstUseGas(createFile, X)).toBe(233_310);
+    expect(modelGas(createFile, X)).toBe(1_346_787);
+  });
+
+  it("each distinct key once; the shared terms once each; CREATE alone has none", () => {
+    expect(firstUseGas([plain(ACTION.CREATE)], X)).toBe(0);
+    const two = firstUseGas([bind("bindHeadFresh"), bind("bindHeadFresh")], X);
+    expect(two).toBe(firstUseGas([bind("bindHeadFresh")], X));
+    expect(two).toBe((F.keys["bindHeadFresh"] as number) + F.anyIndexed + F.anyBind);
+    expect(firstUseGas([publish(10, "files-name/3"), plain(ACTION.REUSE)], X)).toBe(
+      (F.publishNew["files-name/3"] as number) +
+        (F.keys["reuse"] as number) +
+        F.anyIndexed +
+        F.anyPublish,
+    );
+    expect(firstUseGas([plain(ACTION.WITHDRAW)], X)).toBe(
+      (F.keys["withdraw"] as number) + F.anyIndexed,
+    );
+    expect(firstUseGas([publish(10, "files-name/3", { exists: true })], X)).toBe(
+      (F.keys["publishExisting"] as number) + F.anyIndexed + F.anyPublish,
+    );
+  });
+
+  it("a later statement's first use is its tier's key, as its own price is", () => {
+    const later = (row: BindRow): PlannedAction => ({
+      ...plain(ACTION.UNBIND),
+      bindRow: row,
+      firstStatement: false,
+    });
+    expect(firstUseGas([later("unbindTag")], X)).toBe(
+      (F.keys["unbindTagLongNewPlace"] as number) + F.anyIndexed + F.anyBind,
+    );
+  });
+
+  it("an unknown key takes the dearest term it could have, counted on its own", () => {
+    const bare = plain(ACTION.BIND);
+    expect(firstUseGas([bare], X)).toBeGreaterThanOrEqual(firstUseGas([bind("bindHeadFresh")], X));
+    const dearestShape = Math.max(...Object.values(F.publishNew));
+    expect(firstUseGas([publish(10, "no-such-shape")], X)).toBe(
+      dearestShape + F.anyIndexed + F.anyPublish,
+    );
+  });
+
+  it("a table without first-use terms (an efs-gas-model/1 edition) adds none: its fixed carries the median", () => {
+    const old = { ...X } as GasModel;
+    delete (old as { first?: unknown }).first;
+    expect(firstUseGas(createFile, old)).toBe(0);
+    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 233_310);
   });
 });
