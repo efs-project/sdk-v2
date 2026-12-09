@@ -16,7 +16,6 @@
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type Basis, onEndpoint, type Step } from "../../chain/pool.js";
 import type { RpcOutcome } from "../../chain/rpc.js";
-import type { Efs } from "../../client.js";
 import { type CallOpts, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, lower } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
@@ -28,6 +27,7 @@ import {
   type KnownGate,
 } from "./chains.js";
 import { biomapperLogAbi } from "./check.js";
+import type { CountSide } from "./count.js";
 import { generationOfScope } from "./poll.js";
 
 /** What a poll's gate is, as far as this SDK can vouch (see the rules above). */
@@ -164,17 +164,18 @@ function codeHash(out: RpcOutcome | undefined): Step<Hex | null> {
 }
 
 /**
- * @internal Every fact the label needs, in one batch at the basis, then decideLabel. A read that fails on every
- * endpoint is UNKNOWN with its reason (R4).
+ * @internal Every fact the label needs, in one batch at the basis, then decideLabel. Read on the chain the poll is
+ * counted on (`side`: the client's own, or a count reader's), at a basis of that chain, so R1 to R4 hold there: its
+ * node, its codes, its generations. A read that fails on every endpoint is UNKNOWN with its reason (R4).
  */
 export async function readLabel(
-  efs: Efs,
+  side: CountSide,
   target: { gate: Address; scope: Hex; counter?: Address | undefined },
   basis: Basis,
   o: CallOpts & { known?: KnownLists } = {},
 ): Promise<LabelRead> {
   const gates = o.known?.gates ?? KNOWN_GATES;
-  const chainId = efs.deployment.chainId;
+  const chainId = side.chainId;
   const gate = lower(target.gate);
   const counter = target.counter === undefined ? undefined : lower(target.counter);
   const listed = listedAt(chainId, gate, gates);
@@ -184,7 +185,7 @@ export async function readLabel(
   const g = generationOfScope(target.scope);
   let requests = 0;
   const r = await onEndpoint(
-    efs._internal.pool,
+    side.pool,
     async (s): Promise<Step<Read>> => {
       requests++;
       const at = { blockHash: basis.blockHash, requireCanonical: true };

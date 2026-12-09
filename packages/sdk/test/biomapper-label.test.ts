@@ -14,7 +14,13 @@ import type { Basis } from "../src/chain/pool.ts";
 import { createEfs } from "../src/client.ts";
 import type { Address, Hex } from "../src/core/hex.ts";
 import { KNOWN_COUNTERS, KNOWN_GATES } from "../src/integrations/biomapper/chains.ts";
-import { decideLabel, type LabelFacts, readLabel } from "../src/integrations/biomapper/label.ts";
+import { type CountSide, countSide } from "../src/integrations/biomapper/count.ts";
+import {
+  decideLabel,
+  type KnownLists,
+  type LabelFacts,
+  readLabel,
+} from "../src/integrations/biomapper/label.ts";
 import { scopeOfGeneration } from "../src/integrations/biomapper/poll.ts";
 
 const art = JSON.parse(
@@ -53,9 +59,49 @@ const verified: LabelFacts = {
 };
 const with_ = (p: Partial<LabelFacts>): LabelFacts => ({ ...verified, ...p });
 
+/**
+ * R1's machinery is tested on a list where Testnet 5's Biomapper entries are VERIFIED_HUMANS, as they were before the
+ * PM's 2026-12-08 ruling: the shipped list now lowers them to TEST (Humanode: Testnet 5's Biomapper is not a real
+ * check), and mainnet's counter and gate are not listed until James's deploy. The shipped list is tested below.
+ */
+const R1_LIST: KnownLists = {
+  gates: KNOWN_GATES.map((g) =>
+    g.chainId === T5
+      ? { ...g, label: "VERIFIED_HUMANS" as const, name: "Humanode Biomapper (Testnet 5)" }
+      : g,
+  ),
+};
+const decide = (f: LabelFacts) => decideLabel(f, R1_LIST);
+
+describe("the shipped list (PM ruling 2026-12-08): Testnet 5's Biomapper is a test network's, never VERIFIED_HUMANS", () => {
+  it("every fact of R1 holding on Testnet 5 is TEST, named as a test network's", () => {
+    expect(decideLabel(verified)).toEqual({
+      label: "TEST",
+      kind: "eligibility",
+      name: "Humanode Testnet 5 Biomapper (a test network's: not a real uniqueness check)",
+    });
+    const tags = {
+      ...verified,
+      gate: { address: LOG, codehash: REAL_LOG_HASH },
+      counter: undefined,
+      log: undefined,
+    };
+    expect(decideLabel(tags)).toMatchObject({ label: "TEST", kind: "biomapper-log" });
+    expect(KNOWN_GATES.filter((g) => g.chainId === T5).map((g) => g.label)).toEqual([
+      "TEST",
+      "TEST",
+    ]);
+  });
+  it("only mainnet's own log stays VERIFIED_HUMANS (its counter and gate wait on the deploy)", () => {
+    expect(
+      KNOWN_GATES.filter((g) => g.label === "VERIFIED_HUMANS").map((g) => [g.chainId, g.address]),
+    ).toEqual([[5234, "0x877bb6c2d22918563c4688e68b62c2f678cc0bfd"]]);
+  });
+});
+
 describe("decideLabel: R1, every fact or no badge", () => {
   it("all of R1 holding is VERIFIED_HUMANS, with the generation and whether it is current", () => {
-    expect(decideLabel(verified)).toEqual({
+    expect(decide(verified)).toEqual({
       label: "VERIFIED_HUMANS",
       kind: "eligibility",
       name: "Humanode Biomapper (Testnet 5)",
@@ -63,9 +109,7 @@ describe("decideLabel: R1, every fact or no badge", () => {
       currentGeneration: true,
     });
     // an ended generation is still real (it has a successor): verified, and said not to be current
-    expect(
-      decideLabel(with_({ generation: { head: GEN + 10n, nextPtr: GEN + 10n } })),
-    ).toMatchObject({
+    expect(decide(with_({ generation: { head: GEN + 10n, nextPtr: GEN + 10n } }))).toMatchObject({
       label: "VERIFIED_HUMANS",
       currentGeneration: false,
     });
@@ -99,17 +143,17 @@ describe("decideLabel: R1, every fact or no badge", () => {
   ];
   for (const [name, broken] of fails)
     it(`${name}: not VERIFIED_HUMANS`, () => {
-      const l = decideLabel(with_(broken));
+      const l = decide(with_(broken));
       expect(l.label).not.toBe("VERIFIED_HUMANS");
       expect(l.label).toBe("CUSTOM");
     });
 
   it("the stand-in on a local chain with Testnet 5's id: the gate and the bare log are both CUSTOM", () => {
     const local = with_({ log: { address: LOG, codehash: MOCK_LOG_HASH }, client: "anvil/v1.4.3" });
-    expect(decideLabel(local)).toEqual({ label: "CUSTOM", kind: "eligibility" });
+    expect(decide(local)).toEqual({ label: "CUSTOM", kind: "eligibility" });
     // a tags poll whose gate is the log itself, the mock's code at the real address
     expect(
-      decideLabel({
+      decide({
         ...local,
         gate: { address: LOG, codehash: MOCK_LOG_HASH },
         counter: undefined,
@@ -124,10 +168,10 @@ describe("decideLabel: R1, every fact or no badge", () => {
       counter: undefined,
       log: undefined,
     });
-    expect(decideLabel(tags)).toMatchObject({ label: "VERIFIED_HUMANS", kind: "biomapper-log" });
-    expect(decideLabel({ ...tags, client: "anvil/v1.4.3" }).label).toBe("CUSTOM");
+    expect(decide(tags)).toMatchObject({ label: "VERIFIED_HUMANS", kind: "biomapper-log" });
+    expect(decide({ ...tags, client: "anvil/v1.4.3" }).label).toBe("CUSTOM");
     // no counter to pin the chain: the gate's own entry must
-    expect(decideLabel({ ...tags, chainId: 31337 }).label).toBe("CUSTOM");
+    expect(decide({ ...tags, chainId: 31337 }).label).toBe("CUSTOM");
   });
 });
 
@@ -138,20 +182,20 @@ describe("decideLabel: R2 and R3", () => {
       gate: { address: TEST_GATE, codehash: TEST_HASH },
       log: undefined,
     });
-    expect(decideLabel(t)).toEqual({
+    expect(decide(t)).toEqual({
       label: "TEST",
       kind: "eligibility",
       name: expect.any(String),
     });
     // a counter that is not GatedPoll's code could report anything: no label at all
-    expect(decideLabel({ ...t, counter: { address: OTHER, codehash: OTHER_HASH } })).toEqual({
+    expect(decide({ ...t, counter: { address: OTHER, codehash: OTHER_HASH } })).toEqual({
       label: "CUSTOM",
       kind: "eligibility",
     });
   });
   it("R3: any other gate is CUSTOM", () => {
     expect(
-      decideLabel(with_({ gate: { address: OTHER, codehash: OTHER_HASH }, log: undefined })),
+      decide(with_({ gate: { address: OTHER, codehash: OTHER_HASH }, log: undefined })),
     ).toEqual({
       label: "CUSTOM",
     });
@@ -250,7 +294,9 @@ describe("readLabel: every fact read at the basis; a failed read is UNKNOWN (R4)
   });
   it("all reads answering, all of R1 holding: VERIFIED_HUMANS, codes reported", async () => {
     const { efs, seen } = endpoint();
-    const r = await readLabel(efs, target, BASIS);
+    const r = await readLabel(countSide(efs, T5, undefined, "test") as CountSide, target, BASIS, {
+      known: R1_LIST,
+    });
     expect(r.label).toMatchObject({
       label: "VERIFIED_HUMANS",
       generation: GEN,
@@ -261,16 +307,31 @@ describe("readLabel: every fact read at the basis; a failed read is UNKNOWN (R4)
     expect(seen).toContain("web3_clientVersion");
   });
   it("the stand-in: the mock's code at the real log's address is not VERIFIED_HUMANS", async () => {
-    const r = await readLabel(endpoint("mock").efs, target, BASIS);
+    const r = await readLabel(
+      countSide(endpoint("mock").efs, T5, undefined, "test") as CountSide,
+      target,
+      BASIS,
+      { known: R1_LIST },
+    );
     expect(r.label).toEqual({ label: "CUSTOM", kind: "eligibility" });
   });
   it("anvil answering web3_clientVersion is not VERIFIED_HUMANS", async () => {
-    const r = await readLabel(endpoint("anvil").efs, target, BASIS);
+    const r = await readLabel(
+      countSide(endpoint("anvil").efs, T5, undefined, "test") as CountSide,
+      target,
+      BASIS,
+      { known: R1_LIST },
+    );
     expect(r.label).toEqual({ label: "CUSTOM", kind: "eligibility" });
   });
   for (const fault of ["client", "code", "head", "item"] as const)
     it(`the ${fault} read failing: UNKNOWN, never a weaker label`, async () => {
-      const r = await readLabel(endpoint(fault).efs, target, BASIS);
+      const r = await readLabel(
+        countSide(endpoint(fault).efs, T5, undefined, "test") as CountSide,
+        target,
+        BASIS,
+        { known: R1_LIST },
+      );
       expect(r.label).toMatchObject({ label: "UNKNOWN", reason: { code: expect.any(String) } });
       expect(r.gate).toEqual({ address: GATE });
     });

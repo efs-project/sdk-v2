@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: MIT
+// A poll counted on another chain (PM 2026-12-08), on two local chains: the files chain is the fixture (the library,
+// the poll file, its choices), and the count chain is a second anvil with Testnet 5's chain id, holding Humanode's
+// mock at the Biomapper addresses (the stand-in), GatedPoll and its gates at their CREATE2 addresses. Nothing here
+// reaches a live chain. Votes go through EIP-1193 wallets the node signs for (anvil_impersonateAccount: no key).
+// Accounts 157 and 158 of anvil's public mnemonic publish; the voters are impersonated.
+import { type ChildProcess, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { keccak256, toHex } from "viem";
+import { mnemonicToAccount } from "viem/accounts";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { createEfs } from "../../src/client.ts";
+import { EfsFault } from "../../src/core/errors.ts";
+import type { Address, Hex, RecordId } from "../../src/core/hex.ts";
+import { type FileRef, openFile } from "../../src/files/bytes.ts";
+import { planCreateFile } from "../../src/files/entries.ts";
+import type { ParentRef } from "../../src/files/folders.ts";
+import {
+  type CountReader,
+  createCountReader,
+  encodePoll,
+  type OpenedPoll,
+  openPoll,
+  type PollFile,
+  planRetract,
+  planVote,
+  pollResult,
+  sendVote,
+} from "../../src/integrations/biomapper/index.ts";
+
+const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+const FILES_CHAIN = efs.deployment.chainId;
+const COUNT_CHAIN = 14853;
+const json = (name: string) =>
+  JSON.parse(readFileSync(new URL(`./biomapper/${name}`, import.meta.url), "utf8"));
+const standin = json("biomapper-standin.json");
+const art = json("poll-artifacts.json");
+const LOG = standin.chain.biomapperLog.toLowerCase() as Address;
+const BIOMAPPER = standin.chain.biomapper.toLowerCase() as Address;
+const COUNTER = art.contracts.GatedPoll.address.toLowerCase() as Address;
+const TEST_GATE = art.contracts.TestGate.address.toLowerCase() as Address;
+const SENDER = "0x00000000000000000000000000000000b10a1fee" as Address; // impersonated, local only
+const MNEMONIC = "test test test test test test test test test test test junk";
+const curator = mnemonicToAccount(MNEMONIC, { addressIndex: 157 });
+const V1 = mnemonicToAccount(MNEMONIC, { addressIndex: 158 }).address.toLowerCase() as Address;
+const runTag = Date.now().toString(36);
+
+let countUrl = "";
+let anvil: ChildProcess | undefined;
+
+async function rpcAt(url: string, method: string, params: unknown[] = []): Promise<unknown> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const j = (await res.json()) as { result?: unknown; error?: { message: string } };
+  if (j.error) throw new Error(`${method}: ${j.error.message}`);
+  return j.result;
+}
+const onCount = (method: string, params: unknown[] = []) => rpcAt(countUrl, method, params);
+const onFiles = (method: string, params: unknown[] = []) => rpcAt(fixture.rpcUrl, method, params);
+const word = (hex: string) => hex.replace(/^0x/, "").toLowerCase().padStart(64, "0");
+async function mined(hash: unknown): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    const r = (await onCount("eth_getTransactionReceipt", [hash])) as { status: string } | null;
+    if (r) {
+      if (r.status !== "0x1") throw new Error("reverted");
+      return;
+    }
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  throw new Error("no receipt");
+}
+const allow = async (scope: Hex, who: Address) =>
+  mined(
+    await onCount("eth_sendTransaction", [
+      {
+        from: SENDER,
+        to: TEST_GATE,
+        data: art.contracts.TestGate.selectors["allow(bytes32,address)"] + word(scope) + word(who),
+        gas: "0x7a120",
+      },
+    ]),
+  );
+
+/** An EIP-1193 wallet for `account` on the chain at `url`, signed by that node; records what it sends. */
+function wallet(url: string, account: Address) {
+  const sent: string[] = [];
+  return {
+    sent,
+    request: async ({ method, params }: { method: string; params?: unknown }) => {
+      if (method === "eth_accounts" || method === "eth_requestAccounts") return [account];
+      const out = await rpcAt(url, method, (params as unknown[]) ?? []);
+      if (method === "eth_sendTransaction") sent.push(out as string);
+      return out;
+    },
+  };
+}
+
+const freePort = () =>
+  new Promise<number>((res, rej) => {
+    const s = createServer();
+    s.once("error", rej);
+    s.listen(0, "127.0.0.1", () => {
+      const a = s.address();
+      s.close(() => res(typeof a === "object" && a ? a.port : 0));
+    });
+  });
+
+type Writer = Awaited<ReturnType<typeof createWriter>>;
+let w: Writer;
+async function published(name: string, content: Uint8Array) {
+  const made = await planCreateFile(efs, w, {
+    folder: { kind: "home", address: w.account as Address } as ParentRef,
+    name: `${runTag}-${name}`,
+    content,
+    lens: { principals: [w.principal] },
+  });
+  if (made.status !== "PLANNED") throw new Error(made.status);
+  if ((await w.runSequence(made.parts)).state !== "COMPLETE") throw new Error("save");
+  const file = made.review.file as FileRef;
+  const o = await openFile(efs, file, { lens: { principals: [w.principal] } });
+  if (o.status !== "PRESENT") throw new Error(o.status);
+  return { file, revision: o.file.revision as RecordId };
+}
+const lens = () => ({ lens: { principals: [w.principal] } });
+const misuse = (e: unknown) => e instanceof EfsFault && e.code === "MISUSE";
+
+let reader: CountReader;
+let poll: PollFile;
+let pollFile: FileRef;
+const scope = keccak256(toHex(`count-chain-${runTag}`));
+
+beforeAll(async () => {
+  // The count chain: its own anvil, ended by the alarm if this run dies before afterAll (as the fixture's is).
+  const port = await freePort();
+  countUrl = `http://127.0.0.1:${port}`;
+  anvil = spawn(
+    "perl",
+    [
+      "-e",
+      "alarm 600; exec @ARGV",
+      "anvil",
+      "--port",
+      String(port),
+      "--chain-id",
+      String(COUNT_CHAIN),
+      "--silent",
+    ],
+    { stdio: "ignore" },
+  );
+  for (let i = 0; ; i++) {
+    try {
+      if (Number(await onCount("eth_chainId")) === COUNT_CHAIN) break;
+    } catch {
+      // not listening yet
+    }
+    if (i > 200) throw new Error("the count chain's anvil did not start");
+    await new Promise((res) => setTimeout(res, 50));
+  }
+  await onCount("anvil_setCode", [BIOMAPPER, standin.runtime.biomapper]);
+  await onCount("anvil_setCode", [LOG, standin.runtime.biomapperLog]);
+  await onCount("anvil_setCode", [COUNTER, art.contracts.GatedPoll.runtime]);
+  await onCount("anvil_setCode", [TEST_GATE, art.contracts.TestGate.runtime]);
+  for (const a of [SENDER, V1]) {
+    await onCount("anvil_impersonateAccount", [a]);
+    await onCount("anvil_setBalance", [a, "0x56bc75e2d63100000"]);
+  }
+  // The files chain: the library, the choices and the poll file.
+  await onFiles("anvil_setBalance", [curator.address, "0x56bc75e2d63100000"]);
+  await onFiles("anvil_impersonateAccount", [V1]);
+  await onFiles("anvil_setBalance", [V1, "0x56bc75e2d63100000"]);
+  w = await createWriter(efs, {
+    authorizer: { kind: "local", profile: "direct", account: curator },
+    journal: memoryJournal(),
+  });
+  const dawn = await published("dawn.txt", new TextEncoder().encode("dawn"));
+  const dusk = await published("dusk.txt", new TextEncoder().encode("dusk"));
+  poll = {
+    format: "efs-poll/1",
+    question: "Which background should this folder show?",
+    choices: [
+      { label: "Dawn", target: dawn.revision },
+      { label: "Dusk", target: dusk.revision },
+    ],
+    count: { kind: "counter", chainId: COUNT_CHAIN, counter: COUNTER, gate: TEST_GATE, scope },
+  };
+  pollFile = (await published("poll.json", encodePoll(poll))).file;
+  reader = createCountReader({ chainId: COUNT_CHAIN, rpcs: [countUrl] });
+}, 120_000);
+
+afterAll(() => {
+  anvil?.kill("SIGTERM");
+});
+
+describe("opening a poll counted on another chain", () => {
+  it("with no reader: OTHER_CHAIN, as before", async () => {
+    const r = await openPoll(efs, pollFile, lens());
+    expect(r).toMatchObject({ status: "OTHER_CHAIN", chainId: COUNT_CHAIN });
+    // a reader for some other chain is not the poll's: still OTHER_CHAIN (an app holds readers before it reads polls)
+    const elsewhere = createCountReader({ chainId: 5234, rpcs: [countUrl] });
+    const r2 = await openPoll(efs, pollFile, { ...lens(), counts: [elsewhere] });
+    expect(r2).toMatchObject({ status: "OTHER_CHAIN", chainId: COUNT_CHAIN });
+  });
+
+  it("with a reader: the label read on the count chain, at one of its blocks; both bases returned", async () => {
+    const r = await openPoll(efs, pollFile, { ...lens(), counts: [reader] });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    expect(r.poll.gate).toMatchObject({ address: TEST_GATE, label: "TEST", kind: "eligibility" });
+    expect(r.poll.counter?.address).toBe(COUNTER);
+    expect(r.basis.chainId).toBe(FILES_CHAIN);
+    expect(r.countBasis?.chainId).toBe(COUNT_CHAIN);
+    // the count basis is a block of the count chain, by number and hash
+    const b = (await onCount("eth_getBlockByNumber", [
+      `0x${(r.countBasis?.blockNumber ?? 0n).toString(16)}`,
+      false,
+    ])) as { hash: string };
+    expect(b.hash).toBe(r.countBasis?.blockHash);
+  });
+
+  it("the choices are still checked on the files chain", async () => {
+    const ghost = {
+      ...poll,
+      choices: [poll.choices[0], { label: "Ghost", target: `0x${"7".repeat(64)}` as RecordId }],
+    } as PollFile;
+    const g = await published("ghost.json", encodePoll(ghost));
+    const r = await openPoll(efs, g.file, { ...lens(), counts: [reader] });
+    expect(r.status).toBe("INVALID");
+    if (r.status === "INVALID") expect(r.why).toMatch(/choice 1/);
+  });
+
+  it("a count endpoint serving another chain is never read: skipped for the next, UNKNOWN when it is the only one", async () => {
+    // the files chain's node, listed as an endpoint of the count chain
+    const lying = createCountReader({ chainId: COUNT_CHAIN, rpcs: [fixture.rpcUrl] });
+    const r = await openPoll(efs, pollFile, { ...lens(), counts: [lying] });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    expect(r.poll.gate.label).toBe("UNKNOWN");
+    if (r.poll.gate.label === "UNKNOWN") expect(r.poll.gate.reason.code).toBe("CHAIN_MISMATCH");
+    expect(r.countBasis).toBeUndefined();
+    // listed first, before an honest endpoint: skipped, and the label is read on the honest one
+    const mixed = createCountReader({ chainId: COUNT_CHAIN, rpcs: [fixture.rpcUrl, countUrl] });
+    const r2 = await openPoll(efs, pollFile, { ...lens(), counts: [mixed] });
+    if (r2.status !== "PRESENT") throw new Error(r2.status);
+    expect(r2.poll.gate.label).toBe("TEST");
+    expect(r2.countBasis?.chainId).toBe(COUNT_CHAIN);
+    expect(r2.evidence.attempts.some((a) => a.reason?.code === "CHAIN_MISMATCH")).toBe(true);
+    // a node that answers eth_chainId with another chain than its own: refused the same way
+    const fib = createCountReader({
+      chainId: COUNT_CHAIN,
+      rpcs: [countUrl],
+      fetch: (async (url: string, init: { body?: string }) => {
+        const body = JSON.parse(init.body ?? "null");
+        const one = (m: { id: number; method: string }) =>
+          m.method === "eth_chainId" ? { jsonrpc: "2.0", id: m.id, result: "0x1" } : null;
+        const fake = Array.isArray(body) ? body.map(one) : one(body);
+        if (Array.isArray(fake) ? fake.every((x) => x) : fake) {
+          const text = JSON.stringify(fake);
+          return new Response(text, { headers: { "content-type": "application/json" } });
+        }
+        return fetch(url, init as RequestInit);
+      }) as never,
+    });
+    const r3 = await openPoll(efs, pollFile, { ...lens(), counts: [fib] });
+    if (r3.status !== "PRESENT") throw new Error(r3.status);
+    expect(r3.poll.gate).toMatchObject({ label: "UNKNOWN", reason: { code: "CHAIN_MISMATCH" } });
+  });
+
+  it("MISUSE: a reader for the files chain, two readers for one chain, anything not a reader", async () => {
+    const own = createCountReader({ chainId: FILES_CHAIN, rpcs: [fixture.rpcUrl] });
+    await expect(openPoll(efs, pollFile, { ...lens(), counts: [own] })).rejects.toSatisfy(misuse);
+    await expect(
+      openPoll(efs, pollFile, { ...lens(), counts: [reader, reader] }),
+    ).rejects.toSatisfy(misuse);
+    await expect(
+      openPoll(efs, pollFile, {
+        ...lens(),
+        counts: [{ kind: "biomapper.countReader", chainId: COUNT_CHAIN } as CountReader],
+      }),
+    ).rejects.toSatisfy(misuse);
+  });
+});
+
+describe("tally and vote on the count chain", () => {
+  let p: OpenedPoll;
+  beforeAll(async () => {
+    const r = await openPoll(efs, pollFile, { ...lens(), counts: [reader] });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    p = r.poll;
+    await allow(scope, V1);
+  });
+
+  it("a reader for the wrong chain, or none, is MISUSE for every call on an opened poll", async () => {
+    const wrong = createCountReader({ chainId: 5234, rpcs: [countUrl] });
+    await expect(pollResult(efs, p)).rejects.toSatisfy(misuse);
+    await expect(pollResult(efs, p, { count: wrong })).rejects.toSatisfy(misuse);
+    await expect(planVote(efs, { account: V1, poll: p, choice: 0 })).rejects.toSatisfy(misuse);
+    await expect(
+      planVote(efs, { account: V1, poll: p, choice: 0 }, { count: wrong }),
+    ).rejects.toSatisfy(misuse);
+    await expect(planRetract(efs, { account: V1, poll: p }, { count: wrong })).rejects.toSatisfy(
+      misuse,
+    );
+  });
+
+  it("the tally is read on the count chain, at its block", async () => {
+    const r = await pollResult(efs, p, { count: reader, voter: V1 });
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      counts: [0n, 0n],
+      total: 0n,
+      voter: { vote: { voted: false }, eligibility: "ELIGIBLE" },
+    });
+    if (r.status === "PRESENT") expect(r.basis.chainId).toBe(COUNT_CHAIN);
+    // a basis from the files chain is not a block of the count chain
+    if (r.status === "PRESENT")
+      await expect(
+        pollResult(efs, p, { count: reader, basis: { ...r.basis, chainId: FILES_CHAIN } }),
+      ).rejects.toSatisfy(misuse);
+  });
+
+  it("a vote is planned and priced on the count chain, refused by a wallet on the files chain, sent on its own", async () => {
+    const plan = await planVote(efs, { account: V1, poll: p, choice: 1 }, { count: reader });
+    if (plan.status !== "PLANNED") throw new Error(plan.status);
+    expect(plan.plan.chainId).toBe(COUNT_CHAIN);
+    expect(plan.basis.chainId).toBe(COUNT_CHAIN);
+    // fee facts from the count chain: its base fee, and Testnet 5's fixed fee (never doubled), not the files chain's
+    const head = (await onCount("eth_getBlockByNumber", ["latest", false])) as {
+      baseFeePerGas: string;
+    };
+    expect(plan.review.fee.baseFee).toBe(BigInt(head.baseFeePerGas));
+    expect(plan.review.fee.fixedFee).toBe(true);
+    expect(plan.plan.maxFeePerGas).toBe(plan.review.fee.baseFee + plan.plan.maxPriorityFeePerGas);
+    expect(efs.deployment.chain?.fixedBaseFee).toBeUndefined();
+
+    const onFilesChain = wallet(fixture.rpcUrl, V1);
+    const refused = await sendVote(efs, onFilesChain, plan.plan, { count: reader, pollMs: 20 });
+    expect(refused).toMatchObject({ status: "NOT_SENT", reason: { code: "WALLET_MISMATCH" } });
+    expect(onFilesChain.sent).toEqual([]);
+    await expect(sendVote(efs, wallet(countUrl, V1), plan.plan, { pollMs: 20 })).rejects.toSatisfy(
+      misuse,
+    );
+
+    const onCountChain = wallet(countUrl, V1);
+    const sent = await sendVote(efs, onCountChain, plan.plan, { count: reader, pollMs: 20 });
+    expect(sent.status).toBe("COMMITTED");
+    expect(onCountChain.sent).toHaveLength(1);
+    expect(await pollResult(efs, p, { count: reader, voter: V1 })).toMatchObject({
+      status: "PRESENT",
+      counts: [0n, 1n],
+      total: 1n,
+      winner: { index: 1, label: "Dusk" },
+      voter: { vote: { voted: true, choice: 1, label: "Dusk" } },
+    });
+    // nothing was counted on the files chain: no counter there
+    expect(await onFiles("eth_getCode", [COUNTER, "latest"])).toBe("0x");
+
+    const again = await planVote(efs, { account: V1, poll: p, choice: 1 }, { count: reader });
+    expect(again.status).toBe("UNCHANGED");
+    const back = await planRetract(efs, { account: V1, poll: p }, { count: reader });
+    if (back.status !== "PLANNED") throw new Error(back.status);
+    expect(back.review.text).toBe('Take back your vote for "Dusk"');
+    const undone = await sendVote(efs, wallet(countUrl, V1), back.plan, {
+      count: reader,
+      pollMs: 20,
+    });
+    expect(undone.status).toBe("COMMITTED");
+    expect(await pollResult(efs, p, { count: reader })).toMatchObject({
+      counts: [0n, 0n],
+      total: 0n,
+    });
+  });
+});

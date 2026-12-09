@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Open a poll: the file's revision and who published it, its bytes (verified), the poll they hold, the key recomputed
-// from both, and the gate's label (label.ts: R1 to R4) from reads at the same block. A poll whose choices are not
-// revisions at that block, or whose bytes are not a poll, is INVALID with the reason: it is never counted.
+// from both, and the gate's label (label.ts: R1 to R4) from reads at one block of the chain the poll is counted on. A
+// poll whose choices are not revisions at the open's block, or whose bytes are not a poll, is INVALID with the reason:
+// it is never counted. A poll counted on another chain is read there through a count reader (count.ts), and carries
+// both bases; with no reader for that chain it is OTHER_CHAIN.
 import { keccak256 } from "viem";
 import type { Basis } from "../../chain/pool.js";
 import { onEndpoint, type Step } from "../../chain/pool.js";
 import type { Efs } from "../../client.js";
 import type { Reason } from "../../core/errors.js";
-import { reason } from "../../core/errors.js";
+import { misuse, reason } from "../../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import {
@@ -20,6 +22,7 @@ import {
   readBytes,
   resolveRevision,
 } from "../../files/bytes.js";
+import { type CountReader, countSide } from "./count.js";
 import { type GateLabel, readLabel } from "./label.js";
 import { MAX_POLL_BYTES, type PollFile, parsePoll, pollIdOf } from "./poll.js";
 
@@ -48,7 +51,14 @@ export type PollOpenResult =
       kind: "biomapper.poll";
       status: "PRESENT";
       poll: OpenedPoll;
+      /** The EFS chain's: the file, its bytes, its author and its choices. */
       basis: Basis;
+      /**
+       * The count chain's, when the poll is counted on another chain: the gate's label, the counter's code and the
+       * generation were read at this block of that chain. Absent when the poll is counted on the client's own chain
+       * (then `basis` is both).
+       */
+      countBasis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -61,7 +71,7 @@ export type PollOpenResult =
       evidence: Evidence;
     }
   | {
-      /** A poll counted on another chain: this client can't read its tally. */
+      /** A poll counted on another chain, and no count reader for it was given: its tally can't be read here. */
       kind: "biomapper.poll";
       status: "OTHER_CHAIN";
       chainId: number;
@@ -77,19 +87,48 @@ export type PollOpenResult =
       evidence: Evidence;
     };
 
+const none: Evidence = { attempts: [], requests: 0 };
 const sum = (a: Evidence, b: Evidence): Evidence => ({
   attempts: [...a.attempts, ...b.attempts],
   requests: a.requests + b.requests,
 });
 
+export interface OpenPollOpts extends ReadOpts {
+  /**
+   * Readers for the chains a poll may be counted on (createCountReader), at most one a chain and never the client's
+   * own. The one for the poll's `count.chainId` is used; with none for it, the poll is OTHER_CHAIN.
+   */
+  counts?: readonly CountReader[];
+}
+
+/** @internal The count readers checked: one a chain, none for the client's own, each made by createCountReader. */
+function countReaders(
+  efs: Efs,
+  counts: readonly CountReader[] | undefined,
+): Map<number, CountReader> {
+  const by = new Map<number, CountReader>();
+  if (counts === undefined) return by;
+  if (!Array.isArray(counts)) throw misuse("openPoll: counts is a list of count readers");
+  for (const r of counts) {
+    if (r?.kind !== "biomapper.countReader")
+      throw misuse("openPoll: counts holds count readers only (createCountReader)");
+    countSide(efs, r.chainId, r, "openPoll"); // MISUSE for anything not a reader, or one for the client's own chain
+    if (by.has(r.chainId)) throw misuse(`openPoll: two count readers for chain ${r.chainId}`);
+    by.set(r.chainId, r);
+  }
+  return by;
+}
+
 /** Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). */
 export async function openPoll(
   efs: Efs,
   target: FileRef | RevisionRef,
-  o: ReadOpts = {},
+  o: OpenPollOpts = {},
 ): Promise<PollOpenResult> {
   const kind = "biomapper.poll" as const;
-  const opened = await openFile(efs, target, o);
+  const { counts, ...read } = o;
+  const readers = countReaders(efs, counts);
+  const opened = await openFile(efs, target, read);
   let evidence = opened.evidence;
   if (opened.status === "INVALID")
     return {
@@ -135,7 +174,8 @@ export async function openPoll(
   const parsed = parsePoll(bytes.bytes);
   if (!parsed.ok) return { kind, status: "INVALID", why: parsed.why, file, basis, evidence };
   const poll = parsed.poll;
-  if (poll.count.chainId !== efs.deployment.chainId)
+  const side = countSide(efs, poll.count.chainId, readers.get(poll.count.chainId), "openPoll");
+  if (!side)
     return { kind, status: "OTHER_CHAIN", chainId: poll.count.chainId, file, basis, evidence };
   if (keccak256(bytes.bytes) !== parsed.subject)
     throw new Error("unreachable: subject is the bytes' hash");
@@ -183,18 +223,31 @@ export async function openPoll(
     choices: poll.choices.length,
     subject: parsed.subject,
   });
-  // The label's reads at the same block (a failure there is a label of UNKNOWN, not a failed open: R4).
-  const seen = await readLabel(
-    efs,
-    {
-      gate: poll.count.gate,
-      scope: poll.count.scope,
-      counter: poll.count.kind === "counter" ? poll.count.counter : undefined,
-    },
-    basis,
-    o,
-  );
-  evidence = sum(evidence, seen.evidence);
+  // The label's reads at one block of the count chain: the open's own on the client's chain, else that chain's latest
+  // (a failure there is a label of UNKNOWN, not a failed open: R4).
+  let countBasis: Basis | undefined;
+  let seen: Awaited<ReturnType<typeof readLabel>>;
+  const at = side.other ? await side.latest(o) : { ok: true as const, basis, evidence: none };
+  if (at.ok) {
+    countBasis = side.other ? at.basis : undefined;
+    seen = await readLabel(
+      side,
+      {
+        gate: poll.count.gate,
+        scope: poll.count.scope,
+        counter: poll.count.kind === "counter" ? poll.count.counter : undefined,
+      },
+      at.basis,
+      o,
+    );
+  } else
+    seen = {
+      label: { label: "UNKNOWN", reason: at.reason },
+      gate: { address: lower(poll.count.gate) },
+      ...(poll.count.kind === "counter" ? { counter: { address: lower(poll.count.counter) } } : {}),
+      evidence: { attempts: [], requests: 0 },
+    };
+  evidence = sum(evidence, sum(at.evidence, seen.evidence));
   const label = seen.label;
   // The counter calls eligible(account, scope): a BiomapperLog has no such function, so every vote would revert.
   if (poll.count.kind === "counter" && "kind" in label && label.kind === "biomapper-log")
@@ -219,6 +272,7 @@ export async function openPoll(
       ...(seen.counter ? { counter: seen.counter } : {}),
     },
     basis,
+    ...(countBasis ? { countBasis } : {}),
     evidence,
   };
 }

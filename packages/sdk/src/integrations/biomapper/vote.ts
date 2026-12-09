@@ -19,6 +19,7 @@ import { type Address, type Hex, isAddress, lower, quantityOf } from "../../core
 import { setTimer } from "../../core/platform.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { gatedPollAbi } from "./abi.js";
+import { type CountReader, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
 import { pollTuple } from "./result.js";
 
@@ -146,6 +147,12 @@ export type VoteSendResult =
 export interface VoteOpts extends CallOpts {
   /** The most tip per gas offered (default TIP_CEILING). */
   tipCeiling?: bigint;
+  /**
+   * A reader for the chain the poll is counted on, when that is not the client's chain: the vote is estimated and
+   * priced there (that chain's base fee and tip, its fixed fee from the reader, never the EFS deployment's chain
+   * profile), and the plan is for that chain, so a wallet on any other chain is refused (WALLET_MISMATCH).
+   */
+  count?: CountReader;
 }
 
 const revertData = (d: unknown): Hex | undefined => {
@@ -188,10 +195,7 @@ async function planCall(
   const count = poll.poll.count;
   if (count.kind !== "counter")
     throw misuse("a tags poll is voted with a tag (planTag), not a counter call");
-  if (count.chainId !== efs.deployment.chainId)
-    throw misuse(
-      `the poll is counted on chain ${count.chainId}, this client is on ${efs.deployment.chainId}`,
-    );
+  const side = sideOf(efs, count.chainId, o.count, action === "vote" ? "planVote" : "planRetract");
   const data =
     action === "vote"
       ? encodeFunctionData({
@@ -200,16 +204,10 @@ async function planCall(
           args: [pollTuple(poll), choice as number],
         })
       : encodeFunctionData({ abi: gatedPollAbi, functionName: "retract", args: [pollTuple(poll)] });
-  const pin = await efs.at("latest", o);
-  if (pin.status !== "VERIFIED")
-    return {
-      kind,
-      status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
-      evidence: pin.evidence,
-    };
+  const pin = await side.latest(o);
+  if (!pin.ok) return { kind, status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
   const basis = pin.basis;
-  const fixedFee = efs.deployment.chain?.fixedBaseFee !== undefined;
+  const fixedFee = side.fixedFee;
   const ceiling = o.tipCeiling ?? TIP_CEILING;
   let requests = 0;
   type Got =
@@ -222,7 +220,7 @@ async function planCall(
         previous: number | null;
       };
   const r = await onEndpoint(
-    efs._internal.pool,
+    side.pool,
     async (s) => {
       requests++;
       const [prior] = await callsAt(s, basis.blockHash, [
@@ -347,7 +345,7 @@ async function planCall(
   const plan: VotePlan = {
     kind: "biomapper.vote",
     action,
-    chainId: efs.deployment.chainId,
+    chainId: side.chainId,
     account: from,
     to: count.counter,
     data,
@@ -388,17 +386,19 @@ const wait = (ms: number) => new Promise<void>((res) => setTimer(res, ms));
 
 /**
  * Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the
- * client's own endpoints. Checks the wallet's chain and account first: on another, NOT_SENT WALLET_MISMATCH.
+ * endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without
+ * one). Checks the wallet's chain and account first: on another, NOT_SENT WALLET_MISMATCH.
  */
 export async function sendVote(
   efs: Efs,
   wallet: Eip1193Like,
   plan: VotePlan,
-  o: CallOpts & { waitMs?: number; pollMs?: number } = {},
+  o: CallOpts & { waitMs?: number; pollMs?: number; count?: CountReader } = {},
 ): Promise<VoteSendResult> {
   const kind = "biomapper.voteSend" as const;
   if (plan?.kind !== "biomapper.vote")
     throw misuse("plan must be a planned vote (planVote or planRetract)");
+  const side = sideOf(efs, plan.chainId, o.count, "sendVote");
   let chainId: number;
   let accounts: string[];
   try {
@@ -452,7 +452,7 @@ export async function sendVote(
   const deadline = Date.now() + (o.waitMs ?? 120_000);
   for (;;) {
     const got = await onEndpoint(
-      efs._internal.pool,
+      side.pool,
       async (s) => {
         const out = await s.request("eth_getTransactionReceipt", [txHash]);
         return out.ok

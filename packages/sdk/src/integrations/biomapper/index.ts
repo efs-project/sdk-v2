@@ -10,6 +10,11 @@
  *   only for a pinned chain, counter, gate and real BiomapperLog proxy, on a node that is not anvil or Hardhat, for a
  *   real generation; the test gate is TEST; anything else is CUSTOM; a failed read is UNKNOWN. Pages show the label,
  *   and never compute one: no function here labels a gate from outside facts.
+ * - Another chain (PM 2026-12-08): a poll's file lives on the EFS chain, and its count on the chain it names. For a
+ *   count chain that is not the client's, `createCountReader({ chainId, rpcs })` gives the app a reader with its own
+ *   endpoints (each checked for that chain id). `openPoll(efs, file, { counts: [reader] })` reads the label there, at
+ *   one block of that chain, and returns both bases; `pollResult`, `planVote`, `planRetract` and `sendVote` take it as
+ *   `count`. With no reader for the poll's chain, openPoll says OTHER_CHAIN.
  */
 
 export { eligibilityAbi, gatedPollAbi } from "./abi.js";
@@ -17,8 +22,10 @@ export type { BiomapperChain, GateKind, KnownCounter, KnownGate } from "./chains
 export { BIOMAPPER_CHAINS, biomapperChain, KNOWN_COUNTERS, KNOWN_GATES } from "./chains.js";
 export type { BiomapperOpts, GenerationResult, UniqueHumanResult } from "./check.js";
 export { biomapperLogAbi, currentGeneration, isUniqueHuman } from "./check.js";
+export type { CountReader, CountReaderConfig } from "./count.js";
+export { createCountReader } from "./count.js";
 export type { GateLabel } from "./label.js";
-export type { OpenedPoll, PollOpenResult } from "./open.js";
+export type { OpenedPoll, OpenPollOpts, PollOpenResult } from "./open.js";
 export { openPoll } from "./open.js";
 export type { ParsedPoll, PollChoice, PollCount, PollFile, PollKeyFields } from "./poll.js";
 export {

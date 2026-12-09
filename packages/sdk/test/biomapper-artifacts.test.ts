@@ -104,9 +104,11 @@ describe("the integration matches contracts-v2's GatedPoll artifact", () => {
         const listed = KNOWN_GATES.find(
           (k) => k.chainId === pin.chainId && k.address === pin.address.toLowerCase(),
         );
+        // PM ruling 2026-12-08 (after this artifact): Testnet 5's Biomapper is not a real check, so the SDK lowers its
+        // gate to TEST. Lowering a label is the safe side; the pin itself (address, code, log) is unchanged.
         expect(listed, `gate ${pin.address}`).toMatchObject({
           codehash,
-          label: "VERIFIED_HUMANS",
+          label: pin.chainId === 14853 ? "TEST" : "VERIFIED_HUMANS",
           kind: "eligibility",
           log: {
             address: pin.biomapperLog?.toLowerCase(),

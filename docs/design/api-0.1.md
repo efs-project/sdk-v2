@@ -2152,9 +2152,24 @@ Biomapper (`test/integrations-boundary.test.ts`).
 - **`openPoll(efs, FileRef | RevisionRef, o?)`** opens the file, reads its bytes (verified), parses them, recomputes
   the key, and labels the gate from reads at the open's block. Every choice must be a revision at that block. It
   returns PRESENT `{ poll: { file, poll, author, subject, pollId, gate, counter? } }`, INVALID
-  with `why`, OTHER_CHAIN (counted on another chain), or the open's own ABSENT_PROVEN, MASKED, CONFLICT or UNKNOWN.
-  A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible`, which a log does not
-  have.
+  with `why`, OTHER_CHAIN (counted on another chain, and no reader for it), or the open's own ABSENT_PROVEN, MASKED,
+  CONFLICT or UNKNOWN. A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible`,
+  which a log does not have.
+- **A poll counted on another chain** (PM 2026-12-08). The poll file, its author and its choices live on the EFS
+  chain; its count lives on the chain the file names (`count.chainId`), for example a library on Testnet 5 whose
+  votes are counted on Humanode mainnet. The client never reads another chain on its own. The app makes a reader for
+  it, `createCountReader({ chainId, rpcs, fixedBaseFee?, timeoutMs?, fetch? })`, with that chain's own endpoints;
+  each is checked for `chainId` before any read, as the client's are, and one serving another chain is skipped
+  (CHAIN_MISMATCH). `openPoll(efs, file, { counts: [reader] })` uses the reader for the poll's chain: the choices are
+  still checked on the EFS chain at the open's block, and the label (R1 to R4: that chain's node, codes and
+  generations) is read at one block of the count chain, returned as `countBasis` beside `basis`. `counts` is a list,
+  at most one reader a chain, because an app cannot know a poll's chain before reading its file; a poll counted on a
+  chain with no reader there is OTHER_CHAIN, as before. `pollResult`, `planVote`, `planRetract` and `sendVote` take
+  the reader as `count`; for a poll counted elsewhere they are MISUSE without it, and every call is MISUSE with a
+  reader for another chain than the poll's or for the client's own. A vote's plan is for the count chain: it is
+  estimated and priced there, with that chain's base fee and tip, and the fixed fee comes from the reader
+  (`fixedBaseFee`, else `BIOMAPPER_CHAINS`), never from the EFS deployment's chain profile. A wallet on the EFS
+  chain is then refused (NOT_SENT WALLET_MISMATCH), and the receipt is read through the reader.
 - **Gate labels** (PM 2026-12-08, binding rules R1 to R4; contracts-v2 `pins.rule`). The SDK decides `gate.label`
   in `openPoll`, from reads in one batch at the open's block, and exports no function that labels a gate from facts
   a page supplies. R1: VERIFIED_HUMANS only when all of these hold. The chain is pinned. A counter poll's counter
@@ -2164,10 +2179,14 @@ Biomapper (`test/integrations-boundary.test.ts`).
   one when g is not 0 and is either `generationsHead` or has a successor (the `nextPtr` of `generationsListItem` at g). The
   label then carries `generation` and `currentGeneration`, because an ended generation still counts the people
   biomapped in it. R2: the test gate is TEST, behind GatedPoll's code. R3: anything else is CUSTOM, with `kind` when
-  the code is one the SDK recognises (how to ask it, not a claim). R4: a read the label needs that fails on every
+  the code is one the SDK recognises (how to ask it, not a claim). PM ruling 2026-12-08: Humanode says Testnet 5's
+  Biomapper is not a real check, so both Testnet 5 entries in `KNOWN_GATES` are TEST, named "Humanode Testnet 5
+  Biomapper (a test network's: not a real uniqueness check)"; a poll there never shows VERIFIED_HUMANS. Mainnet's
+  (5234) counter and BiomapperGate are listed once James deploys them, by address and code hash from the contracts
+  poll artifact: a code hash alone is no pin, as init code can pre-write storage under the same runtime code. R4: a read the label needs that fails on every
   endpoint makes it UNKNOWN with the `reason`, never a weaker label, and the poll still opens. Show VERIFIED_HUMANS as
   "verified humans", TEST as "test", CUSTOM as "custom gate", and UNKNOWN as "couldn't check".
-- **`pollResult(efs, poll, { voter?, basis? })`** returns the counts, the total and the winner. The winner is the
+- **`pollResult(efs, poll, { voter?, basis?, count? })`** returns the counts, the total and the winner. The winner is the
   most votes; a tie goes to the earliest tied choice; with no votes it is the first choice, and `decidedBy` says
   which of those applied. With `voter` it also returns their vote and their eligibility (ELIGIBLE, NOT_ELIGIBLE or
   UNKNOWN), all at one block. A counter poll is one `tally` call, checked against the poll: the counter's id must be
@@ -2180,9 +2199,9 @@ Biomapper (`test/integrations-boundary.test.ts`).
   your vote from "Dawn" to "Dusk""), `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
   (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.
-- **`sendVote(efs, wallet, plan, { waitMs?, pollMs? })`** checks the EIP-1193 wallet's chain and account (otherwise
-  NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the client's own
-  endpoints. It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
+- **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count? })`** checks the EIP-1193 wallet's chain and account
+  (otherwise NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the
+  endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
   wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
   flight.
 
@@ -2919,6 +2938,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BIOMAPPER_CHAINS` | const | Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). |
 | `biomapperChain` | function | Biomapper's contracts on `chainId`, or undefined where this SDK lists none. |
 | `biomapperLogAbi` | const | The two BiomapperLog reads (IBiomapperLogRead, |
+| `createCountReader` | function | A reader for the chain a poll is counted on (its own endpoints, never the client's). |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
 | `eligibilityAbi` | const | The gate seam (IEligibility). |
 | `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order). |
@@ -2938,9 +2958,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `pollIdOf` | function | The poll's id in the counter: keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject)). |
 | `pollResult` | function | The poll's counts, its winner, and (with `voter`) their vote and eligibility, at one basis. |
 | `scopeOfGeneration` | function | A Biomapper generation as a poll's scope: the 32-byte big-endian number. |
-| `sendVote` | function | Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the client's own endpoints. |
+| `sendVote` | function | Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without one). |
 | `BiomapperChain` | interface | Biomapper's contracts on one chain. |
 | `BiomapperOpts` | interface |  |
+| `CountReader` | interface | A reader for the chain a poll is counted on. |
+| `CountReaderConfig` | interface |  |
 | `Eligibility` | type | May this account vote in the poll, at the read's block, by its gate. |
 | `GateKind` | type | How a gate asks its question. - `biomapper-log`: the gate is a BiomapperLog itself. |
 | `GateLabel` | type | What a poll's gate is, as far as this SDK can vouch (see the rules above). |
@@ -2948,6 +2970,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `KnownCounter` | interface | A counter this SDK vouches for. |
 | `KnownGate` | interface | One gate this SDK knows. |
 | `OpenedPoll` | interface | A poll as one read saw it. |
+| `OpenPollOpts` | interface |  |
 | `ParsedPoll` | type |  |
 | `PollChoice` | interface |  |
 | `PollCount` | type |  |

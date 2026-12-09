@@ -14,7 +14,8 @@ import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js
 import { type Address, type Hex, isAddress, lower } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { eligibilityAbi, gatedPollAbi } from "./abi.js";
-import { basisFor, biomappingCall, uintOf } from "./check.js";
+import { biomappingCall, uintOf } from "./check.js";
+import { basisAt, type CountReader, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
 import { generationOfScope } from "./poll.js";
 
@@ -35,8 +36,14 @@ export type Eligibility = "ELIGIBLE" | "NOT_ELIGIBLE" | "UNKNOWN";
 export interface PollResultOpts extends CallOpts {
   /** Also read this account's own vote and whether the gate lets it vote. */
   voter?: Address;
-  /** Read at this basis (another read's), not a fresh "latest" one. */
+  /** Read at this basis (another read's, on the chain the poll is counted on), not a fresh "latest" one. */
   basis?: Basis;
+  /**
+   * A reader for the chain the poll is counted on, when that is not the client's chain (the one openPoll was given):
+   * the tally, the vote and eligibility are read there, at one block of that chain. MISUSE without one for such a
+   * poll, or with one for another chain.
+   */
+  count?: CountReader;
 }
 
 export type PollResult =
@@ -61,6 +68,7 @@ export type PollResult =
         vote: { voted: false } | { voted: true; choice: number; label: string };
         eligibility: Eligibility;
       };
+      /** The count chain's block the tally was read at (the client's own chain when the poll is counted there). */
       basis: Basis;
       evidence: Evidence;
     }
@@ -159,7 +167,8 @@ export async function pollResult(
   if (o.voter !== undefined && !isAddress(o.voter)) throw misuse("voter must be an address");
   const voter = o.voter === undefined ? undefined : lower(o.voter);
   const count = poll.poll.count;
-  const b = await basisFor(efs, o);
+  const side = sideOf(efs, count.chainId, o.count, "pollResult");
+  const b = await basisAt(side, o, "pollResult");
   if (!b.ok) return { kind, status: "UNKNOWN", reason: b.reason, evidence: b.evidence };
   const basis = b.basis;
   if (count.kind !== "counter")
@@ -182,7 +191,7 @@ export async function pollResult(
     mine?: { voted: boolean; choice: number; eligibility: Eligibility };
   };
   const r = await onEndpoint(
-    efs._internal.pool,
+    side.pool,
     async (s): Promise<Step<Tally>> => {
       requests++;
       const calls: CallRequest[] = [

@@ -23,7 +23,12 @@ export interface BiomapperChain {
   biomapperLog: Address;
   /** Multicall3, where the chain has it. */
   multicall3?: Address;
+  /** The chain's fixed base fee per gas, in wei, where it has one (read 2026-12-08: 715,000 gwei on both). */
+  fixedBaseFee?: bigint;
 }
+
+/** 715,000 gwei: Humanode's fixed base fee per gas (Testnet 5 and mainnet, read 2026-12-08). */
+const HUMANODE_FEE = 715_000n * 1_000_000_000n;
 
 /** Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). */
 export const BIOMAPPER_CHAINS: Readonly<Record<number, BiomapperChain>> = Object.freeze({
@@ -34,6 +39,7 @@ export const BIOMAPPER_CHAINS: Readonly<Record<number, BiomapperChain>> = Object
     biomapper: "0x82309c161ed219a0f36c5915a4a3e710b1141c7c",
     biomapperLog: "0x3f2b3e471b207475519989369d5e4f2cabd0a39f",
     multicall3: "0xca11bde05977b3631167028862be2a173976ca11",
+    fixedBaseFee: HUMANODE_FEE,
   },
   5234: {
     chainId: 5234,
@@ -41,6 +47,8 @@ export const BIOMAPPER_CHAINS: Readonly<Record<number, BiomapperChain>> = Object
     app: "https://mainnet.biomapper.hmnd.app/",
     biomapper: "0x45e7f628efd31774de8299eabc80d73be3e751b3",
     biomapperLog: "0x877bb6c2d22918563c4688e68b62c2f678cc0bfd",
+    multicall3: "0xca11bde05977b3631167028862be2a173976ca11",
+    fixedBaseFee: HUMANODE_FEE,
   },
 });
 
@@ -74,15 +82,29 @@ export interface KnownGate {
   log?: { address: Address; codehash: Hex };
 }
 
-/** The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. */
+/** Testnet 5's Biomapper, named as what it is (PM 2026-12-08, from Humanode: not a real check on purpose). */
+const TESTNET5_NAME =
+  "Humanode Testnet 5 Biomapper (a test network's: not a real uniqueness check)";
+
+/**
+ * The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel.
+ *
+ * PM ruling 2026-12-08: Humanode says Testnet 5's Biomapper is not a real check, on purpose (there is no mock: the real
+ * one is on mainnet, 5234). Both Testnet 5 entries are TEST: they never earn VERIFIED_HUMANS.
+ *
+ * Mainnet's counter and BiomapperGate are not listed yet: mainnet has no CREATE2 factory, so their addresses come from
+ * James's deploy, through the contracts poll artifact. Until then a counter poll on 5234 is TEST behind the test gate
+ * and CUSTOM otherwise. Each entry will be address AND code hash (R1): a code hash alone is no pin, as init code can
+ * pre-write storage under the same runtime code (fake counts).
+ */
 export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
   {
     chainId: 14853,
     address: "0x3f2b3e471b207475519989369d5e4f2cabd0a39f",
     codehash: "0x0ab983579708e4fad917e40fe39d1bbb2d46f655090182bf2eff604aeba9642b",
-    label: "VERIFIED_HUMANS",
+    label: "TEST",
     kind: "biomapper-log",
-    name: "Humanode Biomapper (Testnet 5)",
+    name: TESTNET5_NAME,
   },
   {
     chainId: 5234,
@@ -99,9 +121,9 @@ export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
     chainId: 14853,
     address: "0x4741486a36483d4de6f42cd57f5fd9e712ea90e6",
     codehash: "0xf97cb0177c5ed7c14b236eab632f27f0389d01f138ea6aef00fe8e58f5997b0c",
-    label: "VERIFIED_HUMANS",
+    label: "TEST",
     kind: "eligibility",
-    name: "Humanode Biomapper (Testnet 5)",
+    name: TESTNET5_NAME,
     log: {
       address: "0x3f2b3e471b207475519989369d5e4f2cabd0a39f",
       codehash: "0x0ab983579708e4fad917e40fe39d1bbb2d46f655090182bf2eff604aeba9642b",
