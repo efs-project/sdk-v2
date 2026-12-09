@@ -34,7 +34,19 @@ const IN = join(import.meta.dirname, "../../../protocol-inputs/contracts");
 const model = JSON.parse(readFileSync(join(IN, "gas/model.json"), "utf8"));
 const vectors = JSON.parse(readFileSync(join(IN, "test/vectors/floor-plan.json"), "utf8")) as {
   schedules: Record<string, Record<string, Vector>>;
+  deepestPaths: Record<string, Record<string, DepthVector>>;
 };
+/** test/vectors/floor-plan.json `deepestPaths` (contracts 615b511, gas-plan.mjs deepestPaths). */
+interface DepthVector {
+  cost: BindRow;
+  levels: string[];
+  depth: number;
+  budget: number;
+  E: number;
+  K: number;
+  V: number;
+  next: { depth: number; refused: string; E: number; K: number; V: number };
+}
 interface Figures {
   E: number;
   K: number;
@@ -405,5 +417,43 @@ describe("statements about topics are priced by their own rows, as the reference
         false,
       );
     });
+  }
+});
+
+// The one depth refusal left (James, 2026-12-08: no artificial limits): only a first TAG statement has a depth term,
+// one roll-up filing at every proper ancestor (tagLevel). The contracts publish, per schedule and case, the deepest
+// path one publication of ONE such statement is planned for (the principal has written before), and the figures one
+// word deeper, which the rule refuses for gas. The SDK has no depth constant; its planner must find the same line.
+describe("the deepest tag path one publication plans (floor-plan.json deepestPaths)", () => {
+  for (const [schedule, cases] of Object.entries(vectors.deepestPaths)) {
+    const m = modelFor(schedule);
+    for (const [name, v] of Object.entries(cases)) {
+      it(`${schedule} ${name}: ${v.depth} words planned, ${v.next.depth} refused for gas`, () => {
+        const at = (depth: number): PlannedAction => ({
+          action: { ...blank, kind: ACTION.BIND, purpose: purposeOf(v.cost) },
+          body: "0x",
+          bindRow: v.cost,
+          firstStatement: true,
+          levels: depth > 1 ? Object.fromEntries(v.levels.map((l) => [l, depth - 1])) : {},
+        });
+        const pick = (r: { E: number; K: number; V: number }) => ({ E: r.E, K: r.K, V: r.V });
+        expect(pick(ruleGas([at(v.depth)], m))).toEqual(pick(v));
+        expect(pick(ruleGas([at(v.next.depth)], m))).toEqual(pick(v.next));
+        expect(v.next.refused).toBe("gas");
+        const plan = (depth: number) =>
+          splitPublications([at(depth)], {
+            model: m,
+            limits: LIMITS,
+            txGasCap: BigInt(GAS_PLANNING.txGasCap),
+          });
+        const fits = plan(v.depth);
+        expect(fits.ok).toBe(true);
+        expect(fits.ok && fits.budget).toBe(v.budget);
+        expect(plan(v.next.depth)).toMatchObject({
+          ok: false,
+          reason: { code: "OVER_TX_GAS_CAP" },
+        });
+      });
+    }
   }
 });
