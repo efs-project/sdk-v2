@@ -2528,7 +2528,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
 | `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
-| `otherLocations` | function |  |
+| `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
 | `planAdoptRevision` | function | Plan making `revision` your version of `file` (one BIND of your HEAD, nothing published), for writer.runSequence. |
 | `planCreateFile` | function | Plan a new file `name` in `folder`: one review, one prompt in the common case (large content splits into parts, the finish kept in one publication so the file appears whole). |
@@ -2640,7 +2640,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OtherLocation` | interface | One other location of a file's bytes, as otherLocations lists it. |
 | `OtherLocations` | type | What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. |
 | `OtherLocationsCoverage` | type | How much of the digest list otherLocations vouches for, in FolderCoverage's shape. |
-| `OtherLocationsOpts` | interface | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
+| `OtherLocationsOpts` | interface |  |
 | `ParentRef` | type | Where entries live: a folder (a files-directory/1 record), a home (an address) or a shared path (a topic). |
 | `PathInput` | type | A path: "/a/b.txt" or "a/b.txt" (names split on "/", taken as written), or the names themselves. |
 | `PathOpen` | type |  |

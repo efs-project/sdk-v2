@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // The Lens size is the deployment's (PM 2026-12-08 limits pass): `limits.maxLensPrincipals` from the document when it
 // names one, else LensReader's MAX_PRINCIPALS (64), a constant of the pinned reader code. Every read and planner refuses
 // a larger Lens with MISUSE naming the deployment's number, never a hard-coded one.

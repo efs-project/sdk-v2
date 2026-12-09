@@ -596,6 +596,15 @@ export type OtherLocations =
       evidence: Evidence;
     };
 
+export interface OtherLocationsOpts extends ReadOpts {
+  /**
+   * How many digest-list entries to read (default MAX_SIBLINGS, 32; a whole number of at least 1, no fixed most): the
+   * whole list when it holds no more, else the oldest ceil(scan / 2) and the newest floor(scan / 2). Each entry is a
+   * record read.
+   */
+  scan?: number;
+}
+
 /**
  * A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for
  * these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published
@@ -618,15 +627,6 @@ export type OtherLocations =
  *
  * MISUSE: `file` not an OpenedFile (pass an open result's `file`, not the result).
  */
-export interface OtherLocationsOpts extends ReadOpts {
-  /**
-   * How many digest-list entries to read (default MAX_SIBLINGS, 32; a whole number of at least 1, no fixed most): the
-   * whole list when it holds no more, else the oldest ceil(scan / 2) and the newest floor(scan / 2). Each entry is a
-   * record read.
-   */
-  scan?: number;
-}
-
 export async function otherLocations(
   efs: Efs,
   file: OpenedFile,
