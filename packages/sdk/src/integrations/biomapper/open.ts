@@ -22,7 +22,7 @@ import {
   readBytes,
   resolveRevision,
 } from "../../files/bytes.js";
-import { type CountReader, countSide } from "./count.js";
+import { type CountChain, type CountReader, countChainOf, countSide } from "./count.js";
 import { type GateLabel, readLabel } from "./label.js";
 import { MAX_POLL_BYTES, type PollFile, parsePoll, pollIdOf } from "./poll.js";
 
@@ -44,6 +44,8 @@ export interface OpenedPoll {
   gate: { address: Address; codehash?: Hex | null } & GateLabel;
   /** A counter poll's counter and its code hash at the basis (null: no code there; absent: the read failed). */
   counter?: { address: Address; codehash?: Hex | null };
+  /** The chain the poll is counted on (`count.chainId`), with its name where this SDK lists it. */
+  countChain: CountChain;
 }
 
 export type PollOpenResult =
@@ -75,6 +77,8 @@ export type PollOpenResult =
       kind: "biomapper.poll";
       status: "OTHER_CHAIN";
       chainId: number;
+      /** The same chain, with its name where this SDK lists it ("Counted on Humanode"). */
+      countChain: CountChain;
       file: OpenedFile;
       basis: Basis;
       evidence: Evidence;
@@ -176,7 +180,15 @@ export async function openPoll(
   const poll = parsed.poll;
   const side = countSide(efs, poll.count.chainId, readers.get(poll.count.chainId), "openPoll");
   if (!side)
-    return { kind, status: "OTHER_CHAIN", chainId: poll.count.chainId, file, basis, evidence };
+    return {
+      kind,
+      status: "OTHER_CHAIN",
+      chainId: poll.count.chainId,
+      countChain: countChainOf(poll.count.chainId),
+      file,
+      basis,
+      evidence,
+    };
   if (keccak256(bytes.bytes) !== parsed.subject)
     throw new Error("unreachable: subject is the bytes' hash");
 
@@ -270,6 +282,7 @@ export async function openPoll(
       pollId,
       gate: { ...seen.gate, ...label },
       ...(seen.counter ? { counter: seen.counter } : {}),
+      countChain: countChainOf(poll.count.chainId),
     },
     basis,
     ...(countBasis ? { countBasis } : {}),

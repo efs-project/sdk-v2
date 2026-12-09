@@ -27,11 +27,23 @@ export interface BiomapperChain {
   fixedBaseFee?: bigint;
 }
 
+/**
+ * Frozen all the way down: the labels rest on these lists (VERIFIED_HUMANS only for a listed entry, Testnet 5's TEST by
+ * ruling), so no code sharing this module can relabel an entry or move a pin after load.
+ */
+function deepFreeze<T>(o: T): T {
+  if (o !== null && typeof o === "object" && !Object.isFrozen(o)) {
+    for (const v of Object.values(o)) deepFreeze(v);
+    Object.freeze(o);
+  }
+  return o;
+}
+
 /** 715,000 gwei: Humanode's fixed base fee per gas (Testnet 5 and mainnet, read 2026-12-08). */
 const HUMANODE_FEE = 715_000n * 1_000_000_000n;
 
 /** Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). */
-export const BIOMAPPER_CHAINS: Readonly<Record<number, BiomapperChain>> = Object.freeze({
+export const BIOMAPPER_CHAINS: Readonly<Record<number, BiomapperChain>> = deepFreeze({
   14853: {
     chainId: 14853,
     name: "Humanode Testnet 5",
@@ -97,7 +109,7 @@ const TESTNET5_NAME =
  * and CUSTOM otherwise. Each entry will be address AND code hash (R1): a code hash alone is no pin, as init code can
  * pre-write storage under the same runtime code (fake counts).
  */
-export const KNOWN_GATES: readonly KnownGate[] = Object.freeze([
+export const KNOWN_GATES: readonly KnownGate[] = deepFreeze([
   {
     chainId: 14853,
     address: "0x3f2b3e471b207475519989369d5e4f2cabd0a39f",
@@ -164,8 +176,12 @@ export interface KnownCounter {
   name: string;
 }
 
-/** The counters this SDK vouches for (see KnownCounter): contracts-v2 GatedPoll at its CREATE2 address. */
-export const KNOWN_COUNTERS: readonly KnownCounter[] = Object.freeze([
+/**
+ * The counters this SDK vouches for (see KnownCounter): contracts-v2 GatedPoll at its CREATE2 address. Mainnet's (5234)
+ * is added, by address and code hash, when James deploys it (no CREATE2 factory there): data only, beside its
+ * BiomapperGate in KNOWN_GATES; with both, a poll counted on mainnet earns VERIFIED_HUMANS (James 2026-12-08).
+ */
+export const KNOWN_COUNTERS: readonly KnownCounter[] = deepFreeze([
   {
     chainId: 14853,
     address: "0x9011b7c70d4e433251d37be9bde23ae90e4c20e8",

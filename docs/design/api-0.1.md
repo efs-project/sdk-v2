@@ -2168,8 +2168,12 @@ Biomapper (`test/integrations-boundary.test.ts`).
   the reader as `count`; for a poll counted elsewhere they are MISUSE without it, and every call is MISUSE with a
   reader for another chain than the poll's or for the client's own. A vote's plan is for the count chain: it is
   estimated and priced there, with that chain's base fee and tip, and the fixed fee comes from the reader
-  (`fixedBaseFee`, else `BIOMAPPER_CHAINS`), never from the EFS deployment's chain profile. A wallet on the EFS
-  chain is then refused (NOT_SENT WALLET_MISMATCH), and the receipt is read through the reader.
+  (`fixedBaseFee`, else `BIOMAPPER_CHAINS`), never from the EFS deployment's chain profile. A stated fixed fee is
+  trusted only when the block shows it; otherwise the vote is priced as on a chain whose fee moves (twice the base
+  fee). A reader takes URL endpoints only: a wallet could switch chains after its one chain check. A wallet on the EFS
+  chain is then refused (NOT_SENT WALLET_MISMATCH), and the receipt is read through the reader. The opened poll,
+  OTHER_CHAIN, the tally and the vote's review carry `countChain { chainId, name? }`, named from `BIOMAPPER_CHAINS`,
+  so a page can say "Counted on Humanode" as a plain fact.
 - **Gate labels** (PM 2026-12-08, binding rules R1 to R4; contracts-v2 `pins.rule`). The SDK decides `gate.label`
   in `openPoll`, from reads in one batch at the open's block, and exports no function that labels a gate from facts
   a page supplies. R1: VERIFIED_HUMANS only when all of these hold. The chain is pinned. A counter poll's counter
@@ -2181,9 +2185,12 @@ Biomapper (`test/integrations-boundary.test.ts`).
   biomapped in it. R2: the test gate is TEST, behind GatedPoll's code. R3: anything else is CUSTOM, with `kind` when
   the code is one the SDK recognises (how to ask it, not a claim). PM ruling 2026-12-08: Humanode says Testnet 5's
   Biomapper is not a real check, so both Testnet 5 entries in `KNOWN_GATES` are TEST, named "Humanode Testnet 5
-  Biomapper (a test network's: not a real uniqueness check)"; a poll there never shows VERIFIED_HUMANS. Mainnet's
-  (5234) counter and BiomapperGate are listed once James deploys them, by address and code hash from the contracts
-  poll artifact: a code hash alone is no pin, as init code can pre-write storage under the same runtime code. R4: a read the label needs that fails on every
+  Biomapper (a test network's: not a real uniqueness check)"; a poll there never shows VERIFIED_HUMANS. The label is
+  decided on the chain that counts (James 2026-12-08): a poll counted on mainnet (5234) by the pinned counter and
+  gate, with the pinned log, is VERIFIED_HUMANS in full, whatever chain holds its file. Mainnet's counter and
+  BiomapperGate are listed once James deploys them, by address and code hash from the contracts poll artifact (a data
+  change only): a code hash alone is no pin, as init code can pre-write storage under the same runtime code. Until
+  then a mainnet poll's gate is CUSTOM. R4: a read the label needs that fails on every
   endpoint makes it UNKNOWN with the `reason`, never a weaker label, and the poll still opens. Show VERIFIED_HUMANS as
   "verified humans", TEST as "test", CUSTOM as "custom gate", and UNKNOWN as "couldn't check".
 - **`pollResult(efs, poll, { voter?, basis?, count? })`** returns the counts, the total and the winner. The winner is the
@@ -2961,6 +2968,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `sendVote` | function | Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without one). |
 | `BiomapperChain` | interface | Biomapper's contracts on one chain. |
 | `BiomapperOpts` | interface |  |
+| `CountChain` | interface | The chain a poll is counted on, named where this SDK lists it (BIOMAPPER_CHAINS), so a page can say "Counted on Humanode" as a plain fact. |
 | `CountReader` | interface | A reader for the chain a poll is counted on. |
 | `CountReaderConfig` | interface |  |
 | `Eligibility` | type | May this account vote in the poll, at the read's block, by its gate. |

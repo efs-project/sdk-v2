@@ -15,7 +15,7 @@ import { type Address, type Hex, isAddress, lower } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { eligibilityAbi, gatedPollAbi } from "./abi.js";
 import { biomappingCall, uintOf } from "./check.js";
-import { basisAt, type CountReader, sideOf } from "./count.js";
+import { basisAt, type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
 import { generationOfScope } from "./poll.js";
 
@@ -52,6 +52,8 @@ export type PollResult =
       status: "PRESENT";
       source: "counter";
       pollId: Hex;
+      /** The chain the votes were counted on, with its name where this SDK lists it ("Counted on Humanode"). */
+      countChain: CountChain;
       /** Votes per choice, in the poll's order. */
       counts: readonly bigint[];
       total: bigint;
@@ -258,6 +260,7 @@ export async function pollResult(
     status: "PRESENT",
     source: "counter",
     pollId: poll.pollId,
+    countChain: countChainOf(side.chainId),
     counts: v.counts,
     total: v.total,
     winner: { index: w.index, label: wc.label, target: wc.target, decidedBy: w.decidedBy },

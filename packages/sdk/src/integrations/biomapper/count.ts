@@ -39,6 +39,21 @@ export interface CountReaderConfig {
 
 const pools = new WeakMap<CountReader, Pool>();
 
+/**
+ * The chain a poll is counted on, named where this SDK lists it (BIOMAPPER_CHAINS), so a page can say "Counted on
+ * Humanode" as a plain fact. `name` is absent for a chain the SDK does not list.
+ */
+export interface CountChain {
+  chainId: number;
+  name?: string;
+}
+
+/** @internal The count chain of a poll counted on `chainId`, with its name when listed. */
+export function countChainOf(chainId: number): CountChain {
+  const name = biomapperChain(chainId)?.name;
+  return name === undefined ? { chainId } : { chainId, name };
+}
+
 /** A reader for the chain a poll is counted on (its own endpoints, never the client's). */
 export function createCountReader(config: CountReaderConfig): CountReader {
   const chainId = config?.chainId;
@@ -51,6 +66,12 @@ export function createCountReader(config: CountReaderConfig): CountReader {
     (typeof config.fixedBaseFee !== "bigint" || config.fixedBaseFee < 0n)
   )
     throw misuse("createCountReader: fixedBaseFee is a bigint in wei");
+  // A wallet as a count endpoint could switch chains after its one chain check, and every later read would go to
+  // the chain it switched to under the count chain's name: a reader takes URLs only.
+  if (config.rpcs.some((e) => typeof e === "object" && e !== null && "provider" in e))
+    throw misuse(
+      "createCountReader: endpoints are URLs (a wallet can switch chains under a reader; send the vote through it instead)",
+    );
   let ports: ReturnType<typeof toPort>[];
   try {
     ports = config.rpcs.map((e) => toPort(e, config.fetch ? { fetch: config.fetch } : {}));
@@ -71,8 +92,13 @@ export function createCountReader(config: CountReaderConfig): CountReader {
 export interface CountSide {
   chainId: number;
   pool: Pool;
-  /** The chain's base fee is fixed: never doubled for headroom. */
-  fixedFee: boolean;
+  /**
+   * Whether the chain's base fee is fixed at a block whose base fee is `baseFee` (then it is never doubled for
+   * headroom). The client's own chain: its deployment document's word, as for every other send. A reader's: only when
+   * the block shows the fee the reader states (its config, else BIOMAPPER_CHAINS): a stated fee the block does not
+   * show is not trusted, and the vote is priced as on any chain whose fee moves.
+   */
+  fixedFeeAt(baseFee: bigint): boolean;
   /** Another chain than the client's (then its basis is that chain's own latest block, not a pinned one). */
   other: boolean;
   latest(
@@ -110,7 +136,7 @@ export function countSide(
     return {
       chainId,
       pool: efs._internal.pool,
-      fixedFee: efs.deployment.chain?.fixedBaseFee !== undefined,
+      fixedFeeAt: () => efs.deployment.chain?.fixedBaseFee !== undefined,
       other: false,
       async latest(o) {
         const pin = await efs.at("latest", o);
@@ -129,7 +155,7 @@ export function countSide(
   return {
     chainId,
     pool,
-    fixedFee: reader.fixedBaseFee !== undefined,
+    fixedFeeAt: (baseFee) => reader.fixedBaseFee !== undefined && baseFee === reader.fixedBaseFee,
     other: true,
     async latest(o) {
       let requests = 0;

@@ -3,7 +3,12 @@
 // come from its own config or that chain's BIOMAPPER_CHAINS entry, never from the EFS deployment's chain profile.
 import { describe, expect, it } from "vitest";
 import { EfsFault } from "../src/core/errors.ts";
-import { BIOMAPPER_CHAINS } from "../src/integrations/biomapper/chains.ts";
+import {
+  BIOMAPPER_CHAINS,
+  KNOWN_COUNTERS,
+  KNOWN_GATES,
+  type KnownGate,
+} from "../src/integrations/biomapper/chains.ts";
 import { createCountReader } from "../src/integrations/biomapper/count.ts";
 
 const misuse = (f: () => unknown) => {
@@ -57,6 +62,23 @@ describe("createCountReader", () => {
 
   it("mainnet has Multicall3 listed, as the PM read it", () => {
     expect(BIOMAPPER_CHAINS[5234]?.multicall3).toBe("0xca11bde05977b3631167028862be2a173976ca11");
+  });
+
+  it("a reader takes URLs only: a wallet could switch chains under it", () => {
+    const provider = { request: async () => "0x1452" };
+    expect(misuse(() => createCountReader({ chainId: 5234, rpcs: [{ provider }] }))).toBe(true);
+  });
+
+  it("the pinned lists are frozen all the way down: no entry can be relabelled after load", () => {
+    const t5 = KNOWN_GATES.find((g) => g.chainId === 14853) as KnownGate;
+    expect(Object.isFrozen(t5)).toBe(true);
+    expect(() => {
+      (t5 as { label: string }).label = "VERIFIED_HUMANS";
+    }).toThrow(TypeError);
+    expect(t5.label).toBe("TEST");
+    expect(Object.isFrozen(KNOWN_GATES.find((g) => g.log)?.log)).toBe(true);
+    expect(Object.isFrozen(KNOWN_COUNTERS[0])).toBe(true);
+    expect(Object.isFrozen(BIOMAPPER_CHAINS[5234])).toBe(true);
   });
 
   it("a reader is frozen: its chain can't be changed after it was made", () => {

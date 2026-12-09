@@ -19,7 +19,7 @@ import { type Address, type Hex, isAddress, lower, quantityOf } from "../../core
 import { setTimer } from "../../core/platform.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { gatedPollAbi } from "./abi.js";
-import { type CountReader, sideOf } from "./count.js";
+import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
 import { pollTuple } from "./result.js";
 
@@ -50,6 +50,8 @@ export interface VoteReview {
   /** What the wallet is asked to do, in a sentence. */
   text: string;
   pollId: Hex;
+  /** The chain the vote is sent on (the poll's count chain), with its name where this SDK lists it. */
+  countChain: CountChain;
   question: string;
   /** For a vote: the choice, its label and the revision it stands for. */
   choice?: { index: number; label: string; target: Hex };
@@ -207,7 +209,6 @@ async function planCall(
   const pin = await side.latest(o);
   if (!pin.ok) return { kind, status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
   const basis = pin.basis;
-  const fixedFee = side.fixedFee;
   const ceiling = o.tipCeiling ?? TIP_CEILING;
   let requests = 0;
   type Got =
@@ -324,6 +325,7 @@ async function planCall(
     };
   }
   const limit = (got.estimate * HEADROOM_NUM + HEADROOM_DEN - 1n) / HEADROOM_DEN;
+  const fixedFee = side.fixedFeeAt(got.baseFee);
   const fees = feesOf({ baseFee: got.baseFee, priority: got.priority, fixed: fixedFee });
   const choices = poll.poll.choices;
   const picked =
@@ -363,6 +365,7 @@ async function planCall(
         : `Vote "${picked.label}"`
       : `Take back your vote${previous ? ` for "${previous.label}"` : ""}`,
     pollId: poll.pollId,
+    countChain: countChainOf(side.chainId),
     question: poll.poll.question,
     ...(picked ? { choice: picked } : {}),
     previous,

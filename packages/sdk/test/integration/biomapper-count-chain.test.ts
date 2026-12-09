@@ -201,7 +201,11 @@ afterAll(() => {
 describe("opening a poll counted on another chain", () => {
   it("with no reader: OTHER_CHAIN, as before", async () => {
     const r = await openPoll(efs, pollFile, lens());
-    expect(r).toMatchObject({ status: "OTHER_CHAIN", chainId: COUNT_CHAIN });
+    expect(r).toMatchObject({
+      status: "OTHER_CHAIN",
+      chainId: COUNT_CHAIN,
+      countChain: { chainId: COUNT_CHAIN, name: "Humanode Testnet 5" },
+    });
     // a reader for some other chain is not the poll's: still OTHER_CHAIN (an app holds readers before it reads polls)
     const elsewhere = createCountReader({ chainId: 5234, rpcs: [countUrl] });
     const r2 = await openPoll(efs, pollFile, { ...lens(), counts: [elsewhere] });
@@ -213,6 +217,7 @@ describe("opening a poll counted on another chain", () => {
     if (r.status !== "PRESENT") throw new Error(r.status);
     expect(r.poll.gate).toMatchObject({ address: TEST_GATE, label: "TEST", kind: "eligibility" });
     expect(r.poll.counter?.address).toBe(COUNTER);
+    expect(r.poll.countChain).toEqual({ chainId: COUNT_CHAIN, name: "Humanode Testnet 5" });
     expect(r.basis.chainId).toBe(FILES_CHAIN);
     expect(r.countBasis?.chainId).toBe(COUNT_CHAIN);
     // the count basis is a block of the count chain, by number and hash
@@ -316,6 +321,7 @@ describe("tally and vote on the count chain", () => {
       voter: { vote: { voted: false }, eligibility: "ELIGIBLE" },
     });
     if (r.status === "PRESENT") expect(r.basis.chainId).toBe(COUNT_CHAIN);
+    if (r.status === "PRESENT") expect(r.countChain.name).toBe("Humanode Testnet 5");
     // a basis from the files chain is not a block of the count chain
     if (r.status === "PRESENT")
       await expect(
@@ -327,14 +333,24 @@ describe("tally and vote on the count chain", () => {
     const plan = await planVote(efs, { account: V1, poll: p, choice: 1 }, { count: reader });
     if (plan.status !== "PLANNED") throw new Error(plan.status);
     expect(plan.plan.chainId).toBe(COUNT_CHAIN);
+    expect(plan.review.countChain).toEqual({ chainId: COUNT_CHAIN, name: "Humanode Testnet 5" });
     expect(plan.basis.chainId).toBe(COUNT_CHAIN);
-    // fee facts from the count chain: its base fee, and Testnet 5's fixed fee (never doubled), not the files chain's
+    // fee facts from the count chain, never the files chain's profile: its block's base fee. Testnet 5's stated fixed
+    // fee (715,000 gwei) is not what this anvil's block shows, so it is not trusted: priced as a fee that moves (2x).
     const head = (await onCount("eth_getBlockByNumber", ["latest", false])) as {
       baseFeePerGas: string;
     };
-    expect(plan.review.fee.baseFee).toBe(BigInt(head.baseFeePerGas));
-    expect(plan.review.fee.fixedFee).toBe(true);
-    expect(plan.plan.maxFeePerGas).toBe(plan.review.fee.baseFee + plan.plan.maxPriorityFeePerGas);
+    const base = BigInt(head.baseFeePerGas);
+    expect(base).not.toBe(715_000n * 10n ** 9n);
+    expect(plan.review.fee.baseFee).toBe(base);
+    expect(plan.review.fee.fixedFee).toBe(false);
+    expect(plan.plan.maxFeePerGas).toBe(2n * base + plan.plan.maxPriorityFeePerGas);
+    // a reader stating the fee the block shows: fixed, never doubled
+    const fixed = createCountReader({ chainId: COUNT_CHAIN, rpcs: [countUrl], fixedBaseFee: base });
+    const planFixed = await planVote(efs, { account: V1, poll: p, choice: 1 }, { count: fixed });
+    if (planFixed.status !== "PLANNED") throw new Error(planFixed.status);
+    expect(planFixed.review.fee).toMatchObject({ baseFee: base, fixedFee: true });
+    expect(planFixed.plan.maxFeePerGas).toBe(base + planFixed.plan.maxPriorityFeePerGas);
     expect(efs.deployment.chain?.fixedBaseFee).toBeUndefined();
 
     const onFilesChain = wallet(fixture.rpcUrl, V1);

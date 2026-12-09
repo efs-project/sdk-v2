@@ -14,7 +14,11 @@ import type { Basis } from "../src/chain/pool.ts";
 import { createEfs } from "../src/client.ts";
 import type { Address, Hex } from "../src/core/hex.ts";
 import { KNOWN_COUNTERS, KNOWN_GATES } from "../src/integrations/biomapper/chains.ts";
-import { type CountSide, countSide } from "../src/integrations/biomapper/count.ts";
+import {
+  type CountSide,
+  countSide,
+  createCountReader,
+} from "../src/integrations/biomapper/count.ts";
 import {
   decideLabel,
   type KnownLists,
@@ -92,10 +96,10 @@ describe("the shipped list (PM ruling 2026-12-08): Testnet 5's Biomapper is a te
       "TEST",
     ]);
   });
-  it("only mainnet's own log stays VERIFIED_HUMANS (its counter and gate wait on the deploy)", () => {
-    expect(
-      KNOWN_GATES.filter((g) => g.label === "VERIFIED_HUMANS").map((g) => [g.chainId, g.address]),
-    ).toEqual([[5234, "0x877bb6c2d22918563c4688e68b62c2f678cc0bfd"]]);
+  it("every VERIFIED_HUMANS entry is on Humanode mainnet (5234), its log among them", () => {
+    const verified = KNOWN_GATES.filter((g) => g.label === "VERIFIED_HUMANS");
+    expect(verified.every((g) => g.chainId === 5234)).toBe(true);
+    expect(verified.map((g) => g.address)).toContain("0x877bb6c2d22918563c4688e68b62c2f678cc0bfd");
   });
 });
 
@@ -227,7 +231,7 @@ const BASIS: Basis = {
 };
 const word = (n: bigint) => `0x${n.toString(16).padStart(64, "0")}`;
 type Fault = "none" | "client" | "code" | "head" | "item" | "anvil" | "mock";
-function endpoint(fault: Fault = "none") {
+function endpoint(fault: Fault = "none", chainId = T5) {
   const deployment = {
     ...JSON.parse(
       readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -239,7 +243,9 @@ function endpoint(fault: Fault = "none") {
     const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
     const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
     seen.push(m.method);
-    if (m.method === "eth_chainId") return ok(`0x${T5.toString(16)}`);
+    if (m.method === "eth_chainId") return ok(`0x${chainId.toString(16)}`);
+    if (m.method === "eth_getBlockByNumber")
+      return ok({ number: "0x10", hash: BASIS.blockHash, timestamp: "0x1" });
     if (m.method === "web3_clientVersion")
       return fault === "client" ? no : ok(fault === "anvil" ? "anvil/v1.4.3" : "Humanode/v0.1.0");
     if (m.method === "eth_getCode") {
@@ -281,6 +287,7 @@ function endpoint(fault: Fault = "none") {
   };
   return {
     efs: createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch: fetch as never }),
+    fetch,
     seen,
   };
 }
@@ -335,4 +342,80 @@ describe("readLabel: every fact read at the basis; a failed read is UNKNOWN (R4)
       expect(r.label).toMatchObject({ label: "UNKNOWN", reason: { code: expect.any(String) } });
       expect(r.gate).toEqual({ address: GATE });
     });
+});
+
+// ---- mainnet (5234) once James's deploy fills the pins --------------------------------------------------------------
+
+describe("a poll counted on Humanode mainnet: VERIFIED_HUMANS in full once the pins are filled (James 2026-12-08)", () => {
+  const MAINNET = 5234;
+  /**
+   * The shipped lists plus the two entries James's deploy fills, from the contracts poll artifact: the counter and the
+   * BiomapperGate on 5234, each by address and code hash, the gate naming mainnet's log. The addresses and codes here
+   * are stand-ins for the deploy's; filling the real ones is a change to chains.ts data only.
+   */
+  const FILLED: KnownLists = {
+    gates: [
+      ...KNOWN_GATES,
+      {
+        chainId: MAINNET,
+        address: GATE,
+        codehash: GATE_HASH,
+        label: "VERIFIED_HUMANS",
+        kind: "eligibility",
+        name: "Humanode Biomapper",
+        log: { address: LOG, codehash: REAL_LOG_HASH },
+      },
+    ],
+    counters: [
+      ...KNOWN_COUNTERS,
+      { chainId: MAINNET, address: COUNTER, codehash: COUNTER_HASH, name: "GatedPoll" },
+    ],
+  };
+  /** The files chain is Testnet 5; the count chain is mainnet, read through its own reader. */
+  const sides = (fault: Fault = "none") => {
+    const files = endpoint().efs;
+    const reader = createCountReader({
+      chainId: MAINNET,
+      rpcs: ["http://127.0.0.1:9/"],
+      fetch: endpoint(fault, MAINNET).fetch as never,
+    });
+    return countSide(files, MAINNET, reader, "test") as CountSide;
+  };
+  const labelOn = async (side: CountSide, known?: KnownLists) => {
+    const at = await side.latest({});
+    if (!at.ok) throw new Error(at.reason.code);
+    expect(at.basis.chainId).toBe(MAINNET);
+    return readLabel(side, target, at.basis, known ? { known } : {});
+  };
+
+  it("every fact holding on mainnet: VERIFIED_HUMANS, with no qualifier for the files chain being a testnet", async () => {
+    const r = await labelOn(sides(), FILLED);
+    expect(r.label).toEqual({
+      label: "VERIFIED_HUMANS",
+      kind: "eligibility",
+      name: "Humanode Biomapper",
+      generation: GEN,
+      currentGeneration: true,
+    });
+  });
+  it("until the pins are filled, the same poll is CUSTOM (never verified on a code hash alone)", async () => {
+    expect((await labelOn(sides())).label).toEqual({ label: "CUSTOM" });
+  });
+  it("a local node never earns it on mainnet's chain id, and a failed read is UNKNOWN", async () => {
+    expect((await labelOn(sides("anvil"), FILLED)).label).toEqual({
+      label: "CUSTOM",
+      kind: "eligibility",
+    });
+    expect((await labelOn(sides("head"), FILLED)).label).toMatchObject({ label: "UNKNOWN" });
+  });
+  it("a count endpoint serving Testnet 5 for a mainnet reader is refused: CHAIN_MISMATCH", async () => {
+    const reader = createCountReader({
+      chainId: MAINNET,
+      rpcs: ["http://127.0.0.1:9/"],
+      fetch: endpoint("none", T5).fetch as never,
+    });
+    const side = countSide(endpoint().efs, MAINNET, reader, "test") as CountSide;
+    const at = await side.latest({});
+    expect(at).toMatchObject({ ok: false, reason: { code: "CHAIN_MISMATCH" } });
+  });
 });

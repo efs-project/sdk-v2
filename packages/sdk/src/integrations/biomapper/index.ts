@@ -22,7 +22,7 @@ export type { BiomapperChain, GateKind, KnownCounter, KnownGate } from "./chains
 export { BIOMAPPER_CHAINS, biomapperChain, KNOWN_COUNTERS, KNOWN_GATES } from "./chains.js";
 export type { BiomapperOpts, GenerationResult, UniqueHumanResult } from "./check.js";
 export { biomapperLogAbi, currentGeneration, isUniqueHuman } from "./check.js";
-export type { CountReader, CountReaderConfig } from "./count.js";
+export type { CountChain, CountReader, CountReaderConfig } from "./count.js";
 export { createCountReader } from "./count.js";
 export type { GateLabel } from "./label.js";
 export type { OpenedPoll, OpenPollOpts, PollOpenResult } from "./open.js";
