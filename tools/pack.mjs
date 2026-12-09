@@ -5,6 +5,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { missingExports } from "./lib/exports.mjs";
 import { npmIntegrity, readTar, sha256, writeTar } from "./lib/tar.mjs";
 import { fail, ok, PACKS, ROOT, run, walk } from "./lib/util.mjs";
 
@@ -52,6 +53,12 @@ for (const key of only) {
   const unexpected = entries.filter((p) => !spec.allowed(p));
   if (unexpected.length) fail(`${pkg.name}: unexpected files in tarball: ${unexpected.join(", ")}`);
   else ok(`${pkg.name}@${pkg.version}: ${entries.length} files, file list allowed`);
+  // A pack made before the build ships no dist/: every file the package points at must be in it.
+  const missing = missingExports(pkg, entries);
+  if (missing.length)
+    fail(
+      `${pkg.name}: the tarball lacks files package.json points at (build before packing): ${missing.join(", ")}`,
+    );
   artifacts.push({
     name: pkg.name,
     version: pkg.version,

@@ -25,7 +25,7 @@
     "test": "pnpm -r test",
     "test:unit": "pnpm -r test:unit",
     "test:browser": "pnpm -r test:browser",
-    "checks": "node --test tools/release-dry-run.test.mjs && node tools/checks.mjs all",
+    "checks": "node --test tools/release-dry-run.test.mjs tools/lib/exports.test.mjs && node tools/checks.mjs all",
     "inputs:sync": "node tools/inputs.mjs sync --from ../contracts-v2",
     "inputs:verify": "node tools/inputs.mjs verify",
     "generate": "node tools/codegen.mjs && node tools/solidity.mjs",
