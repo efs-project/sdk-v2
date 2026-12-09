@@ -20,6 +20,11 @@
 // in a publication of their own (see OpenedFile.revisionPublisher). The evidence row commits to the publication's
 // actions by hash only (the actions are calldata); checking that this revision's PUBLISH is among them needs the
 // transaction or the logs, which 0.1 does not read.
+//
+// The domain separator is the endpoint's (describe() at the basis), but the Intent is rebuilt with the realm id and
+// origin from the pinned deployment, so a signature recovers to the author only if the author signed an intent naming
+// this realm, these actions and this nonce: a foreign separator can make a real signature fail (unknown), never pass
+// one made for another realm or chain.
 import { type Address, concat, encodeAbiParameters, keccak256, recoverAddress, toHex } from "viem";
 import { callsAt } from "../chain/basis.js";
 import type { Basis } from "../chain/pool.js";
