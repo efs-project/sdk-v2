@@ -54,7 +54,11 @@ describe("links", () => {
     expect(parseLink(`%7Eefs/o/${S}`)).toEqual(parseLink(l));
     expect(parseLink(`~efs/%6F/${S}`)).toEqual(parseLink(l)); // one decode per segment
     // An escaped slash is part of a segment, never a separator.
-    expect(parseLink(`%7Eefs%2Fo%2F${S}`)).toEqual({ status: "INVALID", rule: "reserved-name" });
+    expect(parseLink(`%7Eefs%2Fo%2F${S}`)).toEqual({
+      status: "INVALID",
+      rule: "bad-app",
+      segment: 0,
+    });
   });
 
   it("carries an ordered Lens on object links: accounts as addresses, other principals as ids", () => {
@@ -64,7 +68,7 @@ describe("links", () => {
       suggested: suggestLens({ principals: [KEY, CONTRACT] }),
     };
     const l = link(target);
-    expect(l).toBe(`~efs/o/${S}?lenses=${A},${CONTRACT}`);
+    expect(l).toBe(`@${A},${CONTRACT}/~efs/o/${S}`);
     expect(parseLink(l)).toEqual({ status: "OK", target, canonical: l });
     const url = new URL(`https://app.example/#/r/sepolia/${l}`);
     expect(parseLink(url.hash.slice("#/r/sepolia/".length))).toEqual(parseLink(l));
@@ -114,7 +118,7 @@ describe("links", () => {
       expect(() => link({ ...x, lens: accepted } as never)).toThrow(/never a Lens/);
   });
 
-  it("reads v1's `?lenses=` and the older `?lens=` alike, and writes `?lenses=` (ADR-0031: order is precedence)", () => {
+  it("reads v1's `?lenses=`, the older `?lens=` and the `@` segment alike, and writes `@` (ADR-0031: order is precedence)", () => {
     const suggested = suggestLens({ principals: [CONTRACT, KEY] }); // the order given is the order kept
     for (const [input, target] of [
       [`~efs/o/${S}`, { kind: "object", subject: S, suggested }],
@@ -126,14 +130,15 @@ describe("links", () => {
       expect(lenses).toMatchObject({
         status: "OK",
         target,
-        canonical: `${input}?lenses=${CONTRACT},${A}`,
+        canonical: `@${CONTRACT},${A}/${input}`,
       });
-      expect(legacy).toEqual(lenses); // the older parameter reads the same, and its canonical is `?lenses=`
+      expect(legacy).toEqual(lenses); // the older parameter reads the same, and its canonical is the `@` segment
+      expect(parseLink(`@${CONTRACT},${A}/${input}`)).toEqual(lenses);
     }
     expect(parseLink(`cars?lenses=${A}`)).toMatchObject({
       status: "OK",
       target: { kind: "topic", suggested: { from: "link", lens: { sender: [KEY] } } },
-      canonical: `cars?lenses=${A}`,
+      canonical: `@${A}/cars`,
     });
     expect(
       link({
@@ -142,7 +147,7 @@ describe("links", () => {
         words: ["cars"],
         suggested: suggestLens({ principals: [KEY] }),
       }),
-    ).toBe(`cars?lenses=${A}`);
+    ).toBe(`@${A}/cars`);
   });
 
   it("refuses `?lens=` and `?lenses=` together, and every Lens rule applies to `?lenses=`", () => {
@@ -153,7 +158,8 @@ describe("links", () => {
     expect(rule(`~efs/o/${S}?lens=${A}&lenses=${A}`)).toBe("unsupported-parameter");
     expect(rule(`~efs/o/${S}?lenses=${A}&lens=${A}`)).toBe("unsupported-parameter");
     expect(rule(`~efs/o/${S}?lenses=${A}&lenses=${CONTRACT}`)).toBe("unsupported-parameter");
-    expect(rule(`cars?lenses=${A}&x=1`)).toBe("unsupported-parameter");
+    expect(rule(`cars?lenses=${A}&x=1`)).toBe("OK"); // the Lens, and one other param (the link shape)
+    expect(rule(`@${A}/cars?lenses=${A}`)).toBe("two-lens-forms");
     expect(rule(`~efs/v/${R}?lenses=${A}`)).toBe("unsupported-parameter"); // a revision needs no Lens
     expect(rule(`~efs/o/${S}?lenses=`)).toBe("bad-lens");
     expect(rule(`~efs/o/${S}?lenses=0x1`)).toBe("bad-lens");
@@ -209,7 +215,12 @@ describe("links", () => {
       status: "OK",
       target: { kind: "topic", segments: ["o", S] },
     }); // a topic whose words happen to look like hex, never an object link
-    expect(parseLink("~efsfoo/x")).toEqual({ status: "INVALID", rule: "reserved-name" });
+    // Only `~efs` itself is the system: `~efsfoo` is an app id like any other (the link shape), opening the topic x.
+    expect(parseLink("~efsfoo/x")).toMatchObject({
+      status: "OK",
+      app: "efsfoo",
+      target: { kind: "topic", segments: ["x"] },
+    });
     // The prefix is reserved by the name profile, so no real segment can start a path with it.
     expect(checkName("~efs").status).toBe("INVALID");
   });
@@ -225,7 +236,11 @@ describe("links", () => {
     });
     expect(parseLink(`~efs/o/${S}`)).toMatchObject({ target: { kind: "object" } });
     // The shared root has no named link: it is reached by its folder id like any other folder.
-    expect(parseLink("~root/photos")).toEqual({ status: "INVALID", rule: "reserved-name" });
+    expect(parseLink("~root/photos")).toEqual({
+      status: "INVALID",
+      rule: "reserved-name",
+      segment: 0,
+    });
   });
 
   it("an id-shaped name is a name: only its position makes a segment an id, as on the gateway", () => {
@@ -266,8 +281,9 @@ describe("links", () => {
     expect(rule("~efs/o/0x1234")).toBe("bad-id");
     expect(rule("~efs/o")).toBe("bad-id");
     expect(rule(`~efs/v/${R}?lens=${A}`)).toBe("unsupported-parameter"); // a revision needs no Lens
-    expect(rule(`~efs/o/${S}?view=1`)).toBe("unsupported-parameter");
-    expect(rule(`~efs/o/${S}?lens=${A}&x=1`)).toBe("unsupported-parameter");
+    expect(rule(`~efs/o/${S}?view=1`)).toBe("OK"); // another param is kept (the link shape)
+    expect(rule(`~efs/o/${S}?lens=${A}&x=1`)).toBe("OK");
+    expect(rule(`~efs/o/${S}?lens=${A}&lens=${A}`)).toBe("unsupported-parameter");
     expect(rule(`~efs/o/${S}?lens=0x1`)).toBe("bad-lens");
     expect(rule(`~efs/o/${S}?lens=`)).toBe("bad-lens");
     expect(rule(`~efs/o/${S}?lens=${A},${A}`)).toBe("bad-lens");
@@ -326,7 +342,7 @@ describe("the realm part of a route", () => {
 });
 
 describe("@efs/sdk/links has no runtime dependencies", () => {
-  it("its runtime import graph is nine local files (string code and the generated constants) and nothing else", async () => {
+  it("its runtime import graph is ten local files (string code and the generated constants) and nothing else", async () => {
     const { readFileSync } = await import("node:fs");
     const { dirname, join, relative } = await import("node:path");
     const src = join(import.meta.dirname, "../src");
@@ -354,6 +370,7 @@ describe("@efs/sdk/links has no runtime dependencies", () => {
       "names/links.ts",
       "names/name.ts",
       "names/segment.ts",
+      "names/shape.ts",
       "names/word.ts",
     ]);
   });

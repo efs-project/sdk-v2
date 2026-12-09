@@ -103,10 +103,10 @@ describe("link grammar vectors", () => {
       principals: [`0x${"0".repeat(24)}${"11".repeat(20)}` as `0x${string}`],
     });
     expect(link({ kind: "topic", segments: [], words: ["cars"], suggested })).toBe(
-      `cars?lenses=0x${"11".repeat(20)}`,
+      `@0x${"11".repeat(20)}/cars`,
     );
     expect(link({ kind: "home", address, names: [], suggested })).toBe(
-      `0xabcdef0123456789abcdef0123456789abcdef01?lenses=0x${"11".repeat(20)}`,
+      `@0x${"11".repeat(20)}/0xabcdef0123456789abcdef0123456789abcdef01`,
     );
     const folder = `0x${"FD".repeat(32)}` as `0x${string}`;
     const f = `0x${"fd".repeat(32)}`;
@@ -114,7 +114,7 @@ describe("link grammar vectors", () => {
       `~efs/o/${f}/Photos/cat%201.jpg`,
     );
     expect(link({ kind: "path", folder, names: ["photos"], suggested })).toBe(
-      `~efs/o/${f}/photos?lenses=0x${"11".repeat(20)}`,
+      `@0x${"11".repeat(20)}/~efs/o/${f}/photos`,
     );
     // No names is an object link, never a second spelling of one.
     expect(() => link({ kind: "path", folder, names: [] })).toThrow(/at least one name/);

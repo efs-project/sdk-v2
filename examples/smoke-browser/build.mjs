@@ -65,6 +65,7 @@ assert.deepEqual(
     "@efs/sdk/dist/names/links.js",
     "@efs/sdk/dist/names/name.js", // checkName, for home path names
     "@efs/sdk/dist/names/segment.js", // the wire segment codec
+    "@efs/sdk/dist/names/shape.js", // the link shape (~app, @lens, ;view, ?params; string code only)
     "@efs/sdk/dist/names/word.js", // checkWord, the chain's word grammar
   ],
   `@efs/sdk/links pulled in more than the grammar: ${startupInputs.join(", ")}`,

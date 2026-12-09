@@ -2,9 +2,9 @@
 // Shareable links to EFS objects, as one fragment-safe string an app puts in its route after the realm, as in
 // `#/r/<realm>/<link>` (tag model spec §5):
 //
-//   ~efs/o/<id>[?lenses=<p>,<p>…]      an object link: a subject id (stable across renames). It opens the current
+//   ~efs/o/<id>                        an object link: a subject id (stable across renames). It opens the current
 //                                      head under a Lens: the route's default, or the ordered principals given
-//   ~efs/o/<folder>/<name>/…[?lenses=…] a path link: folder and file names below a folder named by its id, which
+//   ~efs/o/<folder>/<name>/…           a path link: folder and file names below a folder named by its id, which
 //                                      keep their case (files-name/3). Any folder can start one, the shared root
 //                                      included. The string can't say that the id is a folder: the reader checks
 //   ~efs/v/<record>                    a revision link: one immutable revision record (exact bytes; no Lens)
@@ -15,14 +15,15 @@
 //                                      folded before lookup: the fold is the caller's (`ParseLinkOpts.fold`), so
 //                                      the grammar works before the fold rule is chosen
 //
-// Every first segment starting with `~` is reserved for the system; only `~efs` is defined (the shared root has no
-// named link such as `~root`, and `~home` is never defined: a home is its address). Under `~efs`, the kind `app` is
+// Each sits inside the link shape `[~<app>/][@<lens>/]<link>[;<view>][?<params>]` (./shape.ts, its only home). The
+// link's own first segment `~efs` starts a system link; the shared root has no named link such as `~root`, and
+// `~home` is never defined: a home is its address. Under `~efs`, the kind `app` is
 // reserved for an app's own routes (`~efs/app/<id>/…`, PM ruling C2, 2026-12-08): never a link, refused as
 // `reserved-kind` whatever follows, so an app's router takes those routes first.
 //
-// The Lens parameter is v1's (ADR-0031): `?lenses=<p>,<p>…`, order is precedence (the first principal with the thing
-// supplies it). The older `?lens=` reads the same; `link` and `canonical` write `?lenses=`. One parameter only: both,
-// or either twice, is `unsupported-parameter`. A leading "/" and one
+// The Lens is the leading `@<p>,<p>…` segment (shape.ts), order is precedence (the first principal with the thing
+// supplies it). v1's `?lenses=` (ADR-0031) and the older `?lens=` read the same; `link` and `canonical` write `@`.
+// A leading "/" and one
 // trailing "/" are ignored; an empty segment is refused. Segments are split first and decoded once each
 // (percent-decoding before folding), so an escaped `%2F` is never a separator. Topic and home segments are written
 // in the canonical wire form (RFC 3986 percent-encoding, uppercase %HH).
@@ -41,10 +42,11 @@ import { TOPICS } from "../generated/constants.js";
 import { foldWord } from "./fold.js";
 import { checkName, decodeScalars, NAME_PROFILE, type NameRule } from "./name.js";
 import { parseSegment, wireSegment } from "./segment.js";
+import { decodeOnce, joinShape, type LinkShape, splitShape } from "./shape.js";
 import { checkWord } from "./word.js";
 
 /**
- * A Lens a link's sender suggested (`?lenses=`; `?lens=` reads too; PM 2026-12-08): the sender's suggested view,
+ * A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view,
  * never the reader's own Lens. It is not a Lens, so no read takes it as `{ lens }`: a client shows it as the
  * sender's view, and only when the reader chooses "use the sender's view" passes `acceptSuggestedLens(suggested)` to
  * its reads. Never save it as the reader's lens. `sender` holds its principals in the sender's order (precedence),
@@ -58,7 +60,7 @@ export interface SuggestedLens {
 export interface ObjectLink {
   kind: "object";
   subject: SubjectId;
-  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
 /** One exact revision. */
@@ -74,7 +76,7 @@ export interface TopicLink {
   kind: "topic";
   segments: readonly string[];
   words?: readonly string[];
-  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
 /** A home (an address, lowercase), then folder and file names below it, which keep their case. */
@@ -82,7 +84,7 @@ export interface HomeLink {
   kind: "home";
   address: Address;
   names: readonly string[];
-  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
 /**
@@ -100,7 +102,7 @@ export interface PathLink {
   /** The id the link names, as a folder's record id. Unchecked until a reader opens it. */
   folder: RecordId;
   names: readonly string[];
-  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
 /**
@@ -126,7 +128,7 @@ export interface PlaceLink {
   place?: PlaceRef;
   /** The link read as a file's name (files-name/3, case kept) at its parent path; `parent: null` is the root. */
   name?: { parent: PlaceRef | null; name: string };
-  /** The sender's suggested view (`?lenses=`; `?lens=` reads too): never the reader's own Lens (see SuggestedLens). */
+  /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
 /** One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. */
@@ -166,11 +168,11 @@ export type LinkParse =
    * `canonical` is the link in canonical form; routers can redirect to it when it differs from the input. A topic
    * parsed without a fold has no `words`, and its `canonical` keeps the typed form: redirect only once it is folded.
    */
-  | {
+  | ({
       status: "OK";
       target: ObjectLink | PathLink | RevisionLink | TopicLink | HomeLink;
       canonical: string;
-    }
+    } & LinkShape)
   /**
    * A topic segment the word rules refuse, or the caller's fold refused. `segment` (0-based) is the segment; `word` is
    * its text as the link spelled it, percent-decoded and not folded, so a page can name it ("… doesn't accept:
@@ -214,11 +216,11 @@ export type LinkParse =
  * refusals are LinkParse's own.
  */
 export type PlaceLinkParse =
-  | {
+  | ({
       status: "OK";
       target: ObjectLink | PathLink | RevisionLink | PlaceLink;
       canonical: string;
-    }
+    } & LinkShape)
   | Exclude<LinkParse, { status: "OK" }>;
 
 /**
@@ -262,6 +264,12 @@ export type LinkRule =
   | "unknown-link-kind"
   /** `~efs/app/…`: the kind is reserved for an app's own routes, never a link (`segment` 1). */
   | "reserved-kind"
+  /** A `~` segment that is not an app id (`~Browser`), or an app that is not the link's first segment (shape.ts). */
+  | "bad-app"
+  /** A `;view` that is not an id, not at the end of the path, or on a revision link (shape.ts). */
+  | "bad-view"
+  /** A Lens given both as an `@` segment and as a parameter (shape.ts). */
+  | "two-lens-forms"
   | "bad-id"
   | "unsupported-parameter"
   | "bad-lens"
@@ -299,7 +307,7 @@ const lensEntry = (p: PrincipalId): string => {
  * finds no entry there (ABSENT_PROVEN: not there under that Lens) until they accept it. A link target with a `lens`
  * field is MISUSE: a link carries a suggestion, never a Lens.
  */
-export function link(target: LinkTarget): string {
+export function link(target: LinkTarget, shape: LinkShape = {}): string {
   if (target === null || typeof target !== "object")
     throw misuse(
       "link: the target is an object, path, revision, topic or home link, or a FileRef or RevisionRef",
@@ -321,7 +329,7 @@ export function link(target: LinkTarget): string {
         return wireSegment(utf8Encode(w));
       })
       .join("/");
-    return path + lensQuery(target.suggested);
+    return joinShape(path, lensSegment(target.suggested), shape);
   }
   if (target.kind === "place") {
     if (target.name) {
@@ -329,15 +337,28 @@ export function link(target: LinkTarget): string {
       if (c.status !== "VALID")
         throw misuse(`link: the place link's name is not a ${NAME_PROFILE} name`);
       const parent = target.name.parent === null ? [] : placeWire(target.name.parent);
-      return [...parent, wireSegment(c.bytes)].join("/") + lensQuery(target.suggested);
+      return joinShape(
+        [...parent, wireSegment(c.bytes)].join("/"),
+        lensSegment(target.suggested),
+        shape,
+      );
     }
-    if (target.place) return `${placeWire(target.place).join("/")}/${lensQuery(target.suggested)}`;
+    if (target.place)
+      return joinShape(
+        `${placeWire(target.place).join("/")}/`,
+        lensSegment(target.suggested),
+        shape,
+      );
     throw misuse("link: a place link has a place or a name");
   }
   if (target.kind === "home") {
     if (!ADDRESS.test(target.address)) throw misuse("link: a home is a 20-byte address");
     const names = wireNames(target.names, "home");
-    return [target.address.toLowerCase(), ...names].join("/") + lensQuery(target.suggested);
+    return joinShape(
+      [target.address.toLowerCase(), ...names].join("/"),
+      lensSegment(target.suggested),
+      shape,
+    );
   }
   const id =
     target.kind === "revision"
@@ -347,17 +368,28 @@ export function link(target: LinkTarget): string {
         : target.subject;
   if (typeof id !== "string" || !ID.test(id))
     throw misuse("link: the id must be 0x followed by 64 hex digits", { kind: target.kind });
-  if (target.kind === "revision") return `${LINK_PREFIX}/v/${id.toLowerCase()}`;
+  if (target.kind === "revision") {
+    // An exact record has no Lens, view or settings: only the app that opens it.
+    if (shape.view !== undefined || (shape.params?.length ?? 0) > 0)
+      throw misuse("link: a revision link takes an app only (no view, no params)");
+    return joinShape(`${LINK_PREFIX}/v/${id.toLowerCase()}`, "", shape);
+  }
   if (target.kind === "path") {
     if (target.names.length === 0)
       throw misuse("link: a path link has at least one name (with none, it is an object link)");
     const names = wireNames(target.names, "path");
-    return (
-      [`${LINK_PREFIX}/o/${id.toLowerCase()}`, ...names].join("/") + lensQuery(target.suggested)
+    return joinShape(
+      [`${LINK_PREFIX}/o/${id.toLowerCase()}`, ...names].join("/"),
+      lensSegment(target.suggested),
+      shape,
     );
   }
   const base = `${LINK_PREFIX}/o/${id.toLowerCase()}`;
-  return base + lensQuery(target.kind === "object" ? target.suggested : undefined);
+  return joinShape(
+    base,
+    lensSegment(target.kind === "object" ? target.suggested : undefined),
+    shape,
+  );
 }
 
 /** A place's segments in the canonical wire form: its address, if any, then its folded words. MISUSE for a bad one. */
@@ -430,24 +462,14 @@ export function acceptSuggestedLens(suggested: SuggestedLens): Lens {
   return { principals: [...senderOf(suggested, "acceptSuggestedLens")] };
 }
 
-/** `?lenses=<p>,<p>…` for a suggested view (v1's parameter, ADR-0031), or "" for none. */
-function lensQuery(suggested: SuggestedLens | undefined): string {
+/** The `@` segment's text for a suggested view (`0x…,0x…`, without the `@`), or "" for none. */
+function lensSegment(suggested: SuggestedLens | undefined): string {
   if (suggested === undefined) return "";
-  return `?lenses=${senderOf(suggested, "link").map(lensEntry).join(",")}`;
+  return senderOf(suggested, "link").map(lensEntry).join(",");
 }
 
 /** A refusal that names no segment detail: every LinkRule but the bad-word and bad-name refusals. */
 type PlainRule = Exclude<LinkRule, "bad-word" | "bad-name">;
-
-/** The query of a link: nothing, or exactly one Lens parameter, `lenses=` (v1) or the older `lens=`: a suggestion. */
-function queryLens(query: string | undefined): SuggestedLens | undefined | PlainRule {
-  if (query === undefined) return undefined;
-  const m = /^lens(?:es)?=([^&]*)$/.exec(query);
-  if (!m) return "unsupported-parameter";
-  const value = decodeOnce(m[1] as string);
-  if (value === null) return "bad-escape";
-  return parseLens(value);
-}
 
 /** Parse a Lens parameter's value into the sender's suggested view, or the rule it breaks. */
 function parseLens(value: string): SuggestedLens | PlainRule {
@@ -464,20 +486,10 @@ function parseLens(value: string): SuggestedLens | PlainRule {
   return { from: "link", lens: { sender: principals } };
 }
 
-/** Decode %HH escapes once. Null when an escape is malformed. */
-function decodeOnce(s: string): string | null {
-  if (!s.includes("%")) return s;
-  if (/%(?![0-9a-fA-F]{2})/.test(s)) return null;
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    return null; // escapes that are not UTF-8
-  }
-}
-
 /**
- * Parse a link string from a route. A leading "/" is ignored. Splitting happens before decoding (one decode per
- * segment, as for paths), so an escaped `%2F` is never a separator.
+ * Parse a link string from a route: its shape (`~app`, `@lens`, `;view`, `?params`: shape.ts) around one link. A
+ * leading "/" is ignored. Splitting happens before decoding (one decode per segment, as for paths), so an escaped
+ * `%2F` is never a separator. A refusal's `segment` counts from the start of the link, the shape's segments included.
  */
 export function parseLink(input: string, o: ParseLinkOpts & { paths: true }): PlaceLinkParse;
 export function parseLink(input: string, o?: ParseLinkOpts & { paths?: false }): LinkParse;
@@ -490,18 +502,41 @@ export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse | Pla
   const raw = input.startsWith("/") ? input.slice(1) : input;
   if (raw === "") return { status: "INVALID", rule: "empty" };
   if (raw.includes("#")) return { status: "INVALID", rule: "fragment" };
-  const q = raw.indexOf("?");
-  const path = q < 0 ? raw : raw.slice(0, q);
-  const wire = path.split("/");
-  const slash = wire.length > 1 && wire[wire.length - 1] === "";
-  if (slash) wire.pop(); // one trailing "/" is ignored (in the shared-path grammar it says "a sub-path")
-  if (wire.some((x) => x === "")) return { status: "INVALID", rule: "empty-segment" };
+  const sh = splitShape(raw);
+  if (!sh.ok)
+    return sh.segment === undefined
+      ? { status: "INVALID", rule: sh.rule }
+      : { status: "INVALID", rule: sh.rule, segment: sh.segment };
+  const lens = sh.lens === undefined ? undefined : parseLens(sh.lens.text);
+  if (typeof lens === "string") return { status: "INVALID", rule: lens };
+  const shape: LinkShape = {
+    ...(sh.app !== undefined ? { app: sh.app } : {}),
+    ...(sh.view !== undefined ? { view: sh.view } : {}),
+    ...(sh.params.length ? { params: sh.params } : {}),
+  };
+  const r = parseInner(sh.wire, sh.slash, lens, shape, o);
+  if (r.status !== "OK")
+    return r.segment === undefined || sh.offset === 0
+      ? r
+      : ({ ...r, segment: r.segment + sh.offset } as typeof r);
+  return { ...r, ...shape } as typeof r;
+}
+
+/** The link inside its shape: `wire` its own segments (the app and Lens segments taken off). */
+function parseInner(
+  wire: string[],
+  slash: boolean,
+  lens: SuggestedLens | undefined,
+  shape: LinkShape,
+  o: ParseLinkOpts,
+): LinkParse | PlaceLinkParse {
   // Route on the decoded first segment, so `%7Eefs` is the system's too.
   const head = parseSegment(wire[0] as string);
   const headText = head.ok ? (decodeScalars(head.bytes)?.text ?? "") : "";
-  const query = q >= 0 ? raw.slice(q + 1) : undefined;
   if (!headText.startsWith("~"))
-    return o.paths ? parseSharedPath(wire, slash, query, o) : parsePlace(wire, query, o);
+    return o.paths
+      ? parseSharedPath(wire, slash, lens, shape, o)
+      : parsePlace(wire, lens, shape, o);
   // `~efs/<kind>/<id>`; after an object id, names may follow (a path link). The kind is read before anything after
   // it, so a reserved kind is refused whatever follows.
   const sys = wire.slice(0, 2).map(decodeOnce);
@@ -517,16 +552,16 @@ export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse | Pla
   const rest = wire.slice(3);
   if (kind === "v") {
     if (rest.length > 0) return { status: "INVALID", rule: "bad-id" }; // names follow only an object link
-    if (q >= 0) return { status: "INVALID", rule: "unsupported-parameter" }; // a revision needs no Lens
+    // An exact record has no Lens, view or settings: only the app that opens it.
+    if (lens || shape.params) return { status: "INVALID", rule: "unsupported-parameter" };
+    if (shape.view !== undefined) return { status: "INVALID", rule: "bad-view" };
     const target: RevisionLink = { kind: "revision", recordId: id.toLowerCase() as RecordId };
-    return { status: "OK", target, canonical: link(target) };
+    return { status: "OK", target, canonical: link(target, shape) };
   }
-  const lens = queryLens(query);
-  if (typeof lens === "string") return { status: "INVALID", rule: lens };
   if (rest.length === 0) {
     const target: ObjectLink = { kind: "object", subject: id.toLowerCase() as SubjectId };
     if (lens) target.suggested = lens;
-    return { status: "OK", target, canonical: link(target) };
+    return { status: "OK", target, canonical: link(target, shape) };
   }
   const decoded = decodeSegments(rest, 3);
   if (!Array.isArray(decoded)) return decoded;
@@ -538,7 +573,7 @@ export function parseLink(input: string, o: ParseLinkOpts = {}): LinkParse | Pla
     names,
     ...(lens ? { suggested: lens } : {}),
   };
-  return { status: "OK", target, canonical: link(target) };
+  return { status: "OK", target, canonical: link(target, shape) };
 }
 
 /** Each wire segment decoded once to text (`at`: the first one's index in the link, for `segment`). */
@@ -665,11 +700,10 @@ function wordAt(i: number, seg: string, step: FoldStep | undefined): string | Li
 function parseSharedPath(
   wire: string[],
   slash: boolean,
-  query: string | undefined,
+  lens: SuggestedLens | undefined,
+  shape: LinkShape,
   o: ParseLinkOpts,
 ): PlaceLinkParse {
-  const lens = queryLens(query);
-  if (typeof lens === "string") return { status: "INVALID", rule: lens };
   const decoded = decodeSegments(wire, 0);
   if (!Array.isArray(decoded)) return decoded as PlaceLinkParse;
   const step = o.fold ?? foldWord;
@@ -680,7 +714,7 @@ function parseSharedPath(
     address ? { kind: "address", address, words } : { kind: "path", words };
   const ok = (t: Omit<PlaceLink, "kind" | "suggested">): PlaceLinkParse => {
     const target: PlaceLink = { kind: "place", ...t, ...(lens ? { suggested: lens } : {}) };
-    return { status: "OK", target, canonical: link(target) };
+    return { status: "OK", target, canonical: link(target, shape) };
   };
   const last = decoded.length - 1;
   // The address alone, or a sub-path: every segment after the address is a word.
@@ -717,9 +751,12 @@ function parseSharedPath(
 }
 
 /** A home path (first segment an address) or a topic path (anything else not starting with `~`). */
-function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts): LinkParse {
-  const lens = queryLens(query); // the same single Lens parameter as object links
-  if (typeof lens === "string") return { status: "INVALID", rule: lens };
+function parsePlace(
+  wire: string[],
+  lens: SuggestedLens | undefined,
+  shape: LinkShape,
+  o: ParseLinkOpts,
+): LinkParse {
   const decoded = decodeSegments(wire, 0);
   if (!Array.isArray(decoded)) return decoded;
   const first = decoded[0] as string;
@@ -732,7 +769,7 @@ function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts)
       names,
       ...(lens ? { suggested: lens } : {}),
     };
-    return { status: "OK", target, canonical: link(target) };
+    return { status: "OK", target, canonical: link(target, shape) };
   }
   const step = o.fold === null ? undefined : (o.fold ?? foldWord);
   const words: string[] = [];
@@ -751,8 +788,8 @@ function parsePlace(wire: string[], query: string | undefined, o: ParseLinkOpts)
     ...(lens ? { suggested: lens } : {}),
   };
   const canonical = step
-    ? link(target)
-    : decoded.map((x) => wireSegment(utf8Encode(x))).join("/") + lensQuery(lens);
+    ? link(target, shape)
+    : joinShape(decoded.map((x) => wireSegment(utf8Encode(x))).join("/"), lensSegment(lens), shape);
   return { status: "OK", target, canonical };
 }
 

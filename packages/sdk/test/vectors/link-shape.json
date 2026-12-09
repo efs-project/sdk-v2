@@ -1,0 +1,616 @@
+{
+  "schema": "efs-sdk/vectors/link-shape/1",
+  "note": "The link shape (James 2026-12-08, the working form, not final): [~<app>/][@<lens>/]<link>[;<view>][?<params>] around the link grammar of links.json. Parsed with no fold (`fold: none`). `expect` is the parse: OK with target, canonical and the shape's parts (app, view, params; each only when present), or INVALID with rule and segment (counted from the start of the link). Every OK parse's canonical parses back to itself. The lens a link carries is the sender's suggestion (`suggested`), never the reader's Lens.",
+  "cases": [
+    {
+      "label": "an app in front",
+      "input": "~browser/cars",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "~browser/cars",
+        "app": "browser"
+      }
+    },
+    {
+      "label": "any lowercase id is an app (~tags)",
+      "input": "~tags/cars",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "~tags/cars",
+        "app": "tags"
+      }
+    },
+    {
+      "label": "a Lens as a leading @ segment: the sender's suggested view",
+      "input": "@0x1111111111111111111111111111111111111111/cars",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "@0x1111111111111111111111111111111111111111/cars"
+      }
+    },
+    {
+      "label": "@ with two principals keeps their order",
+      "input": "@0x2222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111/cars",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": [
+                "0x0000000000000000000000002222222222222222222222222222222222222222",
+                "0x0000000000000000000000001111111111111111111111111111111111111111"
+              ]
+            }
+          }
+        },
+        "canonical": "@0x2222222222222222222222222222222222222222,0x1111111111111111111111111111111111111111/cars"
+      }
+    },
+    {
+      "label": "an escaped @ in front is the Lens too (segments are decoded before they are read)",
+      "input": "%400x1111111111111111111111111111111111111111/cars",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "@0x1111111111111111111111111111111111111111/cars"
+      }
+    },
+    {
+      "label": "?lenses= still reads, and its canonical is the @ segment",
+      "input": "cars?lenses=0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "@0x1111111111111111111111111111111111111111/cars"
+      }
+    },
+    {
+      "label": "?lens= still reads too",
+      "input": "cars?lens=0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "@0x1111111111111111111111111111111111111111/cars"
+      }
+    },
+    {
+      "label": "a view on the place",
+      "input": "cars;media",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "cars;media",
+        "view": "media"
+      }
+    },
+    {
+      "label": "a view after a trailing slash",
+      "input": "cars/tesla/;grid",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars", "tesla"]
+        },
+        "canonical": "cars/tesla;grid",
+        "view": "grid"
+      }
+    },
+    {
+      "label": "the whole shape: app, Lens, place, view, params",
+      "input": "~browser/@0x1111111111111111111111111111111111111111/cars/tesla;media?sort=new&compact",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars", "tesla"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "~browser/@0x1111111111111111111111111111111111111111/cars/tesla;media?sort=new&compact",
+        "app": "browser",
+        "view": "media",
+        "params": [
+          {
+            "key": "sort",
+            "value": "new"
+          },
+          {
+            "key": "compact"
+          }
+        ]
+      }
+    },
+    {
+      "label": "params keep their order and repeats",
+      "input": "cars?x=2&x=1",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "cars?x=2&x=1",
+        "params": [
+          {
+            "key": "x",
+            "value": "2"
+          },
+          {
+            "key": "x",
+            "value": "1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "a param is decoded once, and written back in the canonical escape",
+      "input": "cars?q=a%20b%2fc",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "cars?q=a%20b%2Fc",
+        "params": [
+          {
+            "key": "q",
+            "value": "a b/c"
+          }
+        ]
+      }
+    },
+    {
+      "label": "an empty param value",
+      "input": "cars?q=",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "cars?q=",
+        "params": [
+          {
+            "key": "q",
+            "value": ""
+          }
+        ]
+      }
+    },
+    {
+      "label": "an app opens an object link",
+      "input": "~browser/~efs/o/0xabababababababababababababababababababababababababababababababab",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "object",
+          "subject": "0xabababababababababababababababababababababababababababababababab"
+        },
+        "canonical": "~browser/~efs/o/0xabababababababababababababababababababababababababababababababab",
+        "app": "browser"
+      }
+    },
+    {
+      "label": "an app opens a revision link (its only shape part)",
+      "input": "~viewer/~efs/v/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "revision",
+          "recordId": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+        },
+        "canonical": "~viewer/~efs/v/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "app": "viewer"
+      }
+    },
+    {
+      "label": "a path link with a Lens and a view",
+      "input": "@0x1111111111111111111111111111111111111111/~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos;grid",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "path",
+          "folder": "0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd",
+          "names": ["photos"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "@0x1111111111111111111111111111111111111111/~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos;grid",
+        "view": "grid"
+      }
+    },
+    {
+      "label": "a home with a view",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/photos;grid",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["photos"]
+        },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/photos;grid",
+        "view": "grid"
+      }
+    },
+    {
+      "label": "a name that starts with ~ after the first segment is a name, never an app (legal in files-name/3)",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/~x",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["~x"]
+        },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/~x"
+      }
+    },
+    {
+      "label": "a name that starts with @ after the first segment is a name, never a Lens (written %40)",
+      "input": "@0x1111111111111111111111111111111111111111/~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/@foo",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "path",
+          "folder": "0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd",
+          "names": ["@foo"],
+          "suggested": {
+            "from": "link",
+            "lens": {
+              "sender": ["0x0000000000000000000000001111111111111111111111111111111111111111"]
+            }
+          }
+        },
+        "canonical": "@0x1111111111111111111111111111111111111111/~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/%40foo"
+      }
+    },
+    {
+      "label": "an app id has no length cap",
+      "input": "~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cars",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "topic",
+          "segments": ["cars"]
+        },
+        "canonical": "~aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cars",
+        "app": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "label": "an app id is lowercase",
+      "input": "~Browser/cars",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-app",
+        "segment": 0
+      }
+    },
+    {
+      "label": "a second app",
+      "input": "~browser/~shop/cars",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-app",
+        "segment": 1
+      }
+    },
+    {
+      "label": "the app comes before the Lens",
+      "input": "@0x1111111111111111111111111111111111111111/~browser/cars",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-app",
+        "segment": 1
+      }
+    },
+    {
+      "label": "~efs is the system's, never an app",
+      "input": "~efs/cars",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unknown-link-kind"
+      }
+    },
+    {
+      "label": "~root is never defined",
+      "input": "~root/photos",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-name",
+        "segment": 0
+      }
+    },
+    {
+      "label": "~home is never defined",
+      "input": "~home/photos",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-name",
+        "segment": 0
+      }
+    },
+    {
+      "label": "a bare ~",
+      "input": "~",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "reserved-name",
+        "segment": 0
+      }
+    },
+    {
+      "label": "an app alone names nothing",
+      "input": "~browser",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "empty"
+      }
+    },
+    {
+      "label": "a Lens alone names nothing",
+      "input": "@0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "empty"
+      }
+    },
+    {
+      "label": "an empty view",
+      "input": "cars;",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-view"
+      }
+    },
+    {
+      "label": "a view is lowercase",
+      "input": "cars;Media",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-view"
+      }
+    },
+    {
+      "label": "one view",
+      "input": "cars;media;grid",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-view"
+      }
+    },
+    {
+      "label": "a view ends the path",
+      "input": "cars;media/tesla",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-view"
+      }
+    },
+    {
+      "label": "a view never carries config",
+      "input": "cars;media=dark",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-view"
+      }
+    },
+    {
+      "label": "@ and ?lenses= together",
+      "input": "@0x1111111111111111111111111111111111111111/cars?lenses=0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "two-lens-forms"
+      }
+    },
+    {
+      "label": "?lens= and ?lenses= together",
+      "input": "cars?lens=0x1111111111111111111111111111111111111111&lenses=0x2222222222222222222222222222222222222222",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "a Lens parameter with no value",
+      "input": "cars?lens",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "a Lens key in another case is refused, never kept as a param (it would drop the suggestion)",
+      "input": "cars?Lenses=0x1111111111111111111111111111111111111111",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "a param with no key",
+      "input": "cars?=x",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "an empty param",
+      "input": "cars?a=1&&b=2",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "a malformed escape in a param",
+      "input": "cars?q=%ZZ",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-escape"
+      }
+    },
+    {
+      "label": "an empty @ Lens",
+      "input": "@/cars",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-lens"
+      }
+    },
+    {
+      "label": "a name in an @ Lens",
+      "input": "@alice.eth/cars",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "lens-name-unsupported"
+      }
+    },
+    {
+      "label": "a revision takes no Lens",
+      "input": "@0x1111111111111111111111111111111111111111/~efs/v/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "a revision takes no params",
+      "input": "~efs/v/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?x=1",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "unsupported-parameter"
+      }
+    },
+    {
+      "label": "a revision takes no view",
+      "input": "~efs/v/0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd;media",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-view"
+      }
+    },
+    {
+      "label": "a refusal's segment counts the shape's segments too",
+      "input": "~browser/@0x1111111111111111111111111111111111111111/cars/a~b",
+      "fold": "none",
+      "expect": {
+        "status": "INVALID",
+        "rule": "bad-word",
+        "segment": 3,
+        "word": "a~b",
+        "detail": "forbidden-ascii",
+        "code": 3
+      }
+    }
+  ]
+}

@@ -391,27 +391,48 @@ string that an app places in its route, for example after `#/files/`:
 
 | Link | Form | Opens | Lens |
 |---|---|---|---|
-| object | `~efs/o/0x<64 hex subject id>[?lenses=<p>,<p>…]` | the current head of that subject (a file today; folders reuse the form) | the route default, or the given ordered principals |
-| path | `~efs/o/0x<64 hex folder id>/<name>[/<name>…][?lenses=…]` | a folder or file by name below a folder named by its id (files-name/3, case kept). Any folder, the shared root included | the given principals, else the reader then the folder's creator (`efs.lens.place`) |
+| object | `~efs/o/0x<64 hex subject id>` | the current head of that subject (a file today; folders reuse the form) | the route default, or the given ordered principals |
+| path | `~efs/o/0x<64 hex folder id>/<name>[/<name>…]` | a folder or file by name below a folder named by its id (files-name/3, case kept). Any folder, the shared root included | the given principals, else the reader then the folder's creator (`efs.lens.place`) |
 | revision | `~efs/v/0x<64 hex revision record id>` | exactly that revision's bytes | no |
-| home | `0x<40 hex address>[/<name>/…][?lenses=…]` | a place under an address (parsed from `0x` or `0X` and hex of either case, as the gateway reads it; written lowercase), then folder and file names (files-name/3, case kept) | the given principals, else the reader then the address's own identity at the read (`openHome`: the key principal of a key account, a contract's Realm principal) |
-| topic | `<word>[/<word>/…][?lenses=…]` | a topic; one word alone is that word's page. Words are folded before lookup | the route default, or the given ordered principals |
+| home | `0x<40 hex address>[/<name>/…]` | a place under an address (parsed from `0x` or `0X` and hex of either case, as the gateway reads it; written lowercase), then folder and file names (files-name/3, case kept) | the given principals, else the reader then the address's own identity at the read (`openHome`: the key principal of a key account, a contract's Realm principal) |
+| topic | `<word>[/<word>/…]` | a topic; one word alone is that word's page. Words are folded before lookup | the route default, or the given ordered principals |
 
 - The first segment is `~efs`. The name profile reserves that prefix, so no path can look like a link. This
   departs from the naming review's `o/<id>` and `v/<id>`, which collide with root folders named `o` or `v`.
 - `link()` emits lowercase ids. `parseLink()` accepts any hex case and one percent-decode per segment, and returns
   `canonical` so a router can redirect to the canonical form. `%2F` is never a separator.
-- **The Lens parameter is v1's** (James 2026-12-08: v2 links follow v1; ADR-0031): `?lenses=<p>,<p>…`, a comma list
-  where order is precedence, 1 to `MAX_LINK_LENS` (64) principals, each once: a 20-byte address for an account, else
-  a 32-byte principal id. Names such as ENS are `lens-name-unsupported` for now. The older `?lens=` reads the same;
-  `link()` and `canonical` write `?lenses=`, so a router redirects an old link to it. A link holds one parameter:
-  both, either twice, or any other is `unsupported-parameter`. A revision link takes none.
+- **The link shape** (James 2026-12-08, the working form, not final; `src/names/shape.ts`, its only home, with
+  vectors `packages/sdk/test/vectors/link-shape.json`): every link above sits inside
+  `[~<app>/][@<lens>/]<link>[;<view>][?<params>]`, each part only when needed, after the realm.
+  - `~<app>`: the app that opens the link, an id of lowercase letters, digits and hyphens (no length cap).
+    `~efs` keeps its meaning (`~browser/~efs/o/<id>` is the browser opening an object); `~root` and `~home` are
+    `reserved-name`; a bad id, a second app, or an app after the Lens is `bad-app`. Deeper in a link a name that
+    starts with `~` is a name (files-name/3 allows it until the next contracts release).
+  - `@<lens>`: the sender's suggested view, a comma list where order is precedence, 1 to `MAX_LINK_LENS` (64)
+    principals, each once: a 20-byte address for an account, else a 32-byte principal id (ENS names are
+    `lens-name-unsupported` for now). v1's `?lenses=` (ADR-0031) and the older `?lens=` read the same; `link()` and
+    `canonical` write `@`, so a router redirects an old link to it. `@` beside a Lens parameter is `two-lens-forms`;
+    both parameters, one twice, one without a value, or a Lens key in another case (`?Lenses=`) is
+    `unsupported-parameter`.
+  - `;<view>`: a suffix on the place, after its last segment (and its trailing "/"): an id like an app's. It never
+    carries config (`bad-view` for anything else, a second view, or a view not at the end).
+  - `?<params>`: minor settings, `key=value` or a bare `key`, in order, duplicates kept, each decoded once; the SDK
+    does not interpret them. An empty key or piece is `unsupported-parameter`.
+  - A revision link takes an app only: a Lens or a param is `unsupported-parameter`, a view `bad-view`.
+  - An OK parse carries `app`, `view` and `params` beside `target` and `canonical`, each only when present;
+    `link(target, { app, view, params })` writes them (MISUSE for anything the grammar refuses). A refusal's
+    `segment` counts from the start of the link, the shape's segments included.
+  - A link carries no point in time: the SDK reads no param as one; a link that ever names a time and a place that
+    conflict is an error, never a pick.
 - **A link's Lens is the sender's suggested view, never the reader's own** (PM 2026-12-08, after James's prior-designs
   check): `parseLink` gives it as `target.suggested`, a `SuggestedLens` `{ from: "link", lens: { sender } }`
   (`sender`: the principals in the sender's order). It is not a Lens: no read takes it as `{ lens }` (a type error,
   and MISUSE at run time). A client shows it as the sender's view; when the reader chooses "use the sender's view",
   the app calls `acceptSuggestedLens(suggested)` → `Lens` and passes that to its reads, so the choice is a visible
-  step in client code. Never save it as the reader's lens. A writer builds one with `suggestLens(lens)` for `link()`;
+  step in client code. Never save it as the reader's lens: no SDK call stores it, nothing a parse returns invites
+  saving it, and it never feeds the settings read for system settings. A parse is a pure function of the string, so
+  no read differs by whether the caller keeps the suggestion before the reader decides (lens-spec §8.3, critic AV-1).
+  Its scope is the client's (the linked place and below, this session): the parse gives the place beside it. A writer builds one with `suggestLens(lens)` for `link()`;
   a link target with a `lens` field is MISUSE. Before 2026-12-08 the field was `target.lens: Lens`
   (`links/1` vectors; now `links/2`).
 - **`~efs/app` is reserved** for an app's own routes (`#/~efs/app/<id>/…`, PM ruling C2): `parseLink` refuses it
@@ -514,11 +535,11 @@ string that an app places in its route, for example after `#/files/`:
     removes bidi controls and joiners, so a link refused under the interim fold may name a real word under the ruled
     one. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
     becomes an id: a read by words refuses a word `checkWord` refuses with MISUSE, before any request.
-  - **Kinds:** every first segment starting with `~` is the system's (only `~efs` is defined); a first segment that
+  - **Kinds:** a first segment `~efs` starts a system link (a `~` segment in front of it is an app, above); a first segment that
     is an address (`0x` or `0X` and exactly 40 hex digits) is a home; anything else is a topic (tag model spec §5), a
     first segment such as `0xsplits` or `0x` and 41 hex digits included (the gateway answers those 501, as it does
     every topic path). The shared root has no named link (no
-    `~root`), and `~home` is never defined: both are INVALID with rule `reserved-name`, like any other `~` segment.
+    `~root`), and `~home` is never defined: both are INVALID with rule `reserved-name`.
 - **Path links** (`PathLink`, kind `path`): names after an object id are a path from that folder. It is its own
   kind, never an object link with names, so a router that only opens objects can't open the folder in place of the
   entry the link names. Without names the link is an object link, and `link()` refuses a path link with none. The
@@ -542,13 +563,13 @@ string that an app places in its route, for example after `#/files/`:
   space and `A–Z`. Vectors: `packages/sdk/test/vectors/links.json`.
 - `link()` formats home links from the address and names, and topic links from folded `words` (MISUSE for anything
   the grammar refuses).
-- **Lens** (naming review §6): object, path, home, topic and place links carry one, as the single parameter
-  `lenses` (revision links never do). Its value is an ordered,
+- **Lens** (naming review §6): object, path, home, topic and place links carry one, as the leading `@` segment (or
+  v1's `?lenses=`; revision links never do). Its value is an ordered,
   comma-separated list of 1 to 64 principals without duplicates. An account (key principal) is written as its
   20-byte address and any other principal as its 32-byte id. `target.suggested` is the sender's suggested view
   (`SuggestedLens`, above), a Lens only through `acceptSuggestedLens`. Names such
-  as `alice.eth` are INVALID with rule `lens-name-unsupported` in 0.1. A revision link with a query, or any other
-  parameter, is INVALID with rule `unsupported-parameter`.
+  as `alice.eth` are INVALID with rule `lens-name-unsupported` in 0.1. A revision link with a Lens or a param is
+  INVALID with rule `unsupported-parameter`.
 - **Routes** are `#/r/<realm>/<link>`. `<realm>` is either an app-configured alias (`sepolia`, `local-1`: lowercase
   letters, digits and hyphens, resolved by the app) or the full form `eip155:<chainId>/0x<ledger>`, which apps
   always accept. In the full form `<ledger>` is the deployment's ledger proxy, the "core" in
@@ -2259,7 +2280,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
 | `NAME_PROFILE` | const | The name profile folder and file names are checked against: files-name/3 (UTF-8, byte-exact, case-sensitive). |
 | `normalizeName` | function | NFC, the form the SDK writes. |
-| `parseLink` | function | Parse a link string from a route. |
+| `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `parseSegment` | function | Decode one segment (wire, display or encodeURIComponent form) to exact bytes. |
 | `positionKey` | function | A position's key: a purpose (`PURPOSES`), the subject it is about and the role within it. |
 | `principalDisplay` | function | How to show a principal: an account (`address`, for a key principal), one of the given contracts (`contract`), or an opaque principal id. |
@@ -2299,8 +2320,10 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Lens` | interface |  |
 | `LensInput` | type | What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one: each once, in order), or "default" (the client's default Lens, as leaving it out is). |
 | `LensTools` | interface |  |
+| `LinkParam` | interface |  |
 | `LinkParse` | type |  |
 | `LinkRule` | type |  |
+| `LinkShape` | interface | The parts of a link around its target, as parsed: each present only when the link has it. |
 | `LinkTarget` | type | What `link` accepts: an object, path, revision, topic or home link, or a FileRef / RevisionRef from ` |
 | `LiveDeployment` | interface | What the pin learned about the live deployment at its basis. |
 | `LocatorCheck` | type | Whether a location could ever be read (checkLocator). |
@@ -2335,7 +2358,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SequenceFault` | interface | Where a save stood when runSequence or resume threw, set as plain properties on the EfsFault. |
 | `StableWordCheck` | type |  |
 | `SubjectId` | type |  |
-| `SuggestedLens` | interface | A Lens a link's sender suggested (`?lenses=`; `?lens=` reads too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
+| `SuggestedLens` | interface | A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
 | `TopicLink` | interface | A topic: a path of words. |
 | `TypeId` | type |  |
 | `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
@@ -2355,14 +2378,16 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
-| `parseLink` | function | Parse a link string from a route. |
+| `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `splitRealm` | function | Split the realm off the front of a route path (what follows `#/r/`). |
 | `suggestLens` | function | A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
 | `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
+| `LinkParam` | interface |  |
 | `LinkParse` | type |  |
 | `LinkRule` | type |  |
+| `LinkShape` | interface | The parts of a link around its target, as parsed: each present only when the link has it. |
 | `LinkTarget` | type | What `link` accepts: an object, path, revision, topic or home link, or a FileRef / RevisionRef from ` |
 | `ObjectLink` | interface | An object by subject id. |
 | `ParseLinkOpts` | interface |  |
@@ -2375,7 +2400,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RealmSplit` | type |  |
 | `RevisionLink` | interface | One exact revision. |
 | `StableWordCheck` | type |  |
-| `SuggestedLens` | interface | A Lens a link's sender suggested (`?lenses=`; `?lens=` reads too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
+| `SuggestedLens` | interface | A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
 | `TopicLink` | interface | A topic: a path of words. |
 | `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
 | `WordDetail` | type | Why a topic segment is refused (LinkParse `detail` for `bad-word`): the chain's word rules (each with its `code`) and the link grammar's own fold-independent ones, or "fold-refused" when the caller's fold refused the segment. |

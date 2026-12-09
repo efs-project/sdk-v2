@@ -93,6 +93,7 @@ export type { NameCheck, NameInput, NameRule } from "./names/name.js";
 export { checkName, MAX_NAME_BYTES, NAME_PROFILE, normalizeName } from "./names/name.js";
 export type { SegmentParse } from "./names/segment.js";
 export { displaySegment, parseSegment, wireSegment } from "./names/segment.js";
+export type { LinkParam, LinkShape } from "./names/shape.js";
 export type { PrincipalDisplay } from "./protocol/keys.js";
 export {
   addressOf,

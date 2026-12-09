@@ -38,3 +38,4 @@ export {
   suggestLens,
   WORD_DETAILS,
 } from "../names/links.js";
+export type { LinkParam, LinkShape } from "../names/shape.js";

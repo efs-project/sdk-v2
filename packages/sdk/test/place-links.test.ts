@@ -93,9 +93,9 @@ describe("shared-path links (paths: true)", () => {
         place: { kind: "path", words: ["humanode"] },
         suggested: { from: "link", lens: { sender: [KEY] } },
       },
-      canonical: `humanode/?lenses=${A}`,
+      canonical: `@${A}/humanode/`,
     });
-    expect(parseLink("humanode/?x=1", P)).toEqual({
+    expect(parseLink("humanode/?Lens=1", P)).toEqual({
       status: "INVALID",
       rule: "unsupported-parameter",
     });
@@ -163,7 +163,7 @@ describe("link() for a place", () => {
         name: { parent: { kind: "address", address: A, words: ["notes"] }, name: "todo.md" },
         suggested: { from: "link", lens: { sender: [KEY] } },
       }),
-    ).toBe(`${A}/notes/todo.md?lenses=${A}`);
+    ).toBe(`@${A}/${A}/notes/todo.md`);
   });
 
   it("the name goes first when both readings are given (the reader looks it up first)", () => {
@@ -182,7 +182,7 @@ describe("link() for a place", () => {
       "README.md",
       `${A}/`,
       `${A}/notes/todo.md`,
-      `humanode/?lenses=${A}`,
+      `@${A}/humanode/`,
     ]) {
       const r = parseLink(s, P);
       expect(r.status === "OK" && r.canonical).toBe(s);
