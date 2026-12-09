@@ -566,15 +566,21 @@ string that an app places in its route, for example after `#/files/`:
 - **Path links** (`PathLink`, kind `path`): names after an object id are a path from that folder. It is its own
   kind, never an object link with names, so a router that only opens objects can't open the folder in place of the
   entry the link names. Without names the link is an object link, and `link()` refuses a path link with none. The
-  string can't say whether the id is a folder, so the reader decides. `openPath(efs, link, { reader?, base?, lens? })` in
+  string can't say whether the id is a folder, so the reader decides. `openPath(efs, link, { reader?, base?, lens?, declineSuggested? })` in
   `@efs/sdk/files` does it, so no client can open a file id that has names, or leave the creator out of the Lens:
   1. `openObject(efs, link.folder)`;
   2. on FOLDER, `resolvePath(efs, { from: open.folder, segments: link.names }, { lens })`, with `lens` the caller's
      `lens` option, used as it is (for example `acceptSuggestedLens(link.suggested)` once the reader accepts the
      sender's view; with `reader` or `base` it is MISUSE), else `efs.lens.place({ reader, owner: open.folder.owner,
      base })` (the reader, then the folder's creator, then `base`, by default the client's default Lens). The link's
-     suggestion is never used on its own;
+     suggestion is never used on its own, and never dropped without a word (PM 2026-12-08): a link that carries
+     `suggested` with neither `lens` nor `declineSuggested: true` is MISUSE naming both choices;
   3. any other answer, a file included, makes the link INVALID: a file has no names below it.
+
+  A parsed link is not a parent: `listFolder`, `lookupEntry` and `resolvePath` refuse a parent that carries
+  `suggested` or a link's names (a HomeLink is shaped like a home, and would be listed without its names or its
+  suggestion), and `openFile` refuses a target that carries `suggested`. A parse is the same whether or not the
+  caller keeps the suggestion.
 
   A revision link takes no names (rule `bad-id`). The app links and the web3:// gateway share this grammar
   (planning D12). One trailing "/" is ignored, an empty segment is refused, and each segment is percent-decoded once

@@ -101,6 +101,10 @@ export function openTargetOf(
   | { kind: "file"; subject: SubjectId }
   | { kind: "revision"; recordId: RecordId; file?: SubjectId } {
   const kind = (x as { kind?: unknown } | null)?.kind;
+  if ((x as { suggested?: unknown } | null)?.suggested !== undefined)
+    throw misuse(
+      "target: carries a link's suggested view, which openFile would drop: pass { lens: acceptSuggestedLens(link.suggested) } if the reader accepts it, and a FileRef without it",
+    );
   if (kind === "file") return { kind, subject: fileRefOf(x, "target") };
   if (kind === "revision") return { kind, ...revisionRefOf(x, "target") };
   const s = seen(x);

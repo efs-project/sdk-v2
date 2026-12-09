@@ -397,6 +397,17 @@ export const targetRef = (targetKind: number, target: Hex): EntryTarget | null =
  * topic grammar.
  */
 export const checkParent = (p: ParentRef): ParentRef => {
+  // A parsed link looks like a parent (a HomeLink is a home with names): reading it as one would drop its names and
+  // its suggested view without a word (PM 2026-12-08). Open a link with openPath, which asks about the suggestion.
+  const q = p as unknown as { suggested?: unknown; names?: unknown } | null;
+  if (
+    q !== null &&
+    typeof q === "object" &&
+    (q.suggested !== undefined || (Array.isArray(q.names) && q.names.length > 0))
+  )
+    throw misuse(
+      "a link is not a parent: open a path or home link with openPath (its names and suggested view would be dropped here)",
+    );
   if (p?.kind === "path") {
     const words = (p as { words?: unknown }).words;
     // No depth cap: the chain registers a path of any depth, so a read never refuses one it accepts.
@@ -1944,6 +1955,12 @@ export interface OpenPathOpts extends Omit<ResolvePathOpts, "lens"> {
    * on its own. With `reader` or `base` it is MISUSE (to put the reader first, pass `efs.lens.mineFirst(reader, lens)`).
    */
   lens?: LensInput;
+  /**
+   * The reader declines the link's suggested view: read under the default Lens (the reader, the owner, `base`). A
+   * link that carries `suggested` with neither `lens` nor this is MISUSE (PM 2026-12-08): a suggestion is accepted or
+   * declined, never dropped without a word. Ignored when the link carries none.
+   */
+  declineSuggested?: true;
 }
 
 export type PathOpen =
@@ -2058,7 +2075,13 @@ export async function openPath(
     throw misuse(
       "openPath: a link carries a suggested view, never a Lens: pass { lens: acceptSuggestedLens(link.suggested) } once the reader accepts it",
     );
-  const { reader, base: baseInput, lens: lensInput, ...read } = o;
+  const { reader, base: baseInput, lens: lensInput, declineSuggested, ...read } = o;
+  if (declineSuggested !== undefined && declineSuggested !== true)
+    throw misuse("openPath: declineSuggested is true or left out");
+  if (link.suggested !== undefined && lensInput === undefined && declineSuggested !== true)
+    throw misuse(
+      "openPath: this link suggests a view (link.suggested): pass { lens: acceptSuggestedLens(link.suggested) } if the reader accepts it, or { declineSuggested: true } to read under the default Lens",
+    );
   if (lensInput !== undefined && (reader !== undefined || baseInput !== undefined))
     throw misuse(
       "openPath: lens replaces the default Lens, so reader and base don't apply (efs.lens.mineFirst(reader, lens) puts the reader first)",

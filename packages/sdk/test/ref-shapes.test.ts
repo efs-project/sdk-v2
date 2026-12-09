@@ -12,6 +12,7 @@ import type { OpenedFile, OpenResult } from "../src/files/index.ts";
 import {
   fileChunks,
   fileVersions,
+  listFolder,
   lookupEntry,
   openFile,
   openPath,
@@ -22,11 +23,12 @@ import {
   readPath,
   readRange,
   readText,
+  resolvePath,
   revisionHistory,
   revisionOf,
   unverifiedChunks,
 } from "../src/files/index.ts";
-import { link } from "../src/names/links.ts";
+import { acceptSuggestedLens, link, suggestLens } from "../src/names/links.ts";
 import { authorCount, tagAt } from "../src/tags/index.ts";
 import { streamFile, streamUnverified } from "../src/web/stream.ts";
 
@@ -279,5 +281,76 @@ describe("tagAt's thing: 32 bytes of hex, or a target as planTag takes it (dogfo
     ],
   ])("%s is MISUSE before any read", async (_name, thing, message) => {
     expect((await misuseOf(() => tagAt(efs, ["a"], thing as never))).message).toMatch(message);
+  });
+});
+
+describe("a link's suggested view is accepted or declined, never dropped (PM 2026-12-08)", () => {
+  const ME = `0x${"0".repeat(24)}${"61".repeat(20)}` as PrincipalId;
+  const suggested = suggestLens({ principals: [ME] });
+  const ADDRESS = `0x${"61".repeat(20)}` as Hex;
+  const homeLink = { kind: "home", address: ADDRESS, names: ["a.txt"], suggested } as const;
+  const pathLink = { kind: "path", folder: REVISION, names: ["a.txt"], suggested } as const;
+
+  it.each([
+    ["a home link", homeLink],
+    ["a path link", pathLink],
+  ])(
+    "openPath on %s with a suggestion and no choice is MISUSE naming both choices",
+    async (_n, l) => {
+      for (const o of [{}, { reader: ME }, { base: "default" as const }]) {
+        const e = await misuseOf(() => openPath(efs, l as never, o as never));
+        expect(e.message).toMatch(/acceptSuggestedLens\(link\.suggested\)/);
+        expect(e.message).toMatch(/declineSuggested: true/);
+      }
+    },
+  );
+
+  it.each([
+    ["accepted", { lens: acceptSuggestedLens(suggested) }],
+    ["declined", { declineSuggested: true }],
+    ["declined, with the reader", { declineSuggested: true, reader: ME }],
+    ["the reader's own Lens", { lens: { principals: [ME] } }],
+  ])("openPath with the suggestion %s goes on to read (UNKNOWN here)", async (_n, o) => {
+    expect(await openPath(efs, homeLink as never, o as never)).toMatchObject({
+      status: "UNKNOWN",
+    });
+  });
+
+  it("a link with no suggestion needs no choice; declineSuggested is a boolean", async () => {
+    const { suggested: _s, ...plain } = homeLink;
+    expect(await openPath(efs, plain as never)).toMatchObject({ status: "UNKNOWN" });
+    const e = await misuseOf(() =>
+      openPath(efs, homeLink as never, { declineSuggested: "yes" } as never),
+    );
+    expect(e.message).toMatch(/declineSuggested is true or left out/);
+  });
+
+  it.each([
+    ["listFolder", () => listFolder(efs, homeLink as never)],
+    ["lookupEntry", () => lookupEntry(efs, { folder: homeLink as never, name: "a.txt" })],
+    ["resolvePath", () => resolvePath(efs, { from: homeLink as never, segments: ["a.txt"] })],
+    [
+      "listFolder, a suggestion with no names",
+      () => listFolder(efs, { kind: "home", address: ADDRESS, suggested } as never),
+    ],
+    [
+      "listFolder, names without a suggestion",
+      () => listFolder(efs, { kind: "home", address: ADDRESS, names: ["a"] } as never),
+    ],
+  ])(
+    "%s: a link passed as a parent is MISUSE (its view and names would be dropped)",
+    async (_n, call) => {
+      expect((await misuseOf(call)).message).toMatch(/a link is not a parent/);
+    },
+  );
+
+  it("openFile: a target carrying a link's suggestion is MISUSE", async () => {
+    const e = await misuseOf(() =>
+      openFile(efs, { kind: "file", subject: SUBJECT, suggested } as never),
+    );
+    expect(e.message).toMatch(/suggested view/);
+    expect(await openFile(efs, { kind: "file", subject: SUBJECT })).toMatchObject({
+      status: "UNKNOWN",
+    });
   });
 });
