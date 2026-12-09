@@ -11,7 +11,7 @@ import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import { DEFAULT_MAX_BATCH, type RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -137,7 +137,7 @@ export async function fileNames(
     if (!/^0x[0-9a-fA-F]{64}$/.test(f.file ?? "")) throw misuse("a file is its 32-byte subject id");
   const scan = scanOf(o.scan);
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, principals.length);
   const d = efs.deployment;
   const family = d.index.backlinkFamily;
   const none: Evidence = { attempts: [], requests: 0 };

@@ -10,7 +10,7 @@
 import { keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
@@ -136,7 +136,7 @@ export async function lensTagsOf(
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
   const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
-  if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, lensList.length);
   const sample = o.sample ?? 0;
   const query = keccak256(
     utf8Encode(JSON.stringify(["efs-sdk/thing-tags/1", view, asked, lensList, sample])),

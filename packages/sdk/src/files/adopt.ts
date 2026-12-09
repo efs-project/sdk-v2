@@ -17,7 +17,7 @@ import { batchGasOf, type GasModel, splitPublications } from "../actions/split.j
 import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint } from "../chain/pool.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
 import {
   type Hex,
@@ -154,7 +154,7 @@ export async function planAdoptRevision(
   const me = lower(writer.principal) as PrincipalId;
   const lens = lensArg(efs, input.lens);
   const lensList = uniquePrincipals(lens.principals).map((p) => lower(p) as PrincipalId);
-  if (lensList.length > 64) throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
+  checkLensSize(efs, lensList.length);
   const d = efs.deployment;
 
   const g = await checkedGasSetup(efs, o);

@@ -2,7 +2,7 @@
 // One stance at (place, thing) under a Lens (v1 parity gap #3): "is this nsfw under my Lens?". Every Lens author's head
 // at the TAG position, in one call at one block, under the tag Lens law (tags-0.1 §5.1).
 import { type Basis, onEndpoint } from "../chain/pool.js";
-import { checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
@@ -102,7 +102,7 @@ export async function tagAt(
   checkViewLensAt(o.lens, at, "tagAt");
   const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
-  if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, lensList.length);
   const position = lower(positionKey(PURPOSES.tag, id, asked));
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")

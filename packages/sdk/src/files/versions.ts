@@ -16,7 +16,7 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Hex,
@@ -258,7 +258,7 @@ export async function fileVersions(
     (p) => lower(p) as PrincipalId,
   );
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, principals.length);
   const limit = o.limit ?? MAX_VERSIONS_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VERSIONS_PAGE)
     throw misuse(`limit must be 1 to ${MAX_VERSIONS_PAGE}`);

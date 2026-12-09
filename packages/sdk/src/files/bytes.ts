@@ -2,12 +2,13 @@
 // Verified byte reads: open a file (resolve its HEAD revision under a Lens) and read its bytes. Inline bytes and
 // on-chain chunks are verified against their record ids; span trees chunk by chunk; external locations against
 // the descriptor's sha256. Bytes that fail a check are never handed back.
+
 import { decodeFunctionResult, encodeFunctionData, sha256 } from "viem";
 import { cacheGet, cachePut } from "../cache/stores.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Attempt, type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type Lens, type LensInput, lensArg } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import {
   CARRIER,
@@ -50,6 +51,7 @@ import {
   ZERO_WORD,
 } from "../core/hex.js";
 import { clearTimer, setTimer } from "../core/platform.js";
+import { LENS_READER_MAX_PRINCIPALS } from "../deployment/manifest.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
@@ -231,9 +233,6 @@ export function headCall(efs: Efs, lens: Lens, subject: Hex): CallRequest {
   };
 }
 
-/** The most principals a LensReader query takes (its LIMIT_EXCEEDED past that is a real refusal, not a fault). */
-const LENS_READER_MAX = 64;
-
 /**
  * @internal Decode and check a headCall reply, for the same `lens` the call was built with. A reply that does not
  * decode, or that a sound LensReader could not give, fails over to the next endpoint: a selection that disagrees with
@@ -299,7 +298,8 @@ export function decodeHead(out: RpcOutcome | undefined, lens: Lens): Step<HeadSe
       ok: true,
       value: { status: "INVALID", reason: reason("UNSUPPORTED_PROFILE", "never", "an empty Lens") },
     };
-  if (qs === "LIMIT_EXCEEDED" && principals.length > LENS_READER_MAX)
+  // The reader code's own bound (its LIMIT_EXCEEDED past it is a real refusal, not a fault).
+  if (qs === "LIMIT_EXCEEDED" && principals.length > LENS_READER_MAX_PRINCIPALS)
     return {
       ok: true,
       value: {
@@ -307,7 +307,7 @@ export function decodeHead(out: RpcOutcome | undefined, lens: Lens): Step<HeadSe
         reason: reason(
           "LIMIT_EXCEEDED",
           "never",
-          `a Lens of more than ${LENS_READER_MAX} principals`,
+          `a Lens of more than ${LENS_READER_MAX_PRINCIPALS} principals`,
         ),
       },
     };
@@ -601,8 +601,8 @@ export async function openFile(
   o: ReadOpts = {},
 ): Promise<OpenResult> {
   const t = openTargetOf(target);
-  if (o.lens !== undefined && uniquePrincipals(lensArg(efs, o.lens).principals).length > 64)
-    throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
+  if (o.lens !== undefined)
+    checkLensSize(efs, uniquePrincipals(lensArg(efs, o.lens).principals).length);
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED") {

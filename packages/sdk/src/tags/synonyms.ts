@@ -10,7 +10,7 @@
 // position: the first Lens author with a stance there decides (BOUND: the same, MASKED: not), whoever filed the entry.
 // At most 4 hops, cycle-safe, at most 16 topics, at most 16 newest entries per list; a view that hit a bound says so.
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, hexToBytes, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
@@ -374,7 +374,7 @@ export async function topicSynonyms(
   const t = topicTypesOf(d);
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, principals.length);
   const maxHops = o.maxHops ?? MAX_HOPS;
   const maxTopics = o.maxTopics ?? MAX_TOPICS;
   const scan = o.scan ?? MAX_SCAN;
@@ -618,7 +618,7 @@ export async function topicBroader(
   const t = topicTypesOf(d);
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, principals.length);
   const scan = o.scan ?? MAX_SCAN;
   if (!Number.isInteger(scan) || scan < 1 || scan > MAX_SCAN)
     throw misuse(`scan is 1 to ${MAX_SCAN}`);

@@ -172,6 +172,20 @@ export function checkViewLensAt(
 }
 
 /**
+ * @internal MISUSE when a Lens of `n` principals is past the deployment's Lens size (`limits.maxLensPrincipals`: the
+ * document's, else LensReader's MAX_PRINCIPALS, 64), naming that size. The readers answer LIMIT_EXCEEDED past it, so the
+ * read is refused before it is sent.
+ */
+export function checkLensSize(efs: Efs, n: number, what?: string): void {
+  const max = efs.deployment.limits.maxLensPrincipals;
+  if (n > max)
+    throw new EfsFault(
+      "MISUSE",
+      `${what ? `${what}: ` : ""}a Lens names at most ${max} principals (the deployment's Lens size)`,
+    );
+}
+
+/**
  * What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one:
  * each once, in order), or "default" (the client's default Lens, as leaving it out is). Anything else is MISUSE naming
  * the argument, before any read.

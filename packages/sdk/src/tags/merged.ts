@@ -22,7 +22,7 @@ import { decodeFunctionResult, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
@@ -225,7 +225,7 @@ export async function topicItemsMerged(
   if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
   const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
   if (lensList.length === 0) throw misuse("a Lens names at least one principal");
-  if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, lensList.length);
   const { filter, exact } = kindsQuery(o);
   const maxHops = o.synonyms?.maxHops ?? MAX_HOPS;
   const maxLists = o.synonyms?.maxLists ?? MAX_LISTS;

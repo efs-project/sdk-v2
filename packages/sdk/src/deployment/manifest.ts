@@ -168,6 +168,11 @@ const obj = (v: unknown): Obj | undefined =>
 const TX_GAS_CAP_DEFAULT = 16_777_216n;
 /** The least limits.maxReadIds SDK 0.1 accepts: some reads go in fixed chunks of 64 ids. */
 const MIN_READ_IDS = 64;
+/**
+ * @internal LensReader.MAX_PRINCIPALS (and the topic and files-page readers'), a constant of the pinned reader code: the
+ * Lens size when the document names none, and what tells a reader's real LIMIT_EXCEEDED from a fault.
+ */
+export const LENS_READER_MAX_PRINCIPALS = 64;
 /** The chunk payload size of canonical chunking (efs/chunking/1): 8,192-byte bodies minus the 32-byte sha256. */
 const SPAN_CHUNK_BYTES = 8160;
 /** Bytes a files-root/1 inline body spends before the file bytes (abi.encode(file, form)). */
@@ -437,7 +442,12 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
         limits["maxBindsPerPublication"],
       ),
       spanChunkBytes: SPAN_CHUNK_BYTES,
-      maxLensPrincipals: 64,
+      // The document's, when it names one; else LensReader's MAX_PRINCIPALS (64), a constant of the reader code the
+      // document pins by codehash (the topic and files-page readers share it). PM 2026-12-08: read, not typed by hand.
+      maxLensPrincipals:
+        limits["maxLensPrincipals"] === undefined
+          ? LENS_READER_MAX_PRINCIPALS
+          : atLeastOne("limits.maxLensPrincipals", limits["maxLensPrincipals"]),
       maxReadSetPrincipals: num("limits.maxReadSetPrincipals", limits["maxReadSetPrincipals"]),
       maxReadSetPositions: num("limits.maxReadSetPositions", limits["maxReadSetPositions"]),
       maxReadCount: num("limits.maxReadCount", limits["maxReadCount"]),

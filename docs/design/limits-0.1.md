@@ -39,7 +39,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 
 | Limit | Value | Source | Reason | Raise | Flag |
 |---|---|---|---|---|---|
-| Lens size | 64 principals | chain (LensReader, read set) | the readers' bound | no | the manifest hard-codes 64 instead of reading it from the document |
+| Lens size | `limits.maxLensPrincipals`: the document's when it names one, else 64 (LensReader's `MAX_PRINCIPALS`, a constant of the reader code the document pins) | chain (LensReader, the topic and files-page readers) | the readers' bound: past it they answer LIMIT_EXCEEDED, so every read and planner refuses a larger Lens first with MISUSE naming the deployment's number (`checkLensSize`) | no | the contracts document does not name it yet (asked of the contracts dev); a link's Lens keeps the link grammar's own 64, as a parse never depends on a deployment |
 | Folder page | 1 to 64 rows, default 50 | chain (one Lens resolution, one header read) | one page fits one read | *continue* | |
 | `listFolderAll` | 1,000 rows (up to 10,000), 1,000 pages a call | SDK | a bound per call, not on the listing | `maxRows`; *continue* | Flag: 10,000 has no stated reason |
 | Removed-entries page | 1 to 64 | chain (reader batch) | | *continue* | |

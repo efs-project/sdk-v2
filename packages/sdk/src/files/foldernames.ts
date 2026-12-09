@@ -19,7 +19,7 @@
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { CallRequest } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -125,7 +125,7 @@ export async function folderNames(
       throw misuse("a folder is its 32-byte directory record id");
   const scan = scanOf(o.scan);
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (principals.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, principals.length);
   const d = efs.deployment;
   const family = d.index.backlinkFamily;
   const none: Evidence = { attempts: [], requests: 0 };

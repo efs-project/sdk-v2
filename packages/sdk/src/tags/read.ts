@@ -17,7 +17,7 @@ import { gasPlanFor } from "../actions/split.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type RpcOutcome, throttled } from "../chain/rpc.js";
-import { checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -407,7 +407,7 @@ export async function topicItems(
   const resolved = uniquePrincipals(lensArg(efs, o.lens).principals);
   const lensList = view === "raw" ? [] : resolved;
   if (view !== "raw" && lensList.length === 0) throw misuse("a Lens names at least one principal");
-  if (lensList.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, lensList.length);
   const { filter, exact } = kindsQuery(o);
   const query = keccak256(
     utf8Encode(

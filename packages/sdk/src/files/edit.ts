@@ -29,7 +29,7 @@ import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
@@ -261,8 +261,7 @@ export async function planEditFile(
   const asked = askedMediaType(input.mediaType);
   const me = lower(writer.principal) as PrincipalId;
   const lens = lensArg(efs, input.lens);
-  if (uniquePrincipals(lens.principals).length > 64)
-    throw new EfsFault("MISUSE", "a Lens names at most 64 principals");
+  checkLensSize(efs, uniquePrincipals(lens.principals).length);
   const content = input.content;
   checkContent(content);
   const maxParts = o.maxParts ?? 64;

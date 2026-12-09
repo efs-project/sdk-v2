@@ -29,6 +29,7 @@
 // a file at a shared path could swap it. A failed read is UNKNOWN, never "not set".
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import {
+  checkLensSize,
   type Efs,
   isViewLens,
   type Lens,
@@ -617,7 +618,7 @@ function lensAuthors(efs: Efs, lens: LensInput, what: string): Authors {
     ...new Set(lensArg(efs, lens).principals.map((p) => lower(p))),
   ] as PrincipalId[];
   if (principals.length === 0) throw misuse(`${what}: a Lens names at least one principal`);
-  if (principals.length > 64) throw misuse(`${what}: a Lens names at most 64 principals`);
+  checkLensSize(efs, principals.length, what);
   return { kind: "lens", principals };
 }
 

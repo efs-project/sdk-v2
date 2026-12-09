@@ -18,6 +18,7 @@ import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import {
+  checkLensSize,
   checkViewLensAt,
   type Efs,
   type Lens,
@@ -451,7 +452,7 @@ const lensOf = (
   checkViewLensAt(lens, parentAt(at), what);
   const ps = uniquePrincipals(lensArg(efs, lens).principals);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
-  if (ps.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, ps.length);
   return ps;
 };
 const failed = (out: { ok: false; reason: Reason } | undefined): Step<never> => ({
@@ -1825,8 +1826,8 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
       evidence: none,
     };
   const target = lower(id);
-  if (o.lens !== undefined && uniquePrincipals(lensArg(efs, o.lens).principals).length > 64)
-    throw misuse("a Lens names at most 64 principals");
+  if (o.lens !== undefined)
+    checkLensSize(efs, uniquePrincipals(lensArg(efs, o.lens).principals).length);
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED")

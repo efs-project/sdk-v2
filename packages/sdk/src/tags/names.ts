@@ -7,7 +7,7 @@
 // counted, and the next Lens author is tried. A failed read is UNKNOWN, never "no name".
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
@@ -102,7 +102,7 @@ export type TopicNameResult =
 const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
   const ps = uniquePrincipals(lensArg(efs, lens).principals);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
-  if (ps.length > 64) throw misuse("a Lens names at most 64 principals");
+  checkLensSize(efs, ps.length);
   return ps;
 };
 const langsOf = (langs: readonly string[] | undefined): string[] => {
