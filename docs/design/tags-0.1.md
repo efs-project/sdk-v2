@@ -478,6 +478,40 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   thing in someone's home comes from the first page of `byName` at that position: one author per row, with each
   author's first statement there.
 
+### 5.7 Positions under a Lens (`positionsAt`)
+
+```ts
+positionsAt(efs, { purpose, subject }, { lens?, policy?, rows?, entries?, cursor? }) // a page of positions
+```
+
+- **Purpose-generic.** Every author keeps a list of the positions they ever stated at a (purpose, subject), and
+  `LensReader.list` walks those lists in Lens order. Any purpose word works, one this SDK knows or not; the folder
+  marks build on it.
+- **The Lens rule** is the chain's: a position shows once, under the author who decides it. `policy: "mask"` (the
+  default) lets the first author with a yes or a "not this" decide, so an earlier author's "not this" hides it;
+  `"silence"` lets only a yes decide. Each row names its author, their Lens index and number, the target and its
+  kind, the binding's revision and the admission of its latest statement.
+- **Order:** the Lens's first author's list, then the next author's, each oldest first (by first statement).
+- **The page laws** are the topic readers' (5.2): rows wanted and entries to read, whichever comes first; a short or
+  empty page with `finished: false` means "read on with `next`"; only the chain's end finishes a listing.
+  - Coverage: COMPLETE only for a listing read from its start in one call that the index vouches for. Otherwise
+    PARTIAL, saying why: `MORE_PAGES`, `RESUMED` (ended on a page reached by continuation or a second call) or
+    `INDEX_PARTIAL` (one call read it all, the index can't vouch). A whole listing that ended empty and that the index
+    can't vouch for is UNKNOWN, never "nothing here".
+  - `counts.skipped` says how many entries read gave no row: positions another author decides or hides.
+- **The cursor** is plain data, bound to the deployment, (purpose, subject), Lens and policy, and carries the chain's
+  own cursor, which the chain binds to the listing's origin. An author's list that changed after the origin makes the
+  next page UNKNOWN `BASIS_STALE` (after-replan): read again from the start. A cursor from another listing, or one
+  that was edited where the SDK can check it (the scope, the Lens, the query, its encoding), is MISUSE before any
+  request.
+- **Every reply is checked before it is used:** the scan's bounds and end, the cursor it hands back (this query,
+  this Lens, the origin's basis, a resume point the scan could have reached), the coverage claims, one basis across
+  a page's calls, and each row (its position its own, at most once, a yes decided by the Lens author it names, in
+  Lens order, a known target, admitted no later than the origin). A reply that breaks one is the endpoint's fault:
+  the read fails over, and with no endpoint left it is UNKNOWN.
+- **Calls stay under the call cap:** each entry reads every Lens author's head, so the per-call budget falls with
+  the Lens size (limits register). A refused call is asked again with half the budget.
+
 ## 6. What this design guards against
 
 | Pitfall | Guard |

@@ -2828,6 +2828,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
 | `lensAt` | function | The effective Lens at a place (the PM's working default, 2026-12-08): the base, with the place's own entry spliced in right after the reader, the same splice an address page gets. |
 | `lensTagsOf` | function | A page of the places `thing` is filed at, under a Lens (see the file's header). |
+| `LIST_MAX_BUDGET` | const | LensReader.MAX_BUDGET: entries one call scans at most (a larger budget is clamped). |
 | `loadConfig` | function | One setting, cascading (James 2026-12-08, "config is local first"): at the place, the user's device value, then the user's published value, then the OS maintainer's, then EFS defaults' (FOLDER_ORDER); then one place up, to the root ("nearest", the default; `order: "author"` swaps the loops). |
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
@@ -2844,6 +2845,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
+| `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
@@ -2902,6 +2904,13 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NameOpts` | interface |  |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
+| `PositionRow` | interface |  |
+| `PositionsAtOpts` | interface |  |
+| `PositionsCoverage` | type |  |
+| `PositionsCursor` | interface | Continues a listing. |
+| `PositionsPage` | type |  |
+| `PositionsPolicy` | type | Which author decides a position: "mask" (an earlier author's "not this" hides it) or "silence" (only a yes). |
+| `PositionTargetKind` | type | What a row's target is (FILES.targetKind): a record id, a created subject, or a padded address. |
 | `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
 | `SameInput` | interface |  |

@@ -49,6 +49,8 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | `fileVersions` page | 1 to 150 | gas (`reads.recommended["prague/prague"].maxRows`) | | *continue* | always the prague/prague row, whatever the pair |
 | Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch; TopicLookupReader BY_NAME_MAX) | the reader's own page | *continue* | |
 | Calls per topic page | 8 reader calls, 4 out-of-gas halvings | SDK | a padded list returns a page, never loops | *continue* | |
+| `positionsAt` entries a call | by Lens size L, under the gas model's call cap less its margin (9,000,000): 92 (L 1), 81 (2), 45 (8), 13 (32), 5 (64); at most 256 | chain (LensReader `MAX_BUDGET`) / SDK (measured) | each entry reads every Lens author's head at its position, so a call's cost grows with L; the per-entry figures were measured on the prague fixture (2026-12-10, contracts e51cfe9, deciding author last) and sit above every measured point; the integration test holds each budget under the cap on the chain | `entries` (per page, not per call); a refused call halves the budget, 4 times | the gas model has no `list` row: owed by the contracts' read bounds (below) |
+| Calls per `positionsAt` page | 8 reader calls; rows default 50, entries default 4 × the per-call budget | SDK | a list of hidden positions returns a page, never loops | *continue* | |
 | Cursor de-duplication | 256 things remembered by default | SDK (default) | memory: the cursor carries them, so it grows with it | `dedupMemory` (at least 1); past it `dedup.state` is "BOUNDED" | |
 | Synonym walk | 4 hops, 16 topics, 16 newest entries a list by default; the merged page walks 1,024 word-swap combinations by default | SDK (defaults) / chain (`scan`: the index's uint16) | spec defaults (synonyms); the walk is cycle-safe and stops at `maxTopics`, so each bounds only the reads the caller asks for, and a set that hit one says `limited` | `maxHops`, `maxTopics`, `scan` (to 65,535); merged: `synonyms.maxHops`, `maxLists`, `scan`, `swapWalk` | |
 | Merged page | 8 rounds and 32 list calls a page; 64 word-swap paths checked | SDK (page budget) / chain (one records call of `maxReadIds`) | a page always returns; more comes from `next`; swaps past one records call say `limited` | *continue* / `limited: true` | |
@@ -95,3 +97,9 @@ No code yet; each is written here so it is not lost.
 - **A deployment document should name the release its bytes came from**, so the SDK can say when its figures were
   measured on other bytes (the general case behind refusing efs-deployment/1 on shanghai). It belongs with the gas
   refit, before Sepolia.
+
+## Owed after `positionsAt` (2026-12-10)
+
+- **The gas model has no read bound for `LensReader.list`.** `positionsAt` budgets each call from its own
+  measurement (`listCallEntries`, the Reads table). The bound belongs in `reads.recommended` beside the topic readers',
+  per Lens size, measured on every pair; asked of the contracts dev with the folder-marks rows.

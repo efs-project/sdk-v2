@@ -1,0 +1,675 @@
+// SPDX-License-Identifier: MIT
+// positionsAt: a Lens's listing of one (purpose, subject), over LensReader.list (contracts design §11, §5.13).
+//   Every author in the Lens keeps a list of the positions they ever stated at (purpose, subject) (their scope list).
+//   The reader walks those lists in Lens order, oldest entry first within each, and returns a position once, under
+//   the author whose head decides it: with the "mask" policy the first author with a yes or a "not this" there (an
+//   earlier author's "not this" hides it), with "silence" the first author with a yes. Purpose-generic: any purpose
+//   word, known to this SDK or not.
+// The page laws are the topic readers': a page reads at most `entries` list entries and returns at most `rows` rows;
+// positions that another author decides (or hides) return nothing, so a page may be short or empty while entries
+// remain. Only the chain's EXHAUSTED ends a listing; every other page carries a cursor. COMPLETE only for a whole
+// listing read from its origin in one call that the index vouches for. A fresh listing that ends with no rows and
+// that the index cannot vouch for is UNKNOWN, never "nothing here".
+// The cursor law (LensReader._admit): a first page sends the all-zero cursor; a continuation carries the chain's own
+// cursor, bound to the query and to its origin basis. The chain answers BASIS_STALE when an author's list changed
+// after the origin: the listing is then read again from the start. Every reply is checked against what the SDK
+// asked and against itself before it is used; a reply that breaks a law is the endpoint's fault (fail over).
+import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
+import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import { throttled } from "../chain/rpc.js";
+import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
+import { type Hex, lower, type PrincipalId, uniquePrincipals, ZERO_WORD } from "../core/hex.js";
+import { utf8Encode } from "../core/platform.js";
+import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
+import { lensReaderAbi } from "../generated/abis.js";
+import { FILES } from "../generated/constants.js";
+import { GAS_READS } from "../generated/gas.js";
+import { positionKey, scopeKey } from "../protocol/keys.js";
+import { chainStatus } from "../protocol/status.js";
+import { decoded } from "./plan.js";
+import { endpointFault, MAX_BACKOFFS } from "./read.js";
+
+/** Which author decides a position: "mask" (an earlier author's "not this" hides it) or "silence" (only a yes). */
+export type PositionsPolicy = "mask" | "silence";
+
+/** What a row's target is (FILES.targetKind): a record id, a created subject, or a padded address. */
+export type PositionTargetKind = "record" | "subject" | "address";
+
+export interface PositionRow {
+  /** positionKey(purpose, subject, role), checked. */
+  position: Hex;
+  role: Hex;
+  target: Hex;
+  targetKind: PositionTargetKind;
+  /** The deciding author and their place in the Lens (0 = first). */
+  author: PrincipalId;
+  lensIndex: number;
+  /** The author's number at the position (a yes: 0 or more). */
+  number: number;
+  /** The binding's revision and the admission of its latest statement. */
+  revision: bigint;
+  admission: bigint;
+}
+
+/** Continues a listing. Plain data; valid only for the same deployment, (purpose, subject), Lens and policy. */
+export interface PositionsCursor {
+  v: 1;
+  query: Hex;
+  /** The chain's cursor (LensReader `Cursor`), ABI-encoded. */
+  next: Hex;
+}
+
+export interface PositionsAtOpts extends CallOpts {
+  /** The Lens (default: the client's default Lens). At least one principal. */
+  lens?: LensInput;
+  /** Default "mask". */
+  policy?: PositionsPolicy;
+  /** Rows wanted on this page (default 50, at least 1). */
+  rows?: number;
+  /** List entries this page may read at most (default: 4 × the per-call bound for this Lens size). */
+  entries?: number;
+  cursor?: PositionsCursor;
+}
+
+export type PositionsCoverage =
+  | { state: "COMPLETE" }
+  /**
+   * MORE_PAGES: `next` continues the listing. RESUMED: the listing ended, but on a page reached by continuation (or
+   * by a second call), which the chain never vouches for as the whole listing. INDEX_PARTIAL: one call read the whole
+   * listing from its start, but the index cannot vouch that it holds every entry.
+   */
+  | { state: "PARTIAL"; why: "MORE_PAGES" | "RESUMED" | "INDEX_PARTIAL" };
+
+export type PositionsPage =
+  | {
+      kind: "efs.positionsPage";
+      status: "PRESENT";
+      purpose: Hex;
+      subject: Hex;
+      rows: readonly PositionRow[];
+      /** True only when the chain said the listing ended (EXHAUSTED). A short or empty page is not the end. */
+      finished: boolean;
+      next?: PositionsCursor;
+      coverage: PositionsCoverage;
+      counts: {
+        /** List entries read on this page. */
+        scanned: number;
+        /** Entries that returned no row: the position is decided (or hidden) by another author, or not a yes. */
+        skipped: number;
+        /** Every Lens author's list length together (entries ever listed, not rows). */
+        rawTotal: bigint;
+        calls: number;
+        /** Calls tried again with a smaller budget after the node refused them. */
+        backoffs: number;
+      };
+      basis: Basis;
+      evidence: Evidence;
+    }
+  | {
+      kind: "efs.positionsPage";
+      /** Nothing decided: never an empty listing. BASIS_STALE (after-replan): read the listing again from the start. */
+      status: "UNKNOWN";
+      purpose: Hex;
+      subject: Hex;
+      reason: Reason;
+      basis?: Basis;
+      evidence: Evidence;
+    };
+
+// ---- the reader's law (LensReader/1 at contracts e51cfe9; its public constants are checked against the chain in
+// test/integration/positions.test.ts)
+
+/** LensReader.MAX_BUDGET: entries one call scans at most (a larger budget is clamped). */
+export const LIST_MAX_BUDGET = 256;
+const POLICY: Readonly<Record<PositionsPolicy, number>> = { mask: 1, silence: 2 };
+/** LensReader.QUERY_DOMAIN. */
+const QUERY_DOMAIN = keccak256(utf8Encode("efs/lens/list-query/1"));
+const SCAN_EXHAUSTED = 1;
+const SCAN_LIMIT = 2;
+const COVERAGE_PARTIAL = 2;
+const COVERAGE_COMPLETE = 3;
+/** The most reader calls one page makes (each bounded), so a list of hidden positions returns a page, never loops. */
+const MAX_CALLS = 8;
+const PRESENT = 2;
+
+const TARGET_KINDS: Readonly<Record<number, PositionTargetKind>> = {
+  [FILES.targetKind.RECORD]: "record",
+  [FILES.targetKind.SUBJECT]: "subject",
+  [FILES.targetKind.ADDRESS]: "address",
+};
+
+// ---- the per-call bound
+
+/**
+ * Gas one `list` call costs, as measured (2026-12-10, prague fixture, contracts e51cfe9, the deciding author last in
+ * the Lens so every entry reads every author's head): a call ≈ CALL_BASE + CALL_PER_AUTHOR × L, and each entry it
+ * scans ≈ ENTRY_BASE + ENTRY_PER_AUTHOR × L + ENTRY_PER_AUTHOR2 × L² (an entry reads all L heads at its position).
+ * The constants sit above every measured point (L = 1, 2, 8, 32, 64). The gas model has no `list` row yet (owed by the
+ * contracts' read bounds); until it has, these give the per-call budget, and test/integration/positions.test.ts holds
+ * that budget under the call cap on the fixture at every Lens size it measured. A node that still refuses a call
+ * halves the budget (MAX_BACKOFFS times).
+ */
+const CALL_BASE = 450_000;
+const CALL_PER_AUTHOR = 16_000;
+const ENTRY_BASE = 80_000;
+const ENTRY_PER_AUTHOR = 12_000;
+const ENTRY_PER_AUTHOR2 = 150;
+
+/** @internal Entries one `list` call may scan for a Lens of `authors`, under the gas model's call cap and margin. */
+export function listCallEntries(authors: number): number {
+  const cap = Math.floor((GAS_READS.callGasCap * (100 - GAS_READS.marginPercent)) / 100);
+  const L = Math.max(1, authors);
+  const perEntry = ENTRY_BASE + ENTRY_PER_AUTHOR * L + ENTRY_PER_AUTHOR2 * L * L;
+  const room = cap - (CALL_BASE + CALL_PER_AUTHOR * L);
+  return Math.max(1, Math.min(LIST_MAX_BUDGET, Math.floor(room / perEntry)));
+}
+
+// ---- the chain cursor
+
+type ChainBasis = {
+  executionSet: Hex;
+  revision: number;
+  indexGeneration: number;
+  registryMutations: bigint;
+  admissionHighWater: bigint;
+  phase: number;
+};
+type ChainCursor = {
+  basis: ChainBasis;
+  scope: Hex;
+  lensHash: Hex;
+  lensIndex: bigint;
+  rawIndex: bigint;
+  selectedSoFar: bigint;
+  queryHash: Hex;
+};
+type ChainSelection = {
+  status: number;
+  target: Hex;
+  targetKind: number;
+  revision: bigint;
+  principalId: Hex;
+  admission: bigint;
+  selectedIndex: number;
+  strength: number;
+};
+type ChainPage = {
+  q: { status: number; observed: ChainBasis };
+  rows: readonly { position: Hex; role: Hex; selection: ChainSelection }[];
+  next: ChainCursor;
+  scanned: bigint;
+  rawTotal: bigint;
+  observedCurrent: bigint;
+  selectedSoFar: bigint;
+  inventoryPin: Hex;
+  scanStatus: number;
+  startsAtOrigin: boolean;
+  completeFromOrigin: boolean;
+  listingCoverage: number;
+};
+
+const CURSOR_ABI = [
+  {
+    type: "tuple",
+    components: [
+      {
+        name: "basis",
+        type: "tuple",
+        components: [
+          { name: "executionSet", type: "bytes32" },
+          { name: "revision", type: "uint32" },
+          { name: "indexGeneration", type: "uint32" },
+          { name: "registryMutations", type: "uint64" },
+          { name: "admissionHighWater", type: "uint64" },
+          { name: "phase", type: "uint8" },
+        ],
+      },
+      { name: "scope", type: "bytes32" },
+      { name: "lensHash", type: "bytes32" },
+      { name: "lensIndex", type: "uint64" },
+      { name: "rawIndex", type: "uint64" },
+      { name: "selectedSoFar", type: "uint64" },
+      { name: "queryHash", type: "bytes32" },
+    ],
+  },
+] as const;
+
+const ZERO_CURSOR: ChainCursor = {
+  basis: EMPTY_BASIS,
+  scope: ZERO_WORD,
+  lensHash: ZERO_WORD,
+  lensIndex: 0n,
+  rawIndex: 0n,
+  selectedSoFar: 0n,
+  queryHash: ZERO_WORD,
+};
+
+const encodeCursor = (c: ChainCursor): Hex => encodeAbiParameters(CURSOR_ABI, [c]) as Hex;
+function decodeCursor(h: Hex): ChainCursor | null {
+  try {
+    const [c] = decodeAbiParameters(CURSOR_ABI, h);
+    // Canonical only: a cursor that does not encode back to itself was edited.
+    return encodeCursor(c as ChainCursor).toLowerCase() === h.toLowerCase()
+      ? (c as ChainCursor)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** keccak256(abi.encode(principals)): the Lens a chain cursor is bound to. */
+const lensHashOf = (principals: readonly Hex[]): Hex =>
+  keccak256(encodeAbiParameters([{ type: "bytes32[]" }], [principals as Hex[]]));
+
+/** @internal LensReader.queryHash, computed here (the chain's own is compared in the integration tests). */
+export function listQueryHash(
+  ledger: Hex,
+  principals: readonly Hex[],
+  purpose: Hex,
+  subject: Hex,
+  policy: PositionsPolicy,
+): Hex {
+  return keccak256(
+    encodeAbiParameters(
+      [
+        { type: "bytes32" },
+        { type: "address" },
+        { type: "bytes32" },
+        { type: "bytes32" },
+        { type: "bytes32" },
+        { type: "uint8" },
+      ],
+      [QUERY_DOMAIN, ledger, lensHashOf(principals), purpose, subject, POLICY[policy]],
+    ),
+  );
+}
+
+const sameBasis = (a: ChainBasis, b: ChainBasis): boolean =>
+  lower(a.executionSet) === lower(b.executionSet) &&
+  Number(a.revision) === Number(b.revision) &&
+  Number(a.indexGeneration) === Number(b.indexGeneration) &&
+  BigInt(a.registryMutations) === BigInt(b.registryMutations) &&
+  BigInt(a.admissionHighWater) === BigInt(b.admissionHighWater) &&
+  Number(a.phase) === Number(b.phase);
+
+const isWord = (h: unknown): h is Hex => typeof h === "string" && /^0x[0-9a-fA-F]{64}$/.test(h);
+
+/** What one call was asked: the Lens, its scope keys, the query, the cursor sent and the budget sent. */
+type Asked = {
+  purpose: Hex;
+  subject: Hex;
+  principals: readonly Hex[];
+  scopes: readonly Hex[];
+  lensHash: Hex;
+  queryHash: Hex;
+  sent: ChainCursor;
+  budget: number;
+  /** The basis the page's first call observed (null for the first call of a page). */
+  observed: ChainBasis | null;
+};
+
+/**
+ * @internal Why a served `list` page breaks the reader's law, or null. Every field the SDK relies on is checked
+ * against what was asked and against the page itself: the scan's bounds and end, the cursor it hands back (bound to
+ * this query, Lens and origin, at a position the scan could have reached), the coverage claims, and each row (its
+ * position its own, decided by the Lens author it names, in Lens order, at most once, a yes, a known target, an
+ * admission no later than the origin).
+ */
+export function listPageFault(p: ChainPage, a: Asked): string | null {
+  const n = a.principals.length;
+  const origin = a.sent.basis.executionSet === ZERO_WORD;
+  const obs = p.q.observed;
+  if (!isWord(obs.executionSet) || obs.executionSet === ZERO_WORD) return "no basis was observed";
+  if (a.observed && !sameBasis(obs, a.observed))
+    return "two calls at one block observed different bases";
+  if (BigInt(p.observedCurrent) !== BigInt(obs.admissionHighWater))
+    return "observedCurrent is not the observed high water";
+  if (p.inventoryPin !== ZERO_WORD) return "an inventory pin this reader never gives";
+  const scanned = BigInt(p.scanned);
+  const clamp = BigInt(Math.min(a.budget, LIST_MAX_BUDGET));
+  if (scanned > clamp) return "the page read more entries than its budget";
+  if (BigInt(p.rows.length) > scanned) return "more rows than entries read";
+  if (p.scanStatus !== SCAN_EXHAUSTED && p.scanStatus !== SCAN_LIMIT)
+    return "an unknown scan status";
+  const exhausted = p.scanStatus === SCAN_EXHAUSTED;
+  if (!exhausted && scanned !== clamp) return "a scan stopped before its budget without ending";
+  // The cursor handed back: this query and Lens, the origin's basis, and a position the scan reached.
+  const nx = p.next;
+  if (lower(nx.lensHash) !== lower(a.lensHash) || lower(nx.queryHash) !== lower(a.queryHash))
+    return "the next cursor belongs to another query";
+  if (!sameBasis(nx.basis, origin ? obs : a.sent.basis))
+    return "the next cursor is not bound to the listing's origin";
+  const k = BigInt(nx.lensIndex);
+  const j = BigInt(nx.rawIndex);
+  if (exhausted) {
+    if (k !== BigInt(n) || j !== 0n || nx.scope !== ZERO_WORD)
+      return "an ended scan gave a resume point";
+  } else {
+    if (k >= BigInt(n)) return "an unended scan gave no resume point";
+    if (lower(nx.scope) !== lower(a.scopes[Number(k)] as Hex))
+      return "the resume point names another author's list";
+  }
+  const k0 = BigInt(a.sent.lensIndex);
+  const j0 = BigInt(a.sent.rawIndex);
+  if (k < k0) return "the scan went back";
+  if (k === k0 && j !== j0 + scanned) return "the resume point is not where the scan stopped";
+  if (k > k0 && j > scanned) return "the resume point is past the entries read";
+  if (origin && scanned > BigInt(p.rawTotal)) return "more entries read than the lists hold";
+  const selected = BigInt(a.sent.selectedSoFar) + BigInt(p.rows.length);
+  if (BigInt(p.selectedSoFar) !== selected || BigInt(nx.selectedSoFar) !== selected)
+    return "the selected count does not add up";
+  // Coverage: the chain's own law.
+  if (p.startsAtOrigin !== origin) return "startsAtOrigin contradicts the cursor sent";
+  if (p.completeFromOrigin && !(origin && exhausted))
+    return "complete from origin without an origin-started, ended scan";
+  if (Number(p.listingCoverage) !== (p.completeFromOrigin ? COVERAGE_COMPLETE : COVERAGE_PARTIAL))
+    return "listing coverage contradicts completeFromOrigin";
+  // Rows.
+  const highWater = origin
+    ? BigInt(obs.admissionHighWater)
+    : BigInt(a.sent.basis.admissionHighWater);
+  const last = exhausted ? BigInt(n) - 1n : k;
+  let prev = k0;
+  const seen = new Set<string>();
+  for (const r of p.rows) {
+    const s = r.selection;
+    if (lower(r.position) !== lower(positionKey(a.purpose, a.subject, r.role)))
+      return "a row's position is not its own";
+    if (seen.has(lower(r.position))) return "a position listed twice";
+    seen.add(lower(r.position));
+    if (Number(s.status) !== PRESENT) return "a row that is not a present selection";
+    const i = BigInt(s.selectedIndex);
+    if (i < prev || i > last) return "rows out of Lens order";
+    prev = i;
+    if (lower(s.principalId) !== lower(a.principals[Number(i)] as Hex))
+      return "a row names another author than its Lens index";
+    const kind = TARGET_KINDS[Number(s.targetKind)];
+    if (!kind || s.target === ZERO_WORD) return "a row without a known target";
+    if (kind === "address" && !/^0x0{24}/i.test(s.target))
+      return "an address target is not a padded address";
+    if (BigInt(s.revision) < 1n) return "a row with no statement";
+    if (BigInt(s.admission) < 1n || BigInt(s.admission) > highWater)
+      return "a row admitted after the listing's origin";
+  }
+  return null;
+}
+
+/**
+ * A page of the positions at (purpose, subject) under a Lens. See the page laws above: a short or empty page with
+ * `finished: false` means "read on with `next`", never "nothing more".
+ */
+export async function positionsAt(
+  efs: Efs,
+  at: { purpose: Hex; subject: Hex },
+  o: PositionsAtOpts = {},
+): Promise<PositionsPage> {
+  if (!isWord(at?.purpose) || !isWord(at?.subject))
+    throw misuse("positionsAt takes { purpose, subject }, each 32 bytes of hex");
+  const purpose = lower(at.purpose);
+  const subject = lower(at.subject);
+  const policy = o.policy ?? "mask";
+  if (POLICY[policy] === undefined) throw misuse('a policy is "mask" or "silence"');
+  const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(lower);
+  if (principals.length === 0) throw misuse("a Lens names at least one principal");
+  checkLensSize(efs, principals.length, "positionsAt");
+  const whole = (v: number | undefined, what: string, def: number) => {
+    const x = v ?? def;
+    if (!Number.isSafeInteger(x) || x < 1) throw misuse(`${what} is a whole number of at least 1`);
+    return x;
+  };
+  const callCap = listCallEntries(principals.length);
+  const rowsWanted = whole(o.rows, "rows", 50);
+  const entriesWanted = whole(o.entries, "entries", 4 * callCap);
+  const d = efs.deployment;
+  const reader = d.readers.lens as Hex;
+  const ledger = d.ledger as Hex;
+  const lensHash = lensHashOf(principals);
+  const queryHash = listQueryHash(ledger, principals, purpose, subject, policy);
+  const scopes = principals.map((p) => lower(scopeKey(p as PrincipalId, purpose, subject)));
+  const query = keccak256(
+    utf8Encode(
+      JSON.stringify([
+        "efs-sdk/positions-cursor/1",
+        d.realmId,
+        purpose,
+        subject,
+        principals,
+        policy,
+      ]),
+    ),
+  );
+  let start = ZERO_CURSOR;
+  if (o.cursor) {
+    if (o.cursor.v !== 1 || o.cursor.query !== query)
+      throw misuse(
+        "this cursor belongs to another listing (deployment, purpose, subject, Lens or policy)",
+      );
+    const c = decodeCursor(o.cursor.next);
+    // The chain's own checks, made here first, so an edited cursor is MISUSE before any request, never an
+    // endpoint's fault: bound to this query and Lens, from a real origin, at a resume point inside the Lens.
+    const k = c ? Number(c.lensIndex) : -1;
+    if (
+      !c ||
+      c.basis.executionSet === ZERO_WORD ||
+      lower(c.lensHash) !== lensHash ||
+      lower(c.queryHash) !== queryHash ||
+      // A resume point outside the Lens has no scope here, so it fails this too.
+      lower(c.scope) !== scopes[k]
+    )
+      throw misuse("this cursor was altered: continue a listing only with the `next` it gave");
+    start = c;
+  }
+  const none: Evidence = { attempts: [], requests: 0 };
+  const pin = await efs.at("latest", o);
+  if (pin.status !== "VERIFIED")
+    return {
+      kind: "efs.positionsPage",
+      status: "UNKNOWN",
+      purpose,
+      subject,
+      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      evidence: pin.evidence ?? none,
+    };
+  const basis = pin.basis;
+  const ctx: Ctx = { efs, requests: 0 };
+  type Out =
+    | {
+        kind: "page";
+        rows: PositionRow[];
+        exhausted: boolean;
+        next: ChainCursor;
+        oneOriginCall: boolean;
+        chainComplete: boolean;
+        counts: { scanned: number; rawTotal: bigint; calls: number; backoffs: number };
+      }
+    | { kind: "refused"; reason: Reason };
+  const r = await onEndpoint<Out>(
+    efs._internal.pool,
+    async (s: Session): Promise<Step<Out>> => {
+      const fault = (why: string): Step<never> => ({
+        ok: false,
+        retryElsewhere: true,
+        reason: reason("RPC_ERROR", "transient", why),
+      });
+      const rows: PositionRow[] = [];
+      let cursor = start;
+      let observed: ChainBasis | null = null;
+      let cap = callCap;
+      let calls = 0;
+      let backoffs = 0;
+      let read = 0;
+      let rawTotal = 0n;
+      let exhausted = false;
+      let chainComplete = false;
+      const seen = new Set<string>();
+      while (calls < MAX_CALLS) {
+        const budget = Math.min(cap, entriesWanted - read, rowsWanted - rows.length);
+        if (budget <= 0) break;
+        const call: CallRequest = {
+          to: reader as `0x${string}`,
+          data: encodeFunctionData({
+            abi: lensReaderAbi,
+            functionName: "list",
+            args: [principals, purpose, subject, cursor, budget, POLICY[policy], EMPTY_BASIS],
+          } as never),
+        };
+        ctx.requests += 1;
+        const [out] = await callsAt(s, basis.blockHash, [call]);
+        if (
+          out &&
+          !out.ok &&
+          out.kind === "rpc" &&
+          !throttled(out) &&
+          backoffs < MAX_BACKOFFS &&
+          budget > 1
+        ) {
+          // The node refused the call (out of gas, most likely): the same call with half the budget.
+          backoffs++;
+          cap = Math.max(1, Math.floor(budget / 2));
+          continue;
+        }
+        const dec = decoded<ChainPage>(lensReaderAbi, "list", out);
+        if (!dec.ok) return dec;
+        const p = dec.value;
+        const st = chainStatus(Number(p.q.status));
+        if (st === "BASIS_STALE") {
+          // Only a caller's cursor, on this page's first call, can be stale: a first page sends no cursor and no
+          // expected basis, and a later call carries a cursor minted at this same block.
+          if (calls > 0 || !o.cursor)
+            return fault("the reader answered BASIS_STALE to a cursor it can't refuse");
+          return {
+            ok: true,
+            value: {
+              kind: "refused",
+              reason: reason(
+                "BASIS_STALE",
+                "after-replan",
+                "the listing changed after it started: read it again from the start",
+              ),
+            },
+          };
+        }
+        if (st === "UNKNOWN")
+          return {
+            ok: true,
+            value: {
+              kind: "refused",
+              reason: reason(
+                "NOT_YET_DECIDABLE",
+                "transient",
+                "the index can't vouch for these lists yet",
+              ),
+            },
+          };
+        const bad = endpointFault(Number(p.q.status));
+        if (bad) return { ok: false, retryElsewhere: true, reason: bad };
+        const law = listPageFault(p, {
+          purpose,
+          subject,
+          principals,
+          scopes,
+          lensHash,
+          queryHash,
+          sent: cursor,
+          budget,
+          observed,
+        });
+        if (law) return fault(law);
+        for (const x of p.rows) {
+          const key = lower(x.position);
+          if (seen.has(key)) return fault("a position listed twice");
+          seen.add(key);
+          const sel = x.selection;
+          rows.push({
+            position: key,
+            role: lower(x.role),
+            target: lower(sel.target),
+            targetKind: TARGET_KINDS[Number(sel.targetKind)] as PositionTargetKind,
+            author: lower(sel.principalId) as PrincipalId,
+            lensIndex: Number(sel.selectedIndex),
+            number: Number(sel.strength),
+            revision: BigInt(sel.revision),
+            admission: BigInt(sel.admission),
+          });
+        }
+        // listPageFault holds completeFromOrigin to an origin-started (first) call.
+        if (p.completeFromOrigin) chainComplete = true;
+        calls++;
+        observed = p.q.observed;
+        read += Number(p.scanned);
+        rawTotal = BigInt(p.rawTotal);
+        cursor = p.next;
+        if (p.scanStatus === SCAN_EXHAUSTED) {
+          exhausted = true;
+          break;
+        }
+      }
+      return {
+        ok: true,
+        value: {
+          kind: "page",
+          rows,
+          exhausted,
+          next: cursor,
+          oneOriginCall: calls === 1 && !o.cursor,
+          chainComplete,
+          counts: { scanned: read, rawTotal, calls, backoffs },
+        },
+      };
+    },
+    o,
+  );
+  const evidence: Evidence = {
+    attempts: [...pin.evidence.attempts, ...r.attempts],
+    requests: ctx.requests,
+  };
+  const refused = (why: Reason): PositionsPage => ({
+    kind: "efs.positionsPage",
+    status: "UNKNOWN",
+    purpose,
+    subject,
+    reason: why,
+    basis,
+    evidence,
+  });
+  if (!r.ok) return refused(r.reason);
+  const v = r.value;
+  if (v.kind === "refused") return refused(v.reason);
+  const coverage: PositionsCoverage = !v.exhausted
+    ? { state: "PARTIAL", why: "MORE_PAGES" }
+    : v.oneOriginCall && v.chainComplete
+      ? { state: "COMPLETE" }
+      : v.oneOriginCall
+        ? { state: "PARTIAL", why: "INDEX_PARTIAL" }
+        : { state: "PARTIAL", why: "RESUMED" };
+  // A whole listing read in one call that ended with nothing, which the index can't vouch for: never "nothing here".
+  if (v.rows.length === 0 && coverage.state === "PARTIAL" && coverage.why === "INDEX_PARTIAL")
+    return refused(
+      reason(
+        "NOT_YET_DECIDABLE",
+        "transient",
+        "the listing ended empty, but the index can't vouch it holds every entry",
+      ),
+    );
+  return {
+    kind: "efs.positionsPage",
+    status: "PRESENT",
+    purpose,
+    subject,
+    rows: v.rows,
+    finished: v.exhausted,
+    ...(v.exhausted ? {} : { next: { v: 1, query, next: encodeCursor(v.next) } }),
+    coverage,
+    counts: {
+      scanned: v.counts.scanned,
+      skipped: v.counts.scanned - v.rows.length,
+      rawTotal: v.counts.rawTotal,
+      calls: v.counts.calls,
+      backoffs: v.counts.backoffs,
+    },
+    basis,
+    evidence,
+  };
+}

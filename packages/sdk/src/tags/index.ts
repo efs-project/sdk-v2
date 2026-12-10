@@ -4,7 +4,8 @@
  * planners (registration before the tag, the 16-bit number, pricing by the gas model's tag rows), and the topic
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
- * give (labelOf, topicName) under a Lens. See docs/design/tags-0.1.md.
+ * give (labelOf, topicName) under a Lens. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
+ * See docs/design/tags-0.1.md.
  */
 
 export type { TagAt, TagAtOpts } from "./at.js";
@@ -67,6 +68,16 @@ export type {
   TagTarget,
 } from "./plan.js";
 export { planDeny, planTag, planUntag } from "./plan.js";
+export type {
+  PositionRow,
+  PositionsAtOpts,
+  PositionsCoverage,
+  PositionsCursor,
+  PositionsPage,
+  PositionsPolicy,
+  PositionTargetKind,
+} from "./positions.js";
+export { LIST_MAX_BUDGET, positionsAt } from "./positions.js";
 export type {
   CountResult,
   Decider,
