@@ -18,15 +18,28 @@ import { bytesToHex, keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, hexToBytes, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import {
+  type Address,
+  type Hex,
+  hexToBytes,
+  isAddress,
+  lower,
+  type PrincipalId,
+  uniquePrincipals,
+} from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
-import { ledgerReadsAbi, lensReaderAbi, topicLookupReaderAbi } from "../generated/abis.js";
+import {
+  ledgerReadsAbi,
+  ledgerViewsAbi,
+  lensReaderAbi,
+  topicLookupReaderAbi,
+} from "../generated/abis.js";
 import { FILES, PURPOSES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
-import { recordId } from "../protocol/keys.js";
-import { chainStatus } from "../protocol/status.js";
+import { positionKey, recordId } from "../protocol/keys.js";
+import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { callOf, decoded } from "./plan.js";
 import {
@@ -85,6 +98,25 @@ export interface SubfolderRow {
    * caller treats as "has data" (folder-marks.md §7.1), never as empty.
    */
   empty?: boolean | null;
+  /** With `me`: the reader's own raw head at this row's mark position, read at the page's block. */
+  mine?: SubfolderMine;
+}
+
+/**
+ * The reader's own mark of a child, read raw (LedgerViews.headsAt, never through a Lens: folder-marks.md §7.1), so a
+ * client can offer Pin, Unpin, Hide or Show again beside what the Lens decides.
+ */
+export interface SubfolderMine {
+  /**
+   * none: nothing stated (UNSET). pinned / walk: a yes for this child, bit 0 set or clear. notThis: a "not this".
+   * released: taken back (the same as none for what shows). other: a yes whose target is not this child, so no
+   * sub-folder mark. unknown: a head state this SDK does not know: offer nothing (writers refuse it too).
+   */
+  state: "none" | "pinned" | "walk" | "notThis" | "released" | "other" | "unknown";
+  /** The head's number as rows give it: a yes's number, or -1 - n for a "not this" of number n; 0 when none. */
+  number: number;
+  /** The head's revision (0 only for none): a planner reads it again before it writes. */
+  revision: bigint;
 }
 
 /** An order-free tally of child ids: how many, and the sum of their hashes mod 2^256 (two decimal/hex strings). */
@@ -122,6 +154,8 @@ export interface SubfoldersOpts extends CallOpts {
   cursor?: SubfoldersCursor;
   /** Folds each word of a parent given by words (default the SDK's word fold). */
   fold?: FoldStep;
+  /** The reader: every row returned carries their own raw head (`mine`), one more read a row. */
+  me?: Address;
 }
 
 export type SubfoldersPage =
@@ -314,6 +348,88 @@ async function recordsAt(
 }
 
 /**
+ * @internal The reader's own raw head at (parent, SUBFOLDER, child) for each child, at the block `at` (LedgerViews,
+ * never a Lens reader: folder-marks.md §7.1). One head for the one principal asked, its state agreeing with its
+ * revision and with the reply's status; anything else is the endpoint's fault.
+ */
+async function minesAt(
+  ctx: Ctx,
+  s: Session,
+  at: Hex,
+  parent: Hex,
+  me: Hex,
+  places: readonly Hex[],
+): Promise<Step<Map<Hex, SubfolderMine>>> {
+  const d = ctx.efs.deployment;
+  const calls = places.map((p) =>
+    callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
+      d.ledger,
+      [me],
+      positionKey(SUBFOLDER, parent, p),
+    ]),
+  );
+  ctx.requests += calls.length;
+  const out = await callsIn(s, at, calls);
+  const mines = new Map<Hex, SubfolderMine>();
+  for (const [i, p] of places.entries()) {
+    const h = decoded<
+      [
+        number,
+        unknown,
+        number,
+        readonly {
+          state: number;
+          revision: bigint;
+          strength: number;
+          target: Hex;
+          targetKind: number;
+        }[],
+      ]
+    >(ledgerViewsAbi, "headsAt", out[i]);
+    if (!h.ok) return h;
+    const [status, , , heads] = h.value;
+    const head = heads[0];
+    if (!headsAtServed(status) || !head || heads.length !== 1)
+      return fault("a head read that is not one head for the reader");
+    if (!headConsistent(head.state, head.revision))
+      return fault("a head whose state its revision contradicts");
+    const hs = headState(Number(head.state));
+    const cs = chainStatus(Number(status));
+    // The reply's status is the one head's decision: a yes PRESENT, a "not this" MASKED, nothing ABSENT_PROVEN.
+    const agrees =
+      hs === "UNRECOGNIZED" ||
+      (hs === "BOUND"
+        ? cs === "PRESENT"
+        : hs === "MASKED"
+          ? cs === "MASKED"
+          : cs === "ABSENT_PROVEN");
+    if (!agrees) return fault("a head read whose status contradicts its head");
+    const n = Number(head.strength);
+    const yesHere =
+      lower(head.target) === lower(p) && Number(head.targetKind) === FILES.targetKind.RECORD;
+    mines.set(lower(p), {
+      state:
+        hs === "UNSET"
+          ? "none"
+          : hs === "MASKED"
+            ? "notThis"
+            : hs === "RELEASED"
+              ? "released"
+              : hs === "BOUND"
+                ? yesHere
+                  ? (n & PINNED_BIT) === PINNED_BIT
+                    ? "pinned"
+                    : "walk"
+                  : "other"
+                : "unknown",
+      number: hs === "MASKED" ? -1 - n : hs === "BOUND" ? n : 0,
+      revision: BigInt(head.revision),
+    });
+  }
+  return { ok: true, value: mines };
+}
+
+/**
  * @internal Each marked row checked as a child of `parent` by id and named, with its counts when `counts`: at the
  * block `at`, on one endpoint. A row is a sub-folder when its target is a record, the role itself, and the role is
  * the parent's child: at the root a word page, below it a path record (this parent, a word page). Any other row is
@@ -327,6 +443,7 @@ async function decorate(
   root: boolean,
   rows: readonly Marked[],
   counts: boolean,
+  me: Hex | null,
 ): Promise<Step<{ rows: SubfolderRow[]; notAChild: number }>> {
   const d = ctx.efs.deployment;
   const t = topicTypesOf(d);
@@ -412,6 +529,17 @@ async function decorate(
       );
     }
   }
+  const mine = me
+    ? await minesAt(
+        ctx,
+        s,
+        at,
+        parent,
+        me,
+        children.map((r) => lower(r.role)),
+      )
+    : null;
+  if (mine && !mine.ok) return mine;
   return {
     ok: true,
     value: {
@@ -433,6 +561,7 @@ async function decorate(
           row.empty =
             c === null ? null : c.entries + c.folders + (TAGS_ARE_DATA_INSIDE ? c.tags : 0n) === 0n;
         }
+        if (mine) row.mine = mine.value.get(lower(r.role)) as SubfolderMine;
         return row;
       }),
     },
@@ -460,6 +589,8 @@ export async function subFolders(
   const rows = o.rows ?? 50;
   if (!Number.isSafeInteger(rows) || rows < 1) throw misuse("rows is a whole number of at least 1");
   const counts = o.counts ?? true;
+  if (o.me !== undefined && !isAddress(o.me)) throw misuse("me is an address");
+  const me = o.me === undefined ? null : lower(efs.lens.principalOf(o.me as Address));
   const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(lower);
   const query = subfoldersQuery(efs, id, principals, groups);
   const c = o.cursor;
@@ -479,8 +610,8 @@ export async function subFolders(
   const part2 = !root && others.length > 0;
   const notListed =
     root && others.length > 0 ? { groups: others, why: "NO_CHILD_LIST_AT_ROOT" as const } : null;
-  const { lens: _l, groups: _g, rows: _r, counts: _c, cursor: _x, fold: _f, ...call } = o;
-  const common = { id, groups, rows, principals, query, call };
+  const { lens: _l, groups: _g, rows: _r, counts: _c, cursor: _x, fold: _f, me: _m, ...call } = o;
+  const common = { id, groups, rows, principals, query, call, me };
   return (c?.part ?? 1) === 1
     ? markedPage(efs, { ...common, root, counts, part2, notListed, c })
     : otherPage(efs, { ...common, c: c as SubfoldersCursor });
@@ -492,6 +623,8 @@ type Common = {
   rows: number;
   principals: Hex[];
   query: Hex;
+  /** The reader's principal, when rows carry their own head. */
+  me: Hex | null;
   /** The call options alone (endpoint and abort), never the listing's own. */
   call: CallOpts;
 };
@@ -542,7 +675,17 @@ async function markedPage(
   const want = a.groups.includes("marked");
   const d = await onEndpoint(
     efs._internal.pool,
-    (s) => decorate(ctx, s, page.basis.blockHash, a.id, a.root, marked, want && a.counts),
+    (s) =>
+      decorate(
+        ctx,
+        s,
+        page.basis.blockHash,
+        a.id,
+        a.root,
+        marked,
+        want && a.counts,
+        want ? a.me : null,
+      ),
     a.call,
   );
   const evidence: Evidence = {
@@ -723,7 +866,20 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
           yes.push(x.place as Hex);
         else rows.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
       }
-      return { ok: true, value: { rows, yes } };
+      const shownRows = rows.filter((r) => a.groups.includes(r.group));
+      if (a.me && shownRows.length > 0) {
+        const mine = await minesAt(
+          ctx,
+          s,
+          page.basis.blockHash,
+          a.id,
+          a.me,
+          shownRows.map((r) => r.place as Hex),
+        );
+        if (!mine.ok) return mine;
+        for (const r of shownRows) r.mine = mine.value.get(r.place as Hex) as SubfolderMine;
+      }
+      return { ok: true, value: { rows: shownRows, yes } };
     },
     a.call,
   );
@@ -762,7 +918,7 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
     kind: "efs.subfoldersPage",
     status: "PRESENT",
     parent: a.id,
-    rows: d.value.rows.filter((r) => a.groups.includes(r.group)),
+    rows: d.value.rows,
     finished: next === undefined,
     ...(next ? { next } : {}),
     part: 2,

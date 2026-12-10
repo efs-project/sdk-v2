@@ -536,7 +536,7 @@ positionsAt(efs, { purpose, subject }, { lens?, policy?, rows?, entries?, cursor
 ### 5.8 Sub-folders under a Lens (`subFolders`)
 
 ```ts
-subFolders(efs, parent, { lens?, groups?, rows?, counts?, cursor?, fold? }) // a page of a place's sub-folders
+subFolders(efs, parent, { lens?, groups?, rows?, counts?, me?, cursor?, fold? }) // a page of a place's sub-folders
 ```
 
 Folder marks (contracts `docs/design/folder-marks.md`, vectors `test/vectors/folder-marks.json`, vendored at
@@ -577,6 +577,14 @@ other bits are reserved, and a reader shows any yes.
   which a caller treats as "has data", never as empty. A tag counts (`TAGS_ARE_DATA_INSIDE`, PM ruling 2026-12-10,
   reversible by James; the one switch the walk and the cascade read). Cost: three counts a row, and two record reads
   (header and body) a level, one level at the root and two below.
+- **The reader's own mark** (`me`, an address): every row returned, in every group, carries `mine`, the reader's
+  raw head at (parent, SUBFOLDER, child), read with `LedgerViews.headsAt` at the page's block, never through a Lens
+  (folder-marks.md §7.1): `none`, `pinned` or `walk` (a yes for the child, bit 0 set or clear), `notThis`,
+  `released`, `other` (a yes whose target is not the child: no sub-folder mark) or `unknown` (a head state this SDK
+  does not know: offer nothing), with its number (as rows give it) and revision. So a client offers Pin, Unpin, Hide
+  and Show again beside what the Lens decides; the planners read the head again before they write. One head for the
+  one principal, its state agreeing with its revision and with the reply's status, else the endpoint's fault. One
+  more read a row. A hidden row's `author` and `lensIndex` say who hid it.
 - **Coverage** is part 1's (positionsAt's) on every page: PARTIAL MORE_PAGES until part 1 ends, then its final
   coverage on the page that ends it and on every part-2 page. **The cursor** is bound to the chain id, deployment,
   parent, Lens and groups, and carries part 1's cursor and tally, or part 2's origin, coverage, both tallies and the

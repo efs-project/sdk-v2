@@ -2928,6 +2928,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SettingReview` | interface | What a setting plan does, for the person to read before they sign. |
 | `Spliced` | type | What lensAt put after the reader: the place's community (with where it was set), or an address place's address. |
 | `SubfolderGroup` | type |  |
+| `SubfolderMine` | interface | The reader's own mark of a child, read raw (LedgerViews.headsAt, never through a Lens: folder-marks.md §7.1), so a client can offer Pin, Unpin, Hide or Show again beside what the Lens decides. |
 | `SubfolderParent` | type | A parent: the root, or a place by its words or id. |
 | `SubfolderRow` | interface |  |
 | `SubfoldersCursor` | interface | Continues a listing. |

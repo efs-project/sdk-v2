@@ -119,6 +119,7 @@ export type {
 export { langTag, planBroader, planLabel, planSame, planSetting } from "./statements.js";
 export type {
   SubfolderGroup,
+  SubfolderMine,
   SubfolderParent,
   SubfolderRow,
   SubfoldersCursor,

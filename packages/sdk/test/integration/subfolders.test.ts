@@ -15,6 +15,7 @@ import { fromJson, toJson } from "../../src/core/json.ts";
 import {
   indexAbi,
   ledgerReadsAbi,
+  ledgerViewsAbi,
   lensReaderAbi,
   topicLookupReaderAbi,
 } from "../../src/generated/abis.ts";
@@ -30,6 +31,7 @@ import {
 import {
   pathId,
   registerPathActions,
+  releaseAction,
   textRecordAction,
   textRecordId,
   topicTypesOf,
@@ -595,5 +597,89 @@ describe("subFolders: the review of 4eb7f23 (fixture)", () => {
     await expect(
       subFolders(efs, ["sfa"], { lens, cursor: { ...two.next, origin: "18446744073709551616" } }),
     ).rejects.toMatchObject({ code: "MISUSE" });
+  });
+});
+
+describe("subFolders: the reader's own head beside the Lens (`me`, fixture)", () => {
+  const lens = { principals: [pr(bob), pr(alice), pr(carol)] };
+  const mineOf = (rows: readonly SubfolderRow[]) =>
+    Object.fromEntries(rows.map((r) => [r.word, r.mine?.state ?? "absent"]));
+
+  it("every group's rows carry the reader's raw head: walk, not this, none, pinned, other", async () => {
+    const bobs = await all(efs, ["sfa"], { lens, me: bob.address });
+    expect(mineOf(bobs.rows)).toEqual({ sfz: "walk", sfy: "notThis", sfx: "none", sfw: "none" });
+    const z = bobs.rows.find((r) => r.word === "sfz") as SubfolderRow;
+    expect(z.mine).toMatchObject({ number: 0 });
+    expect((z.mine as { revision: bigint }).revision > 0n).toBe(true);
+    expect(bobs.rows.find((r) => r.word === "sfy")?.mine).toMatchObject({ number: -1 });
+    expect(bobs.rows.find((r) => r.word === "sfx")?.mine).toEqual({
+      state: "none",
+      number: 0,
+      revision: 0n,
+    });
+    // alice pinned x; her yes at w names z, so it is no sub-folder mark ("other"), and w is unmarked.
+    const alices = await all(efs, ["sfa"], { lens, me: alice.address });
+    expect(mineOf(alices.rows)).toMatchObject({ sfx: "pinned", sfw: "other", sfz: "none" });
+    expect(alices.rows.find((r) => r.word === "sfw")?.group).toBe("unmarked");
+  });
+
+  it("at the root: pinned, a walk mark, and a number with bit 0 clear is a walk mark", async () => {
+    const { rows } = await all(
+      efs,
+      { kind: "root" },
+      {
+        lens: { principals: [pr(alice)] },
+        groups: ["marked"],
+        me: alice.address,
+      },
+    );
+    expect(mineOf(rows)).toMatchObject({ sfa: "pinned", sfb: "walk", sfc: "walk" });
+    expect(rows.find((r) => r.word === "sfc")?.mine).toMatchObject({ number: 2 });
+  });
+
+  it("released, and no `mine` without `me`", async () => {
+    await send(alice, [mark("sfb", id("sfb/sfq"))]);
+    await send(alice, [releaseAction(SUBFOLDER, id("sfb"), id("sfb/sfq"), 1n)]);
+    const { rows } = await all(efs, ["sfb"], {
+      lens: { principals: [pr(alice)] },
+      me: alice.address,
+    });
+    expect(rows.map((r) => `${r.group}:${r.word}:${r.mine?.state}`)).toEqual([
+      "unmarked:sfq:released",
+    ]);
+    const plain = await all(efs, ["sfb"], { lens: { principals: [pr(alice)] } });
+    expect(plain.rows[0]).not.toHaveProperty("mine");
+    await expect(subFolders(efs, ["sfb"], { me: "0x1234" as Hex })).rejects.toMatchObject({
+      code: "MISUSE",
+    });
+  });
+
+  it("a head read that lies is the endpoint's fault: two heads, a state against its revision, a status against its head", async () => {
+    // headsAt: (status, selected head, selected index, every head asked, basis); the reader reads every head.
+    const lies: ((out: unknown[]) => unknown[])[] = [
+      (out) => [
+        out[0],
+        out[1],
+        out[2],
+        [...(out[3] as unknown[]), ...(out[3] as unknown[])],
+        out[4],
+      ],
+      (out) => [
+        out[0],
+        out[1],
+        out[2],
+        // A yes with revision 0 (only an unset head has it); its status still agrees.
+        (out[3] as Record<string, unknown>[]).map((h) =>
+          Number(h["state"]) === 1 ? { ...h, revision: 0n } : h,
+        ),
+        out[4],
+      ],
+      (out) => [Number(out[0]) === 3 ? 2 : 3, ...out.slice(1)],
+    ];
+    for (const [i, lie] of lies.entries()) {
+      const e = lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, "headsAt", lie);
+      const p = await subFolders(e, ["sfa"], { lens, me: bob.address });
+      expect(p, `lie ${i}`).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+    }
   });
 });
