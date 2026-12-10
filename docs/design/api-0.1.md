@@ -2834,6 +2834,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
 | `pathIds` | function | Every prefix's topic id, from the root word down: ids[k] is the topic of the first k + 1 words. |
+| `PINNED_BIT` | const | Bit 0 of a mark's number: made on purpose (New folder); clear, added by the walk on save. |
 | `placeCount` | function | A place's two counts, for one of two lists, never both: exactly at the place, or with `below: true` strictly below it (statements at its proper descendants; the place itself is left out). |
 | `placeId` | function | A place's id (and whether it is a topic). |
 | `placeRefId` | function | A place's id: a root path's is its topic id (the word page, then topic/1 records), an address's is its home id. |
@@ -2850,10 +2851,16 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
+| `ROOT_PLACE` | const | The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. |
+| `ROOT_PLACE_WORD` | const | The root's name: `/`, the place above every one-word path. |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
 | `strengthOf` | function | The action a number takes: a BIND with strength n (n ≥ 0) or an UNBIND with strength −1 − n. |
+| `SUBFOLDER` | const | The purpose of a sub-folder mark: `BIND(SUBFOLDER, parent place, role = child place → child place)`. |
+| `SUBFOLDER_WORD` | const | The sub-folder purpose's word: the working word, which James confirms. |
+| `subFolders` | function | A page of the sub-folders of `parent` under a Lens: marked rows first (part 1), then, below a place, the other registered children (part 2: hidden or unmarked). |
 | `tagAction` | function | "thing is in topic, with number n ≥ 0": a TAG BIND whose target is the thing. |
 | `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |
+| `TAGS_ARE_DATA_INSIDE` | const | Whether a tag at a place counts as data inside it (PM ruling 2026-12-10, reversible by James: it does). |
 | `tagsOf` | function | Every place a thing is filed at (TAG), either sign, newest first, each with its exact yes-count; no Lens. |
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
@@ -2920,6 +2927,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SettingPlanResult` | type |  |
 | `SettingReview` | interface | What a setting plan does, for the person to read before they sign. |
 | `Spliced` | type | What lensAt put after the reader: the place's community (with where it was set), or an address place's address. |
+| `SubfolderGroup` | type |  |
+| `SubfolderParent` | type | A parent: the root, or a place by its words or id. |
+| `SubfolderRow` | interface |  |
+| `SubfoldersCursor` | interface | Continues a listing. |
+| `SubfoldersOpts` | interface |  |
+| `SubfoldersPage` | type |  |
 | `SynonymOpts` | interface |  |
 | `SynonymsResult` | type |  |
 | `TagAt` | type | What tagAt read: the Lens's answer at (place, thing), with every Lens author's stance, or why it can't be read. |

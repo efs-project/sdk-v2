@@ -250,8 +250,23 @@ describe("positionsAt: paging (fixture)", () => {
       });
       expect(p.status === "PRESENT" && p.rows.length).toBeLessThanOrEqual(7);
     }
+    // Every page of one listing carries its origin.
+    const origin = (pages[0] as { origin: bigint }).origin;
+    expect(origin).toBeGreaterThan(0n);
+    for (const p of pages) expect((p as { origin: bigint }).origin).toBe(origin);
     // The last page vouches for the whole listing: the index holds every author's list complete at its block.
     expect(pages.at(-1)).toMatchObject({ finished: true, coverage: { state: "COMPLETE" } });
+  });
+
+  it("a continued page keeps the listing's origin when the chain moves on elsewhere", async () => {
+    const first = present(await positionsAt(efs, at, { lens: [alice.address], rows: 3 }));
+    // A statement at another purpose: the high water rises, alice's list at (P, S) does not change.
+    await state(dave, [{ role: role(99), purpose: word("positions.test.elsewhere") }]);
+    const second = present(
+      await positionsAt(efs, at, { lens: [alice.address], cursor: first.next as PositionsCursor }),
+    );
+    expect(second.origin).toBe(first.origin);
+    expect(second.basis.blockNumber).toBeGreaterThan(first.basis.blockNumber);
   });
 
   it('"silence" pages join to its one-page listing too', async () => {

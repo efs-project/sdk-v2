@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: MIT
+// subFolders on the local fixture chain: marks written as plain statements (the planners are a later slice), read
+// back under a Lens. The groups, the child check by id, the root as a parent, the counts, paging across both parts,
+// the snapshot that joins them, and refusals.
+import { readFileSync } from "node:fs";
+import { keccak256, pad, toHex } from "viem";
+import { mnemonicToAccount } from "viem/accounts";
+import { beforeAll, describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { ACTION, type ActionData } from "../../src/actions/types.ts";
+import { createEfs } from "../../src/client.ts";
+import { EfsFault } from "../../src/core/errors.ts";
+import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
+import { fromJson, toJson } from "../../src/core/json.ts";
+import { lensReaderAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
+import {
+  ROOT_PLACE,
+  SUBFOLDER,
+  type SubfolderRow,
+  type SubfoldersCursor,
+  type SubfoldersOpts,
+  type SubfoldersPage,
+  subFolders,
+} from "../../src/tags/subfolders.ts";
+import {
+  pathId,
+  registerPathActions,
+  textRecordAction,
+  textRecordId,
+  topicTypesOf,
+} from "../../src/tags/topics.ts";
+import { lyingEfs } from "./lying.ts";
+
+const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// Public development accounts (anvil mnemonic), indexes no other test uses.
+const acct = (i: number) =>
+  mnemonicToAccount("test test test test test test test test test test test junk", {
+    addressIndex: i,
+  });
+const alice = acct(710);
+const bob = acct(711);
+const carol = acct(712);
+const pr = (a: { address: Hex }) => efs.lens.principalOf(a.address);
+const t = topicTypesOf(efs.deployment);
+const id = (path: string) => pathId(t, path.split("/"));
+
+async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
+  const res = await fetch(fixture.rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const j = (await res.json()) as { result?: unknown; error?: unknown };
+  if (j.error) throw new Error(JSON.stringify(j.error));
+  return j.result;
+}
+
+/** One publication of plain actions by `who`. */
+async function send(who: ReturnType<typeof acct>, actions: ActionData[], bodies?: Hex[]) {
+  const w = await createWriter(efs, {
+    authorizer: { kind: "local", profile: "direct", account: who },
+    journal: memoryJournal(),
+  });
+  const p = await w.planActions({
+    actions,
+    bodies: bodies ?? actions.map(() => "0x" as Hex),
+    effects: [],
+  });
+  if (p.status !== "PLANNED") throw new Error(`plan: ${p.status} ${toJson(p).slice(0, 300)}`);
+  const r = await w.run(p.plan);
+  if (r.reconcile?.outcome !== "COMMITTED") throw new Error(`run: ${toJson(r).slice(0, 300)}`);
+}
+
+const word32 = (n: number) => pad(toHex(n), { size: 32 });
+/** A mark: yes (strength n), or "not this" (UNBIND). Parent "" is the root. */
+const mark = (parent: string, child: Hex, o: { no?: boolean; n?: number; target?: Hex } = {}) =>
+  ({
+    kind: o.no ? ACTION.UNBIND : ACTION.BIND,
+    typeId: ZERO_WORD,
+    bodyHashOrRecordId: ZERO_WORD,
+    purpose: SUBFOLDER,
+    subject: parent === "" ? ROOT_PLACE : id(parent),
+    role: child,
+    target: o.no ? ZERO_WORD : (o.target ?? child),
+    expectedRevision: 0n,
+    saltOrStrength: word32(o.n ?? 0),
+  }) as ActionData;
+
+const present = (p: SubfoldersPage) => {
+  if (p.status !== "PRESENT") throw new Error(`not PRESENT: ${toJson(p).slice(0, 500)}`);
+  return p;
+};
+/** Every row of a listing, page by page, the cursor through JSON. */
+async function all(e: typeof efs, parent: Parameters<typeof subFolders>[1], o: SubfoldersOpts) {
+  const rows: SubfolderRow[] = [];
+  const pages: SubfoldersPage[] = [];
+  let cursor: SubfoldersCursor | undefined;
+  for (let i = 0; i < 60; i++) {
+    const p = present(await subFolders(e, parent, { ...o, ...(cursor ? { cursor } : {}) }));
+    pages.push(p);
+    rows.push(...p.rows);
+    if (p.finished) return { rows, pages };
+    cursor = fromJson(toJson(p.next)) as SubfoldersCursor;
+  }
+  throw new Error("the listing never finished");
+}
+const brief = (rows: readonly SubfolderRow[]) =>
+  rows.map((r) => `${r.group}:${r.word}${r.lensIndex === undefined ? "" : `@${r.lensIndex}`}`);
+
+beforeAll(async () => {
+  for (const a of [alice, bob, carol])
+    await rpc("anvil_setBalance", [a.address, "0x56bc75e2d63100000"]);
+  // Places: /sfa with children sfx, sfy, sfz, sfw (and sfx/sfdeep), /sfb, /sfc (registered, never marked at the root).
+  const paths = ["sfa/sfx/sfdeep", "sfa/sfy", "sfa/sfz", "sfa/sfw", "sfb/sfq", "sfc"].map((p) =>
+    p.split("/"),
+  );
+  const seen = new Set<Hex>();
+  const actions: ActionData[] = [];
+  const bodies: Hex[] = [];
+  // Word pages first, then path records parent first, each once.
+  const regs = paths.map((ws) => registerPathActions(t, ws));
+  for (const pass of [0, 1])
+    for (const r of regs)
+      r.actions.forEach((a, i) => {
+        const isPage = lower(a.typeId) === lower(t.word);
+        if ((pass === 0) !== isPage || seen.has(a.bodyHashOrRecordId)) return;
+        seen.add(a.bodyHashOrRecordId);
+        actions.push(a);
+        bodies.push(r.bodies[i] as Hex);
+      });
+  // A text record whose body is a word: a record, but no word page.
+  const text = textRecordAction(t, "sftext");
+  await send(alice, [...actions, text.action], [...bodies, text.body]);
+  // At the root: alice pins /sfa and marks /sfb by a walk; a mark whose role is a path, not a word page: no child.
+  await send(alice, [
+    mark("", id("sfa"), { n: 1 }),
+    mark("", id("sfb")),
+    // A number with another bit set and bit 0 clear: shown, not pinned.
+    mark("", id("sfc"), { n: 2 }),
+    mark("", id("sfa/sfx")),
+    mark("", textRecordId(t, "sftext")),
+  ]);
+  // In /sfa: alice marks x (pinned) and x/deep inside x; a mark naming /sfb (not a child) and one whose target is
+  // not its role. bob says "not this" to y and marks z. carol marks y (hidden by bob for a Lens with bob first).
+  await send(alice, [
+    mark("sfa", id("sfa/sfx"), { n: 1 }),
+    mark("sfa/sfx", id("sfa/sfx/sfdeep")),
+    mark("sfa", id("sfb")),
+    mark("sfa", id("sfb/sfq")),
+    mark("sfa", id("sfa/sfw"), { target: id("sfa/sfz") }),
+  ]);
+  await send(bob, [mark("sfa", id("sfa/sfy"), { no: true }), mark("sfa", id("sfa/sfz"))]);
+  await send(carol, [mark("sfa", id("sfa/sfy"))]);
+}, 300_000);
+const lower = (h: Hex) => h.toLowerCase() as Hex;
+
+describe("subFolders: the groups (fixture)", () => {
+  const lens = { principals: [pr(bob), pr(alice), pr(carol)] };
+
+  it("below a place: marked rows (child-checked, named), then hidden and unmarked children", async () => {
+    const { rows, pages } = await all(efs, ["sfa"], { lens });
+    expect(brief(rows)).toEqual(
+      expect.arrayContaining(["marked:sfz@0", "marked:sfx@1", "hidden:sfy@0", "unmarked:sfw"]),
+    );
+    expect(rows).toHaveLength(4);
+    // Part 1 first, then part 2; only the last page is finished.
+    expect(pages.map((p) => p.status === "PRESENT" && p.part)).toEqual([1, 2]);
+    const first = pages[0] as Extract<SubfoldersPage, { status: "PRESENT" }>;
+    // /sfb is no child of /sfa, and the mark of w names z: neither is a sub-folder; both are counted.
+    expect(first.skipped.notAChild).toBe(3); // and /sfb/sfq, a path under /sfb
+    expect(first.coverage).toEqual({ state: "COMPLETE" });
+    const x = rows.find((r) => r.word === "sfx") as SubfolderRow;
+    expect(x).toMatchObject({
+      place: id("sfa/sfx"),
+      author: pr(alice),
+      lensIndex: 1,
+      number: 1,
+      pinned: true,
+      // alice's own data in x: her mark of x/deep.
+      inside: { entries: 0n, tags: 0n, folders: 1n },
+      empty: false,
+    });
+    expect(rows.find((r) => r.word === "sfz")).toMatchObject({
+      author: pr(bob),
+      pinned: false,
+      inside: { entries: 0n, tags: 0n, folders: 0n },
+      empty: true,
+    });
+    expect(rows.find((r) => r.word === "sfy")).toMatchObject({
+      group: "hidden",
+      author: pr(bob),
+      number: -1,
+    });
+  });
+
+  it("the Lens order decides: carol's yes shows y when she comes before bob", async () => {
+    const { rows } = await all(efs, ["sfa"], { lens: { principals: [pr(carol), pr(bob)] } });
+    expect(brief(rows)).toEqual(
+      expect.arrayContaining(["marked:sfy@0", "marked:sfz@1", "unmarked:sfx", "unmarked:sfw"]),
+    );
+    expect(rows).toHaveLength(4);
+  });
+
+  it("groups: only those asked for; marked alone ends with part 1", async () => {
+    const marked = await all(efs, ["sfa"], { lens, groups: ["marked"] });
+    expect(marked.pages).toHaveLength(1);
+    expect(brief(marked.rows).sort()).toEqual(["marked:sfx@1", "marked:sfz@0"]);
+    const hidden = await all(efs, ["sfa"], { lens, groups: ["hidden"] });
+    expect(brief(hidden.rows)).toEqual(["hidden:sfy@0"]);
+  });
+
+  it("the root as a parent: its marks, word pages only; no list of its other children", async () => {
+    const p = present(
+      await subFolders(efs, { kind: "root" }, { lens: { principals: [pr(alice)] } }),
+    );
+    expect(p).toMatchObject({
+      parent: ROOT_PLACE,
+      finished: true,
+      part: 1,
+      notListed: { groups: ["hidden", "unmarked"], why: "NO_CHILD_LIST_AT_ROOT" },
+      // A path record, and a text record whose body is a word: neither is a word page.
+      skipped: { notAChild: 2 },
+    });
+    expect(brief(p.rows).sort()).toEqual(["marked:sfa@0", "marked:sfb@0", "marked:sfc@0"]);
+    expect(p.rows.find((r) => r.word === "sfc")).toMatchObject({ number: 2, pinned: false });
+    expect(p.rows.find((r) => r.word === "sfa")).toMatchObject({ pinned: true, empty: false });
+    // An empty word list is the root too.
+    expect(present(await subFolders(efs, [], { lens: { principals: [pr(alice)] } })).parent).toBe(
+      ROOT_PLACE,
+    );
+  });
+
+  it("counts: false reads none", async () => {
+    const p = present(await subFolders(efs, ["sfa"], { lens, groups: ["marked"], counts: false }));
+    for (const r of p.rows) expect(r.inside).toBeUndefined();
+  });
+});
+
+describe("subFolders: paging (fixture)", () => {
+  const lens = { principals: [pr(bob), pr(alice), pr(carol)] };
+
+  it("pages of one row join to the one-page listing, across both parts", async () => {
+    const one = await all(efs, ["sfa"], { lens });
+    const paged = await all(efs, ["sfa"], { lens, rows: 1 });
+    expect(brief(paged.rows).sort()).toEqual(brief(one.rows).sort());
+    expect(paged.pages.length).toBeGreaterThan(3);
+    for (const p of paged.pages.slice(0, -1)) expect(p).toMatchObject({ finished: false });
+  });
+
+  it("part 2 reads as of part 1's origin: a mark made in between shows as unmarked, never twice or not at all", async () => {
+    const solo = { principals: [pr(carol)] };
+    const first = present(
+      await subFolders(efs, ["sfa"], { lens: solo, groups: ["marked", "unmarked"] }),
+    );
+    expect(first.part).toBe(1);
+    expect(first.next).toMatchObject({ part: 2 });
+    // carol marks w after the origin.
+    await send(carol, [mark("sfa", id("sfa/sfw"))]);
+    const rest = await all(efs, ["sfa"], {
+      lens: solo,
+      groups: ["marked", "unmarked"],
+      cursor: first.next as SubfoldersCursor,
+    });
+    expect(brief([...first.rows, ...rest.rows]).sort()).toEqual([
+      "marked:sfy@0",
+      "unmarked:sfw",
+      "unmarked:sfx",
+      "unmarked:sfz",
+    ]);
+    // A fresh read sees the new mark.
+    const now = await all(efs, ["sfa"], { lens: solo, groups: ["marked", "unmarked"] });
+    expect(brief(now.rows)).toContain("marked:sfw@0");
+  });
+
+  it("a cursor belongs to its listing: another Lens, groups or chain is MISUSE; an altered one too", async () => {
+    const p = present(await subFolders(efs, ["sfa"], { lens, rows: 1 }));
+    const next = p.next as SubfoldersCursor;
+    const misuse = async (e: typeof efs, o: SubfoldersOpts, m: RegExp) => {
+      const x = await subFolders(e, ["sfa"], o).catch((err: unknown) => err);
+      expect(x).toBeInstanceOf(EfsFault);
+      expect((x as EfsFault).code).toBe("MISUSE");
+      expect((x as Error).message).toMatch(m);
+    };
+    await misuse(efs, { lens: { principals: [pr(alice)] }, cursor: next }, /another listing/);
+    await misuse(efs, { lens, groups: ["marked"], cursor: next }, /another listing/);
+    const elsewhere = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: { ...deployment, chainId: Number(deployment.chainId) + 1 },
+    });
+    await misuse(elsewhere, { lens, cursor: next }, /another listing/);
+    const two = (await all(efs, ["sfa"], { lens })).pages[0] as Extract<
+      SubfoldersPage,
+      { status: "PRESENT" }
+    >;
+    const part2 = two.next as SubfoldersCursor;
+    await misuse(efs, { lens, cursor: { ...part2, origin: "x" } }, /altered/);
+    // A part-2 cursor before its first children page carries no inner cursor: only the listing's own query binds it.
+    expect(part2.children).toBeUndefined();
+    await misuse(elsewhere, { lens, cursor: part2 }, /another listing/);
+    await misuse(efs, { lens, cursor: { ...part2, part: 3 as never } }, /altered/);
+  });
+
+  it("an origin past the chain's high water: BASIS_STALE, read again from the start", async () => {
+    const two = present(await subFolders(efs, ["sfa"], { lens }));
+    const cursor = { ...(two.next as SubfoldersCursor), origin: "999999999" };
+    expect(await subFolders(efs, ["sfa"], { lens, cursor })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "BASIS_STALE" },
+    });
+  });
+
+  it("MISUSE: a home, unknown groups, a repeated group, rows 0", async () => {
+    const m = (p: Parameters<typeof subFolders>[1], o: SubfoldersOpts) =>
+      expect(subFolders(efs, p, o)).rejects.toMatchObject({ code: "MISUSE" });
+    await m({ kind: "home", address: alice.address }, {});
+    await m(["sfa"], { groups: ["shown" as never] });
+    await m(["sfa"], { groups: ["marked", "marked"] });
+    await m(["sfa"], { groups: [] });
+    await m(["sfa"], { rows: 0 });
+  });
+});
+
+describe("subFolders: an endpoint that lies is refused or read as unknown (fixture)", () => {
+  const lens = { principals: [pr(bob), pr(alice), pr(carol)] };
+
+  it("a count with more live entries than entries is the endpoint's fault", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "entryCount", (out) => {
+      const o = [...out];
+      o[3] = BigInt(o[2] as bigint) + 1n;
+      return o;
+    });
+    const p = await subFolders(e, ["sfa"], { lens, groups: ["marked"] });
+    expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
+
+  it("a count the index can't vouch for is unknown, never zero", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "entryCount", (out) => {
+      const o = [...out];
+      o[1] = 2;
+      return o;
+    });
+    const p = present(await subFolders(e, ["sfa"], { lens, groups: ["marked"] }));
+    for (const r of p.rows) expect(r).toMatchObject({ inside: null, empty: null });
+  });
+
+  it("a child's selection that names another author than its Lens index is the endpoint's fault", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, lensReaderAbi, "resolveManyAt", (out) => {
+      const [q, sels] = out as [unknown, { principalId: Hex }[]];
+      return [q, sels.map((s) => ({ ...s, principalId: keccak256(toHex("someone")) }))];
+    });
+    const { pages } = await all(efs, ["sfa"], { lens });
+    const p = await subFolders(e, ["sfa"], {
+      lens,
+      cursor: (pages[0] as { next: SubfoldersCursor }).next,
+    });
+    expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
+});

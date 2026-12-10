@@ -116,6 +116,12 @@ export type PositionsPage =
       finished: boolean;
       next?: PositionsCursor;
       coverage: PositionsCoverage;
+      /**
+       * The listing's origin: the admission high water it started at (every page of one listing carries the same).
+       * Rows are the statements admitted by then; a reader that pairs this listing with another read can ask that
+       * read "as of" this admission (LensReader.resolveManyAt's asOf).
+       */
+      origin: bigint;
       counts: {
         /** List entries read on this page. */
         scanned: number;
@@ -537,6 +543,7 @@ export async function positionsAt(
         exhausted: boolean;
         next: ChainCursor;
         oneOriginCall: boolean;
+        origin: bigint;
         chainComplete: boolean;
         indexVouches: boolean;
         readSoFar: bigint;
@@ -560,6 +567,7 @@ export async function positionsAt(
       let read = 0;
       let rawTotal = 0n;
       let readSoFar = startRead;
+      let firstHigh = 0n;
       let total = startTotal;
       let exhausted = false;
       let chainComplete = false;
@@ -652,6 +660,7 @@ export async function positionsAt(
           total,
         });
         if (law) return fault(law);
+        if (calls === 0) firstHigh = BigInt(p.q.observed.admissionHighWater);
         for (const x of p.rows) {
           const key = lower(x.position);
           if (seen.has(key)) return fault("a position listed twice");
@@ -720,6 +729,7 @@ export async function positionsAt(
           exhausted,
           next: cursor,
           oneOriginCall,
+          origin: BigInt(start === ZERO_CURSOR ? firstHigh : start.basis.admissionHighWater),
           chainComplete,
           indexVouches,
           readSoFar,
@@ -783,6 +793,7 @@ export async function positionsAt(
           },
         }),
     coverage,
+    origin: v.origin,
     counts: {
       scanned: v.counts.scanned,
       skipped: v.counts.scanned - v.rows.length,

@@ -533,6 +533,44 @@ positionsAt(efs, { purpose, subject }, { lens?, policy?, rows?, entries?, cursor
 - **Calls stay under the call cap:** each entry reads every Lens author's head, so the per-call budget falls with
   the Lens size (limits register). A refused call is asked again with half the budget.
 
+### 5.8 Sub-folders under a Lens (`subFolders`)
+
+```ts
+subFolders(efs, parent, { lens?, groups?, rows?, counts?, cursor?, fold? }) // a page of a place's sub-folders
+```
+
+Folder marks (contracts `docs/design/folder-marks.md`, vectors `test/vectors/folder-marks.json`, vendored at
+contracts cb35766): a sub-folder shows in its parent when a Lens author marks it there, a statement of its own purpose
+`SUBFOLDER = keccak256("efs/purpose/subfolder/1")` (the working word; James confirms the name, and it is named in one
+place, `SUBFOLDER_WORD`). Subject: the parent place. Role and target: the child place. Number: bit 0 (`PINNED_BIT`)
+says made on purpose; clear, added by the walk on save; other bits are reserved, and a reader shows any yes.
+
+- **The parent** is the root (`{ kind: "root" }` or no words), a place by its words, or `{ kind: "topic", id }`. The
+  root is `ROOT_PLACE = keccak256("efs/place/root/1")`, a constant on every chain, never registered: the parent of
+  every top-level place (a one-word path, whose id is its word's page). A home has no sub-folders (MISUSE).
+- **One reader, one paging law, a `group` per row.** Part 1, `marked`: the positions the Lens decides yes, read with
+  `positionsAt` (policy "mask": an earlier author's "not this" hides). Part 2, below a place only: the place's
+  registered children the Lens does not show, `hidden` (an earlier Lens author says "not this", named with their
+  index and number) or `unmarked`. The root has no list of its children (every word ever used is a page), so part 2
+  is not read there and the page says `notListed: { groups, why: "NO_CHILD_LIST_AT_ROOT" }`.
+- **One snapshot.** Part 2 classifies each child with `LensReader.resolveManyAt` *as of part 1's origin* (the
+  `origin` positionsAt now returns): a child shown in part 1 is never repeated in part 2, and one marked after the
+  origin shows as unmarked until the next read, never twice and never not at all. An origin past the chain's high
+  water is BASIS_STALE (after-replan).
+- **The child check, by id** (nothing on the current release judges a mark). A marked row is a sub-folder only when
+  its target is its role and the role is the parent's child: at the root, a record whose body is a word and whose id
+  is that word's page; below, a path record whose id, recomputed from (this parent, its page's word), is the role. The
+  word is read in the same check and names the row. A row that fails is skipped without an error and counted in
+  `skipped.notAChild`.
+- **Counts** (`counts`, default true; marked rows): the deciding author's own live entries in the child, read in the
+  row's batch: named entries, tags and sub-folder marks (`TopicLookupReader.entryCount`, `live`). A count that is not
+  PRESENT and COMPLETE is unknown, so `inside` is null, never zero. `empty` says whether that author has data inside;
+  a tag counts (`TAGS_ARE_DATA_INSIDE`, PM ruling 2026-12-10, reversible by James; the one switch the walk and the
+  cascade will read). Cost: three counts a row, and two record reads a row below the root (one at the root).
+- **Coverage** is part 1's (positionsAt's), on the page that ends part 1. **The cursor** is bound to the chain id,
+  deployment, parent, Lens and groups, and carries part 1's cursor or part 2's origin and children cursor; each inner
+  cursor is checked by its own reader.
+
 ## 6. What this design guards against
 
 | Pitfall | Guard |

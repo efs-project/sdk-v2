@@ -5,6 +5,7 @@
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
  * give (labelOf, topicName) under a Lens. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
+ * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * See docs/design/tags-0.1.md.
  */
 
@@ -116,6 +117,23 @@ export type {
   TopicStatementReview,
 } from "./statements.js";
 export { langTag, planBroader, planLabel, planSame, planSetting } from "./statements.js";
+export type {
+  SubfolderGroup,
+  SubfolderParent,
+  SubfolderRow,
+  SubfoldersCursor,
+  SubfoldersOpts,
+  SubfoldersPage,
+} from "./subfolders.js";
+export {
+  PINNED_BIT,
+  ROOT_PLACE,
+  ROOT_PLACE_WORD,
+  SUBFOLDER,
+  SUBFOLDER_WORD,
+  subFolders,
+  TAGS_ARE_DATA_INSIDE,
+} from "./subfolders.js";
 export type {
   BroaderResult,
   Joined,

@@ -2,7 +2,7 @@
   "schema": "efs-sdk-protocol-inputs/1",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
+    "commit": "cb35766af52749149d5d4ad1a84578f5decdc3f0",
     "releaseDigest": null,
     "files": {
       "LICENSE": "82f25cdadb39662a85a5e7d7cdc51b19eceb52407155f1f771e3061525b7b52f",
@@ -190,6 +190,7 @@
       "test/snapshots/abi/IWeb3Content.json": "f98b1fcd0a6609259347c01ffc726f7e97c1f020da954e654a191da881b66bd3",
       "test/snapshots/abi/IWeb3Gateway.json": "5a000b0b87f9097f703d45ea14e2491810a12768878e3ac55e244665740af24e",
       "test/vectors/floor-plan.json": "80901ccb01f891707498adb09b61547a1d1726ec0c8138cf8060e6f914ad21c3",
+      "test/vectors/folder-marks.json": "ebd0c7f98d0d08db7f4271a0b5d42d9c0cd737ef069ef8864bf331e6263f498d",
       "test/vectors/gas-schedules.json": "4912d7ffee41a51de96f4b6b4e36fbcaea2df143e2e9ac21759dca1223568795",
       "test/vectors/ids.json": "d20b4f83d59eae8341bf52358ab351b64d123f5489cb4a90213d5a88a3949df1",
       "test/vectors/locators.json": "8a3d153bbd76219cc98a51bc618e85bc401e3d5e9ed947e07463072290cda41c",
