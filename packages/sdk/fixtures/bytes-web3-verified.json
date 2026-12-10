@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
+  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
   "case": "bytes-web3-verified",
   "note": "readBytes on a web3:// location served by the fixture's EfsWeb3Gateway (3 chunks): VERIFIED",
   "result": {
@@ -17,11 +17,11 @@
     },
     "location": {
       "scheme": "web3",
-      "uri": "web3://0x012d9f8301561D51fD513077A1B8b8ab7F62181E:31337/~efs/o/0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037/docs/big.bin"
+      "uri": "web3://0x4111E9ed8dc736625609DAdA1809044eC105fd43:31337/~efs/o/0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037/big.bin"
     },
     "attempts": [
       {
-        "location": "web3://0x012d9f8301561d51fd513077a1b8b8ab7f62181e:31337",
+        "location": "web3://0x4111e9ed8dc736625609dada1809044ec105fd43:31337",
         "outcome": "VERIFIED"
       }
     ],

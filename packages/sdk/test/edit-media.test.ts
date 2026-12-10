@@ -26,6 +26,7 @@ const noModel = createEfs({
   deployment: (() => {
     const d = structuredClone(deployment) as { chain: Record<string, unknown> };
     d.chain["feeSchedule"] = "no-such-schedule";
+    d.chain["pair"] = null; // efs-deployment/2: a pair nobody measured
     return d;
   })(),
 });

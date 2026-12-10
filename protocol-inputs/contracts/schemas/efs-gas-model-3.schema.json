@@ -1,0 +1,1937 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "efs-gas-model/3",
+  "title": "efs-gas-model/3 — a per-action gas model of one native-lane publication",
+  "description": "Written by tools/gas-model.mjs from test/integration/GasModel.t.sol. gas(publication) = fixed + Σ cost(action); PUBLISH new = publishNew[shape] + perWord·ceil(n/32) + perByte·n; a first TAG on an n-word topic adds tagLevel terms per proper ancestor. Planning only: eth_estimateGas stays the authority before sending. Includes the 21,000 intrinsic cost and the call's calldata (the measured publications are transactions of their own; the model's note); excludes refunds. profiles.<schedule>.floor carries the kernel's index-floor quote inputs and the kernel's own share (design §10.4); planning the rule a planner sizes a publication by: max(E, V) ≤ floor(txGasCap × (100 − headroomPercent) / 100). Since efs-gas-model/3 every per-pair figure is keyed by (target, schedule) pair, \"<target>/<schedule>\" (tools/targets.mjs PAIRS: prague/prague, prague/amsterdam, shanghai/shanghai): profiles, planning.txGasCapBySchedule, reads.schedules. targetDelta compares the shanghai target with the default one.",
+  "type": "object",
+  "required": [
+    "schema",
+    "note",
+    "method",
+    "planning",
+    "tagLists",
+    "laterLists",
+    "laterRows",
+    "profiles",
+    "source",
+    "targetDelta",
+    "reads"
+  ],
+  "properties": {
+    "schema": {
+      "const": "efs-gas-model/3"
+    },
+    "note": {
+      "type": "string"
+    },
+    "method": {
+      "type": "object",
+      "required": [
+        "suite",
+        "measurement",
+        "marginal",
+        "slopes",
+        "fixed",
+        "firstUse",
+        "laterProbe",
+        "tagLevels",
+        "pairs",
+        "pairKey"
+      ]
+    },
+    "profiles": {
+      "type": "object",
+      "required": [
+        "prague/prague"
+      ],
+      "properties": {
+        "prague/prague": {
+          "type": "object",
+          "required": [
+            "quantity",
+            "constants",
+            "fit",
+            "floor",
+            "guard",
+            "rows",
+            "validation",
+            "maxAbsErrorPercent",
+            "maxAbsErrorComposite",
+            "maxUnderErrorPercent",
+            "maxUnderErrorComposite",
+            "maxOverErrorPercent",
+            "maxOverErrorComposite",
+            "maximaExcludeStates",
+            "midList",
+            "maxMidListOverErrorPercent",
+            "maxMidListOverErrorComposite"
+          ],
+          "properties": {
+            "guard": {
+              "type": "object",
+              "description": "the read-set guard (design §5.1): kernel gas only; a planner adds these terms to E and to K once per guarded publication (tools/gas-plan.mjs guardCost)",
+              "required": [
+                "note",
+                "bytes",
+                "constants",
+                "kernel",
+                "parts",
+                "nonLinearity"
+              ],
+              "properties": {
+                "bytes": {
+                  "type": "string"
+                },
+                "constants": {
+                  "type": "object",
+                  "required": [
+                    "guardFixed",
+                    "guardPrincipal",
+                    "guardPosition",
+                    "guardHeadWritten",
+                    "guardHeadWrittenUnread",
+                    "guardHeadTwoWords",
+                    "guardHeadOneWord",
+                    "guardMemoryQuadratic"
+                  ]
+                },
+                "kernel": {
+                  "type": "object",
+                  "required": [
+                    "guardFixed",
+                    "guardPrincipal",
+                    "guardPosition",
+                    "guardHeadWritten",
+                    "guardHeadWrittenUnread",
+                    "guardHeadTwoWords",
+                    "guardHeadOneWord",
+                    "guardMemoryQuadratic"
+                  ]
+                }
+              }
+            },
+            "constants": {
+              "type": "object",
+              "required": [
+                "fixed",
+                "perWord",
+                "perByte",
+                "publishNew",
+                "publishExisting",
+                "reuse",
+                "create",
+                "bindHeadFresh",
+                "bindHeadRebind",
+                "bindFolderFreshFile",
+                "bindFolderFreshDirectory",
+                "bindFolderRebind",
+                "unbindFolder",
+                "releaseFolder",
+                "restoreFolder",
+                "bindTagFresh",
+                "bindTagSecondAuthor",
+                "bindTagNumberChange",
+                "unbindTagLone",
+                "unbindTag",
+                "releaseTag",
+                "restoreTag",
+                "bindPropertyFresh",
+                "bindPropertyRebind",
+                "unbindProperty",
+                "releaseProperty",
+                "bindSameFreshWord",
+                "bindSameFreshPath",
+                "unbindSame",
+                "releaseSame",
+                "restoreSame",
+                "bindBroaderFresh",
+                "unbindBroader",
+                "releaseBroader",
+                "restoreBroader",
+                "withdraw",
+                "unbindTagNewPlace",
+                "releaseTagNewPlace",
+                "restoreTagNewPlace",
+                "bindTagNumberChangeNewPlace",
+                "unbindFolderNewPlace",
+                "releaseFolderNewPlace",
+                "restoreFolderNewPlace",
+                "bindFolderRebindNewPlace",
+                "unbindTagLongNewPlace",
+                "unbindTagLongSamePlace",
+                "releaseTagLongNewPlace",
+                "releaseTagLongSamePlace",
+                "restoreTagLongNewPlace",
+                "restoreTagLongSamePlace",
+                "unbindFolderLongNewPlace",
+                "unbindFolderLongSamePlace",
+                "releaseFolderLongNewPlace",
+                "releaseFolderLongSamePlace",
+                "restoreFolderLongNewPlace",
+                "restoreFolderLongSamePlace",
+                "unbindPropertyLongNewPlace",
+                "unbindPropertyLongSamePlace",
+                "releasePropertyLongNewPlace",
+                "releasePropertyLongSamePlace",
+                "unbindSameLongNewPlace",
+                "unbindSameLongSamePlace",
+                "releaseSameLongNewPlace",
+                "releaseSameLongSamePlace",
+                "restoreSameLongNewPlace",
+                "restoreSameLongSamePlace",
+                "unbindBroaderLongNewPlace",
+                "unbindBroaderLongSamePlace",
+                "releaseBroaderLongNewPlace",
+                "releaseBroaderLongSamePlace",
+                "restoreBroaderLongNewPlace",
+                "restoreBroaderLongSamePlace",
+                "bindTagAfterNo",
+                "bindFolderAfterNo",
+                "bindPropertyAfterNo",
+                "bindSameAfterNo",
+                "bindBroaderAfterNo",
+                "bindHeadAfterNo",
+                "bindTagAfterNoNewPlace",
+                "bindFolderAfterNoNewPlace",
+                "restoreProperty",
+                "unbindHead",
+                "releaseHead",
+                "restoreHead",
+                "restoreTagAtHistoryWord",
+                "historyWordOpen",
+                "bindTagAfterNoLongNewPlace",
+                "bindTagAfterNoLongSamePlace",
+                "bindFolderAfterNoLongNewPlace",
+                "bindFolderAfterNoLongSamePlace",
+                "bindPropertyAfterNoLongNewPlace",
+                "bindPropertyAfterNoLongSamePlace",
+                "bindSameAfterNoLongNewPlace",
+                "bindSameAfterNoLongSamePlace",
+                "bindBroaderAfterNoLongNewPlace",
+                "bindBroaderAfterNoLongSamePlace",
+                "restorePropertyLongNewPlace",
+                "restorePropertyLongSamePlace",
+                "first",
+                "laterProbe",
+                "firstWriteSurcharge",
+                "tagLevel"
+              ],
+              "properties": {
+                "fixed": {
+                  "type": "integer",
+                  "description": "The cost of a publication before any indexed action: 2·gas(k = 1) − gas(k = 2) of the CREATE pair (fit.fixedFrom). Not the efs-gas-model/1 `fixed` (a median over every kind): a prediction adds the first-use terms (`first`, method.firstUse)."
+                },
+                "first": {
+                  "type": "object",
+                  "description": "First use (method.firstUse): what the first action of a kind costs beyond every later one, added once per distinct constant a publication is priced by; anyIndexed, anyPublish and anyBind are what the kinds of a class share, each added once. A term may be negative.",
+                  "required": [
+                    "anyIndexed",
+                    "anyPublish",
+                    "anyBind",
+                    "publishNew",
+                    "publishExisting",
+                    "reuse",
+                    "withdraw"
+                  ],
+                  "properties": {
+                    "publishNew": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "laterProbe": {
+                  "type": "integer",
+                  "description": "One probe of the index's search of the author's list (laterLists.probeRule)."
+                },
+                "perWord": {
+                  "type": "integer"
+                },
+                "perByte": {
+                  "type": "number"
+                },
+                "publishNew": {
+                  "type": "object",
+                  "required": [
+                    "files-bytes/1"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "publishExisting": {
+                  "type": "integer"
+                },
+                "reuse": {
+                  "type": "integer"
+                },
+                "create": {
+                  "type": "integer"
+                },
+                "bindHeadFresh": {
+                  "type": "integer"
+                },
+                "bindHeadRebind": {
+                  "type": "integer"
+                },
+                "bindFolderFreshFile": {
+                  "type": "integer"
+                },
+                "bindFolderFreshDirectory": {
+                  "type": "integer"
+                },
+                "bindFolderRebind": {
+                  "type": "integer"
+                },
+                "unbindFolder": {
+                  "type": "integer"
+                },
+                "releaseFolder": {
+                  "type": "integer"
+                },
+                "bindTagFresh": {
+                  "type": "integer"
+                },
+                "bindTagSecondAuthor": {
+                  "type": "integer"
+                },
+                "bindTagNumberChange": {
+                  "type": "integer"
+                },
+                "unbindTagLone": {
+                  "type": "integer"
+                },
+                "withdraw": {
+                  "type": "integer"
+                },
+                "firstWriteSurcharge": {
+                  "type": "integer"
+                },
+                "tagLevel": {
+                  "type": "object",
+                  "description": "Per proper ancestor of a first TAG statement's topic (design §10.4): mineNew/mineExisting for the author's scope-below list at that ancestor, sharedNew/sharedExisting for the place-below list (written only on a fresh position).",
+                  "required": [
+                    "mineNew",
+                    "mineExisting",
+                    "sharedNew",
+                    "sharedExisting"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "unbindTag": {
+                  "type": "integer"
+                },
+                "releaseTag": {
+                  "type": "integer"
+                },
+                "restoreTag": {
+                  "type": "integer"
+                },
+                "bindPropertyFresh": {
+                  "type": "integer"
+                },
+                "bindPropertyRebind": {
+                  "type": "integer"
+                },
+                "unbindProperty": {
+                  "type": "integer"
+                },
+                "releaseProperty": {
+                  "type": "integer"
+                },
+                "bindSameFreshWord": {
+                  "type": "integer"
+                },
+                "bindSameFreshPath": {
+                  "type": "integer"
+                },
+                "unbindSame": {
+                  "type": "integer"
+                },
+                "releaseSame": {
+                  "type": "integer"
+                },
+                "restoreSame": {
+                  "type": "integer"
+                },
+                "bindBroaderFresh": {
+                  "type": "integer"
+                },
+                "unbindBroader": {
+                  "type": "integer"
+                },
+                "releaseBroader": {
+                  "type": "integer"
+                },
+                "restoreBroader": {
+                  "type": "integer"
+                }
+              }
+            },
+            "rows": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "test",
+                  "gas",
+                  "frameGas",
+                  "kernelFrameGas"
+                ]
+              }
+            },
+            "validation": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "listsNew",
+                      "listsExist",
+                      "acrossPlaces",
+                      "acrossPlacesBitsWord",
+                      "withinClaim",
+                      "longLists",
+                      "beyondClaim",
+                      "midList",
+                      "guarded"
+                    ],
+                    "description": "The state the composite is measured in: the author's lists at the positions it touches are new (listsNew) or already hold entries (listsExist, the ordinary case); for later statements: at distinct places with the author's lists at most laterLists.shortTierMaxEntries long (acrossPlaces), at entry 48 of a 49-entry list, alone in its bits word (acrossPlacesBitsWord), in lists longer than the short tier and shorter than the claim (withinClaim), in lists of laterLists.claimEntries + 1 entries (longLists, the floor's claim), or in longer lists (beyondClaim: reported with its errors, excluded from the stated maxima and from the 15% bound, maximaExcludeStates)."
+                  }
+                },
+                "required": [
+                  "key",
+                  "state",
+                  "what",
+                  "measured",
+                  "predicted",
+                  "errorPercent",
+                  "measuredKernelGas",
+                  "predictedKernelGas"
+                ]
+              }
+            },
+            "maxAbsErrorPercent": {
+              "type": "number",
+              "description": "The largest |errorPercent| over the validation composites: all gas, which is what the EIP-7825 2^24 cap counts on this schedule."
+            },
+            "maxAbsErrorComposite": {
+              "type": "string",
+              "description": "The key of the validation composite that sets maxAbsErrorPercent."
+            },
+            "maxUnderErrorPercent": {
+              "type": "number",
+              "minimum": 0,
+              "description": "The largest UNDER-prediction over the validation composites the maxima count (state not in maximaExcludeStates): -min(errorPercent, 0) on ALL gas, a positive percent, 0 when no composite is predicted low. On this schedule the 2^24 cap counts all gas, so this is the figure a headroom check of the cap condition reads: headroom exists to stop a plan coming out too small, and an over-prediction only costs batch size."
+            },
+            "maxUnderErrorComposite": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The key of the validation composite that sets maxUnderErrorPercent (null when it is 0)."
+            },
+            "maximaExcludeStates": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Validation states excluded from every stated maximum and from the 15% bound (beyondClaim: lists over laterLists.claimEntries, the floor's documented exception); their composites are still listed with their errors."
+            },
+            "floor": {
+              "type": "object",
+              "description": "The kernel's index-floor inputs on this schedule, exactly (design §10.4), and the kernel's own execution gas (`kernel`: the constants' structure, fitted from the rows' kernel frame gas, the index's callbacks answered by vm.mockCall).",
+              "required": [
+                "formula",
+                "quantity",
+                "workModel",
+                "limits",
+                "callGasRetained",
+                "dispatchOverhead",
+                "types",
+                "kernel"
+              ],
+              "properties": {
+                "formula": {
+                  "type": "string"
+                },
+                "workModel": {
+                  "type": "object",
+                  "required": [
+                    "formulaVersion",
+                    "freshPerPublication",
+                    "rwPerPublication",
+                    "freshPerPublishFresh",
+                    "freshPerPublishExisting",
+                    "rwPerPublish",
+                    "freshPerRef",
+                    "freshPerDigestSpec",
+                    "computeBase",
+                    "computePerAction",
+                    "finalComputeBase",
+                    "finalComputePerBind",
+                    "finalComputePerPublish",
+                    "freshPerBindFirst",
+                    "rwPerBindFirst",
+                    "computePerBindFirst",
+                    "freshPerRebind",
+                    "rwPerRebind",
+                    "computePerRebind",
+                    "freshPerBindLater",
+                    "rwPerBindLater",
+                    "computePerBindLater",
+                    "surchargePurpose",
+                    "surchargeFreshFirst",
+                    "surchargeRwFirst",
+                    "surchargeComputeFirst",
+                    "surchargeFreshRebind",
+                    "surchargeRwRebind",
+                    "surchargeComputeRebind",
+                    "surchargeFreshLater",
+                    "surchargeRwLater",
+                    "surchargeComputeLater"
+                  ],
+                  "properties": {
+                    "surchargePurpose": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-fA-F]{64}$"
+                    }
+                  },
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "required": [
+                    "floorFreshGas",
+                    "floorRewriteGas",
+                    "kernelTail"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "callGasRetained": {
+                  "type": "object",
+                  "required": [
+                    "numerator",
+                    "denominator"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "dispatchOverhead": {
+                  "type": "integer"
+                },
+                "types": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "required": [
+                      "refs",
+                      "specs"
+                    ],
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "kernel": {
+                  "type": "object",
+                  "required": [
+                    "fixed",
+                    "perWord",
+                    "perByte",
+                    "publishNew",
+                    "publishExisting",
+                    "reuse",
+                    "create",
+                    "first",
+                    "laterProbe",
+                    "firstWriteSurcharge",
+                    "tagLevel"
+                  ]
+                }
+              }
+            },
+            "fit": {
+              "type": "object",
+              "required": [
+                "fixedFrom",
+                "sharedByPair",
+                "laterProbe",
+                "publishNewBaseBySize",
+                "impliedFixedByPair",
+                "bytesResiduals"
+              ],
+              "properties": {
+                "fixedFrom": {
+                  "type": "string",
+                  "description": "The pair whose implied fixed cost is `fixed`."
+                },
+                "sharedByPair": {
+                  "type": "object",
+                  "description": "What two kinds share of their first use, per `cross` row, by class; the class figure is the median of its rows.",
+                  "required": [
+                    "publish",
+                    "bind",
+                    "indexed"
+                  ],
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "laterProbe": {
+                  "type": "object",
+                  "required": [
+                    "low",
+                    "high",
+                    "statements",
+                    "probes"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "prague/amsterdam": {
+          "type": "object",
+          "required": [
+            "quantity",
+            "constants",
+            "split",
+            "fit",
+            "floor",
+            "guard",
+            "rows",
+            "validation",
+            "maxAbsErrorPercent",
+            "maxAbsErrorComposite",
+            "maxAbsExecutionErrorPercent",
+            "maxAbsExecutionErrorComposite",
+            "maxUnderErrorPercent",
+            "maxUnderErrorComposite",
+            "maxUnderExecutionErrorPercent",
+            "maxUnderExecutionErrorComposite",
+            "maxOverErrorPercent",
+            "maxOverErrorComposite",
+            "maxOverExecutionErrorPercent",
+            "maxOverExecutionErrorComposite",
+            "maximaExcludeStates",
+            "midList",
+            "maxMidListOverErrorPercent",
+            "maxMidListOverErrorComposite",
+            "maxMidListOverExecutionErrorPercent",
+            "maxMidListOverExecutionErrorComposite"
+          ],
+          "properties": {
+            "guard": {
+              "type": "object",
+              "description": "the read-set guard (design §5.1): kernel gas only; a planner adds these terms to E and to K once per guarded publication (tools/gas-plan.mjs guardCost)",
+              "required": [
+                "note",
+                "bytes",
+                "constants",
+                "kernel",
+                "parts",
+                "nonLinearity",
+                "split"
+              ],
+              "properties": {
+                "bytes": {
+                  "type": "string"
+                },
+                "constants": {
+                  "type": "object",
+                  "required": [
+                    "guardFixed",
+                    "guardPrincipal",
+                    "guardPosition",
+                    "guardHeadWritten",
+                    "guardHeadWrittenUnread",
+                    "guardHeadTwoWords",
+                    "guardHeadOneWord",
+                    "guardMemoryQuadratic"
+                  ]
+                },
+                "kernel": {
+                  "type": "object",
+                  "required": [
+                    "guardFixed",
+                    "guardPrincipal",
+                    "guardPosition",
+                    "guardHeadWritten",
+                    "guardHeadWrittenUnread",
+                    "guardHeadTwoWords",
+                    "guardHeadOneWord",
+                    "guardMemoryQuadratic"
+                  ]
+                },
+                "split": {
+                  "type": "object",
+                  "required": [
+                    "executionGas",
+                    "stateGas"
+                  ]
+                }
+              }
+            },
+            "split": {
+              "type": "object",
+              "required": [
+                "executionGas",
+                "stateGas",
+                "note"
+              ]
+            },
+            "rows": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "test",
+                  "gas",
+                  "frameGas",
+                  "kernelFrameGas"
+                ]
+              }
+            },
+            "validation": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "listsNew",
+                      "listsExist",
+                      "acrossPlaces",
+                      "acrossPlacesBitsWord",
+                      "withinClaim",
+                      "longLists",
+                      "beyondClaim",
+                      "midList",
+                      "guarded"
+                    ],
+                    "description": "The state the composite is measured in: the author's lists at the positions it touches are new (listsNew) or already hold entries (listsExist, the ordinary case); for later statements: at distinct places with the author's lists at most laterLists.shortTierMaxEntries long (acrossPlaces), at entry 48 of a 49-entry list, alone in its bits word (acrossPlacesBitsWord), in lists longer than the short tier and shorter than the claim (withinClaim), in lists of laterLists.claimEntries + 1 entries (longLists, the floor's claim), or in longer lists (beyondClaim: reported with its errors, excluded from the stated maxima and from the 15% bound, maximaExcludeStates)."
+                  },
+                  "allGasOverBoundPercent": {
+                    "type": "number",
+                    "description": "The composite's all-gas over-prediction bound (tools/gas-fit.mjs allGasOverBoundPercent): 15 + laterStatements × freshSlot.stateGas × 100 / measured. tools/gas-model.mjs refuses a model in which errorPercent exceeds it."
+                  },
+                  "laterStatements": {
+                    "type": "integer",
+                    "description": "How many of the composite's actions are later statements (priced by a later row)."
+                  },
+                  "executionErrorPercent": {
+                    "type": "number",
+                    "description": "(predictedExecutionGas − measuredExecutionGas) / measuredExecutionGas × 100, two decimals: the composite's error on execution gas, the gas the 2^24 cap counts on this schedule."
+                  }
+                },
+                "required": [
+                  "key",
+                  "state",
+                  "what",
+                  "measured",
+                  "predicted",
+                  "errorPercent",
+                  "measuredExecutionGas",
+                  "predictedExecutionGas",
+                  "measuredStateGas",
+                  "predictedStateGas",
+                  "executionErrorPercent",
+                  "measuredKernelGas",
+                  "predictedKernelGas"
+                ]
+              }
+            },
+            "maxAbsErrorPercent": {
+              "type": "number",
+              "description": "The largest |errorPercent| over the validation composites: ALL gas (execution + state, the constants). It bounds the publication's total against the block, NOT the 2^24 cap condition; for the cap use maxAbsExecutionErrorPercent."
+            },
+            "maxAbsErrorComposite": {
+              "type": "string",
+              "description": "The key of the validation composite that sets maxAbsErrorPercent."
+            },
+            "maxUnderErrorPercent": {
+              "type": "number",
+              "minimum": 0,
+              "description": "The largest UNDER-prediction over the validation composites the maxima count (state not in maximaExcludeStates): -min(errorPercent, 0) on ALL gas, a positive percent, 0 when no composite is predicted low. It bounds the publication's total against the block; for the 2^24 cap read maxUnderExecutionErrorPercent."
+            },
+            "maxUnderErrorComposite": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The key of the validation composite that sets maxUnderErrorPercent (null when it is 0)."
+            },
+            "maximaExcludeStates": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Validation states excluded from every stated maximum and from the 15% bound (beyondClaim: lists over laterLists.claimEntries, the floor's documented exception); their composites are still listed with their errors."
+            },
+            "maxAbsExecutionErrorPercent": {
+              "type": "number",
+              "description": "The largest |executionErrorPercent| over the validation composites: EXECUTION gas (split.executionGas against the measured frame gas). On this schedule the EIP-7825 2^24 cap counts execution gas only, so this is the figure a headroom check of the cap condition tests against."
+            },
+            "maxAbsExecutionErrorComposite": {
+              "type": "string",
+              "description": "The key of the validation composite that sets maxAbsExecutionErrorPercent."
+            },
+            "maxUnderExecutionErrorPercent": {
+              "type": "number",
+              "minimum": 0,
+              "description": "The largest UNDER-prediction on EXECUTION gas over the composites the maxima count: -min(executionErrorPercent, 0), a positive percent. The 2^24 cap counts execution gas only on this schedule, so this is the figure a headroom check of the cap condition reads: headroom exists to stop a plan coming out too small, and an over-prediction only costs batch size."
+            },
+            "maxUnderExecutionErrorComposite": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The key of the validation composite that sets maxUnderExecutionErrorPercent (null when it is 0)."
+            },
+            "floor": {
+              "type": "object",
+              "description": "The kernel's index-floor inputs on this schedule, exactly (design §10.4), and the kernel's own execution gas (`kernel`: the constants' structure, fitted from the rows' kernel frame gas, the index's callbacks answered by vm.mockCall).",
+              "required": [
+                "formula",
+                "quantity",
+                "workModel",
+                "limits",
+                "callGasRetained",
+                "dispatchOverhead",
+                "types",
+                "kernel"
+              ],
+              "properties": {
+                "formula": {
+                  "type": "string"
+                },
+                "workModel": {
+                  "type": "object",
+                  "required": [
+                    "formulaVersion",
+                    "freshPerPublication",
+                    "rwPerPublication",
+                    "freshPerPublishFresh",
+                    "freshPerPublishExisting",
+                    "rwPerPublish",
+                    "freshPerRef",
+                    "freshPerDigestSpec",
+                    "computeBase",
+                    "computePerAction",
+                    "finalComputeBase",
+                    "finalComputePerBind",
+                    "finalComputePerPublish",
+                    "freshPerBindFirst",
+                    "rwPerBindFirst",
+                    "computePerBindFirst",
+                    "freshPerRebind",
+                    "rwPerRebind",
+                    "computePerRebind",
+                    "freshPerBindLater",
+                    "rwPerBindLater",
+                    "computePerBindLater",
+                    "surchargePurpose",
+                    "surchargeFreshFirst",
+                    "surchargeRwFirst",
+                    "surchargeComputeFirst",
+                    "surchargeFreshRebind",
+                    "surchargeRwRebind",
+                    "surchargeComputeRebind",
+                    "surchargeFreshLater",
+                    "surchargeRwLater",
+                    "surchargeComputeLater"
+                  ],
+                  "properties": {
+                    "surchargePurpose": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-fA-F]{64}$"
+                    }
+                  },
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "required": [
+                    "floorFreshGas",
+                    "floorRewriteGas",
+                    "kernelTail"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "callGasRetained": {
+                  "type": "object",
+                  "required": [
+                    "numerator",
+                    "denominator"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "dispatchOverhead": {
+                  "type": "integer"
+                },
+                "types": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "required": [
+                      "refs",
+                      "specs"
+                    ],
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "kernel": {
+                  "type": "object",
+                  "required": [
+                    "fixed",
+                    "perWord",
+                    "perByte",
+                    "publishNew",
+                    "publishExisting",
+                    "reuse",
+                    "create",
+                    "first",
+                    "laterProbe",
+                    "firstWriteSurcharge",
+                    "tagLevel"
+                  ]
+                }
+              }
+            },
+            "fit": {
+              "type": "object",
+              "required": [
+                "fixedFrom",
+                "sharedByPair",
+                "laterProbe",
+                "publishNewBaseBySize",
+                "impliedFixedByPair",
+                "bytesResiduals"
+              ],
+              "properties": {
+                "fixedFrom": {
+                  "type": "string",
+                  "description": "The pair whose implied fixed cost is `fixed`."
+                },
+                "sharedByPair": {
+                  "type": "object",
+                  "description": "What two kinds share of their first use, per `cross` row, by class; the class figure is the median of its rows.",
+                  "required": [
+                    "publish",
+                    "bind",
+                    "indexed"
+                  ],
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "laterProbe": {
+                  "type": "object",
+                  "required": [
+                    "low",
+                    "high",
+                    "statements",
+                    "probes"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "shanghai/shanghai": {
+          "type": "object",
+          "required": [
+            "quantity",
+            "constants",
+            "fit",
+            "floor",
+            "guard",
+            "rows",
+            "validation",
+            "maxAbsErrorPercent",
+            "maxAbsErrorComposite",
+            "maxUnderErrorPercent",
+            "maxUnderErrorComposite",
+            "maxOverErrorPercent",
+            "maxOverErrorComposite",
+            "maximaExcludeStates",
+            "midList",
+            "maxMidListOverErrorPercent",
+            "maxMidListOverErrorComposite",
+            "plannedAtCaps"
+          ],
+          "properties": {
+            "guard": {
+              "type": "object",
+              "description": "the read-set guard (design §5.1): kernel gas only; a planner adds these terms to E and to K once per guarded publication (tools/gas-plan.mjs guardCost)",
+              "required": [
+                "note",
+                "bytes",
+                "constants",
+                "kernel",
+                "parts",
+                "nonLinearity"
+              ],
+              "properties": {
+                "bytes": {
+                  "type": "string"
+                },
+                "constants": {
+                  "type": "object",
+                  "required": [
+                    "guardFixed",
+                    "guardPrincipal",
+                    "guardPosition",
+                    "guardHeadWritten",
+                    "guardHeadWrittenUnread",
+                    "guardHeadTwoWords",
+                    "guardHeadOneWord",
+                    "guardMemoryQuadratic"
+                  ]
+                },
+                "kernel": {
+                  "type": "object",
+                  "required": [
+                    "guardFixed",
+                    "guardPrincipal",
+                    "guardPosition",
+                    "guardHeadWritten",
+                    "guardHeadWrittenUnread",
+                    "guardHeadTwoWords",
+                    "guardHeadOneWord",
+                    "guardMemoryQuadratic"
+                  ]
+                }
+              }
+            },
+            "constants": {
+              "type": "object",
+              "required": [
+                "fixed",
+                "perWord",
+                "perByte",
+                "publishNew",
+                "publishExisting",
+                "reuse",
+                "create",
+                "bindHeadFresh",
+                "bindHeadRebind",
+                "bindFolderFreshFile",
+                "bindFolderFreshDirectory",
+                "bindFolderRebind",
+                "unbindFolder",
+                "releaseFolder",
+                "restoreFolder",
+                "bindTagFresh",
+                "bindTagSecondAuthor",
+                "bindTagNumberChange",
+                "unbindTagLone",
+                "unbindTag",
+                "releaseTag",
+                "restoreTag",
+                "bindPropertyFresh",
+                "bindPropertyRebind",
+                "unbindProperty",
+                "releaseProperty",
+                "bindSameFreshWord",
+                "bindSameFreshPath",
+                "unbindSame",
+                "releaseSame",
+                "restoreSame",
+                "bindBroaderFresh",
+                "unbindBroader",
+                "releaseBroader",
+                "restoreBroader",
+                "withdraw",
+                "unbindTagNewPlace",
+                "releaseTagNewPlace",
+                "restoreTagNewPlace",
+                "bindTagNumberChangeNewPlace",
+                "unbindFolderNewPlace",
+                "releaseFolderNewPlace",
+                "restoreFolderNewPlace",
+                "bindFolderRebindNewPlace",
+                "unbindTagLongNewPlace",
+                "unbindTagLongSamePlace",
+                "releaseTagLongNewPlace",
+                "releaseTagLongSamePlace",
+                "restoreTagLongNewPlace",
+                "restoreTagLongSamePlace",
+                "unbindFolderLongNewPlace",
+                "unbindFolderLongSamePlace",
+                "releaseFolderLongNewPlace",
+                "releaseFolderLongSamePlace",
+                "restoreFolderLongNewPlace",
+                "restoreFolderLongSamePlace",
+                "unbindPropertyLongNewPlace",
+                "unbindPropertyLongSamePlace",
+                "releasePropertyLongNewPlace",
+                "releasePropertyLongSamePlace",
+                "unbindSameLongNewPlace",
+                "unbindSameLongSamePlace",
+                "releaseSameLongNewPlace",
+                "releaseSameLongSamePlace",
+                "restoreSameLongNewPlace",
+                "restoreSameLongSamePlace",
+                "unbindBroaderLongNewPlace",
+                "unbindBroaderLongSamePlace",
+                "releaseBroaderLongNewPlace",
+                "releaseBroaderLongSamePlace",
+                "restoreBroaderLongNewPlace",
+                "restoreBroaderLongSamePlace",
+                "bindTagAfterNo",
+                "bindFolderAfterNo",
+                "bindPropertyAfterNo",
+                "bindSameAfterNo",
+                "bindBroaderAfterNo",
+                "bindHeadAfterNo",
+                "bindTagAfterNoNewPlace",
+                "bindFolderAfterNoNewPlace",
+                "restoreProperty",
+                "unbindHead",
+                "releaseHead",
+                "restoreHead",
+                "restoreTagAtHistoryWord",
+                "historyWordOpen",
+                "bindTagAfterNoLongNewPlace",
+                "bindTagAfterNoLongSamePlace",
+                "bindFolderAfterNoLongNewPlace",
+                "bindFolderAfterNoLongSamePlace",
+                "bindPropertyAfterNoLongNewPlace",
+                "bindPropertyAfterNoLongSamePlace",
+                "bindSameAfterNoLongNewPlace",
+                "bindSameAfterNoLongSamePlace",
+                "bindBroaderAfterNoLongNewPlace",
+                "bindBroaderAfterNoLongSamePlace",
+                "restorePropertyLongNewPlace",
+                "restorePropertyLongSamePlace",
+                "first",
+                "laterProbe",
+                "firstWriteSurcharge",
+                "tagLevel"
+              ],
+              "properties": {
+                "fixed": {
+                  "type": "integer",
+                  "description": "The cost of a publication before any indexed action: 2·gas(k = 1) − gas(k = 2) of the CREATE pair (fit.fixedFrom). Not the efs-gas-model/1 `fixed` (a median over every kind): a prediction adds the first-use terms (`first`, method.firstUse)."
+                },
+                "first": {
+                  "type": "object",
+                  "description": "First use (method.firstUse): what the first action of a kind costs beyond every later one, added once per distinct constant a publication is priced by; anyIndexed, anyPublish and anyBind are what the kinds of a class share, each added once. A term may be negative.",
+                  "required": [
+                    "anyIndexed",
+                    "anyPublish",
+                    "anyBind",
+                    "publishNew",
+                    "publishExisting",
+                    "reuse",
+                    "withdraw"
+                  ],
+                  "properties": {
+                    "publishNew": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "integer"
+                      }
+                    }
+                  },
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "laterProbe": {
+                  "type": "integer",
+                  "description": "One probe of the index's search of the author's list (laterLists.probeRule)."
+                },
+                "perWord": {
+                  "type": "integer"
+                },
+                "perByte": {
+                  "type": "number"
+                },
+                "publishNew": {
+                  "type": "object",
+                  "required": [
+                    "files-bytes/1"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "publishExisting": {
+                  "type": "integer"
+                },
+                "reuse": {
+                  "type": "integer"
+                },
+                "create": {
+                  "type": "integer"
+                },
+                "bindHeadFresh": {
+                  "type": "integer"
+                },
+                "bindHeadRebind": {
+                  "type": "integer"
+                },
+                "bindFolderFreshFile": {
+                  "type": "integer"
+                },
+                "bindFolderFreshDirectory": {
+                  "type": "integer"
+                },
+                "bindFolderRebind": {
+                  "type": "integer"
+                },
+                "unbindFolder": {
+                  "type": "integer"
+                },
+                "releaseFolder": {
+                  "type": "integer"
+                },
+                "bindTagFresh": {
+                  "type": "integer"
+                },
+                "bindTagSecondAuthor": {
+                  "type": "integer"
+                },
+                "bindTagNumberChange": {
+                  "type": "integer"
+                },
+                "unbindTagLone": {
+                  "type": "integer"
+                },
+                "withdraw": {
+                  "type": "integer"
+                },
+                "firstWriteSurcharge": {
+                  "type": "integer"
+                },
+                "tagLevel": {
+                  "type": "object",
+                  "description": "Per proper ancestor of a first TAG statement's topic (design §10.4): mineNew/mineExisting for the author's scope-below list at that ancestor, sharedNew/sharedExisting for the place-below list (written only on a fresh position).",
+                  "required": [
+                    "mineNew",
+                    "mineExisting",
+                    "sharedNew",
+                    "sharedExisting"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "unbindTag": {
+                  "type": "integer"
+                },
+                "releaseTag": {
+                  "type": "integer"
+                },
+                "restoreTag": {
+                  "type": "integer"
+                },
+                "bindPropertyFresh": {
+                  "type": "integer"
+                },
+                "bindPropertyRebind": {
+                  "type": "integer"
+                },
+                "unbindProperty": {
+                  "type": "integer"
+                },
+                "releaseProperty": {
+                  "type": "integer"
+                },
+                "bindSameFreshWord": {
+                  "type": "integer"
+                },
+                "bindSameFreshPath": {
+                  "type": "integer"
+                },
+                "unbindSame": {
+                  "type": "integer"
+                },
+                "releaseSame": {
+                  "type": "integer"
+                },
+                "restoreSame": {
+                  "type": "integer"
+                },
+                "bindBroaderFresh": {
+                  "type": "integer"
+                },
+                "unbindBroader": {
+                  "type": "integer"
+                },
+                "releaseBroader": {
+                  "type": "integer"
+                },
+                "restoreBroader": {
+                  "type": "integer"
+                }
+              }
+            },
+            "rows": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": [
+                  "key",
+                  "test",
+                  "gas",
+                  "frameGas",
+                  "kernelFrameGas"
+                ]
+              }
+            },
+            "validation": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "listsNew",
+                      "listsExist",
+                      "acrossPlaces",
+                      "acrossPlacesBitsWord",
+                      "withinClaim",
+                      "longLists",
+                      "beyondClaim",
+                      "midList",
+                      "guarded"
+                    ],
+                    "description": "The state the composite is measured in: the author's lists at the positions it touches are new (listsNew) or already hold entries (listsExist, the ordinary case); for later statements: at distinct places with the author's lists at most laterLists.shortTierMaxEntries long (acrossPlaces), at entry 48 of a 49-entry list, alone in its bits word (acrossPlacesBitsWord), in lists longer than the short tier and shorter than the claim (withinClaim), in lists of laterLists.claimEntries + 1 entries (longLists, the floor's claim), or in longer lists (beyondClaim: reported with its errors, excluded from the stated maxima and from the 15% bound, maximaExcludeStates)."
+                  }
+                },
+                "required": [
+                  "key",
+                  "state",
+                  "what",
+                  "measured",
+                  "predicted",
+                  "errorPercent",
+                  "measuredKernelGas",
+                  "predictedKernelGas"
+                ]
+              }
+            },
+            "maxAbsErrorPercent": {
+              "type": "number",
+              "description": "The largest |errorPercent| over the validation composites: all gas, which is what the EIP-7825 2^24 cap counts on this schedule."
+            },
+            "maxAbsErrorComposite": {
+              "type": "string",
+              "description": "The key of the validation composite that sets maxAbsErrorPercent."
+            },
+            "maxUnderErrorPercent": {
+              "type": "number",
+              "minimum": 0,
+              "description": "The largest UNDER-prediction over the validation composites the maxima count (state not in maximaExcludeStates): -min(errorPercent, 0) on ALL gas, a positive percent, 0 when no composite is predicted low. On this schedule the 2^24 cap counts all gas, so this is the figure a headroom check of the cap condition reads: headroom exists to stop a plan coming out too small, and an over-prediction only costs batch size."
+            },
+            "maxUnderErrorComposite": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "The key of the validation composite that sets maxUnderErrorPercent (null when it is 0)."
+            },
+            "maximaExcludeStates": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Validation states excluded from every stated maximum and from the 15% bound (beyondClaim: lists over laterLists.claimEntries, the floor's documented exception); their composites are still listed with their errors."
+            },
+            "floor": {
+              "type": "object",
+              "description": "The kernel's index-floor inputs on this schedule, exactly (design §10.4), and the kernel's own execution gas (`kernel`: the constants' structure, fitted from the rows' kernel frame gas, the index's callbacks answered by vm.mockCall).",
+              "required": [
+                "formula",
+                "quantity",
+                "workModel",
+                "limits",
+                "callGasRetained",
+                "dispatchOverhead",
+                "types",
+                "kernel"
+              ],
+              "properties": {
+                "formula": {
+                  "type": "string"
+                },
+                "workModel": {
+                  "type": "object",
+                  "required": [
+                    "formulaVersion",
+                    "freshPerPublication",
+                    "rwPerPublication",
+                    "freshPerPublishFresh",
+                    "freshPerPublishExisting",
+                    "rwPerPublish",
+                    "freshPerRef",
+                    "freshPerDigestSpec",
+                    "computeBase",
+                    "computePerAction",
+                    "finalComputeBase",
+                    "finalComputePerBind",
+                    "finalComputePerPublish",
+                    "freshPerBindFirst",
+                    "rwPerBindFirst",
+                    "computePerBindFirst",
+                    "freshPerRebind",
+                    "rwPerRebind",
+                    "computePerRebind",
+                    "freshPerBindLater",
+                    "rwPerBindLater",
+                    "computePerBindLater",
+                    "surchargePurpose",
+                    "surchargeFreshFirst",
+                    "surchargeRwFirst",
+                    "surchargeComputeFirst",
+                    "surchargeFreshRebind",
+                    "surchargeRwRebind",
+                    "surchargeComputeRebind",
+                    "surchargeFreshLater",
+                    "surchargeRwLater",
+                    "surchargeComputeLater"
+                  ],
+                  "properties": {
+                    "surchargePurpose": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-fA-F]{64}$"
+                    }
+                  },
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "limits": {
+                  "type": "object",
+                  "required": [
+                    "floorFreshGas",
+                    "floorRewriteGas",
+                    "kernelTail"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "callGasRetained": {
+                  "type": "object",
+                  "required": [
+                    "numerator",
+                    "denominator"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "dispatchOverhead": {
+                  "type": "integer"
+                },
+                "types": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "required": [
+                      "refs",
+                      "specs"
+                    ],
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "kernel": {
+                  "type": "object",
+                  "required": [
+                    "fixed",
+                    "perWord",
+                    "perByte",
+                    "publishNew",
+                    "publishExisting",
+                    "reuse",
+                    "create",
+                    "first",
+                    "laterProbe",
+                    "firstWriteSurcharge",
+                    "tagLevel"
+                  ]
+                }
+              }
+            },
+            "fit": {
+              "type": "object",
+              "required": [
+                "fixedFrom",
+                "sharedByPair",
+                "laterProbe",
+                "publishNewBaseBySize",
+                "impliedFixedByPair",
+                "bytesResiduals"
+              ],
+              "properties": {
+                "fixedFrom": {
+                  "type": "string",
+                  "description": "The pair whose implied fixed cost is `fixed`."
+                },
+                "sharedByPair": {
+                  "type": "object",
+                  "description": "What two kinds share of their first use, per `cross` row, by class; the class figure is the median of its rows.",
+                  "required": [
+                    "publish",
+                    "bind",
+                    "indexed"
+                  ],
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "laterProbe": {
+                  "type": "object",
+                  "required": [
+                    "low",
+                    "high",
+                    "statements",
+                    "probes"
+                  ]
+                }
+              }
+            },
+            "plannedAtCaps": {
+              "type": "object",
+              "description": "the planned batch sizes at each cap of planning.txGasCapBySchedule[\"shanghai/shanghai\"].plannedAt (the schedule has no protocol cap)",
+              "additionalProperties": {
+                "type": "object",
+                "required": [
+                  "budget",
+                  "shapes"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false,
+      "description": "keyed \"<target>/<schedule>\"; prague/amsterdam carries the EIP-8037 split, the others all gas; shanghai/shanghai also plannedAtCaps"
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "test",
+        "commit",
+        "date"
+      ]
+    },
+    "reads": {
+      "type": "object",
+      "description": "The topic readers' read terms and call bounds (tools/gas-reads.mjs from test/integration/TopicReadMeasure.t.sol; docs/TAG-NUMBERS.md \"Reads\"). Written by every run of tools/gas-model.mjs; its own top-level section beside the publication model.",
+      "required": [
+        "note",
+        "suite",
+        "callGasCap",
+        "marginPercent",
+        "method",
+        "schedules"
+      ],
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "suite": {
+          "type": "string"
+        },
+        "callGasCap": {
+          "type": "integer"
+        },
+        "marginPercent": {
+          "type": "integer"
+        },
+        "method": {
+          "type": "object",
+          "required": [
+            "measurement",
+            "mine",
+            "everyone",
+            "bounds",
+            "recommended"
+          ]
+        },
+        "schedules": {
+          "type": "object",
+          "required": [
+            "prague/prague"
+          ],
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "rows",
+              "terms",
+              "bounds",
+              "recommended"
+            ],
+            "properties": {
+              "rows": {
+                "type": "object",
+                "description": "every measured \"tr <key>\" row of the suite: one cold view call, gas",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "terms": {
+                "type": "object",
+                "required": [
+                  "mineExact",
+                  "mineBelow",
+                  "everyoneExact",
+                  "everyoneBelow",
+                  "rawExact",
+                  "rawBelow",
+                  "byName",
+                  "about",
+                  "wordPage",
+                  "children"
+                ],
+                "properties": {
+                  "mineExact": {
+                    "type": "object",
+                    "required": [
+                      "opening",
+                      "openingPerLensAuthor",
+                      "perRow",
+                      "perLensIndex",
+                      "maxAbsErrorPercent"
+                    ]
+                  },
+                  "mineBelow": {
+                    "type": "object",
+                    "required": [
+                      "opening",
+                      "openingPerLensAuthor",
+                      "perRow",
+                      "perLensIndex",
+                      "maxAbsErrorPercent"
+                    ]
+                  },
+                  "everyoneExact": {
+                    "type": "object",
+                    "required": [
+                      "opening",
+                      "perRow",
+                      "perLensAuthor",
+                      "perSkippedEntryByLens"
+                    ]
+                  },
+                  "everyoneBelow": {
+                    "type": "object",
+                    "required": [
+                      "opening",
+                      "perRow",
+                      "perLensAuthor",
+                      "perSkippedEntryByLens"
+                    ]
+                  }
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "opening",
+                    "perRow"
+                  ]
+                }
+              },
+              "bounds": {
+                "type": "object",
+                "description": "per lens size: the most rows (worst case) and skipped entries one call reads under the budget",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": [
+                    "mineExact",
+                    "mineBelow",
+                    "everyoneExact",
+                    "everyoneBelow"
+                  ]
+                }
+              },
+              "recommended": {
+                "type": "object",
+                "required": [
+                  "pageTimesLens",
+                  "maxRows",
+                  "limitEntries"
+                ]
+              }
+            }
+          },
+          "description": "keyed \"<target>/<schedule>\" (every measured pair)"
+        }
+      }
+    },
+    "planning": {
+      "type": "object",
+      "description": "The planning rule (tools/gas-plan.mjs is its reference implementation, reading only this file).",
+      "required": [
+        "rule",
+        "headroomPercent",
+        "headroomCovers",
+        "limits",
+        "txGasCapBySchedule"
+      ],
+      "properties": {
+        "rule": {
+          "type": "string"
+        },
+        "headroomPercent": {
+          "type": "integer"
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "maxActions",
+            "maxBindsPerPublication",
+            "maxBodyBytesPerPublication"
+          ],
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "txGasCapBySchedule": {
+          "type": "object",
+          "description": "per pair, keyed \"<target>/<schedule>\": the cap the pair is planned at (null where the schedule has no protocol cap: a parameter), whether it is a parameter, the rule, and for a parameter the caps the model plans at",
+          "required": [
+            "prague/prague",
+            "prague/amsterdam",
+            "shanghai/shanghai"
+          ],
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "cap",
+              "parameter",
+              "rule"
+            ],
+            "properties": {
+              "cap": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "parameter": {
+                "type": "boolean"
+              },
+              "rule": {
+                "type": "string"
+              },
+              "plannedAt": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "minItems": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "tagLists": {
+      "type": "object",
+      "description": "When a roll-up list's next append is priced as new (tagLevel.mineNew / sharedNew): entries ∈ priceAsNew.entries or entries % priceAsNew.entriesMultipleOf == 0.",
+      "required": [
+        "priceAsNew",
+        "note"
+      ],
+      "properties": {
+        "priceAsNew": {
+          "type": "object",
+          "required": [
+            "entries",
+            "entriesMultipleOf"
+          ],
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            },
+            "entriesMultipleOf": {
+              "type": "integer"
+            }
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "laterRows": {
+      "type": "object",
+      "description": "The measured statement position of every later row (tools/gas-plan.mjs historyWordAdds): rows maps a constants name to the head's revision before the measured statement, whether the binding's history list opened a word for it, and for a BIND whether it named the stored target, a new one or a head that never bound; rule says how a planner selects a row from the head view and corrects for another position (the profile's historyWordOpen constant).",
+      "required": [
+        "rule",
+        "note",
+        "historyWordConstant",
+        "rows"
+      ],
+      "properties": {
+        "rule": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "historyWordConstant": {
+          "type": "string"
+        },
+        "rows": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "revisionBefore",
+              "opensHistoryWord",
+              "target"
+            ],
+            "properties": {
+              "revisionBefore": {
+                "type": "integer"
+              },
+              "opensHistoryWord": {
+                "type": "boolean"
+              },
+              "target": {
+                "enum": [
+                  "same",
+                  "new",
+                  "neverBound",
+                  null
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "laterLists": {
+      "type": "object",
+      "description": "The list tiers of later statements (tools/gas-plan.mjs laterKey): the short tier when the author's entry count at the place is known and at most shortTierMaxEntries; otherwise the rows measured at entry claimEntries (the cap of the claim, not a third tier).",
+      "required": [
+        "shortTierMaxEntries",
+        "claimEntries",
+        "probeRule",
+        "rule",
+        "note"
+      ],
+      "properties": {
+        "shortTierMaxEntries": {
+          "type": "integer"
+        },
+        "probeRule": {
+          "type": "string"
+        },
+        "claimEntries": {
+          "type": "integer"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "targetDelta": {
+      "type": "object",
+      "description": "shanghai/shanghai row − prague/prague row per publication both measured (tools/gas-fit.mjs targetDeltaOf); replaces the port branch pragueAgainstShanghai",
+      "required": [
+        "from",
+        "to",
+        "note",
+        "measured"
+      ],
+      "properties": {
+        "from": {
+          "const": "prague/prague"
+        },
+        "to": {
+          "const": "shanghai/shanghai"
+        },
+        "note": {
+          "type": "string"
+        },
+        "measured": {
+          "type": "boolean"
+        },
+        "frameGas": {
+          "type": "object",
+          "required": [
+            "rows",
+            "minGas",
+            "minRow",
+            "medianGas",
+            "maxGas",
+            "maxRow",
+            "worstPercent",
+            "worstPercentRow"
+          ]
+        },
+        "kernelFrameGas": {
+          "type": "object",
+          "required": [
+            "rows",
+            "minGas",
+            "minRow",
+            "medianGas",
+            "maxGas",
+            "maxRow",
+            "worstPercent",
+            "worstPercentRow"
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "efs-chain/1",
+  "title": "efs-chain/1 — one chain's profile: which build target and fee schedule it runs, and the facts the tools need about it",
+  "description": "Data only (docs/design/compat-targets.md sections 3 and 7). One file per chain in chains/, read by tools/chains.mjs, which also checks what this subset cannot state: the (target, schedule) pair is one tools/targets.mjs measures, every null value has a note, a protocol cap equals the schedule's, and the fee model is one the tools implement. `realNetwork` is a label: no tool lets it unlock anything. No provider limit (an RPC's estimate cap, a getLogs time limit) belongs here: those belong to a provider and the tools probe for them.",
+  "type": "object",
+  "required": ["schema", "chainId", "name", "shortName", "target", "schedule", "hardfork", "blockGasLimit", "feeModel", "txGasCap", "calldataFloor", "factory", "coin", "realNetwork", "deployable", "samplePack", "modules", "notes"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "efs-chain/1" },
+    "chainId": { "type": "integer", "description": "the chain id eth_chainId answers" },
+    "name": { "type": "string" },
+    "shortName": { "type": "string", "description": "the file's name without .json; what --chain takes" },
+    "target": { "enum": ["prague", "shanghai"], "description": "the build target whose bytecode set this chain runs (compat/targets.json)" },
+    "schedule": { "enum": ["prague", "amsterdam", "shanghai"], "description": "the fee schedule that prices the chain (tools/deploy-plan.mjs GAS_SCHEDULES); with target, the pair \"<target>/<schedule>\" every per-pair figure is keyed by" },
+    "hardfork": { "type": "string", "description": "the protocol rules the chain runs, as anvil and the deployment manifest name them" },
+    "blockGasLimit": { "type": ["integer", "null"], "description": "the block gas limit when the file was written; it moves on most chains, so a tool reads the live value and uses this as a default" },
+    "feeModel": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["eip1559", "fixedBaseFee"], "description": "eip1559: a base fee that moves block by block and a tip; fixedBaseFee: a base fee that is a constant of the chain's runtime, sent with no tip" },
+        "baseFeeWei": { "type": ["string", "null"], "description": "fixedBaseFee only: the base fee when the file was written, a decimal string of wei; the chain's own value is read before anything is sent" }
+      }
+    },
+    "txGasCap": {
+      "type": "object",
+      "required": ["cap", "protocol"],
+      "additionalProperties": false,
+      "properties": {
+        "cap": { "type": ["integer", "null"], "description": "the per-transaction gas limit a planner plans at" },
+        "protocol": { "type": "boolean", "description": "true: the protocol's own cap (EIP-7825), which every node enforces; false: the chain's own limit or a planning cap below it, which the tools must hold themselves" },
+        "chainLimit": { "type": ["integer", "null"], "description": "protocol false only: the gas limit above which the chain itself refuses a transaction (a runtime limit, not EIP-7825); recorded so the tools can say why a ceiling sits below it" },
+        "toolCeiling": { "type": ["integer", "null"], "description": "protocol false only: applied by tools/efs-deploy.mjs (checkOptions), which refuses a planning cap (--tx-gas-cap, or cap above) higher than this unless --tx-gas-ceiling raises it. Why: where the chain itself is the only limit and its node does not refuse an over-size estimate, nothing between this ceiling and chainLimit is planned until a real transaction has proved inclusion there" }
+      }
+    },
+    "calldataFloor": { "type": ["boolean", "null"], "description": "whether EIP-7623's calldata floor applies (Prague and later)" },
+    "factory": {
+      "type": "object",
+      "required": ["name", "address", "presence"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "description": "a key of tools/deploy-plan.mjs FACTORIES: the CREATE2 factory this release deploys through" },
+        "address": { "type": "string" },
+        "presence": { "enum": ["present", "absent", "unknown"], "description": "whether the factory's pinned code is on the chain, as last read (tools/efs-deploy.mjs reads it again before sending)" }
+      }
+    },
+    "coin": {
+      "type": "object",
+      "required": ["symbol"],
+      "additionalProperties": false,
+      "properties": { "symbol": { "type": "string" } }
+    },
+    "realNetwork": { "type": "boolean", "description": "a label for people; it never unlocks anything. One tool narrows by it: integrations/poll/deploy.mjs lists only real networks" },
+    "deployable": { "type": "boolean", "description": "the reviewed gate: tools/efs-deploy.mjs sends to a network (off a rehearsal) only on a profile that says true, and refuses any other before anything is fetched. False needs notes.deployable saying why" },
+    "samplePack": { "type": ["string", "null"], "description": "the name of a sample pack the chain's deployments show, or null. A name only: no contracts tool reads it (the PM's ruling of 2026-12-09)" },
+    "modules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "biomapper": {
+          "type": "object",
+          "required": ["log", "logRuntimeHash", "biomapper", "multicall3"],
+          "additionalProperties": false,
+          "properties": {
+            "log": { "type": ["string", "null"], "description": "Humanode's BiomapperLog proxy, which the poll's Biomapper gate asks" },
+            "logRuntimeHash": { "type": ["string", "null"], "description": "keccak256 of the code at `log` (the proxy's own code)" },
+            "biomapper": { "type": ["string", "null"], "description": "Humanode's Biomapper proxy" },
+            "multicall3": { "type": ["string", "null"], "description": "Multicall3, for a reader's grouped reads" }
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "object",
+      "description": "field path → why the value is what it is, and its source. Every null value has one.",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}

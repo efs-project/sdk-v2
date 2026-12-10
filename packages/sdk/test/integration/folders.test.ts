@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Folder reads on a real chain: listing pages (coverage, the kind filter and its counts, cursors), one name's lookup
-// with every candidate, and path resolution from a parent the caller names. The Realm's shared root is only a
-// stand-in parent here; no link format names it.
+// with every candidate, and path resolution from a parent the caller names. The seed's files sit at the Realm's shared
+// root (efs-fixture-seed/6, contracts e51cfe9), so it is the folder read here; no link format names it. Paths through
+// more than one folder are read in folder-writes and listing-ids, on folders those tests make.
 import { readFileSync } from "node:fs";
 import { describe, expect, inject, it } from "vitest";
 import { createEfs } from "../../src/client.ts";
@@ -22,13 +23,13 @@ const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   root: { directoryRecordId: RecordId; principalId: PrincipalId };
   seed: {
-    folder: { name: string; directoryRecordId: RecordId };
+    root: { directoryRecordId: RecordId };
     files: SeedFile[];
   };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
-const docs: FolderRef = { kind: "folder", directory: deployment.seed.folder.directoryRecordId };
+const docs: FolderRef = root; // the seed's folder: the Realm root (seed /6)
 const t = (deployment as unknown as { typeIds: Record<string, Hex> }).typeIds;
 const seeder = deployment.root.principalId;
 const seeded = (name: string): SeedFile =>
@@ -36,22 +37,11 @@ const seeded = (name: string): SeedFile =>
 
 describe("folder reads (fixture)", () => {
   it("lists the seed: one COMPLETE page, each row with its kind, author and HEAD", async () => {
-    const top = await listFolder(efs, root);
-    if (top.status !== "PRESENT") throw new Error(top.status);
-    expect(top.coverage).toEqual({ state: "COMPLETE" });
-    expect(top.folder).toMatchObject({ directory: root.directory, owner: seeder });
-    expect(top.rows).toEqual([
-      expect.objectContaining({
-        name: "docs",
-        kind: "folder",
-        typeId: t["files-directory/1"],
-        target: { ...docs, owner: seeder },
-        author: seeder,
-      }),
-    ]);
+    expect(deployment.seed.root.directoryRecordId).toBe(root.directory);
     const page = await listFolder(efs, docs);
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.coverage).toEqual({ state: "COMPLETE" });
+    expect(page.folder).toMatchObject({ directory: root.directory, owner: seeder });
     expect(page.skipped).toEqual({ hidden: 0, filtered: 0 });
     expect(page.rows.map((r) => r.name).sort()).toEqual([
       "big.bin",
@@ -138,7 +128,10 @@ describe("folder reads (fixture)", () => {
     await expect(listFolder(efs, docs, { limit: 1, kinds: ["file"], cursor })).rejects.toThrow(
       EfsFault,
     );
-    await expect(listFolder(efs, root, { limit: 1, cursor })).rejects.toThrow(/another listing/);
+    const elsewhere: FolderRef = { kind: "folder", directory: `0x${"9e".repeat(32)}` as RecordId };
+    await expect(listFolder(efs, elsewhere, { limit: 1, cursor })).rejects.toThrow(
+      /another listing/,
+    );
   });
 
   it("looks up one name: the Lens's choice and every candidate, or a proven absence", async () => {
@@ -171,45 +164,38 @@ describe("folder reads (fixture)", () => {
 
   it("resolves a path from the parent it is given, segment by segment, with each segment's author", async () => {
     const readme = seeded("readme.txt");
-    const p = await resolvePath(efs, { from: root, segments: ["docs", "readme.txt"] });
+    const p = await resolvePath(efs, { from: root, segments: ["readme.txt"] });
     if (p.status !== "PRESENT") throw new Error(p.status);
     expect(p.target).toEqual({ kind: "file", subject: readme.subjectId });
-    // Every folder on the way carries its creator, read with the record that proves it is a folder.
+    // The folder on the way carries its creator, read with the record that proves it is a folder.
     expect(p.chain).toEqual([
       {
         folder: { ...root, owner: seeder },
-        name: "docs",
-        author: seeder,
-        target: { kind: "folder", directory: docs.directory, owner: seeder },
-      },
-      {
-        folder: { kind: "folder", directory: docs.directory, owner: seeder },
         name: "readme.txt",
         author: seeder,
         target: { kind: "file", subject: readme.subjectId },
       },
     ]);
     expect(p.entry.selected.kind).toBe("file");
-    expect(await resolvePath(efs, { from: root, segments: ["docs", "nope"] })).toMatchObject({
+    expect(await resolvePath(efs, { from: root, segments: ["nope"] })).toMatchObject({
       status: "ABSENT_PROVEN",
-      segment: 1,
+      segment: 0,
     });
     expect(
-      await resolvePath(efs, { from: root, segments: ["docs", "readme.txt", "inside"] }),
-    ).toMatchObject({ status: "NOT_A_FOLDER", segment: 1 });
-    expect(await resolvePath(efs, { from: root, segments: ["docs", ".."] })).toMatchObject({
+      await resolvePath(efs, { from: root, segments: ["readme.txt", "inside"] }),
+    ).toMatchObject({ status: "NOT_A_FOLDER", segment: 0 });
+    expect(await resolvePath(efs, { from: root, segments: ["readme.txt", ".."] })).toMatchObject({
       status: "INVALID",
       segment: 1,
       rule: "trailing-dot",
     });
     expect(
-      await resolvePath(efs, { from: root, segments: ["docs", "readme.txt"] }, { maxSegments: 1 }),
+      await resolvePath(
+        efs,
+        { from: root, segments: ["readme.txt", "inside"] },
+        { maxSegments: 1 },
+      ),
     ).toMatchObject({ status: "INVALID", reason: { code: "LIMIT_EXCEEDED" } });
-    // The same names from another parent are another path: nothing is guessed from the root.
-    expect(await resolvePath(efs, { from: docs, segments: ["docs"] })).toMatchObject({
-      status: "ABSENT_PROVEN",
-      segment: 0,
-    });
   });
 
   it("openObject tells a folder's id from a file's, with who created each, and a non-folder is never an empty folder", async () => {
@@ -242,11 +228,6 @@ describe("folder reads (fixture)", () => {
         reason: { code: "UNSUPPORTED_PROFILE" },
       },
     );
-    const looked = await lookupEntry(efs, { folder: root, name: "docs" });
-    expect(looked.status === "PRESENT" && looked.selected.target).toEqual({
-      ...docs,
-      owner: seeder,
-    });
   });
 
   it("openPath opens a path link from a folder's id, with the folder's creator in the default Lens", async () => {
@@ -261,10 +242,6 @@ describe("folder reads (fixture)", () => {
     });
     // The Lens it resolved under: no reader here, so the folder's creator, then the default.
     expect(opened.status === "PRESENT" && opened.lens).toEqual(efs.lens.place({ owner: seeder }));
-    // The shared root is a folder like any other: reached by its id, with names after it.
-    expect(
-      await openPath(efs, { kind: "path", folder: root.directory, names: ["docs", "readme.txt"] }),
-    ).toMatchObject({ status: "PRESENT", target: { kind: "file", subject: readme.subjectId } });
     // The creator joins the default Lens after the reader: a reader and a base with no entries still see the
     // creator's. Under the same Lens without the creator, nothing is there.
     const stranger = `0x${"0".repeat(24)}${"12".repeat(20)}` as PrincipalId;

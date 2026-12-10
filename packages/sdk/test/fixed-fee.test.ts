@@ -64,6 +64,8 @@ describe("a Humanode document", () => {
       ...fixture,
       chainId: 14853,
       chain: {
+        target: "shanghai",
+        pair: "shanghai/shanghai",
         hardfork: "shanghai",
         feeSchedule: "shanghai",
         txGasCap: 30_000_000,
@@ -73,7 +75,11 @@ describe("a Humanode document", () => {
     });
     expect(r.ok).toBe(true);
     expect(r.ok && r.deployment.chainId).toBe(14853);
+    // an efs-deployment/2 document (the recorded fixture's, contracts e51cfe9): the shanghai build target, priced on
+    // its own schedule
     expect(r.ok && r.deployment.chain).toEqual({
+      target: "shanghai",
+      pair: "shanghai/shanghai",
       hardfork: "shanghai",
       feeSchedule: "shanghai",
       txGasCap: 30_000_000n,

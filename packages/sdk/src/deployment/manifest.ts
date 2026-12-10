@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The deployment document (efs-deployment/1) an app is configured with. Validated structurally before use; the
+// The deployment document (efs-deployment/2, or /1) an app is configured with. Validated structurally before use; the
 // pin then checks it against the chain. Type ids, addresses and limits are always read from here, never hardcoded.
 import {
   type Address,
@@ -36,8 +36,19 @@ export interface ProtocolLimits {
  * deployed. `feeSchedule` names the gas model the SDK plans with; the per-transaction cap is always enforced.
  */
 export interface ChainFacts {
+  /**
+   * The build target of the deployed bytes (efs-deployment/2 chain.target, contracts compat/targets.json: "prague" or
+   * "shanghai"). Null for an efs-deployment/1 document, which predates targets.
+   */
+  target: string | null;
   hardfork: string;
   feeSchedule: string | null;
+  /**
+   * The gas model's (target, schedule) pair, "<target>/<schedule>" (efs-deployment/2 chain.pair): the figures the SDK
+   * plans with. Null when the deployer recorded the pair as unmeasured (planning is then refused), and for an
+   * efs-deployment/1 document, whose schedule maps to the one pair that prices it.
+   */
+  pair: string | null;
   txGasCap: bigint;
   blockGasLimit: bigint | null;
   /**
@@ -184,7 +195,7 @@ const SPAN_CHUNK_BYTES = 8160;
 /** Bytes a files-root/1 inline body spends before the file bytes (abi.encode(file, form)). */
 const ROOT_HEADER_BYTES = 64;
 
-/** Validate an efs-deployment/1 document. Pure; no network. */
+/** Validate an efs-deployment/2 (or /1) document. Pure; no network. */
 /**
  * The kernel floor from index.workModel and the floor limits; null when the document has no work model. A work model
  * that is present but malformed is a problem, never a silent null.
@@ -243,14 +254,16 @@ function familyOf(index: Record<string, unknown>, kind: number, universe: number
 }
 
 /**
- * Check an efs-deployment/1 document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or
+ * Check an efs-deployment/2 (or /1) document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or
  * `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client.
  */
 export function validateDeploymentManifest(input: unknown): ManifestCheck {
   const problems: string[] = [];
   const d = obj(input);
   if (!d) return { ok: false, problems: ["the deployment document is not an object"] };
-  if (d["schema"] !== "efs-deployment/1")
+  // efs-deployment/2 (contracts e51cfe9, the build-targets release) adds chain.target and chain.pair; /1 is still read.
+  const v2 = d["schema"] === "efs-deployment/2";
+  if (!v2 && d["schema"] !== "efs-deployment/1")
     problems.push(`unsupported schema ${String(d["schema"])}`);
   const word = (path: string, v: unknown): Hex => {
     if (!isWord(v)) problems.push(`${path} must be a 32-byte hex word`);
@@ -347,9 +360,23 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       if (fee !== undefined && (typeof fee !== "string" || !fee))
         problems.push("chain.feeSchedule must be a non-empty string");
       const fixed = fixedBaseFee(c["baseFee"]);
+      const target = c["target"];
+      const pair = c["pair"];
+      if (v2 && (typeof target !== "string" || !target))
+        problems.push("chain.target must be a non-empty string (efs-deployment/2)");
+      if (v2 && pair !== null && typeof pair !== "string")
+        problems.push('chain.pair must be "<target>/<schedule>" or null (efs-deployment/2)');
+      else if (
+        v2 &&
+        typeof pair === "string" &&
+        (typeof fee !== "string" || pair !== `${String(target)}/${fee}`)
+      )
+        problems.push(`chain.pair ${pair} is not chain.target/chain.feeSchedule`);
       chain = {
+        target: v2 && typeof target === "string" ? target : null,
         hardfork: c["hardfork"] as string,
         feeSchedule: typeof fee === "string" && fee ? fee : null,
+        pair: v2 && typeof pair === "string" ? pair : null,
         txGasCap: gasNum("chain.txGasCap", c["txGasCap"], false) ?? TX_GAS_CAP_DEFAULT,
         blockGasLimit: gasNum("chain.blockGasLimit", c["blockGasLimit"], false),
         ...(fixed !== null ? { fixedBaseFee: fixed } : {}),

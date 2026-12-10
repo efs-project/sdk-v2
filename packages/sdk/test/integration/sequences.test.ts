@@ -26,9 +26,9 @@ import { putInline } from "./recipes.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex } };
+  seed: { root: { directoryRecordId: Hex } };
 };
-const docs = deployment.seed.folder.directoryRecordId;
+const docs = deployment.seed.root.directoryRecordId;
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const dave = privateKeyToAccount(
   "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",

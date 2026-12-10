@@ -1,0 +1,569 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "efs-deployment/2",
+  "title": "efs-deployment/2 — one Realm's deployment manifest (design §13)",
+  "description": "Written by tools/efs-fixture.mjs up (a local fixture) and by tools/efs-deploy.mjs (a deployment through a JSON-RPC endpoint); every value is reproduced by the same verify checks from the artifacts and the chain. Hex values are 0x-prefixed; bigints are decimal strings. Since efs-deployment/2: chain.target names the bytecode set (compat/targets.json) next to chain.feeSchedule, and chain.pair the gas-model key \"<target>/<schedule>\" (null, with chain.pairNote, when the combination is not a measured pair); chain.gasModelSchedule is gone; the seed has no sample folder (efs-fixture-seed/6: four files bound at the root) and web3Gateway.seedUrl names the root's readme.txt.",
+  "type": "object",
+  "required": [
+    "schema",
+    "releaseDigest",
+    "planHash",
+    "chainId",
+    "realmId",
+    "realmOrigin",
+    "realmSalt",
+    "factory",
+    "genesis",
+    "activation",
+    "layoutId",
+    "hotAbiId",
+    "executionProfileId",
+    "limits",
+    "limitsProfileId",
+    "domainSeparator",
+    "noticePrincipal",
+    "ledger",
+    "registry",
+    "controller",
+    "proxies",
+    "contracts",
+    "index",
+    "typeIds",
+    "profile",
+    "privilegedRoles",
+    "readers",
+    "seed",
+    "root",
+    "defaultLensPrincipals",
+    "actors",
+    "rpc",
+    "chain",
+    "evidenceGrade",
+    "hotAbiIdString"
+  ],
+  "properties": {
+    "schema": {
+      "const": "efs-deployment/2"
+    },
+    "releaseDigest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "sha256(release/release.json) at up time; null when no release manifest existed"
+    },
+    "planHash": {
+      "type": "string",
+      "description": "keccak256 of deploy/plan.json's canonical body (tools/deploy-plan.mjs planDocument)"
+    },
+    "chainId": {
+      "type": "integer"
+    },
+    "realmId": {
+      "type": "string"
+    },
+    "realmOrigin": {
+      "type": "string"
+    },
+    "realmSalt": {
+      "type": "string"
+    },
+    "factory": {
+      "type": "object",
+      "required": [
+        "address",
+        "method",
+        "runtimeCodehash"
+      ],
+      "description": "The CREATE2 factory every address follows from, the hash of its runtime code, and how it came to be on the chain: the fixture creates Arachnid's proxy (presigned-tx, or anvil_setCode); tools/efs-deploy.mjs only uses one that is already there (preexisting) and adds which one (kind) and how it was chosen (selection).",
+      "properties": {
+        "method": {
+          "enum": [
+            "presigned-tx",
+            "anvil_setCode",
+            "preexisting"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "arachnid",
+            "safe",
+            "custom"
+          ],
+          "description": "tools/efs-deploy.mjs only: Arachnid's deterministic-deployment proxy, the Safe singleton factory, or another address holding the same pinned runtime"
+        },
+        "selection": {
+          "type": "string",
+          "description": "tools/efs-deploy.mjs only: the --factory value (auto, arachnid, safe or an address)"
+        }
+      }
+    },
+    "genesis": {
+      "type": "object",
+      "required": [
+        "address",
+        "nonces",
+        "txHash",
+        "blockNumber"
+      ]
+    },
+    "activation": {
+      "type": "object",
+      "required": [
+        "revision",
+        "executionSet",
+        "txHash",
+        "blockNumber",
+        "capabilities",
+        "acceptedChainId",
+        "set"
+      ]
+    },
+    "ledger": {
+      "type": "string"
+    },
+    "registry": {
+      "type": "string"
+    },
+    "controller": {
+      "type": "object",
+      "required": [
+        "address",
+        "owner",
+        "pendingOwner",
+        "frozen"
+      ]
+    },
+    "proxies": {
+      "type": "object",
+      "required": [
+        "ledger",
+        "registry"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "address",
+          "implementation",
+          "proxyAdmin",
+          "proxyAdminOwner",
+          "immutableReferences",
+          "initializer"
+        ]
+      }
+    },
+    "contracts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "address",
+          "runtimeCodehash",
+          "step"
+        ]
+      }
+    },
+    "index": {
+      "type": "object",
+      "required": [
+        "address",
+        "runtimeCodehash",
+        "reads",
+        "generation",
+        "manifestHash",
+        "indexObligations",
+        "stores",
+        "families",
+        "units",
+        "digestSpecs",
+        "workModel"
+      ],
+      "properties": {
+        "runtimeCodehash": {
+          "type": "string",
+          "description": "keccak256 of the generation's runtime code (its immutables name the reads contract and its codehash)"
+        },
+        "reads": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash"
+          ],
+          "description": "the generation's IndexReads: its manifest and every read the generation forwards (design §10.1)"
+        },
+        "workModel": {
+          "type": "object",
+          "description": "the generation's IIndexReads.workModel(): every field of src/interfaces/Index.sol WorkModel (formula 3); verify compares it with the chain and with the gas model's floor",
+          "required": [
+            "formulaVersion",
+            "freshPerPublication",
+            "rwPerPublication",
+            "freshPerPublishFresh",
+            "freshPerPublishExisting",
+            "rwPerPublish",
+            "freshPerRef",
+            "freshPerDigestSpec",
+            "computeBase",
+            "computePerAction",
+            "finalComputeBase",
+            "finalComputePerBind",
+            "finalComputePerPublish",
+            "freshPerBindFirst",
+            "rwPerBindFirst",
+            "computePerBindFirst",
+            "freshPerRebind",
+            "rwPerRebind",
+            "computePerRebind",
+            "freshPerBindLater",
+            "rwPerBindLater",
+            "computePerBindLater",
+            "surchargePurpose",
+            "surchargeFreshFirst",
+            "surchargeRwFirst",
+            "surchargeComputeFirst",
+            "surchargeFreshRebind",
+            "surchargeRwRebind",
+            "surchargeComputeRebind",
+            "surchargeFreshLater",
+            "surchargeRwLater",
+            "surchargeComputeLater"
+          ],
+          "properties": {
+            "surchargePurpose": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{64}$"
+            }
+          },
+          "additionalProperties": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "typeIds": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "profile": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "type",
+          "typeId",
+          "rule",
+          "instance",
+          "ruleCodehash",
+          "ruleInitcodeHash",
+          "refTypes",
+          "shape",
+          "blob"
+        ]
+      }
+    },
+    "readers": {
+      "type": "object",
+      "required": [
+        "ledgerReads",
+        "ledgerViews",
+        "readerDirectory",
+        "lensReader",
+        "filesPageReader",
+        "topicMineReader",
+        "topicEveryoneReader",
+        "topicLookupReader",
+        "web3Gateway",
+        "listed"
+      ],
+      "properties": {
+        "web3Gateway": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash",
+            "resolveMode",
+            "rootDirectory",
+            "urlBase",
+            "seedUrl",
+            "ledger",
+            "content"
+          ],
+          "properties": {
+            "resolveMode": {
+              "const": "5219"
+            },
+            "content": {
+              "type": "object",
+              "description": "The EfsWeb3Content the gateway reaches by STATICCALL: its address and runtime codehash, as the gateway's CONTENT / CONTENT_CODEHASH immutables record them.",
+              "required": [
+                "address",
+                "runtimeCodehash"
+              ]
+            },
+            "seedUrl": {
+              "type": "string",
+              "description": "`${urlBase}~efs/o/<root directory id>/readme.txt`: the seed's readme.txt at the Realm root"
+            }
+          }
+        },
+        "lensReader": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash",
+            "kind",
+            "ledger",
+            "views",
+            "reads",
+            "layoutId"
+          ]
+        },
+        "filesPageReader": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash",
+            "kind",
+            "ledger",
+            "views",
+            "reads",
+            "layoutId",
+            "nameType",
+            "rootType",
+            "childType"
+          ]
+        },
+        "topicMineReader": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash",
+            "kind",
+            "ledger",
+            "views",
+            "reads",
+            "layoutId"
+          ]
+        },
+        "topicEveryoneReader": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash",
+            "kind",
+            "ledger",
+            "views",
+            "reads",
+            "layoutId"
+          ]
+        },
+        "topicLookupReader": {
+          "type": "object",
+          "required": [
+            "address",
+            "runtimeCodehash",
+            "kind",
+            "ledger",
+            "views",
+            "reads",
+            "layoutId",
+            "topicType",
+            "wordType"
+          ]
+        },
+        "listed": {
+          "type": "array",
+          "minItems": 5,
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "ordinal",
+              "reader",
+              "codehash",
+              "layoutId",
+              "physicalProfile"
+            ]
+          }
+        }
+      }
+    },
+    "seed": {
+      "type": "object",
+      "required": [
+        "version",
+        "transactions"
+      ],
+      "properties": {
+        "sampleFiles": {
+          "type": "boolean",
+          "description": "tools/efs-deploy.mjs only: false when the deployment ran with --no-seed (the root folder was published; the four sample files bound at it were not), true otherwise. Absent in a fixture's document, which always has the sample files"
+        }
+      }
+    },
+    "root": {
+      "type": "object",
+      "description": "The Realm root folder: its files-directory/1 record id (abi.encode(principalId, rootSalt) under the directory Type) and the principal that published it. A folder is a record, never a subject, so there is no subject id.",
+      "required": [
+        "directoryRecordId",
+        "principalId"
+      ]
+    },
+    "defaultLensPrincipals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "actors": {
+      "type": "object",
+      "required": [
+        "owner",
+        "fixturePrincipal",
+        "declarationKey"
+      ]
+    },
+    "chain": {
+      "type": "object",
+      "description": "What the chain enforced when this deployment was made: a snapshot, not live truth. txGasCap is the EIP-7825 per-transaction gas limit cap, or null where nothing enforces one; blockGasLimit is the latest block's at deployment. A client reads live values and uses these as defaults.",
+      "required": [
+        "target",
+        "hardfork",
+        "feeSchedule",
+        "pair",
+        "txGasCap",
+        "txGasCapEnforced",
+        "blockGasLimit"
+      ],
+      "properties": {
+        "hardfork": {
+          "type": "string"
+        },
+        "feeSchedule": {
+          "type": "string",
+          "description": "the fee schedule that prices the chain (tools/deploy-plan.mjs GAS_SCHEDULES: prague, amsterdam or shanghai). An SDK refuses a chain profile whose schedule differs."
+        },
+        "txGasCap": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "txGasCapEnforced": {
+          "type": "boolean"
+        },
+        "blockGasLimit": {
+          "type": "integer"
+        },
+        "baseFee": {
+          "type": "object",
+          "description": "tools/efs-deploy.mjs with --fixed-base-fee only: the chain's base fee never moves, and this is it, in wei, as a decimal string",
+          "required": [
+            "fixed"
+          ],
+          "properties": {
+            "fixed": {
+              "type": "string"
+            }
+          }
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "prague",
+            "shanghai"
+          ],
+          "description": "the target (bytecode set, compat/targets.json) this deployment runs. An SDK refuses a chain profile (chains/<name>.json) whose target differs."
+        },
+        "pair": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "prague/prague",
+            "prague/amsterdam",
+            "shanghai/shanghai",
+            null
+          ],
+          "description": "the gas-model key \"<target>/<schedule>\" of release.json gasModel.pairs and gas/model.json profiles that prices this chain. Only a measured pair (tools/targets.mjs PAIRS) is ever written; any other combination (a local rehearsal only: tools/efs-deploy.mjs refuses it off loopback) is null, with pairNote."
+        },
+        "pairNote": {
+          "type": "string",
+          "description": "present when pair is null: why no gas-model profile prices this chain"
+        }
+      }
+    },
+    "rpc": {
+      "type": "object",
+      "required": [
+        "url",
+        "chainId"
+      ]
+    },
+    "signerCapable": {
+      "type": "boolean",
+      "description": "true when the node holds unlocked accounts (eth_sendTransaction works without a wallet); false when it was started with no unlocked accounts (efs-fixture up --no-unlocked). Every fixture transaction is signed locally either way."
+    },
+    "signing": {
+      "type": "object",
+      "required": [
+        "transactions",
+        "unlockedAccounts",
+        "unsignedSend"
+      ],
+      "properties": {
+        "transactions": {
+          "type": "string"
+        },
+        "unlockedAccounts": {
+          "type": "integer"
+        },
+        "unsignedSend": {
+          "type": "string"
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "What this deployment offers a consumer: the Files seed version, the number of Files Types, the reader kind labels, signerCapable, the unlocked-account count, the hardfork.",
+      "required": [
+        "filesSeed",
+        "filesTypes",
+        "readers",
+        "signerCapable"
+      ],
+      "properties": {
+        "filesSeed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filesTypes": {
+          "type": "integer"
+        },
+        "readers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "signerCapable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "evidenceGrade": {
+      "enum": [
+        "local-fixture",
+        "local-rehearsal",
+        "network-deployment"
+      ],
+      "description": "local-fixture: tools/efs-fixture.mjs on its own anvil. local-rehearsal: tools/efs-deploy.mjs against a loopback RPC. network-deployment: tools/efs-deploy.mjs against any other RPC."
+    }
+  }
+}

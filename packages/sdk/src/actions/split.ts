@@ -7,10 +7,9 @@
 // A publication is planned when it is inside the Realm's limits (actions, bind-kind actions, summed PUBLISH body
 // bytes) and max(E, V) ≤ ⌊txGasCap × (100 − headroomPercent) / 100⌋, on the chain's fee schedule:
 //   E  the model's execution estimate: fixed + Σ actions + firstUse (+ the first-write surcharge on a principal's first
-//      write); firstUse (efs-gas-model/2, contracts 615b511) is what the FIRST action of each kind costs beyond the
-//      later ones, once per distinct constants key, plus the shared anyIndexed / anyPublish / anyBind terms. A schedule
-//      measured before it (an edition on efs-gas-model/1) has no first-use terms: its `fixed` carries one median first
-//      use, its own formula. The later-probe term (laterProbe × ⌊log2 entries⌋) applies only in the short tier, with
+//      write); firstUse (since efs-gas-model/2; every pair of the vendored efs-gas-model/3 carries it) is what the
+//      FIRST action of each kind costs beyond the later ones, once per distinct constants key, plus the shared
+//      anyIndexed / anyPublish / anyBind terms. The later-probe term (laterProbe × ⌊log2 entries⌋) applies only in the short tier, with
 //      a known entry count, which this SDK never claims, so it is always zero here;
 //   V  the visible gas the kernel's floor checks need: max(K + prefixNeed(P), E) + ⌈F·64/63⌉ + kernelTail, where K is
 //      the kernel's own share of E (floor.kernel, the same model with the index's callbacks removed), and P and F the
@@ -160,9 +159,9 @@ export interface GasConstants extends Readonly<Record<TierConstant, number>> {
    * can't price a guarded publication (MISUSE).
    */
   guard?: GuardTerms;
-  /** The first-use terms (efs-gas-model/2); absent on a schedule measured before them (efs-gas-model/1). */
+  /** The first-use terms (every pair of efs-gas-model/3); absent only on a hand-made table (tests). */
   first?: FirstUse;
-  /** The short tier's list-probe term (efs-gas-model/2); never charged here (the SDK never claims an entry count). */
+  /** The short tier's list-probe term (since efs-gas-model/2); never charged here (the SDK never claims an entry count). */
   laterProbe?: number;
 }
 
@@ -241,6 +240,11 @@ export interface FloorModel {
 export interface GasModel extends GasConstants {
   /** Fee schedule name, e.g. "prague". A model is never applied to a chain priced by another schedule. */
   schedule: string;
+  /**
+   * The (target, schedule) pair the figures were measured on, "<target>/<schedule>" (efs-gas-model/3). Absent on a
+   * model a caller passes; set on every model gasPlanFor resolves.
+   */
+  pair?: string;
   /** Set when the cap counts only execution gas (amsterdam): all gas, which must also fit the block. */
   total?: GasConstants;
   /** The kernel's floor on this schedule. Without one, a publication is planned by E alone. */
@@ -1236,31 +1240,49 @@ export function floorMismatch(d: DeploymentInfo, m: GasModel): Reason | null {
 }
 
 type Schedule = {
+  target: string;
+  schedule: string;
   hardforks: readonly string[];
+  /** The pair's per-transaction cap; null where it is the chain's own limit, stated by the document (shanghai). */
+  txGasCap: number | null;
   constants: GasConstants;
   executionGas?: GasConstants;
   floor?: FloorModel;
 };
 
+const PAIRS = GAS_SCHEDULES as unknown as Readonly<Record<string, Schedule>>;
+
 /**
- * The vendored fee schedule of this deployment's chain: the one `chain.feeSchedule` names, else the one whose
- * hardforks include `chain.hardfork`; undefined when the document has no `chain` block or no schedule matches.
+ * The vendored gas figures of this deployment's chain, by (target, schedule) pair (efs-gas-model/3): `name` is the
+ * fee schedule, `pair` the key. An efs-deployment/2 document names its pair (chain.pair), which must be one this SDK
+ * carries; a pair recorded as null (unmeasured) has none. A /1 document names a schedule (chain.feeSchedule, else the
+ * one whose hardforks include chain.hardfork) and maps to the one pair that prices it, codegen having checked each
+ * schedule is priced on one pair. Undefined when the document has no `chain` block or nothing matches.
  */
-export function feeScheduleOf(d: DeploymentInfo): { name: string; schedule: Schedule } | undefined {
+export function feeScheduleOf(
+  d: DeploymentInfo,
+): { name: string; pair: string; schedule: Schedule } | undefined {
   const chain = d.chain;
   if (!chain) return undefined;
-  const all = GAS_SCHEDULES as unknown as Readonly<Record<string, Schedule>>;
-  const name =
+  if (typeof chain.target === "string") {
+    // efs-deployment/2: the document's pair or nothing, and only a pair that is its own target and schedule
+    const sch = typeof chain.pair === "string" ? PAIRS[chain.pair] : undefined;
+    if (!sch || sch.target !== chain.target || sch.schedule !== chain.feeSchedule) return undefined;
+    return { name: sch.schedule, pair: chain.pair as string, schedule: sch };
+  }
+  const named =
     chain.feeSchedule ??
-    Object.keys(all).find((k) => (all[k] as Schedule).hardforks.includes(chain.hardfork));
-  const schedule = name !== undefined ? all[name] : undefined;
-  return name !== undefined && schedule ? { name, schedule } : undefined;
+    Object.values(PAIRS).find((p) => p.hardforks.includes(chain.hardfork))?.schedule;
+  const pairs = Object.entries(PAIRS).filter(([, p]) => p.schedule === named);
+  if (pairs.length !== 1) return undefined;
+  const [pair, sch] = pairs[0] as [string, Schedule];
+  return { name: sch.schedule, pair, schedule: sch };
 }
 
 /**
- * The gas model and cap to split with on this deployment's chain: the schedule `chain.feeSchedule` names, else the
- * one whose hardforks include `chain.hardfork`. Refused, never guessed, when the document has no `chain` block, names a
- * schedule this SDK was not generated with, or records a kernel floor the model does not price.
+ * The gas model and cap to split with on this deployment's chain: its (target, schedule) pair (feeScheduleOf).
+ * Refused, never guessed, when the document has no `chain` block, names a pair this SDK was not generated with or
+ * records it as unmeasured, or records a kernel floor the model does not price.
  */
 export function gasPlanFor(d: DeploymentInfo): GasPlan {
   const chain = d.chain;
@@ -1273,22 +1295,29 @@ export function gasPlanFor(d: DeploymentInfo): GasPlan {
         "the deployment document has no `chain` block naming its fee schedule: pass a gas model",
       ),
     };
-  const all = GAS_SCHEDULES as unknown as Readonly<Record<string, Schedule>>;
   const found = feeScheduleOf(d);
-  const name = found?.name;
-  const sch = found?.schedule;
-  if (!name || !sch)
+  if (!found) {
+    const asked =
+      typeof chain.target === "string"
+        ? typeof chain.pair === "string"
+          ? `pair ${chain.pair} (target ${chain.target}, fee schedule ${chain.feeSchedule ?? "none"})`
+          : `target ${chain.target} on fee schedule ${chain.feeSchedule ?? "none"} (the document records the pair as unmeasured)`
+        : chain.feeSchedule
+          ? `fee schedule ${chain.feeSchedule}`
+          : `hardfork ${chain.hardfork}`;
     return {
       ok: false,
       reason: reason(
         "UNSUPPORTED_PROFILE",
         "never",
-        `no gas model for ${chain.feeSchedule ? `fee schedule ${chain.feeSchedule}` : `hardfork ${chain.hardfork}`} in this SDK (it has ${Object.keys(all).join(", ")})`,
+        `no gas model for ${asked} in this SDK (it has ${Object.keys(PAIRS).join(", ")})`,
       ),
     };
+  }
+  const { name, pair, schedule: sch } = found;
   const base = sch.executionGas
-    ? { ...sch.executionGas, schedule: name, total: sch.constants }
-    : { ...sch.constants, schedule: name };
+    ? { ...sch.executionGas, schedule: name, pair, total: sch.constants }
+    : { ...sch.constants, schedule: name, pair };
   const model: GasModel = sch.floor ? { ...base, floor: sch.floor } : base;
   const mismatch = floorMismatch(d, model);
   if (mismatch) return { ok: false, reason: mismatch };

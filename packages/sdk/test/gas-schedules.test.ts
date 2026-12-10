@@ -21,19 +21,18 @@ const vectorsAt = (dir: string) =>
       "utf8",
     ),
   ) as Vectors;
-// Each schedule's storage prices from the snapshot it came from: the main one, or the edition named after it.
+// One release prices every (target, schedule) pair (contracts e51cfe9): each pair's storage prices are its schedule's.
 const vectors = vectorsAt("contracts");
-const shanghai = vectorsAt("editions/shanghai");
 
 describe("the floor prices are the fee schedules' storage prices", () => {
   const schedules = GAS_SCHEDULES as unknown as Record<
     string,
-    { floor?: { limits: { floorFreshGas: number; floorRewriteGas: number } } }
+    { schedule: string; floor?: { limits: { floorFreshGas: number; floorRewriteGas: number } } }
   >;
-  for (const [name, s] of Object.entries(schedules))
-    it(name, () => {
-      const v = (name === "shanghai" ? shanghai : vectors).schedules[name];
-      if (!v) throw new Error(`gas-schedules.json has no ${name}`);
+  for (const [pair, s] of Object.entries(schedules))
+    it(pair, () => {
+      const v = vectors.schedules[s.schedule];
+      if (!v) throw new Error(`gas-schedules.json has no ${s.schedule}`);
       expect(s.floor?.limits).toMatchObject({
         floorFreshGas: v.freshSlot.executionGas,
         floorRewriteGas: v.rewriteColdSlot.executionGas,
@@ -41,7 +40,8 @@ describe("the floor prices are the fee schedules' storage prices", () => {
     });
 
   it("amsterdam's rewrite price is 12,100 (it was 5,000 before contracts 3ca53ba)", () => {
-    expect(schedules["amsterdam"]?.floor?.limits.floorRewriteGas).toBe(12_100);
-    expect(schedules["prague"]?.floor?.limits.floorRewriteGas).toBe(5_000);
+    expect(schedules["prague/amsterdam"]?.floor?.limits.floorRewriteGas).toBe(12_100);
+    expect(schedules["prague/prague"]?.floor?.limits.floorRewriteGas).toBe(5_000);
+    expect(schedules["shanghai/shanghai"]?.floor?.limits.floorRewriteGas).toBe(5_000);
   });
 });

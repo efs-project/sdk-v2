@@ -11,7 +11,7 @@ import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts"
 import { createEfs } from "../../src/client.ts";
 import { type Address, type Hex, type SubjectId, ZERO_WORD } from "../../src/core/hex.ts";
 import { openFile, readBytes } from "../../src/files/bytes.ts";
-import { planCreateFile } from "../../src/files/entries.ts";
+import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
 import { readJson, readPath, readText } from "../../src/files/read.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
@@ -67,6 +67,10 @@ beforeAll(async () => {
     verify: false,
   });
   await put("hidden.txt", new Uint8Array(utf8("gone")));
+  // A folder of mine (the seed has none since seed /6: its files sit at the root): a path that is not a file.
+  const dir = await planCreateFolder(efs, w, { folder: home, name: "read-path-dir" });
+  if (dir.status !== "PLANNED") throw new Error(`read-path-dir: ${dir.status}`);
+  expect((await w.runSequence(dir.parts)).state).toBe("COMPLETE");
   // Hide my own version of hidden.txt (UNBIND HEAD): its folder entry stays, its HEAD is MASKED.
   const p = await w.planActions({
     actions: [
@@ -96,7 +100,7 @@ describe("readPath, readText and readJson", () => {
     if (o.status !== "PRESENT") throw new Error(o.status);
     const want = await readBytes(efs, o.file);
     if (want.grade !== "VERIFIED" || !want.bytes) throw new Error(want.grade);
-    for (const path of ["/docs/readme.txt", "docs/readme.txt", ["docs", "readme.txt"]]) {
+    for (const path of ["/readme.txt", "readme.txt", ["readme.txt"]]) {
       const r = await readPath(efs, path);
       expect(r).toMatchObject({ kind: "efs.read", status: "VERIFIED", stage: "bytes" });
       if (r.status === "VERIFIED") {
@@ -104,19 +108,22 @@ describe("readPath, readText and readJson", () => {
         expect(r.file.revision).toBe(o.file.revision);
       }
     }
-    const t = await readText(efs, "/docs/readme.txt");
+    const t = await readText(efs, "/readme.txt");
     if (t.status !== "VERIFIED") throw new Error(t.status);
     expect(t.text).toBe(new TextDecoder().decode(want.bytes));
   });
 
   it("stage path: the path's own status, with resolvePath's answer", async () => {
-    expect(await readPath(efs, "/docs/nope.txt")).toMatchObject({
+    expect(await readPath(efs, "/nope.txt")).toMatchObject({
       stage: "path",
       status: "ABSENT_PROVEN",
-      path: { status: "ABSENT_PROVEN", segment: 1 },
+      path: { status: "ABSENT_PROVEN", segment: 0 },
     });
-    expect(await readPath(efs, "/docs")).toMatchObject({ stage: "path", status: "NOT_A_FILE" });
-    expect(await readPath(efs, "/docs/readme.txt/x")).toMatchObject({
+    expect(await readPath(efs, "read-path-dir", mine)).toMatchObject({
+      stage: "path",
+      status: "NOT_A_FILE",
+    });
+    expect(await readPath(efs, "/readme.txt/x")).toMatchObject({
       stage: "path",
       status: "NOT_A_FOLDER",
     });

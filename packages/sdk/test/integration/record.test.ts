@@ -23,7 +23,7 @@ const RECORD = process.env["EFS_RECORD"] === "1";
 const OUT = join(import.meta.dirname, "../../fixtures");
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex }; files: { name: string; subjectId: string }[] };
+  seed: { root: { directoryRecordId: Hex }; files: { name: string; subjectId: string }[] };
 };
 const subject = (n: string) =>
   deployment.seed.files.find((f) => f.name === n)?.subjectId as SubjectId;
@@ -89,7 +89,7 @@ describe.runIf(RECORD)("record fixtures", () => {
     );
 
     const inline = await openFile(efs, { kind: "file", subject: subject("readme.txt") });
-    save("open-inline", "openFile on an inline file (docs/readme.txt)", inline);
+    save("open-inline", "openFile on an inline file (readme.txt)", inline);
     if (inline.status === "PRESENT")
       save(
         "bytes-inline-verified",
@@ -97,7 +97,7 @@ describe.runIf(RECORD)("record fixtures", () => {
         await readBytes(efs, inline.file),
       );
     const span = await openFile(efs, { kind: "file", subject: subject("big.bin") });
-    save("open-span", "openFile on a 20,000-byte span-tree file (docs/big.bin)", span);
+    save("open-span", "openFile on a 20,000-byte span-tree file (big.bin)", span);
     if (span.status === "PRESENT")
       save(
         "bytes-span-range-verified",
@@ -107,17 +107,33 @@ describe.runIf(RECORD)("record fixtures", () => {
     const ext = await openFile(efs, { kind: "file", subject: subject("remote.txt") });
     save(
       "open-external",
-      "openFile on a files-external/1 file with a web3:// locator (docs/remote.txt)",
+      "openFile on a files-external/1 file with a web3:// locator (remote.txt)",
       ext,
     );
     if (ext.status === "PRESENT") {
+      // The seed's remote.txt names a revision its gateway serves (efs-fixture-seed/6, contracts e51cfe9), so the
+      // no-contract case is made here: the same file at a zero-address locator, own location only, read before
+      // remote.txt's bytes are verified anywhere (a verified read caches them by their hash).
       save(
         "bytes-web3-no-contract",
-        "readBytes on the seed's web3:// file, whose locator names the zero address: UNAVAILABLE (no contract)",
-        await readBytes(efs, ext.file),
+        "readBytes on the seed's web3:// file at a locator naming the zero address, no other locations: UNAVAILABLE (no contract)",
+        await readBytes(
+          efs,
+          {
+            ...ext.file,
+            locations: [
+              {
+                scheme: "web3",
+                uri: `web3://0x${"0".repeat(40)}:${efs.deployment.chainId}/remote.txt`,
+              },
+            ],
+          },
+          { otherLocations: false },
+        ),
       );
-      const seedUrl = (deployment as unknown as { readers: { web3Gateway: { seedUrl: string } } })
-        .readers.web3Gateway.seedUrl;
+      const seedUrl = (
+        deployment as unknown as { readers: { web3Gateway: { seedUrl: string } } }
+      ).readers.web3Gateway.seedUrl.replace(/readme\.txt$/, "");
       const big = deployment.seed.files.find((f) => f.name === "big.bin") as unknown as {
         length: number;
         sha256: Hex;
@@ -129,18 +145,27 @@ describe.runIf(RECORD)("record fixtures", () => {
           ...ext.file,
           size: BigInt(big.length),
           sha256: big.sha256,
-          locations: [{ scheme: "web3", uri: `${seedUrl}docs/big.bin` }],
+          locations: [{ scheme: "web3", uri: `${seedUrl}big.bin` }],
         }),
       );
       save(
         "bytes-external-unsupported",
-        "readBytes on a web3:// location on another chain (the client has RPC endpoints for its own chain only)",
-        await readBytes(efs, {
-          ...ext.file,
-          locations: [
-            { scheme: "web3", uri: `${seedUrl.replace(/:\d+\//, ":1/")}docs/remote.txt` },
-          ],
-        }),
+        "readBytes on a web3:// location on another chain (the client has RPC endpoints for its own chain only), no other locations",
+        // other locations off: since seed /6 the same bytes have a readable location, which would be found and read
+        await readBytes(
+          efs,
+          {
+            ...ext.file,
+            locations: [{ scheme: "web3", uri: `${seedUrl.replace(/:\d+\//, ":1/")}remote.txt` }],
+          },
+          { otherLocations: false },
+        ),
+      );
+      // last: a verified read caches remote.txt's bytes by their hash, and the reads above must not find them
+      save(
+        "bytes-web3-own-locator",
+        "readBytes on the seed's web3:// file at its own locator (web3://<gateway>:<chainId>/~efs/v/<revision>): VERIFIED",
+        await readBytes(efs, ext.file),
       );
     }
 
@@ -254,7 +279,7 @@ describe.runIf(RECORD)("record fixtures", () => {
       putInline(
         efs,
         w.principal,
-        deployment.seed.folder.directoryRecordId,
+        deployment.seed.root.directoryRecordId,
         "fixture-lost.txt",
         text,
         keccak256(toHex("fixture-lost")),
@@ -336,7 +361,7 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
     };
     await record(
       "open-inline",
-      "openObject(docs/readme.txt) → FILE, its open PRESENT inline, then readBytes → VERIFIED → openObject again " +
+      "openObject(readme.txt) → FILE, its open PRESENT inline, then readBytes → VERIFIED → openObject again " +
         "(warm record cache)",
       { file: inline },
       async (efs, steps) => {
@@ -359,8 +384,8 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
         expect((await openObject(efs, absent)).status).toBe("ABSENT_PROVEN");
       },
     );
-    const folderId = (deployment as unknown as { seed: { folder: { directoryRecordId: Hex } } })
-      .seed.folder.directoryRecordId;
+    const folderId = (deployment as unknown as { seed: { root: { directoryRecordId: Hex } } }).seed
+      .root.directoryRecordId;
     await record(
       "open-folder",
       "openObject(docs/) → FOLDER with its owner, then listFolder on it (default Lens, no options) → PRESENT",
@@ -374,7 +399,7 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
     );
     await record(
       "open-span",
-      "openObject(docs/big.bin, 20,000 bytes, span tree) → FILE, its open PRESENT; readRange(8150, 20) across a " +
+      "openObject(big.bin, 20,000 bytes, span tree) → FILE, its open PRESENT; readRange(8150, 20) across a " +
         "chunk edge and readBytes → VERIFIED → openObject again (warm record cache)",
       { file: span },
       async (efs, steps) => {
@@ -404,8 +429,8 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
       authorizer: { kind: "local", profile: "direct", account: owner },
       journal: memoryJournal(),
     });
-    const docs = (deployment as unknown as { seed: { folder: { directoryRecordId: Hex } } }).seed
-      .folder.directoryRecordId;
+    const docs = (deployment as unknown as { seed: { root: { directoryRecordId: Hex } } }).seed.root
+      .directoryRecordId;
     const put = putExternal(
       plainEfs,
       w.principal,
@@ -431,7 +456,7 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
         : (globalThis.fetch as unknown as FetchLike)(url, init);
     await record(
       "open-external-https",
-      "openObject(docs/hello.txt, external at a publisher https:// URL) → FILE, its open PRESENT → readBytes with the default policy " +
+      "openObject(hello.txt, external at a publisher https:// URL) → FILE, its open PRESENT → readBytes with the default policy " +
         "(POLICY_BLOCKED, blockedOrigins [https://files.example], nothing fetched) → readBytes with " +
         "{ allowOrigins: ['https://files.example'] } → VERIFIED → openObject again (warm record cache). Route ids.httpsUrl to serve ids.httpsText.",
       { file: put.file, httpsUrl: HTTPS_URL, httpsText: "hello from a gateway\n" },
@@ -458,7 +483,7 @@ describe.runIf(RECORD)("record RPC transcripts", () => {
 
 /**
  * Edit-flow transcripts for the client's e2e: an RPC half (the SDK's JSON-RPC traffic) and a wallet half (every
- * EIP-1193 request the writer made of the wallet), recorded from one real edit of the seeded docs/readme.txt as the
+ * EIP-1193 request the writer made of the wallet), recorded from one real edit of the seeded readme.txt as the
  * fixture principal (anvil #0, unlocked). Replay with replayFetch(t) for createEfs({ fetch }) and replayProvider(t) as
  * the wallet, following `steps` exactly (same calls, same options). Chain-side events between steps (blocks mined)
  * are already in the recorded answers. Recorded only by this tool; never edited by hand.
@@ -562,7 +587,7 @@ describe.runIf(RECORD)("record edit-flow transcripts", () => {
   it("records edit-one-approval, edit-reload-resume and edit-confirming-final", async () => {
     await flow(
       "edit-one-approval",
-      "Edit docs/readme.txt with one wallet approval: open → planEditFile → runSequence → COMPLETE (final: false, " +
+      "Edit readme.txt with one wallet approval: open → planEditFile → runSequence → COMPLETE (final: false, " +
         "'Saved · confirming') → the new HEAD reads back.",
       async ({ client, wallet, steps, ids }) => {
         const efs = client();

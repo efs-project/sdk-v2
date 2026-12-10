@@ -12,12 +12,12 @@ const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   root: { principalId: PrincipalId };
   seed: {
-    folder: { directoryRecordId: RecordId };
+    root: { directoryRecordId: RecordId };
     files: { name: string; subjectId: SubjectId }[];
   };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
-const docs: FolderRef = { kind: "folder", directory: deployment.seed.folder.directoryRecordId };
+const docs: FolderRef = { kind: "folder", directory: deployment.seed.root.directoryRecordId };
 const author = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266" as Address;
 const strip = (x: unknown) =>
   JSON.parse(

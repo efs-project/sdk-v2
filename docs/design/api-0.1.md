@@ -865,8 +865,10 @@ so no new party sees the reader, and `web3` is in the default `allowSchemes`.
 - The whole body is verified against the file's sha256 before any byte is emitted, as for every external location.
 - Unsupported in 0.1, reported as UNSUPPORTED_LOCATOR with a reason: names (ENS), a userinfo "from" address,
   contracts in manual mode, and other chains (the client has endpoints for its own chain only).
-- Fixtures: `bytes-web3-verified`, `bytes-web3-no-contract` (the seed's locator names the zero address), and
-  `bytes-external-unsupported` (web3:// on another chain).
+- Fixtures: `bytes-web3-verified`, `bytes-web3-own-locator` (the seed's remote.txt at its own locator,
+  `web3://<gateway>:<chainId>/~efs/v/<revision>`, since efs-fixture-seed/6), `bytes-web3-no-contract` (the same
+  file at a locator naming the zero address, other locations off), and `bytes-external-unsupported` (web3:// on
+  another chain).
 
 ### Carriers: IPFS, Arweave, Swarm (0.1)
 
@@ -1524,17 +1526,20 @@ the same actions without the count, and plans the same batch).
     releases plan 54 to a part (58 at 6d11858, 64 before) and restores 48 (51, 60); amsterdam 54 and 50. Re-binds stay
     (62 on prague, 64 and 61 on amsterdam); new files plan 9 a part on prague (10) for the HEAD surcharge; yeses after
     lone noes 45 and 48. These are corrections, not regressions.
-- **Which model:** `gasPlanFor(deployment)` takes the schedule `efs-deployment.chain.feeSchedule` names, else the one
-  whose hardforks include `chain.hardfork`, with `chain.txGasCap` (always enforced; 2^24 when not stated). It
-  refuses (`UNSUPPORTED_PROFILE`) rather than guess when the document has no `chain` block or names a schedule this
-  SDK was not generated with. Where the cap counts execution gas only (amsterdam), `model` is the execution-gas fit
-  and `model.total` the whole, which must also fit `blockGasLimit`.
-- **Schedules this SDK carries:** prague and amsterdam from the contracts snapshot it is generated from, and shanghai
-  from the shanghai edition: the contracts' Shanghai build (Humanode Testnet 5), vendored from its own commit
-  (`protocol-inputs/editions/shanghai/`, `PROTOCOL_INPUTS.editions`). An edition may add only the schedule it is named
-  after, and only while its ABIs, errors and constants are the main snapshot's; codegen refuses it otherwise. So a
-  Testnet 5 document (`feeSchedule: "shanghai"`, a fixed base fee, a 30M cap) plans like any other: the chain's
-  differences are the document and the schedule, never a branch in a planner.
+- **Which model:** a schedule is priced per (build target, fee schedule) pair: `prague/prague`, `prague/amsterdam`
+  and `shanghai/shanghai` (efs-gas-model/3, contracts e51cfe9; `GAS_SCHEDULES` is keyed by pair). `gasPlanFor`
+  takes the pair an efs-deployment/2 document names (`chain.pair`, which must be `chain.target/chain.feeSchedule`),
+  and for an efs-deployment/1 document the one pair priced on `chain.feeSchedule` (else on the schedule whose
+  hardforks include `chain.hardfork`), with `chain.txGasCap` (always enforced; 2^24 when not stated). It refuses
+  (`UNSUPPORTED_PROFILE`) rather than guess when the document has no `chain` block, names a pair this SDK was not
+  generated with, or names `pair: null` (a target nobody measured on that schedule, with the deployer's `pairNote`).
+  Where the cap counts execution gas only (amsterdam), `model` is the execution-gas fit and `model.total` the whole,
+  which must also fit `blockGasLimit`. The plan carries its pair (`model.pair`).
+- **Schedules this SDK carries:** every pair the vendored contracts release prices, from one source: the release
+  builds each target (prague, and shanghai for Humanode Testnet 5) from the same commit, and codegen refuses a release
+  whose targets' ABIs differ or that prices one schedule on two pairs. So a Testnet 5 document (`target: "shanghai"`,
+  `feeSchedule: "shanghai"`, a fixed base fee, a 30M cap) plans like any other: the chain's differences are the
+  document and the pair, never a branch in a planner.
 - **Order and grouping:** order is kept, so a record is never published after something that references it.
   Consecutive actions sharing a `group` are never split, so a file's finish appears atomically.
 - **Refusals** name the index: a body over the record limit is `LIMIT_EXCEEDED`, and a group too big for any
@@ -2319,7 +2324,7 @@ between steps are already in the recorded answers. Replays of writes also need t
 wallet is asked once the device's clock is past its plan's deadline (the basis block's timestamp + 15 minutes,
 CHAIN_STALLED), so on the real clock a transcript stops sending about 15 minutes after it was recorded. Shift the
 consumer's `Date`, and only `Date`, to start at the first recorded head's timestamp (Playwright's `page.clock` also
-fakes `performance`). The cases edit `ids.file` (docs/readme.txt) as `ids.account` (the
+fakes `performance`). The cases edit `ids.file` (readme.txt at the Realm root) as `ids.account` (the
 fixture principal) from `ids.base` to the bytes of `ids.text`, giving `ids.revision`:
 - `edit-one-approval`: open → planEditFile → runSequence → COMPLETE (`final: false`, "Saved · confirming") → the new
   HEAD reads back.
@@ -2414,7 +2419,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `suggestLens` | function | A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). |
 | `toJson` | function | Serialize SDK data (results, plans, journal records) to JSON text. |
 | `typeId` | function | A Type's id: its shape, the Types its fields refer to (in order) and its rule. |
-| `validateDeploymentManifest` | function | Check an efs-deployment/1 document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client. |
+| `validateDeploymentManifest` | function | Check an efs-deployment/2 (or /1) document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client. |
 | `VIEW_KINDS` | const | Every kind a listing row can be (file, folder, other, subject, revision, topic, address, invalid): pass a subset as `kinds` to filter a listing; a kind outside this list is MISUSE. |
 | `wireSegment` | function | Canonical wire segment for exact name bytes. |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
@@ -2726,7 +2731,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `encodeJournalRecord` | function | The storage form of a record (see docs/design/journal-storage.md): JSON, bigints as tagged decimal strings. |
 | `encodeSequenceRecord` | function | The storage form of a sequence record (the same tagged JSON as encodeJournalRecord). |
 | `gasLimitOf` | function | The gas limit to sign or ask the wallet for, or a refusal. |
-| `gasPlanFor` | function | The gas model and cap to split with on this deployment's chain: the schedule `chain.feeSchedule` names, else the one whose hardforks include `chain.hardfork`. |
+| `gasPlanFor` | function | The gas model and cap to split with on this deployment's chain: its (target, schedule) pair (feeScheduleOf). |
 | `headSnapshotHash` | function | ILedgerCommitments.headSnapshotHash (head-snapshot profile 2): keccak256(abi.encode(uint8 state, uint64 revision, uint64 admission, bytes32 target)), `target` the head's STORED target word. |
 | `isResolved` | const | True for a stage that ends an attempt (COMMITTED, NOT_COMMITTED_PROVEN, NOT_SENT); see isSettled for finality. |
 | `isSettled` | const | Nothing left to check for this attempt: NOT_SENT, NOT_COMMITTED_PROVEN, or COMMITTED at a finalized block. |

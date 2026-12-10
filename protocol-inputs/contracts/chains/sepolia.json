@@ -1,0 +1,28 @@
+{
+  "schema": "efs-chain/1",
+  "chainId": 11155111,
+  "name": "Sepolia",
+  "shortName": "sepolia",
+  "target": "prague",
+  "schedule": "amsterdam",
+  "hardfork": "amsterdam",
+  "blockGasLimit": 200000000,
+  "feeModel": { "kind": "eip1559" },
+  "txGasCap": { "cap": 16777216, "protocol": true },
+  "calldataFloor": true,
+  "factory": { "name": "arachnid", "address": "0x4e59b44847b379578588920cA78FbF26c0B4956C", "presence": "present" },
+  "coin": { "symbol": "SepoliaETH" },
+  "realNetwork": true,
+  "deployable": true,
+  "samplePack": null,
+  "modules": {},
+  "notes": {
+    "schedule": "Glamsterdam (EIP-7954/8037/8038) has been live on Sepolia since 2026-10-06 (foundry.toml, docs/GAS-SCHEDULES.md); the default target's bytes run there under Glamsterdam prices",
+    "blockGasLimit": "read from blocks on 2026-11-26: 199,804,689 at the head, moving a little with validators' votes; 60,000,000 until late September 2026 (docs/GAS-SCHEDULES.md). Read the live value",
+    "txGasCap": "EIP-7825; under EIP-8037 the cap counts execution gas only and state gas is drawn from the reservoir above it (docs/GAS-SCHEDULES.md)",
+    "calldataFloor": "EIP-7623 is in Prague, which Sepolia has run since 2025",
+    "factory.presence": "Arachnid's proxy holds the pinned code on Sepolia (tools/deploy-plan.mjs SAFE_FACTORY note, read 2026-12-04)",
+    "samplePack": "none named; the base seed only",
+    "modules": "Sepolia has a bridged Biomapper copy (docs/BIOMAPPER-VOTE.md on the Biomapper branch), but no BiomapperLog the poll's gate could ask: no biomapper module"
+  }
+}

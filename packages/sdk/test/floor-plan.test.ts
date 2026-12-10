@@ -33,6 +33,8 @@ import { GAS_LATER_LISTS, GAS_PLANNING, GAS_SCHEDULES } from "../src/generated/g
 const IN = join(import.meta.dirname, "../../../protocol-inputs/contracts");
 const model = JSON.parse(readFileSync(join(IN, "gas/model.json"), "utf8"));
 const vectors = JSON.parse(readFileSync(join(IN, "test/vectors/floor-plan.json"), "utf8")) as {
+  /** efs/vectors/floor-plan/2: every map keyed by (target, schedule) pair, "<target>/<schedule>". */
+  txGasCap: Record<string, number>;
   schedules: Record<string, Record<string, Vector>>;
   deepestPaths: Record<string, Record<string, DepthVector>>;
 };
@@ -137,13 +139,23 @@ function toSdk(a: RefAction, group: number, subject: Hex = ZERO_WORD): PlannedAc
     }
   }
 }
-const modelFor = (schedule: string): GasModel => {
-  const sch = (GAS_SCHEDULES as unknown as Record<string, Record<string, unknown>>)[
-    schedule
-  ] as Record<string, unknown>;
+/** The SDK's model of one (target, schedule) pair, "<target>/<schedule>" (efs-gas-model/3). */
+const modelFor = (pair: string): GasModel => {
+  const sch = (GAS_SCHEDULES as unknown as Record<string, Record<string, unknown>>)[pair] as Record<
+    string,
+    unknown
+  >;
   const exec = (sch["executionGas"] ?? sch["constants"]) as Omit<GasModel, "schedule">;
-  return { ...exec, schedule, floor: sch["floor"] } as GasModel;
+  return { ...exec, schedule: sch["schedule"] as string, pair, floor: sch["floor"] } as GasModel;
 };
+/** The cap a pair's vectors are planned at (floor-plan.json txGasCap; shanghai's is a parameter, 2^24 here). */
+const capOf = (pair: string): number => {
+  const c = vectors.txGasCap[pair];
+  if (typeof c !== "number") throw new Error(`floor-plan.json has no txGasCap for ${pair}`);
+  return c;
+};
+/** The reference planner of a pair, told the cap where the pair has no protocol cap. */
+const refOf = (pair: string) => planner(model, pair, { txGasCap: capOf(pair) });
 const GUARD_LIMITS_OF = {
   maxReadSetPrincipals: GAS_PLANNING.limits.maxReadSetPrincipals,
   maxReadSetPositions: GAS_PLANNING.limits.maxReadSetPositions,
@@ -200,7 +212,7 @@ const shortTier = (name: string, k: number) =>
  * these shapes are bounded by the floor V, whose rows carry no list term, not by E.
  */
 const SDK_SIZES: Record<string, Record<string, number>> = {
-  prague: {
+  "prague/prague": {
     tagYesesAfterLoneNoes: 45,
     createFilesAtRemovedNames: 11,
     createFilesAtRemovedNamesNoName: 13,
@@ -210,7 +222,7 @@ const SDK_SIZES: Record<string, Record<string, number>> = {
     movesToFreshGuarded: 20,
     folderRestoresGuarded: 47,
   },
-  amsterdam: {
+  "prague/amsterdam": {
     createFilesAtRemovedNames: 12,
     createFilesAtRemovedNamesNoName: 16,
     movesIntoRemovedNames: 19,
@@ -218,6 +230,19 @@ const SDK_SIZES: Record<string, Record<string, number>> = {
     movesToFresh: 25,
     movesToFreshGuarded: 24,
     folderRestoresGuarded: 47,
+  },
+  // the build-targets release (e51cfe9): the shanghai target on its own schedule, at the 2^24 cap its vectors use
+  "shanghai/shanghai": {
+    tagRestores: 47,
+    folderRestores: 47,
+    tagYesesAfterLoneNoes: 44,
+    createFilesAtRemovedNames: 10,
+    createFilesAtRemovedNamesNoName: 12,
+    movesIntoRemovedNames: 18,
+    movesIntoRemovedNamesNoName: 25,
+    movesToFresh: 20,
+    movesToFreshGuarded: 19,
+    folderRestoresGuarded: 46,
   },
 };
 /** A guarded shape's read set at k units (gas-plan.mjs shapes' `guard`), and the reference planner's guard limits. */
@@ -285,8 +310,8 @@ const GUARD_LIMITS = new Set(["maxReadSetPrincipals", "maxReadSetPositions", "ma
 describe("the planning rule reproduces the contracts' shared verdicts", () => {
   for (const [schedule, rows] of Object.entries(vectors.schedules)) {
     const m = modelFor(schedule);
-    const budget = budgetOf(BigInt(GAS_PLANNING.txGasCap), GAS_PLANNING.headroomPercent / 100);
-    const ref = planner(model, schedule) as {
+    const budget = budgetOf(BigInt(capOf(schedule)), GAS_PLANNING.headroomPercent / 100);
+    const ref = refOf(schedule) as {
       check: (
         a: RefAction[],
         o?: { guard?: RefGuard },
@@ -361,7 +386,7 @@ describe("the planning rule reproduces the contracts' shared verdicts", () => {
         const r = splitPublications(plannedOf(name, run, v.k), {
           model: m,
           limits: LIMITS,
-          txGasCap: BigInt(GAS_PLANNING.txGasCap),
+          txGasCap: BigInt(capOf(schedule)),
         });
         if (!r.ok) throw new Error(r.reason.detail);
         expect(r.parts[0]?.actions.length).toBe(k * units);
@@ -390,7 +415,7 @@ describe("statements about topics are priced by their own rows, as the reference
   ];
   for (const schedule of Object.keys(vectors.schedules)) {
     const m = modelFor(schedule);
-    const ref = planner(model, schedule) as {
+    const ref = refOf(schedule) as {
       check: (a: RefAction[], o?: { firstWrite?: boolean }) => Figures;
     };
     const same = (acts: RefAction[], firstWrite: boolean) => {
@@ -444,7 +469,7 @@ describe("the deepest tag path one publication plans (floor-plan.json deepestPat
           splitPublications([at(depth)], {
             model: m,
             limits: LIMITS,
-            txGasCap: BigInt(GAS_PLANNING.txGasCap),
+            txGasCap: BigInt(capOf(schedule)),
           });
         const fits = plan(v.depth);
         expect(fits.ok).toBe(true);

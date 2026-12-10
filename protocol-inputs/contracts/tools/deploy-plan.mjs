@@ -3,9 +3,10 @@
 // and nothing else: every CREATE2 address from its initcode hash, the three RealmGenesis creations from its nonces,
 // every runtime code hash (immutables filled from their recorded offsets), the thirteen descriptors and Type ids (the
 // ten Files Types and the three Topics Types; an independent JS twin of src/profiles/FilesTypes.sol and TopicTypes.sol), the index manifest hash and the genesis execution set.
-// Imported by tools/efs-fixture.mjs and tools/release.mjs; as a CLI it writes deploy/plan.json:
+// Imported by tools/efs-fixture.mjs and tools/release.mjs; as a CLI it writes deploy/<target>/plan.json (the target of
+// the artifacts: tools/targets.mjs; prague for out/, shanghai for out/shanghai or artifacts/shanghai):
 //
-//   node tools/deploy-plan.mjs [--chain-id 31337] [--realm-salt 0x…] [--out deploy/plan.json] [--artifacts DIR]
+//   node tools/deploy-plan.mjs [--chain-id 31337] [--realm-salt 0x…] [--out deploy/<target>/plan.json] [--artifacts DIR]
 //                              [--factory arachnid|safe|0x…]   (default arachnid: the committed plan)
 //
 // Immutable names come from the AST of an auxiliary build (`FOUNDRY_OUT=out/release-ast forge build --ast`), whose
@@ -16,9 +17,10 @@
 //   - "forge":    a Foundry identity build (out/); immutable names from $EFS_AST_DIR (default <dir>/release-ast);
 //   - "snapshot": a tools/artifacts-snapshot.mjs copy carrying its sources and immutable layouts, so a fixture can
 //                 run while the working tree is edited and rebuilt;
-//   - "release":  the committed artifacts/ directory that tools/release.mjs writes (efs-artifact/1 per unit, named
-//                 immutable offsets, optional index.json), so a checkout or release directory deploys without a
-//                 forge build. Each unit is checked against <dir>/../release/release.json when that file exists.
+//   - "release":  a committed artifacts/<target>/ directory that tools/release.mjs writes (efs-artifact/1 per unit,
+//                 named immutable offsets, index.json naming the target), so a checkout or release directory deploys
+//                 without a forge build. Each unit is checked against <dir>/../../release/release.json
+//                 (targets.<target>.contracts) when that file exists.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
@@ -33,6 +35,7 @@ import {
   getContractAddress,
   keccak256,
   pad,
+  isAddress,
   sha256,
   size,
   stringToHex,
@@ -40,6 +43,7 @@ import {
   zeroAddress,
 } from "viem";
 import { privateKeyToAccount, sign } from "viem/accounts";
+import { DEFAULT_TARGET, TARGETS, planPathOf, targetOfBuild } from "./targets.mjs";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SNAPSHOT_FILE = "efs-artifacts-snapshot.json";
@@ -54,6 +58,8 @@ export let SOURCE_ROOT = root;
 export let ARTIFACTS_MODE = "forge";
 /** The repository the artifact source belongs to (release/, deploy/, vectors/ are read from it). */
 export let REPO_ROOT = root;
+/** The build target of the current source (compat/targets.json), or null when the source does not say. */
+export let ARTIFACTS_TARGET = null;
 let RELEASE_UNITS = null;
 let INDEX = null;
 
@@ -67,16 +73,23 @@ export function useArtifacts(dir = DEFAULT_ARTIFACTS) {
   ARTIFACTS_MODE = SNAPSHOT ? "snapshot" : releaseLayout ? "release" : "forge";
   AST_OUT = resolve(root, process.env.EFS_AST_DIR || join(d, "release-ast"));
   SOURCE_ROOT = SNAPSHOT ? join(d, "sources") : root;
-  REPO_ROOT = releaseLayout ? dirname(d) : root;
+  // a release directory is artifacts/<target>/ of a checkout (or of a vendored copy of one): its repository is two
+  // levels up. A directory not named for a target is the older flat layout (artifacts/), one level up
+  const perTarget = releaseLayout && basename(dirname(d)) === "artifacts" && !!TARGETS[basename(d)];
+  REPO_ROOT = releaseLayout ? (perTarget ? dirname(dirname(d)) : dirname(d)) : root;
   INDEX = releaseLayout && existsSync(join(d, ARTIFACTS_INDEX)) ? JSON.parse(readFileSync(join(d, ARTIFACTS_INDEX), "utf8")) : null;
+  ARTIFACTS_TARGET = releaseLayout ? (perTarget ? basename(d) : INDEX?.target ?? null) : targetOfBuild(d);
   const relPath = join(REPO_ROOT, "release/release.json");
-  RELEASE_UNITS = releaseLayout && existsSync(relPath) ? JSON.parse(readFileSync(relPath, "utf8")).contracts : null;
+  RELEASE_UNITS = releaseLayout && existsSync(relPath) ? releaseUnitsOf(JSON.parse(readFileSync(relPath, "utf8")), ARTIFACTS_TARGET) : null;
   cache.clear();
   astSeen.clear();
   astIndex = undefined;
   return artifactSource();
 }
-export const artifactSource = () => ({ dir: OUT, mode: ARTIFACTS_MODE, repoRoot: REPO_ROOT, checkedAgainstRelease: !!RELEASE_UNITS, snapshot: SNAPSHOT ? { createdAt: SNAPSHOT.createdAt, from: SNAPSHOT.from, rev: SNAPSHOT.rev } : null });
+/** The units of a release manifest for one target: efs-contracts-release/2 keeps them per target
+ *  (`targets.<target>.contracts`); /1 had one set (`contracts`), the prague target's. null when it has none. */
+export const releaseUnitsOf = (rel, target) => (rel?.schema === "efs-contracts-release/1" ? (target === null || target === "prague" ? rel.contracts : null) : rel?.targets?.[target]?.contracts ?? null);
+export const artifactSource = () => ({ dir: OUT, mode: ARTIFACTS_MODE, target: ARTIFACTS_TARGET, repoRoot: REPO_ROOT, checkedAgainstRelease: !!RELEASE_UNITS, snapshot: SNAPSHOT ? { createdAt: SNAPSHOT.createdAt, from: SNAPSHOT.from, rev: SNAPSHOT.rev } : null });
 /** A repository file the plan reads (vectors/layout.json, the harness factory): the snapshot's copy, or the release
  *  directory's, when it has one; else this checkout's. */
 export const repoFile = (rel) => {
@@ -148,10 +161,17 @@ export const READER_KINDS = { lens: h("efs/reader/lens/1"), filesPage: h("efs/re
  *  are read from here (LIMITS, GLAMSTERDAM_FLOOR); test/vectors/gas-schedules.json mirrors it for the Solidity suites
  *  (test/integration/FloorPrices.t.sol checks KernelDeploy.s1Limits() against it and measures both prices), and
  *  tools/test/gas-schedules.test.mjs fails when the mirror, the docs table or a floor price differs from it. On
- *  Glamsterdam a cold rewrite of an existing slot costs the same execution gas as a fresh slot (EIP-8038). */
+ *  Glamsterdam a cold rewrite of an existing slot costs the same execution gas as a fresh slot (EIP-8038).
+ *  `hardforks` are the chain rule sets a schedule prices; `txGasCap` is the per-transaction gas limit cap the rules
+ *  enforce (EIP-7825, from Osaka), or null where the rules have none: there the planning cap is a parameter, the
+ *  chain's own per-transaction limit (its chain file's txGasCap; gas/model.json planning.txGasCapBySchedule).
+ *  `shanghai` is a chain that stops at Shanghai (Humanode is one; docs/design/compat-targets.md): Berlin's storage
+ *  prices, which are Prague's, no state gas and no EIP-7825 cap. */
 export const GAS_SCHEDULES = {
   prague: {
     name: "Prague/Osaka (Fusaka)",
+    hardforks: ["prague", "osaka"],
+    txGasCap: 16777216,
     freshSlot: { executionGas: 22100, stateGas: 0 },
     rewriteColdSlot: { executionGas: 5000 },
     codeDepositPerByte: { executionGas: 200, stateGas: 0 },
@@ -159,10 +179,21 @@ export const GAS_SCHEDULES = {
   },
   amsterdam: {
     name: "Glamsterdam (EIP-8037 + EIP-8038, with EIP-7954 and EIP-7997)",
+    hardforks: ["amsterdam"],
+    txGasCap: 16777216,
     freshSlot: { executionGas: 12100, stateGas: 97920 },
     rewriteColdSlot: { executionGas: 12100 },
     codeDepositPerByte: { executionGas: 0, stateGas: 1530 },
     newAccount: { executionGas: 0, stateGas: 183600 },
+  },
+  shanghai: {
+    name: "Shanghai (Berlin storage prices; no EIP-7825 cap)",
+    hardforks: ["shanghai"],
+    txGasCap: null,
+    freshSlot: { executionGas: 22100, stateGas: 0 },
+    rewriteColdSlot: { executionGas: 5000 },
+    codeDepositPerByte: { executionGas: 200, stateGas: 0 },
+    newAccount: { executionGas: 25000, stateGas: 0 },
   },
 };
 /** The floor prices of one schedule's Realm (`Limits.floorFreshGas`, `floorRewriteGas`): execution-gas prices only. */
@@ -369,8 +400,8 @@ export function immutableLayout(name) {
   }
   const rel = join(root, "release/release.json");
   assert.ok(existsSync(rel), `${name} has immutables: build ${AST_OUT} (see tools/RELEASE.md) or provide release/release.json`);
-  const unit = JSON.parse(readFileSync(rel, "utf8")).contracts[name];
-  assert.ok(unit?.immutables, `release/release.json has no immutable layout for ${name}`);
+  const unit = releaseUnitsOf(JSON.parse(readFileSync(rel, "utf8")), ARTIFACTS_TARGET)?.[name];
+  assert.ok(unit?.immutables, `release/release.json has no immutable layout for ${name}${ARTIFACTS_TARGET ? ` (target ${ARTIFACTS_TARGET})` : ""}`);
   // the names are the manifest's; the offsets must still be this build's
   const offsets = (groups) => groups.map((g) => g.join(",")).sort();
   assert.deepEqual(offsets(unit.immutables.map((i) => i.offsets)), offsets(Object.values(a.refs).map((refs) => refs.map((r) => r.start).sort((x, y) => x - y))), `${name}: release/release.json immutable offsets differ from the build's (run \`pnpm run release\` with the AST build)`);
@@ -564,7 +595,7 @@ export function buildPlan(opts = {}) {
 /** `factory`: the CREATE2 factory every address follows from (a key of FACTORIES or an address; default Arachnid's).
  *  `floorSchedule`: the key of GAS_SCHEDULES whose floor prices the Realm activates with (default "prague", which is
  *  LIMITS; "amsterdam" for a Glamsterdam chain, GLAMSTERDAM_FLOOR). `key` signs the declarations and its address is
- *  the owner, the declaration key and the seed principal. The defaults give the committed deploy/plan.json.
+ *  the owner, the declaration key and the seed principal. The defaults give the committed deploy/<target>/plan.json.
  *  `key: null` with `owner` (an address) is a plan nobody can send, for a dry run without the key: every address
  *  that follows from the owner is right, but the thirteen declaration signatures are placeholders (65 zero bytes), so
  *  the descriptor blobs' addresses (G11) and the registrations that name them (G21) are not the real ones
@@ -745,13 +776,14 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   const realmOrigin = keys.realmOrigin(chainId, ledgerProxy, realmSalt);
   const realm = { chainId, realmSalt, realmOrigin, realmId: keys.realmId(realmOrigin, executionProfileId), executionProfileId, domainSeparator: domainSeparator(chainId, ledgerProxy), limitsProfileId: limitsHash, indexObligations: keccak256(enc(["address", "bytes32", "bytes32"], [index.address, index.runtimeCodehash, mHash])) };
-  const seed = seedPlan({ ids, principalId: keys.principal(owner), limits });
+  // the seed's root is computed before the gateway (its constructor takes it); the seed itself after (remote.txt's
+  // locator names the gateway)
+  const rootDirectory = seedRootDirectory({ ids, principalId: keys.principal(owner) });
   // R5a–R5: the web3:// gateway (ERC-5219 with ERC-7617 chunks; docs/LARGE-FILES.md) in two immutable contracts. R5a
   // the content server (a revision record served: inline bytes, a chunk of a span tree, a location), R5 the entry
   // point a web3:// URL names (parsing, names, lens, HEAD selection, listings), bound to the seed's root directory
   // record, the page reader and the content server by address and codehash. Readers outside the execution set and
   // outside the ReaderDirectory (not IReaders).
-  const rootDirectory = seed.expected.root.directoryRecordId;
   const contentTypes = { root: ids[T.ROOT], child: ids[T.CHILD], content: ids[T.CONTENT], external_: ids[T.EXTERNAL], bytes_: ids[T.BYTES], span: ids[T.SPAN] };
   const web3Content = add("R5a", "EfsWeb3Content", [ledgerProxy, reads.address, contentTypes], {
     LEDGER: ledgerProxy, READS: reads.address, LAYOUT: layoutId,
@@ -761,6 +793,8 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
     LEDGER: ledgerProxy, READS: reads.address, VIEWS: views.address, PAGER: page.address, CONTENT: web3Content.address, CONTENT_CODEHASH: web3Content.runtimeCodehash,
     LAYOUT: layoutId, ROOT_DIRECTORY: rootDirectory, DIRECTORY_TYPE: ids[T.DIRECTORY],
   });
+  const seed = seedPlan({ ids, principalId: keys.principal(owner), limits, gateway: gateway.address, chainId });
+  assert.equal(seed.expected.root.directoryRecordId, rootDirectory, "the seed's root is the gateway's");
   // R6–R11: the three topic readers (docs/TAG-DESIGN.md §6; the lens view, the public views, the lookups) and their
   // ReaderDirectory listings
   const topicMine = add("R6", "TopicMineReader", [ledgerProxy, views.address, reads.address], { LEDGER: ledgerProxy, VIEWS: views.address, READS: reads.address, LAYOUT: layoutId });
@@ -967,11 +1001,21 @@ export function filesDirectoryBody(creatorPrincipal, salt) {
 }
 /** The canonical chunk payload of efs/chunking/1 (EfsFiles.CHUNK_PAYLOAD). */
 export const CHUNK_PAYLOAD = 8160;
-export const SEED_VERSION = "efs-fixture-seed/5";
+/** efs-fixture-seed/6: the four sample files are bound at the Realm root (no docs/ folder), and remote.txt's locator is
+ *  a revision link the deployment's own gateway serves on its own chain. */
+export const SEED_VERSION = "efs-fixture-seed/6";
 /** The seed's big file: about 20 KB of deterministic bytes (three chunks, two span nodes). */
 export const BIG_FILE = { name: "big.bin", length: 20_000, seed: h("efs-fixture/big.bin"), media: "application/octet-stream" };
-/** The seed's remote file: a files-external/1 record naming a web3:// locator for a short known text. */
-export const REMOTE_FILE = { name: "remote.txt", text: "This file lives at its locator, not on the ledger.\n", locator: "web3://0x0000000000000000000000000000000000000000:31337/remote.txt", media: "text/plain; charset=utf-8" };
+/** The seed's remote file: a files-external/1 record whose web3:// locator is a revision link the deployment's own
+ *  gateway serves on its own chain (`remoteLocator`): the text's inline form-0 revision of the same subject, which the
+ *  seed publishes first and never makes HEAD. */
+export const REMOTE_FILE = { name: "remote.txt", text: "This file lives at its locator, not on the ledger.\n", media: "text/plain; charset=utf-8" };
+/** The remote file's locator: `web3://<gateway, lower case>:<chain id>/~efs/v/<revision record id>` (EfsWeb3Gateway's
+ *  revision link: exactly that record's bytes, with no lens, whether or not it is anyone's HEAD). */
+export const remoteLocator = ({ gateway, chainId, revision }) => `web3://${gateway.toLowerCase()}:${chainId}/~efs/v/${revision}`;
+/** The seed's root: the Realm root's files-directory/1 record id, abi.encode(principal, keccak256("root")). It is
+ *  computed before the gateway (whose constructor takes it); the rest of the seed after (remote.txt names the gateway). */
+export const seedRootDirectory = ({ ids, principalId }) => keys.record(ids[T.DIRECTORY], filesDirectoryBody(principalId, h("root")));
 /** The seed's Swarm file: a files-external/1 record naming a `bzz://` locator, in the one spelling of efs/locators/1.
  *  The reference is a real public upload of exactly these 73 bytes (no trailing newline); the fixture never fetches
  *  it. `sha256` is stated here and asserted against the text when the seed is built. */
@@ -982,13 +1026,17 @@ export const SWARM_FILE = {
 };
 
 /**
- * The seed of design §12.2 (G22) and docs/LARGE-FILES.md, as the fixture principal: the root; the folder docs/;
- * docs/readme.txt (form 0, inline bytes); docs/big.bin (form 1 naming a files-content/1 carrier-2 descriptor over
- * an efs/chunking/1 span tree, split into publications under the Realm limits); docs/remote.txt (form 1 naming a
- * files-external/1 record with a web3:// locator and the empty files-bytes/1 sentinel); docs/kite.txt (form 1 naming
- * a files-external/1 record with a bzz:// locator, which references the sentinel remote.txt's step published).
+ * The seed of design §12.2 (G22) and docs/LARGE-FILES.md, as the fixture principal: the root (the Realm root's
+ * files-directory/1 record), and four files bound in it by FOLDER statements at the root (there is no sample folder):
+ * readme.txt (form 0, inline bytes); big.bin (form 1 naming a files-content/1 carrier-2 descriptor over an
+ * efs/chunking/1 span tree, split into publications under the Realm limits); remote.txt (an inline form-0 revision of
+ * its own subject, then a form-1 HEAD naming a files-external/1 record whose web3:// locator is that revision's link
+ * on this deployment's gateway, `remoteLocator`, with the empty files-bytes/1 sentinel); kite.txt (form 1 naming a
+ * files-external/1 record with a bzz:// locator, which references the sentinel remote.txt's step published).
+ * `gateway` and `chainId` name the deployment's EfsWeb3Gateway (plan step R5), which remote.txt's locator points at.
  */
-export function seedPlan({ ids, principalId, limits = LIMITS }) {
+export function seedPlan({ ids, principalId, limits = LIMITS, gateway, chainId }) {
+  assert.ok(isAddress(gateway ?? "", { strict: false }) && Number.isSafeInteger(Number(chainId)), "seedPlan: the gateway address and chain id (remote.txt's locator names them)");
   const action = (o) => ({ kind: 0, typeId: ZERO, bodyHashOrRecordId: ZERO, purpose: ZERO, subject: ZERO, role: ZERO, target: ZERO, expectedRevision: 0n, saltOrStrength: ZERO, ...o });
   const create = (salt) => ({ a: action({ kind: ACTION.CREATE, saltOrStrength: salt }), b: "0x" });
   const publish = (typeId, body) => ({ a: action({ kind: ACTION.PUBLISH, typeId, bodyHashOrRecordId: keccak256(body) }), b: body });
@@ -997,36 +1045,37 @@ export function seedPlan({ ids, principalId, limits = LIMITS }) {
   const bindingKey = (purpose, subject, role) => keys.binding(principalId, keys.position(purpose, subject, role));
 
   // a folder is the files-directory/1 record abi.encode(creatorPrincipal, salt), published by its creator; no CREATE
-  const rootSalt = h("root");
-  const rootBody = filesDirectoryBody(principalId, rootSalt);
-  const rootDir = keys.record(ids[T.DIRECTORY], rootBody);
-  const docsSalt = h("docs");
-  const docsBody = filesDirectoryBody(principalId, docsSalt);
-  const docsDir = keys.record(ids[T.DIRECTORY], docsBody);
-  const docsName = stringToHex("docs");
+  const rootBody = filesDirectoryBody(principalId, h("root"));
+  const rootDir = seedRootDirectory({ ids, principalId });
+  assert.equal(rootDir, keys.record(ids[T.DIRECTORY], rootBody));
   const steps = [
     step("G22.root", "seed root (PUBLISH files-directory/1)", [publish(ids[T.DIRECTORY], rootBody)], { record: rootDir }, "recordHeader(root).typeId == files-directory/1"),
-    step("G22.folder", "seed folder docs/ (PUBLISH directory, PUBLISH name, BIND FOLDER)", [publish(ids[T.DIRECTORY], docsBody), publish(ids[T.NAME], docsName), bind(PURPOSE.FOLDER, rootDir, keccak256(docsName), docsDir)], { record: docsDir }, "head(FOLDER root/docs) BOUND → docs directory"),
   ];
-  // a file created in docs/ whose first revision is `rest` after abi.encode(file, form)
-  const fileIn = (salt, name, form, rest) => {
+  const scopeKey = keys.scope(principalId, PURPOSE.FOLDER, rootDir);
+  /** A file of `salt` at the root whose revision is `rest` after abi.encode(file, form). */
+  const revisionOf = (salt, form, rest) => {
     const file = keys.subject(principalId, h(salt));
     const body = concat([enc(["bytes32", "uint256"], [file, BigInt(form)]), rest]);
-    const head = keys.record(ids[T.ROOT], body);
+    return { file, body, id: keys.record(ids[T.ROOT], body) };
+  };
+  // a file created at the root whose first HEAD revision is `rest` after abi.encode(file, form); `before` are the
+  // actions between its CREATE and that revision's PUBLISH (remote.txt's inline revision)
+  const fileIn = (salt, name, form, rest, before = []) => {
+    const { file, body, id: head } = revisionOf(salt, form, rest);
     const nameHex = stringToHex(name);
     return {
       file, head, body, nameHex,
-      actions: [create(h(salt)), publish(ids[T.ROOT], body), publish(ids[T.NAME], nameHex), bind(PURPOSE.HEAD, file, ZERO, head), bind(PURPOSE.FOLDER, docsDir, keccak256(nameHex), file)],
-      ids: { name, subjectId: file, headRecordId: head, headRevision: 1, form, nameRecordId: keys.record(ids[T.NAME], nameHex), headKey: bindingKey(PURPOSE.HEAD, file, ZERO), bindingKey: bindingKey(PURPOSE.FOLDER, docsDir, keccak256(nameHex)) },
+      actions: [create(h(salt)), ...before, publish(ids[T.ROOT], body), publish(ids[T.NAME], nameHex), bind(PURPOSE.HEAD, file, ZERO, head), bind(PURPOSE.FOLDER, rootDir, keccak256(nameHex), file)],
+      ids: { name, subjectId: file, headRecordId: head, headRevision: 1, form, nameRecordId: keys.record(ids[T.NAME], nameHex), headKey: bindingKey(PURPOSE.HEAD, file, ZERO), bindingKey: bindingKey(PURPOSE.FOLDER, rootDir, keccak256(nameHex)), scopeKey },
     };
   };
 
-  // docs/readme.txt: form 0, the bytes inline
+  // readme.txt: form 0, the bytes inline
   const readmeText = stringToHex("Meeting at 10:00.\n");
   const readme = fileIn("readme", "readme.txt", 0, readmeText);
-  steps.push(step("G22.file", "seed file docs/readme.txt (CREATE, PUBLISH root form 0, PUBLISH name, BIND HEAD, BIND FOLDER)", readme.actions, { subject: readme.file }, "head(HEAD file) → root record; head(FOLDER docs/readme.txt) → file"));
+  steps.push(step("G22.file", "seed file readme.txt at the root (CREATE, PUBLISH root form 0, PUBLISH name, BIND HEAD, BIND FOLDER)", readme.actions, { subject: readme.file }, "head(HEAD file) → root record; head(FOLDER root/readme.txt) → file"));
 
-  // docs/big.bin: chunks + spans + files-content/1 (carrier 2) + the form-1 revision, split under the limits
+  // big.bin: chunks + spans + files-content/1 (carrier 2) + the form-1 revision, split under the limits
   const bigPayload = fixturePayload(BIG_FILE.length, BIG_FILE.seed);
   const tree = chunkPayload(ids, bigPayload);
   const bigSha = sha256(bigPayload);
@@ -1040,23 +1089,26 @@ export function seedPlan({ ids, principalId, limits = LIMITS }) {
     const part = bigList.slice(from, end);
     const last = i === ends.length - 1;
     const lastPublish = [...part].reverse().find((x) => x.a.kind === ACTION.PUBLISH);
-    steps.push(step(`G22.big.${i}`, `seed docs/big.bin publication ${i + 1}/${ends.length} (${part.length} actions, ${part.reduce((n, x) => n + size(x.b), 0)} body bytes)`, part,
+    steps.push(step(`G22.big.${i}`, `seed big.bin at the root, publication ${i + 1}/${ends.length} (${part.length} actions, ${part.reduce((n, x) => n + size(x.b), 0)} body bytes)`, part,
       last ? { subject: big.file } : { record: keys.record(lastPublish.a.typeId, lastPublish.b) },
-      last ? "head(HEAD big.bin) → form-1 root naming the files-content/1 record; head(FOLDER docs/big.bin) → file" : "every chunk and span of this publication admitted"));
+      last ? "head(HEAD big.bin) → form-1 root naming the files-content/1 record; head(FOLDER root/big.bin) → file" : "every chunk and span of this publication admitted"));
     from = end;
   });
 
-  // docs/remote.txt: the empty files-bytes/1 sentinel, a files-external/1 record, the form-1 revision naming it
+  // remote.txt: CREATE; the text as an inline form-0 revision of the same subject (never HEAD), which the gateway
+  // serves as a revision link; the empty files-bytes/1 sentinel; a files-external/1 record whose locator is that link;
+  // the form-1 HEAD revision naming it
   const text = stringToHex(REMOTE_FILE.text);
+  const inline = revisionOf("remote.txt", 0, text);
+  const locatorText = remoteLocator({ gateway, chainId, revision: inline.id });
   const sentinelBody = concat([sha256("0x"), "0x"]);
   const sentinelId = keys.record(ids[T.BYTES], sentinelBody);
-  const locator = stringToHex(REMOTE_FILE.locator);
-  const externalBody = filesExternalBody({ sentinel: sentinelId, length: size(text), sha256: sha256(text), locator: REMOTE_FILE.locator, media: REMOTE_FILE.media });
+  const externalBody = filesExternalBody({ sentinel: sentinelId, length: size(text), sha256: sha256(text), locator: locatorText, media: REMOTE_FILE.media });
   const externalId = keys.record(ids[T.EXTERNAL], externalBody);
-  const remote = fileIn("remote.txt", REMOTE_FILE.name, 1, enc(["bytes32"], [externalId]));
-  steps.push(step("G22.remote", "seed docs/remote.txt (PUBLISH sentinel bytes, PUBLISH files-external/1, CREATE, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)", [publish(ids[T.BYTES], sentinelBody), publish(ids[T.EXTERNAL], externalBody), ...remote.actions], { subject: remote.file }, "head(HEAD remote.txt) → form-1 root naming the files-external/1 record"));
+  const remote = fileIn("remote.txt", REMOTE_FILE.name, 1, enc(["bytes32"], [externalId]), [publish(ids[T.ROOT], inline.body), publish(ids[T.BYTES], sentinelBody), publish(ids[T.EXTERNAL], externalBody)]);
+  steps.push(step("G22.remote", "seed remote.txt at the root (CREATE, PUBLISH root form 0 inline, PUBLISH sentinel bytes, PUBLISH files-external/1 naming the form-0 revision's link, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)", remote.actions, { subject: remote.file }, "head(HEAD remote.txt) → form-1 root naming the files-external/1 record; its locator serves the form-0 revision"));
 
-  // docs/kite.txt: a second location record, on Swarm. It references the sentinel G22.remote published (an existing
+  // kite.txt: a second location record, on Swarm. It references the sentinel G22.remote published (an existing
   // record needs no second PUBLISH), so the step is the location, then the file
   const kiteText = stringToHex(SWARM_FILE.text);
   assert.equal(size(kiteText), SWARM_FILE.length, "the Swarm seed file's length");
@@ -1064,32 +1116,31 @@ export function seedPlan({ ids, principalId, limits = LIMITS }) {
   const swarmBody = filesExternalBody({ sentinel: sentinelId, length: SWARM_FILE.length, sha256: SWARM_FILE.sha256, locator: SWARM_FILE.locator, media: SWARM_FILE.media });
   const swarmId = keys.record(ids[T.EXTERNAL], swarmBody);
   const kite = fileIn("kite.txt", SWARM_FILE.name, 1, enc(["bytes32"], [swarmId]));
-  steps.push(step("G22.swarm", "seed docs/kite.txt (PUBLISH files-external/1 with a bzz:// locator, CREATE, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)", [publish(ids[T.EXTERNAL], swarmBody), ...kite.actions], { subject: kite.file }, "head(HEAD kite.txt) → form-1 root naming the files-external/1 record with the bzz:// locator"));
+  steps.push(step("G22.swarm", "seed kite.txt at the root (PUBLISH files-external/1 with a bzz:// locator, CREATE, PUBLISH root form 1, PUBLISH name, BIND HEAD, BIND FOLDER)", [publish(ids[T.EXTERNAL], swarmBody), ...kite.actions], { subject: kite.file }, "head(HEAD kite.txt) → form-1 root naming the files-external/1 record with the bzz:// locator"));
 
   // counts the ledger must report: every action is one admission; records and binding cells are distinct ids
   const records = new Set();
   const bindings = new Set();
   let admissions = 0;
-  for (const s of steps) {
-    s.actions.forEach((a, i) => {
+  for (const st of steps) {
+    st.actions.forEach((a, i) => {
       admissions++;
-      if (a.kind === ACTION.PUBLISH) records.add(keys.record(a.typeId, s.bodies[i]));
+      if (a.kind === ACTION.PUBLISH) records.add(keys.record(a.typeId, st.bodies[i]));
       if (a.kind === ACTION.BIND) bindings.add(bindingKey(a.purpose, a.subject, a.role));
     });
   }
-  const file = { name: "readme.txt", subjectId: readme.file, rootRecordId: readme.head, nameRecordId: readme.ids.nameRecordId, headKey: readme.ids.headKey, bindingKey: readme.ids.bindingKey, scopeKey: keys.scope(principalId, PURPOSE.FOLDER, docsDir), body: readme.body };
+  const file = { name: "readme.txt", subjectId: readme.file, rootRecordId: readme.head, nameRecordId: readme.ids.nameRecordId, headKey: readme.ids.headKey, bindingKey: readme.ids.bindingKey, scopeKey, body: readme.body };
   return {
     steps,
     expected: {
       version: SEED_VERSION,
       principalId,
-      root: { directoryRecordId: rootDir, principalId },
-      folder: { name: "docs", directoryRecordId: docsDir, nameRecordId: keys.record(ids[T.NAME], docsName), bindingKey: bindingKey(PURPOSE.FOLDER, rootDir, keccak256(docsName)), scopeKey: keys.scope(principalId, PURPOSE.FOLDER, rootDir) },
+      root: { directoryRecordId: rootDir, principalId, scopeKey },
       file,
       files: [
         { ...readme.ids, length: size(readmeText), sha256: sha256(readmeText) },
         { ...big.ids, contentRecordId: contentId, media: BIG_FILE.media, spanRootId: tree.root, length: BIG_FILE.length, sha256: bigSha, chunkCount: tree.chunks.length, spanCount: tree.spans.length, chunkPayload: CHUNK_PAYLOAD, payloadSeed: BIG_FILE.seed, publications: ends.length },
-        { ...remote.ids, externalRecordId: externalId, sentinelRecordId: sentinelId, locator: REMOTE_FILE.locator, media: REMOTE_FILE.media, length: size(text), sha256: sha256(text), text: REMOTE_FILE.text },
+        { ...remote.ids, externalRecordId: externalId, sentinelRecordId: sentinelId, inlineRevisionId: inline.id, locator: locatorText, media: REMOTE_FILE.media, length: size(text), sha256: sha256(text), text: REMOTE_FILE.text },
         { ...kite.ids, externalRecordId: swarmId, sentinelRecordId: sentinelId, locator: SWARM_FILE.locator, media: SWARM_FILE.media, length: SWARM_FILE.length, sha256: SWARM_FILE.sha256, text: SWARM_FILE.text },
       ],
       counts: { admissions, records: records.size, bindings: bindings.size, publications: steps.length },
@@ -1136,7 +1187,8 @@ export function planDocument(plan) {
 // ---- the schemas/ subset this tooling enforces (type, const, enum, required, properties, additionalProperties, items, minItems)
 
 export function validate(doc, schemaFile) {
-  const schema = JSON.parse(readFileSync(join(root, "schemas", schemaFile), "utf8"));
+  // a bare name is a file of schemas/; a path (chains/efs-chain-1.schema.json) is relative to the repository
+  const schema = JSON.parse(readFileSync(schemaFile.includes("/") ? join(root, schemaFile) : join(root, "schemas", schemaFile), "utf8"));
   const errs = [];
   const typeOf = (v) => (v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v);
   const check = (v, s, at) => {
@@ -1182,9 +1234,10 @@ export function parseArgs(argv, allowed) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2), ["chain-id", "realm-salt", "out", "artifacts", "factory"]);
   const plan = await buildPlan({ chainId: Number(o["chain-id"] ?? DEFAULTS.chainId), realmSalt: o["realm-salt"] ?? DEFAULTS.realmSalt, artifacts: o.artifacts, factory: o.factory });
-  const path = resolve(root, o.out ?? "deploy/plan.json");
+  const target = ARTIFACTS_TARGET ?? DEFAULT_TARGET;
+  const path = resolve(root, o.out ?? planPathOf(target));
   mkdirSync(dirname(path), { recursive: true });
   const doc = planDocument(plan);
   writeFileSync(path, toJSON(doc));
-  console.log(`deploy-plan: ${doc.steps.length} steps for chain ${plan.chainId} → ${o.out ?? "deploy/plan.json"} (ledger ${plan.addresses.ledgerProxy}, executionSet ${plan.activation.expectedExecutionSet}, planHash ${doc.planHash})`);
+  console.log(`deploy-plan: ${doc.steps.length} steps for chain ${plan.chainId} → ${o.out ?? planPathOf(target)} (target ${target}; ledger ${plan.addresses.ledgerProxy}, executionSet ${plan.activation.expectedExecutionSet}, planHash ${doc.planHash})`);
 }

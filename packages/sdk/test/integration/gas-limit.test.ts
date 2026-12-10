@@ -36,7 +36,12 @@ const amsterdam = createEfs({
   fetch: asAmsterdam.fetch,
   deployment: {
     ...deployment,
-    chain: { ...deployment.chain, hardfork: "amsterdam", feeSchedule: "amsterdam" },
+    chain: {
+      ...deployment.chain,
+      hardfork: "amsterdam",
+      feeSchedule: "amsterdam",
+      pair: "prague/amsterdam",
+    },
   },
 });
 

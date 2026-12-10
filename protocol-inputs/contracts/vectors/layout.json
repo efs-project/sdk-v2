@@ -2174,7 +2174,7 @@
     "efs.ledger.lock": {
       "section": "ledger",
       "root": "0x4c4f67d80a37938dcd47d00dc4f183f159d48fe29a94186c0984897509322c00",
-      "transient": true,
+      "slots": 1,
       "fields": [
         {
           "name": "phase",
@@ -2207,5 +2207,5 @@
       ]
     }
   },
-  "layoutId": "0xc59a1669be13ef347b3e85757f16896d2f324b1bdbc062719a24496e7173b212"
+  "layoutId": "0xb4f18ab464b00018ebb5333980f5fa22156f24cd372554c87045e490ba9b4baa"
 }

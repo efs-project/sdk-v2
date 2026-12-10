@@ -2,7 +2,7 @@
 // The content encoders and the canonical chunker rebuild the contracts seed's record ids exactly.
 import { encodeAbiParameters, keccak256, sha256, stringToHex } from "viem";
 import { describe, expect, it } from "vitest";
-import deployment from "../../../protocol-inputs/contracts/release/efs-deployment.json" with {
+import deployment from "../../../protocol-inputs/contracts/release/prague/efs-deployment.json" with {
   type: "json",
 };
 import {

@@ -114,10 +114,16 @@ interface ILedgerHot {
         view
         returns (uint64 publication, bytes32 intentDigest);
 
+    /// One word of the ledger's ordinary storage. The `efs.ledger.lock` root reads zero here on every target,
+    /// during a publication too: the lock is read through `exttload`.
     function extsload(bytes32 slot) external view returns (bytes32);
 
-    /// At most 256 slots.
+    /// At most 256 slots; each as `extsload` answers it.
     function extsloadBatch(bytes32[] calldata slots) external view returns (bytes32[] memory);
 
+    /// Reads the publication lock: the lock's word for the `efs.ledger.lock` root, and zero for every other
+    /// slot. The word is zero between publications. On a chain with transient storage (EIP-1153) this is a
+    /// `TLOAD`; on a chain without it the lock is one word of ordinary storage at the same root, and the answer
+    /// is the same for every slot.
     function exttload(bytes32 slot) external view returns (bytes32);
 }

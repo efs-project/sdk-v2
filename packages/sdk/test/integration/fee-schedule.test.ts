@@ -25,7 +25,12 @@ const MNEMONIC = "test test test test test test test test test test test junk";
 const ME = mnemonicToAccount(MNEMONIC, { addressIndex: 31 }).address.toLowerCase() as Hex;
 const AMSTERDAM_DOC = {
   ...deployment,
-  chain: { ...deployment.chain, hardfork: "amsterdam", feeSchedule: "amsterdam" },
+  chain: {
+    ...deployment.chain,
+    hardfork: "amsterdam",
+    feeSchedule: "amsterdam",
+    pair: "prague/amsterdam",
+  },
 };
 
 const rpc = async (method: string, params: unknown[]) => {

@@ -56,7 +56,7 @@ import { sel, tampered } from "./tamper.ts";
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   root: { directoryRecordId: RecordId; principalId: PrincipalId };
-  seed: { folder: { directoryRecordId: Hex }; files: { name: string; subjectId: SubjectId }[] };
+  seed: { root: { directoryRecordId: Hex }; files: { name: string; subjectId: SubjectId }[] };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
@@ -397,13 +397,24 @@ describe("a write planner decides on verified folder records, never an unchecked
 
 describe("an unnamed listing row is tied to the folder by its cell", () => {
   it("listFolder: a row moved to another folder's entry (its name dropped) is not listed here", async () => {
-    // Under a Lens of you then the seeder, your file's row in the root is forged to name no name and stand at the
-    // seed's docs/readme.txt position with its target: headsAt there agrees (the seeder's entry), so only the
-    // position's cell (docs, not the root) can tell.
-    const docs = deployment.seed.folder.directoryRecordId;
-    const readme = deployment.seed.files.find((f) => f.name === "readme.txt")
-      ?.subjectId as SubjectId;
-    const elsewhere = positionKey(PURPOSES.folder, docs, keccak256(toHex("readme.txt")));
+    // Under a Lens of you then the seeder, your file's row in the root is forged to name no name and stand at your
+    // own moved.txt position in another folder, with its target: headsAt there agrees (your entry), so only the
+    // position's cell (that folder, not the root) can tell. (The seed's files all sit at the root since seed /6.)
+    // in my home, not the root: the root's removed-entry pages below count my entries there
+    const home = { kind: "home" as const, address: me.address.toLowerCase() as Address };
+    const made = (await run(planCreateFolder(efs, w, { folder: home, name: "rr-cell" }))) as {
+      review: { created: { directory: Hex } };
+    };
+    const other = made.review.created.directory;
+    const moved = (await run(
+      planCreateFile(efs, w, {
+        folder: { kind: "folder", directory: other as never },
+        name: "moved.txt",
+        content: new TextEncoder().encode("moved\n"),
+      }),
+    )) as { review: { file: { subject: SubjectId } } };
+    const readme = moved.review.file.subject;
+    const elsewhere = positionKey(PURPOSES.folder, other, keccak256(toHex("moved.txt")));
     const lens = { principals: [efs.lens.principalOf(me.address), deployment.root.principalId] };
     const honest = await listFolder(efs, root, { lens });
     expect(honest.status).toBe("PRESENT");
@@ -426,8 +437,8 @@ describe("an unnamed listing row is tied to the folder by its cell", () => {
 });
 
 describe("a position's cell is bound to the position asked about", () => {
-  // The role of a name that has a record (the seed's "docs"), so only the position binding can catch the swap.
-  const otherRole = keccak256(toHex("docs"));
+  // The role of a name that has a record (the seed's "readme.txt"), so only the position binding can catch the swap.
+  const otherRole = keccak256(toHex("readme.txt"));
   const forgedRole = () =>
     lying(ledgerReadsAbi, "positionCell", ([st, purpose, subject]) => [
       st,

@@ -7,7 +7,11 @@
 //
 //   max(E, V) ≤ floor(txGasCap × (100 − headroomPercent) / 100)
 //
-// E = the model's execution estimate (prague: constants; amsterdam: split.executionGas; `estimate` below):
+// txGasCap is the per-transaction gas limit of the chain's (target, schedule) pair (planning.txGasCapBySchedule,
+// keyed "<target>/<schedule>" like every per-pair figure): EIP-7825's 2^24 on the prague and amsterdam schedules; on
+// shanghai, which has no such rule, a parameter the caller passes (the chain's own limit, chains/<name>.json).
+// E = the model's execution estimate (constants, or split.executionGas where the schedule splits state gas off:
+// amsterdam; `estimate` below):
 //
 //   E = fixed + Σ cost(action) + firstUse + laterProbe × Σ probes        (+ firstWriteSurcharge, + the guard's terms)
 //
@@ -186,11 +190,29 @@ export function priceAsNew(model, entries) {
   return r.entries.includes(entries) || entries % r.entriesMultipleOf === 0;
 }
 
-/** The planner of one fee schedule ("prague" | "amsterdam"), from the model alone. */
-export function planner(model, schedule) {
+/** The per-transaction gas cap a (target, schedule) pair is planned at (`planning.txGasCapBySchedule["<target>/
+ *  <schedule>"]`): the protocol's where the schedule has one (EIP-7825 on prague and amsterdam; `txGasCap` may then
+ *  only repeat it), else the caller's `txGasCap`, the chain's own per-transaction gas limit (shanghai: there is no
+ *  default, a planner must be told). */
+export function txGasCapOf(model, pair, txGasCap) {
+  const by = model.planning.txGasCapBySchedule?.[pair];
+  assert.ok(by, `gas/model.json planning.txGasCapBySchedule has no ${pair} (keys are "<target>/<schedule>")`);
+  if (by.cap !== null && by.cap !== undefined) {
+    assert.ok(txGasCap === undefined || txGasCap === by.cap, `${pair}: the per-transaction cap is ${by.cap} (${by.rule}), not a parameter`);
+    return by.cap;
+  }
+  assert.ok(Number.isSafeInteger(txGasCap) && txGasCap > 0, `${pair}: this schedule has no protocol cap; pass txGasCap, the chain's per-transaction gas limit (planning.txGasCapBySchedule["${pair}"])`);
+  return txGasCap;
+}
+
+/** The planner of one (target, schedule) pair ("prague/prague" | "prague/amsterdam" | "shanghai/shanghai"), from the
+ *  model alone. `txGasCap` is the chain's per-transaction gas limit, required on a schedule without a protocol cap
+ *  (shanghai) and refused when it differs from the protocol's on the others. */
+export function planner(model, schedule, { txGasCap } = {}) {
   const p = model.profiles[schedule];
-  assert.ok(p, `gas/model.json has no ${schedule} profile`);
-  const exec = schedule === "prague" ? p.constants : p.split.executionGas;
+  assert.ok(p, `gas/model.json has no ${schedule} profile (profiles are keyed "<target>/<schedule>")`);
+  // the gas the cap counts: all gas, except where the profile splits execution from state gas (EIP-8037)
+  const exec = p.split ? p.split.executionGas : p.constants;
   const { floor } = p;
   const { workModel: wm, limits, kernel } = floor;
   const plan = model.planning;
@@ -273,7 +295,8 @@ export function planner(model, schedule) {
   const prefixNeed = (remaining) => ceilDiv((ceilDiv(remaining * den, num) + floor.dispatchOverhead) * den, num);
   /** V from measured or modelled E and K and the kernel's quote. */
   const visible = (E, K, q) => Math.max(K + prefixNeed(q.prefixFloor), E) + ceilDiv(q.finalReserve * den, num) + limits.kernelTail;
-  const budget = Math.floor((plan.txGasCap * (100 - plan.headroomPercent)) / 100);
+  const cap = txGasCapOf(model, schedule, txGasCap);
+  const budget = Math.floor((cap * (100 - plan.headroomPercent)) / 100);
 
   /** The rule's verdict on one publication (`firstWrite`: the principal has never written; `guard`: its read set). */
   function check(actions, { firstWrite = false, guard = null } = {}) {
@@ -281,13 +304,17 @@ export function planner(model, schedule) {
     const L = plan.limits;
     let E;
     let K;
+    // T: the model's whole gas (execution + state) where the profile splits state gas off (amsterdam): what a sender
+    // carries on top of max(E, V) is T − E, the state gas (the SDK's plannedGas.total less .execution). E elsewhere.
+    let T;
     let guardRefused = null;
     if (guard) {
       assert.ok(p.guard, `gas/model.json has no ${schedule} guard terms`);
-      const ge = guardCost(schedule === "prague" ? p.guard.constants : p.guard.split.executionGas, guard);
+      const ge = guardCost(p.guard.split ? p.guard.split.executionGas : p.guard.constants, guard);
       const gk = guardCost(p.guard.kernel, guard);
       E = Math.round(estimate(exec, actions, firstWrite) + ge);
       K = Math.round(estimate(kernel, actions, firstWrite) + gk);
+      T = p.split ? Math.round(estimate(p.constants, actions, firstWrite) + guardCost(p.guard.constants, guard)) : E;
       for (const k of ["maxReadSetPrincipals", "maxReadSetPositions", "maxReadCount"]) assert.ok(Number.isInteger(L[k]), `planning.limits.${k} is missing`);
       guardRefused = guard.principals > L.maxReadSetPrincipals ? "maxReadSetPrincipals"
         : guard.positions > L.maxReadSetPositions ? "maxReadSetPositions"
@@ -295,6 +322,7 @@ export function planner(model, schedule) {
     } else {
       E = Math.round(estimate(exec, actions, firstWrite));
       K = Math.round(estimate(kernel, actions, firstWrite));
+      T = p.split ? Math.round(estimate(p.constants, actions, firstWrite)) : E;
     }
     const V = visible(E, K, q);
     const bodyBytes = actions.reduce((s, a) => s + (a.kind === "publish" ? a.bytes : 0), 0);
@@ -303,7 +331,10 @@ export function planner(model, schedule) {
       : q.binds > L.maxBindsPerPublication ? "maxBindsPerPublication"
       : bodyBytes > L.maxBodyBytesPerPublication ? "maxBodyBytesPerPublication"
       : guardRefused ?? (Math.max(E, V) > budget ? "gas" : null);
-    return { fits: refused === null, refused, E, K, V, budget, bodyBytes, ...q };
+    // planned: the gas a sender gives the publication's call under the plan, max(E, V), plus the state gas T − E where
+    // the profile splits it off (never below max(E, V))
+    const planned = Math.max(E, V) + Math.max(0, T - E);
+    return { fits: refused === null, refused, E, K, V, T, planned, budget, bodyBytes, ...q };
   }
 
   /** The largest k (0 when none) for which `shape(k)` is planned, checking every k from 1 (shapes need not be monotone);
@@ -318,7 +349,7 @@ export function planner(model, schedule) {
     return best;
   }
 
-  return { quote, check, largest, visible, prefixNeed, budget };
+  return { quote, check, largest, visible, prefixNeed, budget, txGasCap: cap };
 }
 
 // ---- the shapes of test/integration/FloorPlan.t.sol ------------------------------------------------------------------
@@ -480,13 +511,20 @@ export const DEPTH_CASES = {
 /** The search stops here; a case that still fits is reported with `reachedSearchLimit`. */
 export const DEPTH_SEARCH_LIMIT = 4096;
 
-/** Per schedule and case, the deepest path one publication of ONE such statement is planned for by the rule (the
+/** The caps a pair without a protocol cap is planned at (`planning.txGasCapBySchedule["<pair>"].plannedAt`): the first
+ *  is the one the vectors' `schedules["<pair>"]` and `deepestPaths["<pair>"]` use and test/integration/FloorPlan.t.sol
+ *  proves. null for a pair whose cap is the protocol's. */
+export const plannedCaps = (model, pair) => model.planning.txGasCapBySchedule?.[pair]?.plannedAt ?? null;
+/** The cap the vectors plan a pair at: the protocol's, else the first planned cap. */
+const vectorCap = (model, pair) => plannedCaps(model, pair)?.[0];
+
+/** Per pair and case, the deepest path one publication of ONE such statement is planned for by the rule (the
  *  principal has written before), with the rule's figures there and at one word more. The tagLevel terms are measured
  *  on 2-word and 6-word topics and validated to 64 words; past that the figure is the model's straight line. */
 export function deepestPaths(model) {
   const out = {};
   for (const schedule of Object.keys(model.profiles)) {
-    const pl = planner(model, schedule);
+    const pl = planner(model, schedule, { txGasCap: vectorCap(model, schedule) });
     const rows = {};
     for (const [name, c] of Object.entries(DEPTH_CASES)) {
       const at = (depth) => pl.check([{ kind: "bind", cost: c.cost, first: true, levels: depth > 1 ? Object.fromEntries(c.levels.map((k) => [k, depth - 1])) : {} }]);
@@ -505,32 +543,53 @@ export function deepestPaths(model) {
   return out;
 }
 
-/** test/vectors/floor-plan.json: per schedule and shape, the largest planned count and the rule's figures for it and for
- *  one unit more (which the rule must refuse, or which exceeds the action limit). */
-export function planVectors(model) {
-  const out = { schema: "efs/vectors/floor-plan/1", note: "Written by tools/release.mjs from gas/model.json with tools/gas-plan.mjs (the planning rule); read by test/integration/FloorPlan.t.sol, which builds each shape at `k`, checks the kernel's quote equals `prefixFloor`/`finalReserve`, and proves the publication admitted under the per-transaction cap.", schedules: {} };
-  for (const schedule of Object.keys(model.profiles)) {
-    const pl = planner(model, schedule);
-    const rows = {};
-    for (const [name, s] of Object.entries(shapes(model))) {
-      const max = Math.floor(model.planning.limits.maxActions / s.units);
-      const opt = (j) => (s.guard ? { guard: s.guard(j) } : {});
-      // a shape with `fixedK` is checked at that size only (it must be planned); it has no "one unit more"
-      const k = s.fixedK ?? pl.largest(s.of, max, s.guard);
-      assert.ok(k > 0, `${schedule} ${name}: the rule plans no publication of this shape`);
-      const at = pl.check(s.of(k), opt(k));
-      if (s.fixedK) assert.ok(at.fits, `${schedule} ${name}: the fixed size ${k} is not planned (${at.refused})`);
-      const next = !s.fixedK && (k + 1) * s.units <= model.planning.limits.maxActions ? pl.check(s.of(k + 1), opt(k + 1)) : null;
-      if (next) assert.equal(next.fits, false, `${schedule} ${name}: k + 1 planned, so k is not the largest`);
-      const pick = (c) => ({ E: c.E, K: c.K, V: c.V, prefixFloor: c.prefixFloor, finalReserve: c.finalReserve, freshSlots: c.freshSlots, rewrites: c.rewrites });
-      const guardOf = (j) => (s.guard ? { guard: s.guard(j), guardBytes: guardBytes(s.guard(j)) } : {});
-      rows[name] = {
-        what: s.what, units: s.units, ...(s.depth ? { depth: s.depth } : {}), k, actions: k * s.units, budget: at.budget, ...pick(at), ...guardOf(k),
-        next: next ? { k: k + 1, refused: next.refused, ...pick(next), ...guardOf(k + 1) } : { k: k + 1, refused: s.fixedK ? "fixedK" : "maxActions" },
-      };
-    }
-    out.schedules[schedule] = rows;
+/** The rows of one pair at one cap: per shape, the largest planned count and the rule's figures for it and for one
+ *  unit more (which the rule must refuse, or which exceeds the action limit). */
+function planRows(model, pair, txGasCap) {
+  const pl = planner(model, pair, { txGasCap });
+  const rows = {};
+  for (const [name, s] of Object.entries(shapes(model))) {
+    const max = Math.floor(model.planning.limits.maxActions / s.units);
+    const opt = (j) => (s.guard ? { guard: s.guard(j) } : {});
+    // a shape with `fixedK` is checked at that size only (it must be planned); it has no "one unit more"
+    const k = s.fixedK ?? pl.largest(s.of, max, s.guard);
+    assert.ok(k > 0, `${pair} ${name}: the rule plans no publication of this shape`);
+    const at = pl.check(s.of(k), opt(k));
+    if (s.fixedK) assert.ok(at.fits, `${pair} ${name}: the fixed size ${k} is not planned (${at.refused})`);
+    const next = !s.fixedK && (k + 1) * s.units <= model.planning.limits.maxActions ? pl.check(s.of(k + 1), opt(k + 1)) : null;
+    if (next) assert.equal(next.fits, false, `${pair} ${name}: k + 1 planned, so k is not the largest`);
+    const pick = (c) => ({ E: c.E, K: c.K, V: c.V, ...(c.T !== c.E ? { T: c.T } : {}), planned: c.planned, prefixFloor: c.prefixFloor, finalReserve: c.finalReserve, freshSlots: c.freshSlots, rewrites: c.rewrites });
+    const guardOf = (j) => (s.guard ? { guard: s.guard(j), guardBytes: guardBytes(s.guard(j)) } : {});
+    rows[name] = {
+      what: s.what, units: s.units, ...(s.depth ? { depth: s.depth } : {}), k, actions: k * s.units, budget: at.budget, ...pick(at), ...guardOf(k),
+      next: next ? { k: k + 1, refused: next.refused, ...pick(next), ...guardOf(k + 1) } : { k: k + 1, refused: s.fixedK ? "fixedK" : "maxActions" },
+    };
   }
+  return rows;
+}
+
+/** test/vectors/floor-plan.json (efs/vectors/floor-plan/2): per (target, schedule) pair, keyed "<target>/<schedule>",
+ *  and shape, the largest planned count and the rule's figures for it and for one unit more (which the rule must
+ *  refuse, or which exceeds the action limit). `txGasCap` names the cap each pair's rows are planned at; a pair whose
+ *  cap is a parameter (shanghai/shanghai) is planned at the first of its `plannedAt` caps there, and at every one of
+ *  them under `caps`. `deepestPaths` is per pair too, at the same cap. */
+export function planVectors(model) {
+  const out = {
+    schema: "efs/vectors/floor-plan/2",
+    note: "Written by tools/release.mjs from gas/model.json with tools/gas-plan.mjs (the planning rule); read by test/integration/FloorPlan.t.sol, which builds each shape at `k`, checks the kernel's quote equals `prefixFloor`/`finalReserve`, proves the publication admitted under the per-transaction cap, and sends it with the gas the planning rule gives a sender: max(E, V) scaled by 100 / (100 − `headroomPercent`) must admit it (the model's error is inside the headroom; on a pair that splits state gas off, plus the state gas the publication measures). `planned` is max(E, V), plus the model's state gas T − E on such a pair (T, the model's whole gas, is given only there); sent with exactly `planned` a shape is admitted or the test logs the least gas that admits it. Every map is keyed by (target, schedule) pair, \"<target>/<schedule>\" (tools/targets.mjs): schedules, txGasCap, caps and deepestPaths.",
+    headroomPercent: model.planning.headroomPercent,
+    txGasCap: {},
+    schedules: {},
+  };
+  const caps = {};
+  for (const pair of Object.keys(model.profiles)) {
+    const at = plannedCaps(model, pair);
+    const cap = at ? at[0] : txGasCapOf(model, pair);
+    out.txGasCap[pair] = cap;
+    out.schedules[pair] = planRows(model, pair, at ? cap : undefined);
+    if (at) caps[pair] = Object.fromEntries(at.map((c) => [String(c), c === cap ? out.schedules[pair] : planRows(model, pair, c)]));
+  }
+  if (Object.keys(caps).length) out.caps = caps;
   out.deepestPaths = deepestPaths(model);
   return out;
 }

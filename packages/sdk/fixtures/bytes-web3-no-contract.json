@@ -1,8 +1,8 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
+  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
   "case": "bytes-web3-no-contract",
-  "note": "readBytes on the seed's web3:// file, whose locator names the zero address: UNAVAILABLE (no contract)",
+  "note": "readBytes on the seed's web3:// file at a locator naming the zero address, no other locations: UNAVAILABLE (no contract)",
   "result": {
     "kind": "efs.bytes.range",
     "offset": {

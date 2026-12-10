@@ -1,8 +1,8 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
+  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
   "case": "bytes-external-unsupported",
-  "note": "readBytes on a web3:// location on another chain (the client has RPC endpoints for its own chain only)",
+  "note": "readBytes on a web3:// location on another chain (the client has RPC endpoints for its own chain only), no other locations",
   "result": {
     "kind": "efs.bytes.range",
     "offset": {
@@ -17,11 +17,6 @@
         "location": "web3",
         "outcome": "FAILED",
         "detail": "UNSUPPORTED_LOCATOR: web3:// on chain 1; this client has RPC endpoints for chain 31337 only"
-      },
-      {
-        "location": "web3://0x0000000000000000000000000000000000000000:31337",
-        "outcome": "FAILED",
-        "detail": "no contract at 0x0000000000000000000000000000000000000000"
       }
     ],
     "evidence": {

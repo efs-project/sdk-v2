@@ -1,8 +1,8 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
+  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
   "case": "open-span",
-  "note": "openFile on a 20,000-byte span-tree file (docs/big.bin)",
+  "note": "openFile on a 20,000-byte span-tree file (big.bin)",
   "result": {
     "kind": "efs.open",
     "status": "PRESENT",
@@ -28,15 +28,15 @@
     "basis": {
       "chainId": 31337,
       "blockNumber": {
-        "$efs:bigint": "81"
+        "$efs:bigint": "80"
       },
-      "blockHash": "0x164b0f7e9b01aaf045ddcee8701fe0505ce9eee44751c2a11de88d7ab369564e",
+      "blockHash": "0xc64f0b36aac1ea8bdc93edcac0710423f47dfbbee2cd540da21ad93472a557c7",
       "timestamp": {
-        "$efs:bigint": "1796772382"
+        "$efs:bigint": "1796862770"
       },
-      "executionSet": "0x2495e81e58aa832b8e001ab8aec5f87c2ba56c19f5f4cf8914c0571e691252a4",
+      "executionSet": "0x0475ba325b7d3c4416aac106785e16585fdb06fc812fb4c11088a56954bcada2",
       "admissions": {
-        "$efs:bigint": "33"
+        "$efs:bigint": "31"
       },
       "endpoint": "local fixture"
     },
@@ -45,7 +45,7 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 1
+          "ms": 0
         },
         {
           "endpoint": "local fixture",

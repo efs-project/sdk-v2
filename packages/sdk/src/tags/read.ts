@@ -13,7 +13,7 @@
 // things already returned, up to a bound, past which `dedup` says BOUNDED). Per-call bounds come from the gas model's
 // `reads` section (page × Lens per view, rows and entries per call), so no call is too big for an endpoint.
 import { decodeFunctionResult, encodeFunctionData, hexToBytes, keccak256 } from "viem";
-import { gasPlanFor } from "../actions/split.js";
+import { feeScheduleOf } from "../actions/split.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type RpcOutcome, throttled } from "../chain/rpc.js";
@@ -347,16 +347,15 @@ export function refusal(code: number): { status: "UNKNOWN" | "INVALID"; reason: 
   };
 }
 
-/** The gas model's read bounds for this deployment's schedule. */
+/** The gas model's read bounds for this deployment's (target, schedule) pair; prague/prague's when it has none. */
 /** @internal */
-export function bounds(efs: Efs): (typeof GAS_READS.recommended)["prague"] {
-  const g = gasPlanFor(efs.deployment);
-  const schedule = g.ok ? g.model.schedule : "prague";
+export function bounds(efs: Efs): (typeof GAS_READS.recommended)["prague/prague"] {
+  const pair = feeScheduleOf(efs.deployment)?.pair;
   const rec = GAS_READS.recommended as unknown as Record<
     string,
-    (typeof GAS_READS.recommended)["prague"]
+    (typeof GAS_READS.recommended)["prague/prague"]
   >;
-  return rec[schedule] ?? GAS_READS.recommended.prague;
+  return (pair !== undefined ? rec[pair] : undefined) ?? GAS_READS.recommended["prague/prague"];
 }
 
 /** @internal */

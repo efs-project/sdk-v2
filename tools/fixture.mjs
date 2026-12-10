@@ -32,7 +32,7 @@ export function up(name, { ttlSeconds = 900 } = {}) {
       "--name",
       name,
       "--artifacts",
-      join(VENDOR, "artifacts"),
+      join(VENDOR, "artifacts", "prague"),
       "--state-dir",
       stateDir,
       "--ttl",

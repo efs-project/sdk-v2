@@ -1,28 +1,28 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "382ca334ee3753d3097e6afe125700105f9f2551",
+  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
   "case": "reconcile-committed",
   "note": "writer.reconcile() after the lost response",
   "result": {
     "kind": "efs.reconcile",
-    "planId": "0xf4dce5033f1df2481fae6f848d1b405df702e184a038d47c24a0778cbdf470ec",
+    "planId": "0x5e5beffd8b0c8852046899089717b81340160f810ced9ffe892574273e78c10f",
     "outcome": "COMMITTED",
     "final": false,
     "publication": {
-      "$efs:bigint": "8"
+      "$efs:bigint": "7"
     },
     "basis": {
       "chainId": 31337,
       "blockNumber": {
-        "$efs:bigint": "82"
+        "$efs:bigint": "81"
       },
-      "blockHash": "0xf244d4f046ff63bd38ee7d99d70516cf74b4e6820df33ce7e3501507dd41712b",
+      "blockHash": "0xaca180b88a2f2449df21bf4d6014848b4b8571cfb7e43a01d388d18ce33423ee",
       "timestamp": {
-        "$efs:bigint": "1796772383"
+        "$efs:bigint": "1796862771"
       },
-      "executionSet": "0x2495e81e58aa832b8e001ab8aec5f87c2ba56c19f5f4cf8914c0571e691252a4",
+      "executionSet": "0x0475ba325b7d3c4416aac106785e16585fdb06fc812fb4c11088a56954bcada2",
       "admissions": {
-        "$efs:bigint": "38"
+        "$efs:bigint": "36"
       },
       "endpoint": "local fixture"
     }

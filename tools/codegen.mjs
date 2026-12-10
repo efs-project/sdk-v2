@@ -16,6 +16,8 @@ const lock = JSON.parse(readFileSync(join(ROOT, "protocol-inputs/lock.json"), "u
 const read = (p) => readFileSync(join(IN, p), "utf8");
 const json = (p) => JSON.parse(read(p));
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+/** The target the SDK's ABIs and sample deployment are read from (contracts tools/targets.mjs DEFAULT_TARGET). */
+const DEFAULT_TARGET = "prague";
 
 /** The contracts the SDK calls, and the export names it uses for their ABIs. */
 const ABIS = {
@@ -47,10 +49,20 @@ const files = {};
 
 // ---- ABIs (functions, events and errors exactly as compiled)
 {
-  const inputs = Object.values(ABIS).map((n) => `artifacts/${n}.json`);
+  // The build-targets release (contracts e51cfe9 item 92): artifacts/<target>/. An ABI is one interface whatever the
+  // EVM it was compiled for, so codegen reads the default target's and refuses a release where another target's differs.
+  const targets = Object.keys(json("compat/targets.json"));
+  if (!targets.includes(DEFAULT_TARGET))
+    throw new Error(`codegen: compat/targets.json has no ${DEFAULT_TARGET} target`);
+  const inputs = Object.values(ABIS).map((n) => `artifacts/${DEFAULT_TARGET}/${n}.json`);
   let src = header(inputs);
   for (const [exp, name] of Object.entries(ABIS)) {
-    const abi = json(`artifacts/${name}.json`).abi;
+    const abi = json(`artifacts/${DEFAULT_TARGET}/${name}.json`).abi;
+    for (const t of targets)
+      if (JSON.stringify(json(`artifacts/${t}/${name}.json`).abi) !== JSON.stringify(abi))
+        throw new Error(
+          `codegen: ${name}'s ABI on target ${t} is not its ABI on ${DEFAULT_TARGET}`,
+        );
     src += `/** ${name} ABI (${abi.length} entries). */\nexport const ${exp} = ${literal(abi)} as const;\n\n`;
   }
   // Every custom error across all artifacts, deduplicated by signature, for revert decoding.
@@ -104,7 +116,7 @@ const files = {};
 // Nothing here is typed by hand. Every hashed id is re-derived from its preimage, and the purposes are cross-checked
 // against how the deployment's own seed and index use them, so a wrong or drifted constant fails codegen.
 {
-  const dep = json("release/efs-deployment.json");
+  const dep = json(`release/${DEFAULT_TARGET}/efs-deployment.json`);
   const rel = json("release/release.json");
   const c = rel.constants;
   if (!c) throw new Error("codegen: release.json has no `constants`");
@@ -118,9 +130,13 @@ const files = {};
     Object.entries(c.purposes).map(([k, v]) => [k, hashed(`purpose ${k}`, v)]),
   );
   const vocabId = hashed("status vocabulary", c.status);
-  const profileVocab = rel.profiles?.statusVocabularyId;
-  if (profileVocab && profileVocab.toLowerCase() !== vocabId)
-    throw new Error("codegen: constants.status.id disagrees with profiles.statusVocabularyId");
+  if (rel.schema !== "efs-contracts-release/2")
+    throw new Error(
+      "codegen: release.json is not efs-contracts-release/2 (the build-targets release)",
+    );
+  const profileVocab = rel.shared?.statusVocabularyId;
+  if (typeof profileVocab !== "string" || profileVocab.toLowerCase() !== vocabId)
+    throw new Error("codegen: constants.status.id disagrees with shared.statusVocabularyId");
 
   // Cross-check HEAD and FOLDER against the deployment's seed and index (the derivation codegen used before).
   const ZERO = `0x${"0".repeat(64)}`;
@@ -155,7 +171,7 @@ const files = {};
     throw new Error("codegen: constants.files.mediaType.maxLength is missing");
   let src = header([
     "release/release.json",
-    "release/efs-deployment.json",
+    "release/prague/efs-deployment.json",
     "test/vectors/topics.json",
     "test/vectors/numbers.json",
     "test/vectors/names.json",
@@ -280,24 +296,14 @@ const files = {};
   files["constants.ts"] = src;
 }
 
-// ---- Gas model (release.json gasModel, efs-gas-model/2; an edition may still carry /1): planning constants per fee
-// schedule. Every row the
-// splitter prices is required, so a renamed or missing row fails codegen instead of pricing an action at zero.
+// ---- Gas model (release.json gasModel, efs-gas-model/3, the build-targets release, contracts e51cfe9 item 95):
+// planning constants per (target, schedule) pair, keyed "<target>/<schedule>". Every row the splitter prices is
+// required, so a renamed or missing row fails codegen instead of pricing an action at zero.
 {
-  const releaseOf = (dir) => JSON.parse(readFileSync(join(dir, "release/release.json"), "utf8"));
-  const gasModelOf = (release, where) => {
-    const gm = release.gasModel;
-    // /2 (contracts 615b511, the first-use release) adds per-kind first-use terms and the later-probe term; /1 (an
-    // edition measured before it) has neither, and its `fixed` carries one median first use: its own formula.
-    if (gm?.schema !== "efs-gas-model/2" && gm?.schema !== "efs-gas-model/1")
-      throw new Error(`codegen: ${where}release.json has no efs-gas-model/2 (or /1) gasModel`);
-    return gm;
-  };
-  const mainRelease = releaseOf(IN);
-  const g = gasModelOf(mainRelease, "");
-  if (g.schema !== "efs-gas-model/2")
+  const g = json("release/release.json").gasModel;
+  if (g?.schema !== "efs-gas-model/3")
     throw new Error(
-      "codegen: the main snapshot's gas model must be efs-gas-model/2 (the first-use release)",
+      "codegen: release.json gasModel is not efs-gas-model/3 (the build-targets release)",
     );
   const ROWS = [
     "fixed",
@@ -423,7 +429,7 @@ const files = {};
       keys: Object.fromEntries(FIRST_KEYS.map((k) => [k, f[k]])),
     };
   };
-  const constants = (where, c, version) => {
+  const constants = (where, c) => {
     for (const k of [...ROWS, ...TIERS])
       if (typeof c?.[k] !== "number" || !Number.isFinite(c[k]))
         throw new Error(`codegen: gasModel ${where}.${k} must be a number`);
@@ -435,19 +441,15 @@ const files = {};
     const tl = c.tagLevel ?? {};
     for (const k of TAG_LEVELS)
       if (typeof tl[k] !== "number") throw new Error(`codegen: gasModel ${where}.tagLevel.${k}`);
-    if (version === 2 && (typeof c.laterProbe !== "number" || !Number.isFinite(c.laterProbe)))
+    if (typeof c.laterProbe !== "number" || !Number.isFinite(c.laterProbe))
       throw new Error(`codegen: gasModel ${where}.laterProbe must be a number`);
     return Object.fromEntries([
       ...ROWS.map((k) => [k, c[k]]),
       ...TIERS.map((k) => [k, c[k]]),
       ["publishNew", pn],
       ["tagLevel", Object.fromEntries(TAG_LEVELS.map((k) => [k, tl[k]]))],
-      ...(version === 2
-        ? [
-            ["first", firstOf(where, c.first, pn)],
-            ["laterProbe", c.laterProbe],
-          ]
-        : []),
+      ["first", firstOf(where, c.first, pn)],
+      ["laterProbe", c.laterProbe],
     ]);
   };
   // The kernel's floor inputs, per schedule: every field the planning rule reads is required (formula 3, contracts
@@ -478,7 +480,7 @@ const files = {};
     ]),
   ];
   const FLOOR_FORMULA = 3;
-  const floorOf = (where, f, version) => {
+  const floorOf = (where, f) => {
     const num = (path, v) => {
       if (typeof v !== "number" || !Number.isFinite(v))
         throw new Error(`codegen: gasModel ${where}.${path} must be a number`);
@@ -513,28 +515,27 @@ const files = {};
       },
       dispatchOverhead: num("dispatchOverhead", f?.dispatchOverhead),
       types,
-      kernel: constants(`${where}.kernel`, f?.kernel, version),
+      kernel: constants(`${where}.kernel`, f?.kernel),
     };
   };
-  // Every schedule a snapshot's gas model carries, read from `dir` (the main snapshot, or an edition's).
-  const schedulesFrom = (dir, g) => {
-    const version = g.schema === "efs-gas-model/2" ? 2 : 1;
+  // Every (target, schedule) pair the gas model prices, with its per-transaction cap.
+  const pairsFrom = (g) => {
     // The fitted model itself (gas/model.json, committed to by release.json gasModel.sha256): the under-prediction
     // maxima the headroom check reads and the list tiers' rule, which the release's copy does not carry.
-    const modelBytes = readFileSync(join(dir, g.path ?? "gas/model.json"));
+    const modelBytes = readFileSync(join(IN, g.path ?? "gas/model.json"));
     if (`0x${createHash("sha256").update(modelBytes).digest("hex")}` !== g.sha256)
       throw new Error(
         "codegen: gas/model.json is not the model release.json gasModel.sha256 commits to",
       );
     const model = JSON.parse(modelBytes.toString("utf8"));
+    if (model.schema !== "efs-gas-model/3")
+      throw new Error("codegen: gas/model.json is not efs-gas-model/3");
     const pct = (where, v) => {
       if (typeof v !== "number" || !Number.isFinite(v))
         throw new Error(`codegen: gas/model.json ${where} must be a number`);
       return v;
     };
-    const fees =
-      JSON.parse(readFileSync(join(dir, "test/vectors/gas-schedules.json"), "utf8")).schedules ??
-      {};
+    const fees = json("test/vectors/gas-schedules.json").schedules ?? {};
     const freshSlotOf = (name) => {
       const f = fees[name]?.freshSlot;
       if (typeof f?.executionGas !== "number")
@@ -543,17 +544,35 @@ const files = {};
         );
       return { executionGas: f.executionGas, stateGas: f.stateGas ?? 0 };
     };
+    const caps = g.planning?.txGasCapBySchedule ?? {};
     const schedules = {};
-    for (const [name, sch] of Object.entries(g.schedules ?? {})) {
+    for (const [name, sch] of Object.entries(g.pairs ?? {})) {
+      if (name !== `${sch.target}/${sch.schedule}`)
+        throw new Error(
+          `codegen: gasModel pair ${name} is not "<target>/<schedule>" of its own fields`,
+        );
       if (!Array.isArray(sch.hardforks) || !sch.hardforks.length)
-        throw new Error(`codegen: gasModel schedule ${name} names no hardforks`);
+        throw new Error(`codegen: gasModel pair ${name} names no hardforks`);
+      // The pair's per-transaction cap (planning.txGasCapBySchedule): a number under EIP-7825, or null where the cap
+      // is the chain's own limit, a parameter the deployment document must state (shanghai).
+      const cap = caps[name];
+      if (
+        typeof cap?.parameter !== "boolean" ||
+        (cap.parameter ? cap.cap !== null : typeof cap.cap !== "number")
+      )
+        throw new Error(
+          `codegen: gasModel.planning.txGasCapBySchedule.${name} needs cap and parameter`,
+        );
       schedules[name] = {
+        target: sch.target,
+        schedule: sch.schedule,
         hardforks: sch.hardforks,
-        constants: constants(`${name}.constants`, sch.constants, version),
+        txGasCap: cap.cap,
+        constants: constants(`${name}.constants`, sch.constants),
         ...(sch.executionGas
-          ? { executionGas: constants(`${name}.executionGas`, sch.executionGas, version) }
+          ? { executionGas: constants(`${name}.executionGas`, sch.executionGas) }
           : {}),
-        floor: floorOf(`${name}.floor`, sch.floor, version),
+        floor: floorOf(`${name}.floor`, sch.floor),
         // The all-gas error; where the cap counts execution gas only (amsterdam), the execution error the cap
         // condition is tested against (gas/model.json planning.headroomCovers).
         maxAbsErrorPercent: sch.maxAbsErrorPercent,
@@ -563,13 +582,13 @@ const files = {};
         // The largest under-prediction (predicted below measured): what the cap condition is checked against, all gas
         // where the cap counts all gas, execution gas where it counts execution only (gas/model.json method.maxima).
         maxUnderErrorPercent: pct(
-          `profiles.${name}.maxUnderErrorPercent`,
+          `profiles["${name}"].maxUnderErrorPercent`,
           model.profiles?.[name]?.maxUnderErrorPercent,
         ),
         ...(sch.executionGas
           ? {
               maxUnderExecutionErrorPercent: pct(
-                `profiles.${name}.maxUnderExecutionErrorPercent`,
+                `profiles["${name}"].maxUnderExecutionErrorPercent`,
                 model.profiles?.[name]?.maxUnderExecutionErrorPercent,
               ),
             }
@@ -606,52 +625,22 @@ const files = {};
     }
     return { model, schedules, freshSlotOf };
   };
-  const { model, schedules, freshSlotOf } = schedulesFrom(IN, g);
-  if (!schedules.prague) throw new Error("codegen: gasModel has no prague schedule");
-  // Editions (tools/inputs.mjs sync-edition): the same contracts built for an older EVM. One may add only the fee
-  // schedule it is named after, and only when its ABIs, errors and constants are the main snapshot's, so nothing but
-  // gas data differs between the build the SDK was generated from and the one an edition's chains run.
-  const editionReads = {};
-  const editionFresh = {};
-  const editionNotes = [];
-  for (const [name, e] of Object.entries(lock.editions ?? {})) {
-    const dir = join(ROOT, "protocol-inputs/editions", name);
-    const er = releaseOf(dir);
-    for (const k of ["abi", "errors", "constants"])
-      if (JSON.stringify(er[k]) !== JSON.stringify(mainRelease[k]))
-        throw new Error(
-          `codegen: edition ${name}'s release.json ${k} is not the main snapshot's: an edition may differ in gas data only`,
-        );
-    const eg = gasModelOf(er, `edition ${name} `);
-    const es = schedulesFrom(dir, eg);
-    if (schedules[name])
-      throw new Error(`codegen: edition ${name} names a schedule the main snapshot already has`);
-    if (!es.schedules[name])
-      throw new Error(`codegen: edition ${name}'s gas model has no ${name} schedule`);
-    if (!eg.reads?.recommended?.[name])
-      throw new Error(`codegen: edition ${name}'s gasModel.reads has no ${name} bounds`);
-    schedules[name] = es.schedules[name];
-    editionReads[name] = eg.reads.recommended[name];
-    const f = es.freshSlotOf(name);
-    editionFresh[name] = f.executionGas + f.stateGas;
-    editionNotes.push(
-      `// edition ${name}: contracts ${e.commit} · inputs: ${["release/release.json", "gas/model.json", "test/vectors/gas-schedules.json"].map((p) => `${p}@${e.files[p]?.slice(0, 12) ?? "?"}`).join(", ")}\n`,
-    );
-  }
-  const env = g.envelope ?? {};
-  if (typeof env.txGasCap !== "number" || typeof env.headroomPercent !== "number")
-    throw new Error("codegen: gasModel.envelope needs txGasCap and headroomPercent");
+  const { model, schedules, freshSlotOf } = pairsFrom(g);
+  if (!schedules["prague/prague"]) throw new Error("codegen: gasModel has no prague/prague pair");
+  // One pair per schedule: a deployment document written before efs-deployment/2 names a schedule and no target, and
+  // the SDK maps it to its pair only while that is unambiguous.
+  const bySchedule = Object.groupBy(Object.values(schedules), (p) => p.schedule);
+  for (const [name, ps] of Object.entries(bySchedule))
+    if (ps.length !== 1)
+      throw new Error(
+        `codegen: schedule ${name} is priced on ${ps.length} pairs; the SDK maps one`,
+      );
   let src = header(["release/release.json", "gas/model.json", "test/vectors/gas-schedules.json"]);
-  src = src.replace(/\n$/, `\n${editionNotes.join("")}`);
   src +=
-    "/**\n * The contracts' fitted gas model, by fee schedule (release.json gasModel). Planning only; eth_estimateGas on\n * the exact call decides before sending. `executionGas` is set where the per-transaction cap counts execution gas\n * only (then `constants`, all gas, must also fit the block). Never apply one schedule's constants to another.\n */\n";
+    "/**\n * The contracts' fitted gas model, by (target, schedule) pair, keyed \"<target>/<schedule>\" (release.json gasModel,\n * efs-gas-model/3). Planning only; eth_estimateGas on the exact call decides before sending. `executionGas` is set\n * where the per-transaction cap counts execution gas only (then `constants`, all gas, must also fit the block).\n * `txGasCap` null: the cap is the chain's own limit, which the deployment document states. Never apply one pair's\n * constants to another.\n */\n";
   src += `export const GAS_SCHEDULES = ${literal(schedules)} as const;\n\n`;
-  src +=
-    "/** The per-transaction gas cap (EIP-7825) and the planning headroom the contracts use. */\n";
-  src += `export const GAS_ENVELOPE = ${literal({ txGasCap: env.txGasCap, headroomPercent: env.headroomPercent })} as const;\n\n`;
   const pl = g.planning;
   if (
-    typeof pl?.txGasCap !== "number" ||
     typeof pl?.headroomPercent !== "number" ||
     typeof pl?.limits?.maxActions !== "number" ||
     typeof pl?.limits?.maxBindsPerPublication !== "number" ||
@@ -661,11 +650,11 @@ const files = {};
     !Number.isInteger(pl?.limits?.maxReadCount)
   )
     throw new Error(
-      "codegen: gasModel.planning needs txGasCap, headroomPercent and limits (the read-set limits included)",
+      "codegen: gasModel.planning needs headroomPercent and limits (the read-set limits included)",
     );
   src +=
-    "/** The planning rule (gas/model.json planning): inside `limits`, and max(E, V) ≤ ⌊txGasCap × (100 − headroomPercent) / 100⌋. */\n";
-  src += `export const GAS_PLANNING = ${literal({ txGasCap: pl.txGasCap, headroomPercent: pl.headroomPercent, limits: pl.limits })} as const;\n\n`;
+    "/** The planning rule (gas/model.json planning): inside `limits`, and max(E, V) ≤ ⌊txGasCap × (100 − headroomPercent) / 100⌋. `txGasCap` is EIP-7825's (the prague/prague pair's), the default for a document that states no cap. */\n";
+  src += `export const GAS_PLANNING = ${literal({ txGasCap: schedules["prague/prague"].txGasCap, headroomPercent: pl.headroomPercent, limits: pl.limits })} as const;\n\n`;
   const ll = model.laterLists;
   if (!Number.isInteger(ll?.shortTierMaxEntries) || !Number.isInteger(ll?.claimEntries))
     throw new Error(
@@ -711,21 +700,22 @@ const files = {};
     "/** A roll-up list holding one of `entries`, or a multiple of `entriesMultipleOf` (zero included), takes a fresh word on its next append: price that append as new. */\n";
   src += `export const GAS_TAG_LISTS = ${literal({ priceAsNew: { entries: pan.entries, entriesMultipleOf: pan.entriesMultipleOf } })} as const;\n\n`;
   const rd = g.reads;
-  if (typeof rd?.callGasCap !== "number" || !rd?.recommended?.prague)
-    throw new Error("codegen: gasModel.reads needs callGasCap and recommended bounds");
+  if (
+    typeof rd?.callGasCap !== "number" ||
+    Object.keys(schedules).some((pair) => !rd?.recommended?.[pair])
+  )
+    throw new Error(
+      "codegen: gasModel.reads needs callGasCap and recommended bounds for every pair",
+    );
   src +=
     "/** The topic readers' bounds (gas/model.json reads): page × Lens per view, rows per call and entries read per call, keeping one call under callGasCap. */\n";
-  src += `export const GAS_READS = ${literal({ callGasCap: rd.callGasCap, marginPercent: rd.marginPercent, recommended: { ...rd.recommended, ...editionReads } })} as const;\n\n`;
+  src += `export const GAS_READS = ${literal({ callGasCap: rd.callGasCap, marginPercent: rd.marginPercent, recommended: rd.recommended })} as const;\n\n`;
   // What a fresh storage slot costs on each schedule (execution + state gas): the chain's own pricing, which the
   // fee-schedule check measures to confirm the deployment document's schedule (src/chain/schedule.ts).
   const fresh = {};
-  for (const name of Object.keys(schedules)) {
-    if (editionFresh[name] !== undefined) {
-      fresh[name] = editionFresh[name];
-      continue;
-    }
-    const f = freshSlotOf(name);
-    fresh[name] = f.executionGas + f.stateGas;
+  for (const { schedule } of Object.values(schedules)) {
+    const f = freshSlotOf(schedule);
+    fresh[schedule] = f.executionGas + f.stateGas;
   }
   src +=
     "/** A fresh storage slot's whole price (execution + state gas) per fee schedule (test/vectors/gas-schedules.json). */\n";
@@ -738,10 +728,7 @@ const files = {};
   let src = header([]);
   src +=
     "/** The contracts commit (and, once release pinning starts, the release digest) this SDK build was generated from. */\n";
-  const editions = Object.fromEntries(
-    Object.entries(lock.editions ?? {}).map(([n, e]) => [n, e.commit]),
-  );
-  src += `export const PROTOCOL_INPUTS = ${literal({ contractsCommit: lock.contracts.commit, releaseDigest: lock.contracts.releaseDigest, ...(Object.keys(editions).length ? { editions } : {}) })} as const;\n`;
+  src += `export const PROTOCOL_INPUTS = ${literal({ contractsCommit: lock.contracts.commit, releaseDigest: lock.contracts.releaseDigest })} as const;\n`;
   files["inputs.ts"] = src;
 }
 

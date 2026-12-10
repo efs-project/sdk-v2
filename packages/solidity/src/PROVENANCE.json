@@ -3,7 +3,7 @@
   "note": "Copied byte for byte from efs-project/contracts-v2 at `commit` by tools/solidity.mjs. Do not edit.",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "615b511e2d76714bb56b94042b9fa187a8d09aab"
+    "commit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f"
   },
   "files": {
     "interfaces/Actions.sol": "a056d2894b8142e607a4d9e47bf623a009ea3edb74a9821ce00900567f1b6c50",
@@ -16,7 +16,7 @@
     "interfaces/ILedger.sol": "ace730dca541bbc770887b9cfcc6672c5e735a2f8838abefec83bd08af860873",
     "interfaces/ILedgerCommitments.sol": "89d8765c16e85f2c574565e583dda1aef555614ec4bafe8cfb1af37ae4612c89",
     "interfaces/ILedgerControl.sol": "30c58e8e4682bfedcda8ecd83ee4e2811cb185060fcc9a976051541a8c5f02e6",
-    "interfaces/ILedgerHot.sol": "1b70d70b5656436f46ff9f388895376515aef3bb533d1bf8f3b79e29881b53b5",
+    "interfaces/ILedgerHot.sol": "45fccc601d8f59d39a8f903a5c86ef862474e5d1e8ed6471b1578f412ad8a1f0",
     "interfaces/ILedgerReads.sol": "87689135a2344dd389b91612d44e8e19a3e0f03190f7d54514c2e30cccfeeb29",
     "interfaces/ILedgerViews.sol": "687ca724473d7e3e17e3ae1897492e89ccea9c3a7906952c7831da40736e2ac5",
     "interfaces/IPostingStore.sol": "f8b8f37d917745c337412839034ed35fb72cf5942ae9516e40289d59695b3ca3",

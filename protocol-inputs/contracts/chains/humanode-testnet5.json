@@ -1,0 +1,38 @@
+{
+  "schema": "efs-chain/1",
+  "chainId": 14853,
+  "name": "Humanode Testnet 5",
+  "shortName": "humanode-testnet5",
+  "target": "shanghai",
+  "schedule": "shanghai",
+  "hardfork": "shanghai",
+  "blockGasLimit": 60000000,
+  "feeModel": { "kind": "fixedBaseFee", "baseFeeWei": "715000000000000" },
+  "txGasCap": { "cap": 30000000, "protocol": false, "chainLimit": 52000000, "toolCeiling": 48000000 },
+  "calldataFloor": false,
+  "factory": { "name": "arachnid", "address": "0x4e59b44847b379578588920cA78FbF26c0B4956C", "presence": "present" },
+  "coin": { "symbol": "eHMND" },
+  "realNetwork": true,
+  "deployable": true,
+  "samplePack": "humanode-library",
+  "modules": {
+    "biomapper": {
+      "log": "0x3f2B3E471b207475519989369d5E4F2cAbd0A39F",
+      "logRuntimeHash": "0x0ab983579708e4fad917e40fe39d1bbb2d46f655090182bf2eff604aeba9642b",
+      "biomapper": "0x82309C161eD219A0f36C5915A4a3e710B1141C7C",
+      "multicall3": "0xcA11bde05977b3631167028862bE2a173976CA11"
+    }
+  },
+  "notes": {
+    "hardfork": "Humanode's EVM stops at Shanghai: no MCOPY, no transient storage, no EIP-7825 (the integration session's probe, 2026-12-01; docs/HUMANODE-TESTNET5-RUNBOOK.md)",
+    "blockGasLimit": "60,000,000 (tools/efs-deploy.mjs CHAIN_RULES before this file, read 2026-12-04; docs/HUMANODE-TESTNET5-RUNBOOK.md step 3)",
+    "feeModel": "the base fee is a constant of the runtime, changed by upgrade and not block by block: 10,000 gwei, then 4,300,000 gwei, then, since late October 2026, 715,000 gwei. A total cost can move by a large factor at any runtime upgrade",
+    "txGasCap.cap": "the planning cap this release is rehearsed and deployed with (docs/HUMANODE-TESTNET5-RUNBOOK.md: tx gas cap 30,000,000); a chain cap, not the protocol's, so the tools hold it themselves",
+    "txGasCap.chainLimit": "one transaction may carry at most 52,000,000 gas (the runtime's weight limit for a normal extrinsic), though the block is 60,000,000; eth_estimateGas there answers figures above the block limit with no error and overshoots by up to about 10%, so the node is never trusted to refuse an over-size step",
+    "txGasCap.toolCeiling": "nothing between 48,000,000 and 52,000,000 is planned until a real transaction has proved inclusion; tools/efs-deploy.mjs --tx-gas-ceiling raises it explicitly",
+    "calldataFloor": "EIP-7623 is in Prague; Humanode stops at Shanghai",
+    "factory": "Arachnid's proxy is on Testnet 5 (eth_getCode, 2026-12-04). This build's TypeRegistry admits rule instances only through Arachnid's proxy (TypeRegistry.FACTORY is a constant), so it is the factory here; the Safe singleton factory is also present",
+    "samplePack": "the PM's ruling (docs/design/compat-targets.md section 12): Testnet 5 names the Humanode library at the shared path /humanode/. A name only: no contracts tool reads it",
+    "modules.biomapper": "docs/BIOMAPPER-VOTE.md and integrations/biomapper/research/probe-2026-12-08.log on the Biomapper branch (fable/2026-12-08-biomapper): Biomapper and BiomapperLog are proxies with the same 2,148-byte code; logRuntimeHash is the proxy's own code, whose admin can change the implementation; Multicall3 answers at its usual address on Testnet 5's public RPC"
+  }
+}

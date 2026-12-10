@@ -62,15 +62,33 @@ describe("byte reads (fixture)", () => {
       expect(part.bytes).toEqual(expected.slice(offset, Math.min(20_000, offset + length)));
     }
   });
-  it("reads an external web3:// location honestly: the seed's points at the zero address, so it is UNAVAILABLE", async () => {
+  it("reads an external web3:// location honestly: the seed's names a revision its gateway serves, VERIFIED", async () => {
+    // efs-fixture-seed/6 (contracts e51cfe9): remote.txt's locator is web3://<gateway>:<chainId>/~efs/v/<revision>, an
+    // inline revision of the same file the seed publishes first; before /6 it named the zero address (UNAVAILABLE)
     const opened = await openFile(efs, { kind: "file", subject: subject("remote.txt") });
     expect(opened.status).toBe("PRESENT");
     if (opened.status !== "PRESENT") return;
     expect(opened.file.layout).toBe("external");
-    expect(opened.file.locations[0]?.uri).toMatch(/^web3:\/\//);
+    expect(opened.file.locations[0]?.uri).toMatch(
+      /^web3:\/\/0x[0-9a-fA-F]{40}:\d+\/~efs\/v\/0x[0-9a-f]{64}$/,
+    );
+    // a locator naming no gateway, with no other location tried: UNAVAILABLE, no bytes (read first: a
+    // verified read caches the bytes by their hash). With other locations on, the seed's own location for the same
+    // bytes is found and read: VERIFIED
+    const nowhereFile = {
+      ...opened.file,
+      locations: [
+        { scheme: "web3", uri: `web3://0x${"0".repeat(40)}:${efs.deployment.chainId}/remote.txt` },
+      ],
+    };
+    const nowhere = await readBytes(efs, nowhereFile, { otherLocations: false });
+    expect(nowhere.attempts[0]?.detail).toMatch(/no contract at 0x0{40}/);
+    expect((await readBytes(efs, nowhereFile)).grade).toBe("VERIFIED");
+    expect(nowhere.grade).toBe("UNAVAILABLE");
+    expect(nowhere.bytes).toBeUndefined();
     const r = await readBytes(efs, opened.file);
-    expect(r.grade).toBe("UNAVAILABLE");
-    expect(r.bytes).toBeUndefined();
+    expect(r.grade).toBe("VERIFIED");
+    expect(r.bytes?.length).toBe(Number(opened.file.size));
   });
   it("a file nobody created is ABSENT_PROVEN (the lens reader proved it), never UNKNOWN", async () => {
     const r = await openFile(efs, {

@@ -8,7 +8,7 @@
 //
 // Layout (tools/RELEASE.md "The registry"):
 //
-//   <home>/leases/<name>.json      efs-fixture-lease/1, one per instance (kind chain | gateway | ui)
+//   <home>/leases/<name>.json      efs-fixture-lease/2, one per instance (kind chain | gateway | ui)
 //   <home>/ports/<port>.json       the port claim: which lease holds the port, and the process holding it
 //   <home>/instances/<name>/       a chain instance's default state directory (pid, log, journal, documents)
 //
@@ -25,7 +25,7 @@ import { createServer } from "node:net";
 import { homedir, hostname as osHostname, userInfo } from "node:os";
 import { basename, join } from "node:path";
 
-export const LEASE_SCHEMA = "efs-fixture-lease/1";
+export const LEASE_SCHEMA = "efs-fixture-lease/2";
 export const PORT_SCHEMA = "efs-fixture-port/1";
 export const KINDS = ["chain", "gateway", "ui"];
 /** Default port range per kind. chain: 8600–8999 (above the client's proposed gateway range 8546–8599, below 9000).

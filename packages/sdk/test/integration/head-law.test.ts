@@ -18,9 +18,9 @@ import { bindHead, putInline } from "./recipes.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex } };
+  seed: { root: { directoryRecordId: Hex } };
 };
-const docs = deployment.seed.folder.directoryRecordId;
+const docs = deployment.seed.root.directoryRecordId;
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const erin = mnemonicToAccount("test test test test test test test test test test test junk", {
   addressIndex: 16,

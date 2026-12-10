@@ -3,7 +3,7 @@
 // authority: the grammar's refusal codes byte for byte, the encodings and record ids, the decoders' refusals, and the
 // planning normalizer (lowercase the type and subtype, refuse everything else the chain refuses).
 import { describe, expect, it } from "vitest";
-import deployment from "../../../protocol-inputs/contracts/release/efs-deployment.json" with {
+import deployment from "../../../protocol-inputs/contracts/release/prague/efs-deployment.json" with {
   type: "json",
 };
 import vectors from "../../../protocol-inputs/contracts/test/vectors/media.json" with {

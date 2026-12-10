@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "efs-contracts-release/2",
+  "title": "efs-contracts-release/2 — one release over every build target (design §13; docs/design/compat-targets.md)",
+  "description": "Written by tools/release.mjs. The values every target must share are recorded once under `shared`; each target's code hashes, sizes, toolchain, files, deploy plan and sample are under `targets.<target>`, each with its own digest. The release digest is sha256 of this file's bytes. `machine` and `source` are facts of the machine and the moment: never digested, never compared by --check.",
+  "type": "object",
+  "required": ["schema", "version", "status", "source", "machine", "targetsFile", "shared", "constants", "gasModel", "abi", "dependencyRoot", "chains", "vectors", "targets"],
+  "additionalProperties": false,
+  "$defs": {
+    "hash32": { "type": "string", "pattern": "^0x[0-9a-f]{64}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "address": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+    "target": { "type": "string", "enum": ["prague", "shanghai"], "description": "a build target of compat/targets.json (tools/targets.mjs TARGETS)" },
+    "pair": { "type": "string", "enum": ["prague/prague", "prague/amsterdam", "shanghai/shanghai"], "description": "a measured \"<target>/<schedule>\" pair (tools/targets.mjs PAIRS); no other pair is ever a key" },
+    "idCodeUnit": {
+      "type": "object",
+      "required": ["runtimeCodehash", "initcodeHash", "runtimeBytes"],
+      "additionalProperties": false,
+      "properties": {
+        "runtimeCodehash": { "$ref": "#/$defs/hash32", "description": "keccak256 of the unit's runtime code, the same on every target" },
+        "initcodeHash": { "$ref": "#/$defs/hash32", "description": "keccak256 of the unit's creation code, the same on every target" },
+        "runtimeBytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "targetBlock": {
+      "type": "object",
+      "description": "one target's own part of the release. `digest` is sha256 of the canonical JSON of the block without `digest` (tools/release-shared.mjs targetDigest).",
+      "required": ["evmVersion", "toolchain", "files", "contracts", "profiles", "consumer", "artifacts", "sizes", "deployPlan", "sample", "digest"],
+      "additionalProperties": false,
+      "properties": {
+        "evmVersion": { "type": "string" },
+        "toolchain": { "type": "object" },
+        "files": { "type": "object", "description": "source path → sha256 of the files this target's build compiled" },
+        "contracts": { "type": "object", "description": "unit → code hashes, sizes and immutables of this target's build" },
+        "profiles": { "type": "object", "description": "the Types, acceptors, index generation and readers this target's plan deploys" },
+        "consumer": { "type": "object" },
+        "artifacts": {
+          "type": "object",
+          "required": ["path", "index"],
+          "properties": { "path": { "type": "string", "pattern": "^artifacts/[a-z]+/$" }, "index": { "type": "string", "pattern": "^artifacts/[a-z]+/index\\.json$" } }
+        },
+        "sizes": { "type": "object" },
+        "deployPlan": {
+          "type": "object",
+          "required": ["path", "planHash", "chainId"],
+          "properties": { "path": { "type": "string", "pattern": "^deploy/[a-z]+/plan\\.json$" }, "planHash": { "$ref": "#/$defs/hash32" }, "chainId": { "type": "integer" } }
+        },
+        "sample": {
+          "type": "object",
+          "required": ["deployment", "expected"],
+          "properties": { "deployment": { "type": "string", "pattern": "^release/[a-z]+/efs-deployment\\.json$" }, "expected": { "type": "string", "pattern": "^release/[a-z]+/expected\\.json$" } }
+        },
+        "digest": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  },
+  "properties": {
+    "schema": { "const": "efs-contracts-release/2" },
+    "version": { "type": "string" },
+    "status": { "type": "string" },
+    "source": {
+      "type": "object",
+      "required": ["commit", "tree", "dirty"],
+      "properties": { "commit": { "type": "string" }, "tree": { "type": "string" }, "dirty": { "type": "integer", "minimum": 0 }, "standardJsonInputHash": { "type": ["string", "null"] } }
+    },
+    "machine": {
+      "type": "object",
+      "description": "what a second machine cannot reproduce: build platform, tool versions, and per target the double-build reproducibility and the forge script cross-check",
+      "required": ["buildPlatform", "targets"],
+      "properties": { "buildPlatform": { "type": "object" }, "foundry": { "type": ["string", "null"] }, "node": { "type": "string" }, "targets": { "type": "object", "propertyNames": { "$ref": "#/$defs/target" } } }
+    },
+    "targetsFile": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "properties": { "path": { "const": "compat/targets.json" }, "sha256": { "$ref": "#/$defs/sha256" } }
+    },
+    "shared": {
+      "type": "object",
+      "description": "values every target must produce identically; tools/release.mjs refuses to write a release where any differs, naming the field and the two targets",
+      "required": ["typeIds", "hotAbiId", "hotAbiIdName", "limits", "limitsProfileId", "layoutId", "abis", "errors", "statusVocabularyId", "storeAbiIds", "abiIdRule", "indexProfiles", "declarationKey", "privilegedRoles", "idCode"],
+      "additionalProperties": false,
+      "properties": {
+        "typeIds": {
+          "type": "array",
+          "items": { "type": "object", "required": ["type", "typeId", "descriptor"], "properties": { "type": { "type": "string" }, "typeId": { "$ref": "#/$defs/hash32" }, "descriptor": { "type": "string" } } }
+        },
+        "hotAbiId": { "$ref": "#/$defs/hash32" },
+        "hotAbiIdName": { "type": "string" },
+        "limits": { "type": "object" },
+        "limitsProfileId": { "$ref": "#/$defs/hash32" },
+        "layoutId": { "$ref": "#/$defs/hash32" },
+        "abis": { "type": "object" },
+        "errors": { "type": "object", "required": ["path", "sha256", "count"], "properties": { "path": { "const": "release/errors.json" }, "sha256": { "$ref": "#/$defs/sha256" }, "count": { "type": "integer" } } },
+        "statusVocabularyId": { "$ref": "#/$defs/hash32" },
+        "storeAbiIds": { "type": "object" },
+        "abiIdRule": { "type": "string" },
+        "indexProfiles": { "type": "object" },
+        "declarationKey": { "type": ["string", "null"] },
+        "privilegedRoles": { "type": "object" },
+        "idCode": {
+          "type": "object",
+          "description": "every unit of compat/id-code.json (efs-id-code/1: the thirteen rules and DescribedTypeRule), recorded once: these units fix the Type ids, so their runtime and creation code must be byte-identical on every target",
+          "minProperties": 1,
+          "additionalProperties": { "$ref": "#/$defs/idCodeUnit" }
+        }
+      }
+    },
+    "constants": { "type": "object" },
+    "gasModel": {
+      "type": "object",
+      "description": "the planning model's digest and its consumer-facing summary; every per-pair figure keyed by a measured pair",
+      "required": ["schema", "path", "sha256", "pairs"],
+      "properties": {
+        "schema": { "const": "efs-gas-model/3" },
+        "path": { "const": "gas/model.json" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "pairs": { "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/$defs/pair" }, "additionalProperties": { "type": "object", "required": ["target", "schedule", "txGasCap", "constants"] } },
+        "planning": { "type": "object" },
+        "targetDelta": { "type": "object", "required": ["from", "to"], "properties": { "from": { "const": "prague/prague" }, "to": { "const": "shanghai/shanghai" } } },
+        "reads": { "type": "object", "properties": { "recommended": { "type": "object", "propertyNames": { "$ref": "#/$defs/pair" } } } }
+      }
+    },
+    "abi": { "type": "object" },
+    "dependencyRoot": { "type": ["string", "null"] },
+    "chains": {
+      "type": "object",
+      "description": "the chain profiles (chains/<name>.json) this release was made with",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["path", "sha256", "chainId", "target", "schedule", "pair"],
+        "properties": {
+          "path": { "type": "string", "pattern": "^chains/[a-z0-9-]+\\.json$" },
+          "sha256": { "$ref": "#/$defs/sha256" },
+          "chainId": { "type": "integer", "minimum": 1 },
+          "target": { "$ref": "#/$defs/target" },
+          "schedule": { "type": "string" },
+          "pair": { "anyOf": [{ "$ref": "#/$defs/pair" }, { "type": "null" }], "description": "null when the profile's target and schedule are not a measured pair" }
+        }
+      }
+    },
+    "vectors": { "type": "object", "additionalProperties": { "$ref": "#/$defs/sha256" } },
+    "targets": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/target" },
+      "additionalProperties": { "$ref": "#/$defs/targetBlock" }
+    }
+  }
+}

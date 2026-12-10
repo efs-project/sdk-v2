@@ -78,7 +78,7 @@ function decoded<T>(
 }
 
 /** The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). */
-export const MAX_VERSIONS_PAGE: number = GAS_READS.recommended.prague.maxRows;
+export const MAX_VERSIONS_PAGE: number = GAS_READS.recommended["prague/prague"].maxRows;
 const COMPLETE = 3; // Coverage.COMPLETE
 
 export interface FileVersionsOpts extends CallOpts {

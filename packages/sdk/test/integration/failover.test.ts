@@ -136,7 +136,7 @@ describe("web3://: an unusable reply from one endpoint tries the next", () => {
     size: BigInt(readme.length),
     sha256: readme.sha256 as Hex,
     layout: "external",
-    locations: [{ scheme: "web3", uri: `${gateway.seedUrl}docs/readme.txt` }],
+    locations: [{ scheme: "web3", uri: gateway.seedUrl }],
   };
   const noBytes = { get: async () => undefined, put: async () => {} };
   const lies: { what: string; selector: string; reply: Hex; detail: string | RegExp }[] = [

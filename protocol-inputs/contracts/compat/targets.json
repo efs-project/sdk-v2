@@ -1,0 +1,4 @@
+{
+  "prague": { "evmVersion": "prague", "profile": "default", "missingOpcodes": [] },
+  "shanghai": { "evmVersion": "shanghai", "profile": "shanghai", "missingOpcodes": ["0x49", "0x4a", "0x5c", "0x5d", "0x5e"] }
+}

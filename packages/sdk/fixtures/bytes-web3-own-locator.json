@@ -1,0 +1,34 @@
+{
+  "schema": "efs-sdk-fixture/1",
+  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
+  "case": "bytes-web3-own-locator",
+  "note": "readBytes on the seed's web3:// file at its own locator (web3://<gateway>:<chainId>/~efs/v/<revision>): VERIFIED",
+  "result": {
+    "kind": "efs.bytes.range",
+    "offset": {
+      "$efs:bigint": "0"
+    },
+    "length": {
+      "$efs:bigint": "51"
+    },
+    "grade": "VERIFIED",
+    "bytes": {
+      "$efs:bytes": "546869732066696c65206c6976657320617420697473206c6f6361746f722c206e6f74206f6e20746865206c65646765722e0a"
+    },
+    "location": {
+      "scheme": "web3",
+      "uri": "web3://0x4111e9ed8dc736625609dada1809044ec105fd43:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "descriptor": "0x9487e6d501a19dccbba28e2ec2e2be8bac29ec16fb0a3977e6c73e62d14c2b58"
+    },
+    "attempts": [
+      {
+        "location": "web3://0x4111e9ed8dc736625609dada1809044ec105fd43:31337",
+        "outcome": "VERIFIED"
+      }
+    ],
+    "evidence": {
+      "attempts": [],
+      "requests": 0
+    }
+  }
+}

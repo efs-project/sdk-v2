@@ -17,9 +17,9 @@ import { putInline } from "./recipes.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex } };
+  seed: { root: { directoryRecordId: Hex } };
 };
-const docs = deployment.seed.folder.directoryRecordId;
+const docs = deployment.seed.root.directoryRecordId;
 const heidi = privateKeyToAccount(
   "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
 ); // anvil #7

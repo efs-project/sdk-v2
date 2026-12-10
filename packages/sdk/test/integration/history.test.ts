@@ -35,10 +35,10 @@ import { sel, tamperedCalls } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex } };
+  seed: { root: { directoryRecordId: Hex } };
   typeIds: Record<string, Hex>;
 };
-const docs = deployment.seed.folder.directoryRecordId;
+const docs = deployment.seed.root.directoryRecordId;
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const MN = "test test test test test test test test test test test junk";
 const me = mnemonicToAccount(MN, { addressIndex: 84 });

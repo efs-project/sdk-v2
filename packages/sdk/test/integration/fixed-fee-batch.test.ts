@@ -26,7 +26,7 @@ const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   chain: Record<string, unknown>;
   limits: Record<string, unknown>;
-  seed: { folder: { directoryRecordId: Hex } };
+  seed: { root: { directoryRecordId: Hex } };
 };
 /** The document with a fixed base fee far from the fixture's own (the block's is asked for; a notice says so). */
 const fixedFee = { ...deployment, chain: { ...deployment.chain, baseFee: { fixed: "7" } } };
@@ -175,7 +175,7 @@ describe("a review's approvals with an atomic wallet (prompts.atomicBatch)", () 
       journal: memoryJournal(),
     });
     const p = await planCreateFile(efs, writer, {
-      folder: { kind: "folder", directory: deployment.seed.folder.directoryRecordId },
+      folder: { kind: "folder", directory: deployment.seed.root.directoryRecordId },
       name: "fixed-fee-prompts.bin",
       content: new Uint8Array(9 * 1024 + 100).map((_, i) => (i * 7919) % 251),
     });

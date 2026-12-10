@@ -1,0 +1,238 @@
+{
+  "schema": "efs-fixture-expected/2",
+  "seedVersion": "efs-fixture-seed/6",
+  "chainId": 31337,
+  "ledger": "0x3b52C5A90Ad8FDcF7C8DD312056baCF1CA416e8f",
+  "executionSet": "0x5792d471261d1c4e88eb211b40db21c5d363a84e01a6a5b27d8a0d90d324552c",
+  "revision": 2,
+  "root": {
+    "directoryRecordId": "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
+    "principalId": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e"
+  },
+  "file": {
+    "name": "readme.txt",
+    "subjectId": "0xb77c10b50e2745da91a49ed0e29b8d99d985c611eace13656fb442bde9b94065",
+    "rootRecordId": "0x6ccd600cf21585ebd6a965bdee5352727c39843c09ef410016e8cdc1a48e1eb6",
+    "nameRecordId": "0x4409af041c2f0c11b3a5e9aaf1e6cc2f9283856afa697274509c8b619365cdc3",
+    "headKey": "0xb52733c80e5d7662a2020fca9b9fe53a541fbaf9c9eae0ff95aedc05937b5915",
+    "bindingKey": "0x42c4fc88c2d76f9b9b4f08a6759e60c053503c7059fbd273c6a640408015e69e",
+    "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
+    "body": "0xb77c10b50e2745da91a49ed0e29b8d99d985c611eace13656fb442bde9b9406500000000000000000000000000000000000000000000000000000000000000004d656574696e672061742031303a30302e0a"
+  },
+  "files": [
+    {
+      "name": "readme.txt",
+      "subjectId": "0xb77c10b50e2745da91a49ed0e29b8d99d985c611eace13656fb442bde9b94065",
+      "headRecordId": "0x6ccd600cf21585ebd6a965bdee5352727c39843c09ef410016e8cdc1a48e1eb6",
+      "headRevision": 1,
+      "form": 0,
+      "nameRecordId": "0x4409af041c2f0c11b3a5e9aaf1e6cc2f9283856afa697274509c8b619365cdc3",
+      "headKey": "0xb52733c80e5d7662a2020fca9b9fe53a541fbaf9c9eae0ff95aedc05937b5915",
+      "bindingKey": "0x42c4fc88c2d76f9b9b4f08a6759e60c053503c7059fbd273c6a640408015e69e",
+      "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
+      "length": 18,
+      "sha256": "0x0e7b6c96dd4c55acd72317a3dddbab9ba81d61f49e784ce2f08076f002cc6df6"
+    },
+    {
+      "name": "big.bin",
+      "subjectId": "0xe160669d4003ff28eb89269245d4f43af8047579e0acf409c35130523007c12e",
+      "headRecordId": "0xebc3a9818efbd7ddc6404e9631df1e819575aa221e4ee32ee7d32b8ce1a70953",
+      "headRevision": 1,
+      "form": 1,
+      "nameRecordId": "0x47bdd8255e86e2c1e8598e48ba7b5fabd42daa65734389a170ef72fc103bb503",
+      "headKey": "0xf5dc624b68436f2b9b0c6e40cdfafb76dee54e5567171a2c08165d7ea49cf74c",
+      "bindingKey": "0x7040aee52af2586acd4d4c1516eb0c30017f51ab73f758788d672d564990bfcb",
+      "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
+      "contentRecordId": "0xa2cc542f1827ddadba36b744fbf373a4e3b7d97d8430671de87a506958b52204",
+      "media": "application/octet-stream",
+      "spanRootId": "0x26e15fbb27d2a62b1e66b1dc6a2abf8d4b77c7b9610bea404134fd4d80f7bc67",
+      "length": 20000,
+      "sha256": "0xda46970b5680b20b3e17b1e9745f943c0a908418e1aa8733c70fb6239843efc9",
+      "chunkCount": 3,
+      "spanCount": 2,
+      "chunkPayload": 8160,
+      "payloadSeed": "0x01c626abfa2ab719bf7aed1c7e8e2563ee7447498835abbcb3ec80631b8c9805",
+      "publications": 2
+    },
+    {
+      "name": "remote.txt",
+      "subjectId": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
+      "headRecordId": "0x3a3e40d70cfe8677e83c7bc398e0ab823412ae6445fad1d916e7a1ca3739208f",
+      "headRevision": 1,
+      "form": 1,
+      "nameRecordId": "0x529dcfd4aaf966e29a331fe2e441fe64de15f23748eebfe351eeeda2f6ec9def",
+      "headKey": "0xc2985e61e824f8c05efcbabbe239665dacfdaaf0aae53f4d51f5e98cddac4ca8",
+      "bindingKey": "0xcecb0c0fc68953256d8f5a53bb8d278c98e6ffce13ca666733c7344e6cd2deb2",
+      "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
+      "externalRecordId": "0xad3cd85e8d2e0bd897c177c57c409d77db4c70cee985193d38c29d836e92665a",
+      "sentinelRecordId": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
+      "inlineRevisionId": "0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "locator": "web3://0xce84e1475d344c8ba6bba9a6b5b7cb7456fe25d3:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "media": "text/plain; charset=utf-8",
+      "length": 51,
+      "sha256": "0xf380db5ea46344a51cadc1c4a23bf27333ce2f315061ed1bcbf2db9d0fe2a9cc",
+      "text": "This file lives at its locator, not on the ledger.\n"
+    },
+    {
+      "name": "kite.txt",
+      "subjectId": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+      "headRecordId": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+      "headRevision": 1,
+      "form": 1,
+      "nameRecordId": "0x9ec952160c9478bbd20df436c86c30af846cff9c5689ae40240df4b3ff331347",
+      "headKey": "0xfc96d16852cd9468dd29651fba11be26bc3d15e92c418525c55704e3d062e54b",
+      "bindingKey": "0x4bc943d4a1cb02d4a3175ff41d5a6781650fd00c16a72c2c0360174342170767",
+      "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
+      "externalRecordId": "0x02f86b9cb69629877c1fe38471f5314e4610894149802efcc731f777c3773acf",
+      "sentinelRecordId": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
+      "locator": "bzz://b09360f92e680471745d7e399f514c590b07609d741203f78ac021f03b4cdc9a/",
+      "media": "text/plain; charset=utf-8",
+      "length": 73,
+      "sha256": "0x1bdd22dd7688533e8d72d1634e70c3540273cb84ffc7c61c12620e59fd7f944c",
+      "text": "A paper kite crosses a blue sky. Swarm public retrieval test, 2026-12-01."
+    }
+  ],
+  "counts": {
+    "admissions": 31,
+    "records": 19,
+    "bindings": 8,
+    "publications": 6
+  },
+  "typeIds": {
+    "files-root/1": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c",
+    "files-child/1": "0xac734de0aa9841fab3eb4903db9ac72ff7fcdb722838b85978106322acf04120",
+    "files-directory/1": "0xc1416234ef270e67d4ea6797f53f8f4e221bf6da1adb57f192220ae108dabcba",
+    "files-name/3": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d",
+    "files-bytes/1": "0x9e6efb2374eb521d6f32e828be5cfc1b801c3d139bd0d65fe20c03123bb938f0",
+    "files-content/1": "0xca1cd7e79576ec700b74d301e12f0ada3c15fe92727cfd1ca6853dda1bbb5dfe",
+    "files-external/1": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386",
+    "directory-alias/1": "0x0c48b987487897968c6b3688da60e3c6db8e645aac2b481b3a1cc36789aecb61",
+    "realm-notice/1": "0xc9efe343865f6f02915f75a1793e2a303b257cbe4bbd4a128ab936cc18cf5c24",
+    "files-span/1": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd",
+    "topic-word/1": "0xe742938125784d985d5eab20872be5045976e9fc0807804f173ece59a3fb3859",
+    "topic/1": "0x275a99cc5a7334c2ffd88257784015ec18f18ec8ffcd6b3e12233e5e3f67bfde",
+    "text/1": "0x0b71fa4391f889f8a5c5b80499ad7b3921ec96111ed99aa0d60410a3bdb26a06"
+  },
+  "catalogCount": 13,
+  "heads": [
+    {
+      "key": "0xb52733c80e5d7662a2020fca9b9fe53a541fbaf9c9eae0ff95aedc05937b5915",
+      "state": 1,
+      "revision": 1,
+      "target": "0x6ccd600cf21585ebd6a965bdee5352727c39843c09ef410016e8cdc1a48e1eb6",
+      "what": "HEAD readme.txt → files-root/1 record (form 0)"
+    },
+    {
+      "key": "0x42c4fc88c2d76f9b9b4f08a6759e60c053503c7059fbd273c6a640408015e69e",
+      "state": 1,
+      "revision": 1,
+      "target": "0xb77c10b50e2745da91a49ed0e29b8d99d985c611eace13656fb442bde9b94065",
+      "what": "FOLDER root/readme.txt → file subject"
+    },
+    {
+      "key": "0xf5dc624b68436f2b9b0c6e40cdfafb76dee54e5567171a2c08165d7ea49cf74c",
+      "state": 1,
+      "revision": 1,
+      "target": "0xebc3a9818efbd7ddc6404e9631df1e819575aa221e4ee32ee7d32b8ce1a70953",
+      "what": "HEAD big.bin → files-root/1 record (form 1)"
+    },
+    {
+      "key": "0x7040aee52af2586acd4d4c1516eb0c30017f51ab73f758788d672d564990bfcb",
+      "state": 1,
+      "revision": 1,
+      "target": "0xe160669d4003ff28eb89269245d4f43af8047579e0acf409c35130523007c12e",
+      "what": "FOLDER root/big.bin → file subject"
+    },
+    {
+      "key": "0xc2985e61e824f8c05efcbabbe239665dacfdaaf0aae53f4d51f5e98cddac4ca8",
+      "state": 1,
+      "revision": 1,
+      "target": "0x3a3e40d70cfe8677e83c7bc398e0ab823412ae6445fad1d916e7a1ca3739208f",
+      "what": "HEAD remote.txt → files-root/1 record (form 1)"
+    },
+    {
+      "key": "0xcecb0c0fc68953256d8f5a53bb8d278c98e6ffce13ca666733c7344e6cd2deb2",
+      "state": 1,
+      "revision": 1,
+      "target": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
+      "what": "FOLDER root/remote.txt → file subject"
+    },
+    {
+      "key": "0xfc96d16852cd9468dd29651fba11be26bc3d15e92c418525c55704e3d062e54b",
+      "state": 1,
+      "revision": 1,
+      "target": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+      "what": "HEAD kite.txt → files-root/1 record (form 1)"
+    },
+    {
+      "key": "0x4bc943d4a1cb02d4a3175ff41d5a6781650fd00c16a72c2c0360174342170767",
+      "state": 1,
+      "revision": 1,
+      "target": "0x38faddda0dc4d3e0313816d152101fd3f5fa579c0b75aedf3a7d9580d00e881f",
+      "what": "FOLDER root/kite.txt → file subject"
+    }
+  ],
+  "records": [
+    {
+      "id": "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
+      "typeId": "0xc1416234ef270e67d4ea6797f53f8f4e221bf6da1adb57f192220ae108dabcba"
+    },
+    {
+      "id": "0x6ccd600cf21585ebd6a965bdee5352727c39843c09ef410016e8cdc1a48e1eb6",
+      "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
+    },
+    {
+      "id": "0x4409af041c2f0c11b3a5e9aaf1e6cc2f9283856afa697274509c8b619365cdc3",
+      "typeId": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d"
+    },
+    {
+      "id": "0xebc3a9818efbd7ddc6404e9631df1e819575aa221e4ee32ee7d32b8ce1a70953",
+      "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
+    },
+    {
+      "id": "0x47bdd8255e86e2c1e8598e48ba7b5fabd42daa65734389a170ef72fc103bb503",
+      "typeId": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d"
+    },
+    {
+      "id": "0xa2cc542f1827ddadba36b744fbf373a4e3b7d97d8430671de87a506958b52204",
+      "typeId": "0xca1cd7e79576ec700b74d301e12f0ada3c15fe92727cfd1ca6853dda1bbb5dfe"
+    },
+    {
+      "id": "0x26e15fbb27d2a62b1e66b1dc6a2abf8d4b77c7b9610bea404134fd4d80f7bc67",
+      "typeId": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd"
+    },
+    {
+      "id": "0x3a3e40d70cfe8677e83c7bc398e0ab823412ae6445fad1d916e7a1ca3739208f",
+      "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
+    },
+    {
+      "id": "0x529dcfd4aaf966e29a331fe2e441fe64de15f23748eebfe351eeeda2f6ec9def",
+      "typeId": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d"
+    },
+    {
+      "id": "0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
+    },
+    {
+      "id": "0xad3cd85e8d2e0bd897c177c57c409d77db4c70cee985193d38c29d836e92665a",
+      "typeId": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386"
+    },
+    {
+      "id": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
+      "typeId": "0x9e6efb2374eb521d6f32e828be5cfc1b801c3d139bd0d65fe20c03123bb938f0"
+    },
+    {
+      "id": "0x08b32c083ba98e19d9f2cf312aa5a43ca5aebea422d80589e1386e4d30286d1a",
+      "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
+    },
+    {
+      "id": "0x9ec952160c9478bbd20df436c86c30af846cff9c5689ae40240df4b3ff331347",
+      "typeId": "0x20665824055a0b9a5221ba5bdb118fdb3b827a6399d1cc4afed4ac2398298c8d"
+    },
+    {
+      "id": "0x02f86b9cb69629877c1fe38471f5314e4610894149802efcc731f777c3773acf",
+      "typeId": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386"
+    }
+  ]
+}

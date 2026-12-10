@@ -22,7 +22,9 @@ const seed = (name: string) =>
     length: number;
     sha256: string;
   };
-const SEED_URL = deployment.readers.web3Gateway.seedUrl; // web3://<gateway>:<chain>/<seed principal>/
+// web3://<gateway>:<chain>/~efs/o/<root>/: the seed's files sit at the Realm root (efs-fixture-seed/6, contracts
+// e51cfe9), and seedUrl names readme.txt there
+const SEED_URL = deployment.readers.web3Gateway.seedUrl.replace(/readme\.txt$/, "");
 
 let calls: string[] = [];
 // No byte cache: several tests claim the same digest on purpose, and each must reach the gateway.
@@ -51,7 +53,7 @@ const at = (uri: string, name: string, over: Partial<OpenedFile> = {}): OpenedFi
 
 describe("web3:// reads (fixture gateway)", () => {
   it("reads a one-chunk file through the gateway, verified", async () => {
-    const r = await readBytes(efs, at(`${SEED_URL}docs/readme.txt`, "readme.txt"));
+    const r = await readBytes(efs, at(`${SEED_URL}readme.txt`, "readme.txt"));
     expect(r.grade).toBe("VERIFIED");
     expect(new TextDecoder().decode(r.bytes)).toBe("Meeting at 10:00.\n");
     expect(r.attempts).toEqual([
@@ -70,7 +72,7 @@ describe("web3:// reads (fixture gateway)", () => {
     if (ledger.status !== "PRESENT") throw new Error(ledger.status);
     const want = (await readBytes(efs, ledger.file)).bytes;
     calls = [];
-    const r = await readBytes(efs, at(`${SEED_URL}docs/big.bin`, "big.bin"));
+    const r = await readBytes(efs, at(`${SEED_URL}big.bin`, "big.bin"));
     expect(r.grade).toBe("VERIFIED");
     expect(r.bytes).toEqual(want);
     // block + [resolveMode, first chunk] + two more chunks; the chain check was done earlier on this client
@@ -80,12 +82,12 @@ describe("web3:// reads (fixture gateway)", () => {
   it("a gateway serving bytes that fail the claim is MISMATCH, never content", async () => {
     const r = await readBytes(
       efs,
-      at(`${SEED_URL}docs/readme.txt`, "readme.txt", { sha256: `0x${"00".repeat(32)}` as Hex }),
+      at(`${SEED_URL}readme.txt`, "readme.txt", { sha256: `0x${"00".repeat(32)}` as Hex }),
     );
     expect(r.grade).toBe("MISMATCH");
     expect(r.bytes).toBeUndefined();
     // Content-Length (the whole file) disagreeing with the claimed size stops before reading on.
-    const short = await readBytes(efs, at(`${SEED_URL}docs/big.bin`, "big.bin", { size: 19_999n }));
+    const short = await readBytes(efs, at(`${SEED_URL}big.bin`, "big.bin", { size: 19_999n }));
     expect(short.attempts[0]).toMatchObject({
       outcome: "MISMATCH",
       detail: "declares 20000 bytes",
@@ -93,31 +95,47 @@ describe("web3:// reads (fixture gateway)", () => {
   });
 
   it("statuses are failures of the location: a missing file is UNAVAILABLE naming the status", async () => {
-    const r = await readBytes(efs, at(`${SEED_URL}docs/nope.txt`, "readme.txt"));
+    const r = await readBytes(efs, at(`${SEED_URL}nope.txt`, "readme.txt"));
     expect(r.grade).toBe("UNAVAILABLE");
     expect(r.attempts[0]).toMatchObject({ outcome: "FAILED", detail: "web3 status 404" });
   });
 
-  it("the seed's remote.txt: a 307 is followed through the policy, and its zero-address target has no contract", async () => {
+  it("the seed's remote.txt: its own locator names a revision the gateway serves; a zero-address locator has no contract", async () => {
+    // efs-fixture-seed/6 (contracts e51cfe9): remote.txt's locator is web3://<gateway>:<chainId>/~efs/v/<revision>
+    // (before /6 it named the zero address)
     const direct = await openFile(efs, {
       kind: "file",
       subject: seed("remote.txt").subjectId as SubjectId,
     });
     if (direct.status !== "PRESENT") throw new Error(direct.status);
-    const own = await readBytes(efs, direct.file); // its own locator: web3://0x000…000:31337/remote.txt
-    expect(own.grade).toBe("UNAVAILABLE");
-    expect(own.attempts[0]?.detail).toMatch(/no contract at 0x0{40}/);
-    const viaGateway = await readBytes(efs, at(`${SEED_URL}docs/remote.txt`, "remote.txt"));
-    expect(viaGateway.attempts.map((a) => a.outcome)).toEqual(["REDIRECTED", "FAILED"]);
-    expect(viaGateway.attempts[0]?.detail).toBe(
-      "web3://0x0000000000000000000000000000000000000000:31337/remote.txt",
+    const own = await readBytes(efs, direct.file);
+    expect(own.grade).toBe("VERIFIED");
+    expect(own.attempts.map((a) => a.outcome)).toEqual(["VERIFIED"]);
+    // through the gateway's path for the file, a 307 to its locator is followed through the policy
+    const viaGateway = await readBytes(efs, {
+      ...direct.file,
+      locations: [{ scheme: "web3", uri: `${SEED_URL}remote.txt` }],
+    });
+    expect(viaGateway.attempts.map((a) => a.outcome)).toEqual(["REDIRECTED", "VERIFIED"]);
+    expect(viaGateway.attempts[0]?.detail).toBe(direct.file.locations[0]?.uri);
+    expect(viaGateway.grade).toBe("VERIFIED");
+    const nowhere = await readBytes(
+      efs,
+      {
+        ...direct.file,
+        locations: [
+          { scheme: "web3", uri: `web3://0x${"0".repeat(40)}:${deployment.chainId}/remote.txt` },
+        ],
+      },
+      { otherLocations: false },
     );
-    expect(viaGateway.grade).toBe("UNAVAILABLE");
+    expect(nowhere.grade).toBe("UNAVAILABLE");
+    expect(nowhere.attempts[0]?.detail).toMatch(/no contract at 0x0{40}/);
   });
 
   it("web3:// on another chain is unsupported (this client has no RPC there); web3 can be turned off", async () => {
     const other = SEED_URL.replace(`:${deployment.chainId}/`, ":1/");
-    expect((await readBytes(efs, at(`${other}docs/readme.txt`, "readme.txt"))).grade).toBe(
+    expect((await readBytes(efs, at(`${other}readme.txt`, "readme.txt"))).grade).toBe(
       "UNSUPPORTED_LOCATOR",
     );
     const off = createEfs({
@@ -125,13 +143,13 @@ describe("web3:// reads (fixture gateway)", () => {
       deployment,
       gateways: { allowSchemes: ["ipfs", "ar", "data"] },
     });
-    expect((await readBytes(off, at(`${SEED_URL}docs/readme.txt`, "readme.txt"))).grade).toBe(
+    expect((await readBytes(off, at(`${SEED_URL}readme.txt`, "readme.txt"))).grade).toBe(
       "POLICY_BLOCKED",
     );
   });
 
   it("streams read web3:// locations too, verified before the first byte", async () => {
-    const f = at(`${SEED_URL}docs/big.bin`, "big.bin");
+    const f = at(`${SEED_URL}big.bin`, "big.bin");
     let n = 0;
     for await (const p of fileChunks(efs, f, { windowBytes: 8160 })) n += p.length;
     expect(n).toBe(20_000);
@@ -205,9 +223,9 @@ describe("web3 redirects and a deferred gateway (one queue)", () => {
   const A = "https://a.example/f";
   const B = "https://b.example/f";
   const file = (...https: string[]): OpenedFile => ({
-    ...at(`${SEED_URL}docs/remote.txt`, "readme.txt"),
+    ...at(`${SEED_URL}remote.txt`, "readme.txt"),
     locations: [
-      { scheme: "web3", uri: `${SEED_URL}docs/remote.txt` },
+      { scheme: "web3", uri: `${SEED_URL}remote.txt` },
       ...https.map((uri) => ({ scheme: "https", uri })),
     ],
   });
@@ -223,7 +241,8 @@ describe("web3 redirects and a deferred gateway (one queue)", () => {
     const { bytes, result } = await run(g.client, file(A, B));
     expect(bytes).toBe("Meeting at 10:00.\n");
     expect(result.grade).toBe("VERIFIED");
-    expect(result.attempts.map((a) => a.outcome)).toEqual(["REDIRECTED", "FAILED", "VERIFIED"]);
+    // the 307's target serves remote.txt's own bytes, not this file's (seed /6; before it, a zero address: FAILED)
+    expect(result.attempts.map((a) => a.outcome)).toEqual(["REDIRECTED", "MISMATCH", "VERIFIED"]);
     expect(g.fetched).toEqual([A]);
   });
 

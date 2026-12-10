@@ -1,0 +1,21 @@
+{
+  "schema": "efs-id-code/1",
+  "rule": "Code whose hash enters a chain-free id is the same bytes on every target: it is built at the oldest supported target, and the default build of the same source must give the same runtime and creation code.",
+  "oldestTarget": "shanghai",
+  "units": [
+    "FilesRootRule",
+    "FilesChildRule",
+    "FilesDirectoryRule",
+    "FilesNameRule",
+    "FilesBytesRule",
+    "FilesContentRule",
+    "FilesExternalContentRule",
+    "DirectoryAliasRule",
+    "RealmNoticeRule",
+    "FilesSpanRule",
+    "TopicWordRule",
+    "TopicRule",
+    "TextRule",
+    "DescribedTypeRule"
+  ]
+}

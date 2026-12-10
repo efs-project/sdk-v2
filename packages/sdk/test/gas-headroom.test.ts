@@ -123,19 +123,25 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // tripwire: reported to the PM 2026-12-08. At 615b511 (the first-use release, efs-gas-model/2: each kind's first
     // use priced, so a publication of several kinds is no longer missing their cold state) prague is 0.9154 (3.15%;
     // needed 6.9%) and amsterdam 0.9178 (3.43% of execution gas; needed 7.2%). The shanghai edition (still
-    // efs-gas-model/1) is 0.9678 (9.31%).
-    expect(at("prague")?.fraction).toBeCloseTo(0.9154, 4);
-    expect(at("amsterdam")?.fraction).toBeCloseTo(0.9178, 4);
-    expect(at("shanghai")?.fraction).toBeCloseTo(0.9678, 4);
-    expect([at("prague")?.neededPercent, at("amsterdam")?.neededPercent]).toEqual([6.9, 7.2]);
-    expect(at("prague")?.fraction).toBeLessThan(0.98);
-    expect(at("amsterdam")?.fraction).toBeLessThan(0.98);
+    // efs-gas-model/1) was 0.9678 (9.31%). At e51cfe9 (the build-targets release, efs-gas-model/3, keyed by pair):
+    // prague/prague 0.9154 (3.14%; needed 6.9%), prague/amsterdam 0.9177 (3.41% of execution gas; needed 7.2%),
+    // shanghai/shanghai 0.9143 (3.02%; needed 6.8%). These are the model's stated bounds, over its validation
+    // composites; contracts tools/RELEASE.md "Known gaps" measures E about 20% low for 64 new names, a shape outside
+    // them (planned safely there by V). The send is decided by eth_estimateGas, not these figures.
+    expect(at("prague/prague")?.fraction).toBeCloseTo(0.9154, 4);
+    expect(at("prague/amsterdam")?.fraction).toBeCloseTo(0.9177, 4);
+    expect(at("shanghai/shanghai")?.fraction).toBeCloseTo(0.9143, 4);
+    expect(
+      ["prague/prague", "prague/amsterdam", "shanghai/shanghai"].map((p) => at(p)?.neededPercent),
+    ).toEqual([6.9, 7.2, 6.8]);
+    for (const p of ["prague/prague", "prague/amsterdam", "shanghai/shanghai"])
+      expect(at(p)?.fraction).toBeLessThan(0.98);
   });
 
   it("an error figure the headroom can't cover fails, naming the schedule and the headroom it needs", () => {
     const worse = {
       ...(GAS_SCHEDULES as unknown as Schedules),
-      amsterdam: {
+      "prague/amsterdam": {
         maxAbsErrorPercent: 30,
         maxAbsExecutionErrorPercent: 30,
         maxUnderErrorPercent: 30,
@@ -144,7 +150,9 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     };
     const f = failures(worse, GAS_PLANNING.headroomPercent);
     expect(f).toHaveLength(1);
-    expect(f[0]).toMatch(/^amsterdam: .* headroomPercent must be at least 15\.\d% \(it is 15%\)$/);
+    expect(f[0]).toMatch(
+      /^prague\/amsterdam: .* headroomPercent must be at least 15\.\d% \(it is 15%\)$/,
+    );
   });
 
   it("the cap is tested against the under-prediction of the gas it counts, never an over-prediction or the all-gas figure", () => {
@@ -155,31 +163,38 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // Since the list release maxAbs is the larger of under- and over-prediction: amsterdam's 18.42 is an
     // over-prediction of all gas (tag restores at revision 5), which plans below the cap, never above it.
     // The first-use release (615b511, item 87) moved them again: amsterdam under 3.43 (execution) and 4.45 (all gas),
-    // over 12.78 and 18.03; prague under 3.15, over 10.01.
-    expect(vendored["amsterdam"]).toMatchObject({
-      maxUnderExecutionErrorPercent: 3.43,
+    // over 12.78 and 18.03; prague under 3.15, over 10.01. The build-targets release (e51cfe9, keyed by pair):
+    // prague/amsterdam under 3.41 and 4.45, over 12.78 and 18.04; prague/prague under 3.14, over 10.01;
+    // shanghai/shanghai under 3.02, over 9.63.
+    expect(vendored["prague/amsterdam"]).toMatchObject({
+      maxUnderExecutionErrorPercent: 3.41,
       maxUnderErrorPercent: 4.45,
       maxAbsExecutionErrorPercent: 12.78, // an over-prediction: plans below the cap, never above it
-      maxAbsErrorPercent: 18.03,
+      maxAbsErrorPercent: 18.04,
     });
-    expect(vendored["prague"]).toMatchObject({
-      maxUnderErrorPercent: 3.15,
+    expect(vendored["prague/prague"]).toMatchObject({
+      maxUnderErrorPercent: 3.14,
       maxAbsErrorPercent: 10.01,
+    });
+    expect(vendored["shanghai/shanghai"]).toMatchObject({
+      maxUnderErrorPercent: 3.02,
+      maxAbsErrorPercent: 9.63,
     });
     // Figures far over the headroom change nothing while the under-prediction the cap counts fits.
     const others = {
       ...vendored,
-      amsterdam: {
+      "prague/amsterdam": {
         maxAbsErrorPercent: 40,
         maxAbsExecutionErrorPercent: 40,
         maxUnderErrorPercent: 40,
         maxUnderExecutionErrorPercent: 11.58,
       },
-      prague: { maxAbsErrorPercent: 40, maxUnderErrorPercent: 9.68 },
+      "prague/prague": { maxAbsErrorPercent: 40, maxUnderErrorPercent: 9.68 },
     };
     expect(failures(others, GAS_PLANNING.headroomPercent)).toEqual([]);
     // prague has all-gas figures only (its cap counts all gas).
-    expect(vendored["prague"]?.maxUnderExecutionErrorPercent).toBeUndefined();
+    expect(vendored["prague/prague"]?.maxUnderExecutionErrorPercent).toBeUndefined();
+    expect(vendored["shanghai/shanghai"]?.maxUnderExecutionErrorPercent).toBeUndefined();
   });
 
   it("the worst calldata is every action and body at its widest (39,236 bytes at contracts 19891fe, unguarded)", () => {
@@ -239,7 +254,7 @@ describe("a guard's calldata is inside its terms (so the cap proof counts it onc
   ];
 
   it("the measured terms are the 19891fe ones (when they move, re-read the contracts' measured encoding and update this)", () => {
-    expect((GAS_SCHEDULES.prague.constants as { guard?: unknown }).guard).toEqual({
+    expect((GAS_SCHEDULES["prague/prague"].constants as { guard?: unknown }).guard).toEqual({
       guardFixed: 35555,
       guardPrincipal: 988,
       guardPosition: 1054,
@@ -277,8 +292,9 @@ describe("a guard's calldata is inside its terms (so the cap proof counts it onc
         Array.from({ length: n * m }, (_, i) => keccak256(toHex(`snapshot ${i}`))),
       );
       const dearest = encode(Array(n).fill(FULL), Array(m).fill(FULL), Array(n * m).fill(FULL));
-      const terms = (GAS_SCHEDULES.prague.constants as { guard: Parameters<typeof guardCost>[0] })
-        .guard;
+      const terms = (
+        GAS_SCHEDULES["prague/prague"].constants as { guard: Parameters<typeof guardCost>[0] }
+      ).guard;
       const room = TOLERANCE * guardCost(terms, shape);
       expect(calldataGas(real)).toBeLessThanOrEqual(calldataGas(measured));
       expect(calldataGas(dearest) - calldataGas(measured)).toBe(excess);

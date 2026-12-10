@@ -30,12 +30,12 @@ const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   root: { directoryRecordId: RecordId };
   seed: {
-    folder: { directoryRecordId: RecordId };
+    root: { directoryRecordId: RecordId };
     files: { name: string; headRecordId: RecordId; subjectId: Hex }[];
   };
 };
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
-const docs: FolderRef = { kind: "folder", directory: deployment.seed.folder.directoryRecordId };
+const docs: FolderRef = { kind: "folder", directory: deployment.seed.root.directoryRecordId };
 // A public development account (anvil mnemonic index 12); it only plans here, nothing is sent.
 const carl = mnemonicToAccount("test test test test test test test test test test test junk", {
   addressIndex: 12,
@@ -178,7 +178,9 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
       },
     });
     expect((await lookupEntry(lying, { folder: docs, name: "readme.txt" })).status).toBe("UNKNOWN");
-    expect((await resolvePath(lying, { from: root, segments: ["docs"] })).status).toBe("UNKNOWN");
+    expect((await resolvePath(lying, { from: root, segments: ["readme.txt"] })).status).toBe(
+      "UNKNOWN",
+    );
   });
 
   it("a planner whose reads fail plans nothing: UNKNOWN", async () => {

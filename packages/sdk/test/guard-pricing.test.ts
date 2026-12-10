@@ -55,17 +55,19 @@ const mask = (i: number, guard?: GuardHead[]): PlannedAction => ({
   ...(guard ? { guard } : {}),
 });
 const sched = GAS_SCHEDULES as unknown as Record<string, Record<string, unknown>>;
-const modelOf = (name: string): GasModel => {
-  const s = sched[name] as Record<string, unknown>;
+/** The SDK's model of one (target, schedule) pair (efs-gas-model/3). */
+const modelOf = (pair: string): GasModel => {
+  const s = sched[pair] as Record<string, unknown>;
   const exec = (s["executionGas"] ?? s["constants"]) as Omit<GasModel, "schedule">;
   return {
     ...exec,
-    schedule: name,
+    schedule: s["schedule"] as string,
+    pair,
     floor: s["floor"],
     ...(s["executionGas"] ? { total: s["constants"] } : {}),
   } as GasModel;
 };
-const PRAGUE = modelOf("prague");
+const PRAGUE = modelOf("prague/prague");
 const LIMITS = {
   maxActionsPerPublication: 64,
   maxBodyBytesPerPublication: 16384,
@@ -170,7 +172,7 @@ describe("a guarded publication's gas", () => {
     expect(Math.abs(extra - (guardCost(t, shape) + guardBytes(shape) * 16))).toBeLessThanOrEqual(1);
   });
   it("amsterdam: E from the execution terms, the block's all gas from the all-gas terms (state gas included)", () => {
-    const m = modelOf("amsterdam");
+    const m = modelOf("prague/amsterdam");
     const exec = m.guard;
     const all = m.total?.guard;
     if (!exec || !all) throw new Error("no amsterdam guard terms");

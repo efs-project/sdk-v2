@@ -1,14 +1,14 @@
 # Limits register (SDK v0.1)
 
-At sdk-v2 main 9788128 (contracts 615b511, efs-gas-model/2); the removed-entry walk and the span tree rows as changed after it (PM 2026-12-08).
+At sdk-v2 main 9788128 (contracts 615b511, efs-gas-model/2); the removed-entry walk and the span tree rows as changed after it (PM 2026-12-08). Re-vendored on contracts e51cfe9 (efs-gas-model/3, keyed by build target and schedule): the model's stated bounds and the read rows below are updated; the deepest-tag word counts are still the 615b511 figures, not re-measured.
 
 Every fixed number a caller of `@efs/sdk` can run into: a refusal, a truncated or partial result, or a cap on what one
 call does. Internal chunk sizes a caller never sees (batching inside one read) are left out. James reviews this before
 the freeze (PM, 2026-12-08). His rule: no fixed limit without a very good written reason; a read never refuses what
 the chain holds; a loop guard is a caller-raisable work budget with "continue from here", never a "never".
 
-**Source**: *chain* = the contracts refuse or cannot express more; *gas* = the vendored gas model (efs-gas-model/2,
-contracts 615b511) or EIP-7825's per-transaction cap; *deployment* = the deployment document's `limits`; *SDK* = this
+**Source**: *chain* = the contracts refuse or cannot express more; *gas* = the vendored gas model (efs-gas-model/3,
+contracts e51cfe9) or EIP-7825's per-transaction cap; *deployment* = the deployment document's `limits`; *SDK* = this
 SDK's choice. **Raise**: the option that raises it, *continue* (the result carries a cursor), or *no*. **Flag** marks
 an SDK choice without a strong reason, for James's review.
 
@@ -22,8 +22,8 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | Limit | Value | Source | Reason | Raise | Flag |
 |---|---|---|---|---|---|
 | Gas per transaction | 2^24 (16,777,216), the deployment's `chain.txGasCap` | chain (EIP-7825) | the protocol cap | no | |
-| Planning headroom | 15% of the cap | gas (`planning.headroomPercent`) | covers intrinsic gas, calldata and the model's worst under-prediction (3.43% today) | `headroom` option | |
-| One action that can't fit | refused `OVER_TX_GAS_CAP` with the model's figure (`~N gas …; the budget is B (cap C)`) | gas | e.g. a first tag deeper than 219 words on prague or 204 on amsterdam (the least that exists along the path; up to 355 / 325) | `txGasCap` on a chain with a larger cap | |
+| Planning headroom | 15% of the cap | gas (`planning.headroomPercent`) | covers intrinsic gas, calldata and the model's worst under-prediction (3.41% at e51cfe9, prague/amsterdam execution gas) | `headroom` option | |
+| One action that can't fit | refused `OVER_TX_GAS_CAP` with the model's figure (`~N gas …; the budget is B (cap C)`) | gas | e.g. a first tag deeper than 219 words on prague or 204 on amsterdam (the least that exists along the path; up to 355 / 325; 615b511 figures) | `txGasCap` on a chain with a larger cap | |
 | Actions per publication | `limits.maxActionsPerPublication` (64) | deployment | the kernel's refusal | no (planners split) | |
 | Binds per publication | `limits.maxBindsPerPublication` (64) | deployment | the kernel's refusal | no (planners split) | |
 | Body bytes per record / per publication | `limits.maxBodyBytes`, `limits.maxBodyBytesPerPublication` (16,384) | deployment | the kernel's refusal | no (content is chunked) | |
@@ -46,7 +46,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | Removed entry's last version | 32 versions of history a call (`HISTORY_WALK_VERSIONS`) | SDK | each version is one read: a listing of many deep histories stays bounded per call | `historyVersions` (to 32,767); *continue* (`resume` → `historyResume`) | |
 | History walk in all | 32,767 versions (`MAX_HISTORY_VERSIONS`) | chain (`LedgerViews.historyAt` counts hops in a uint16, two a version) | the reader's own bound | no | |
 | `revisionHistory` page | 1 to 100, default 32 | SDK | a bound per call | *continue* | Flag: 100 has no stated reason |
-| `fileVersions` page | 1 to 150 | gas (`reads.recommended.prague.maxRows`) | | *continue* | always the prague row, whatever the schedule |
+| `fileVersions` page | 1 to 150 | gas (`reads.recommended["prague/prague"].maxRows`) | | *continue* | always the prague/prague row, whatever the pair |
 | Topic and lookup pages | rows default 50 / limit default 32, at most 64 | chain (reader batch; TopicLookupReader BY_NAME_MAX) | the reader's own page | *continue* | |
 | Calls per topic page | 8 reader calls, 4 out-of-gas halvings | SDK | a padded list returns a page, never loops | *continue* | |
 | Cursor de-duplication | 256 things remembered by default | SDK (default) | memory: the cursor carries them, so it grows with it | `dedupMemory` (at least 1); past it `dedup.state` is "BOUNDED" | |

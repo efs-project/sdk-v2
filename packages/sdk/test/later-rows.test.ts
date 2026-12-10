@@ -35,17 +35,19 @@ const S = GAS_SCHEDULES as unknown as Record<
   string,
   { constants: GasConstants; executionGas?: GasConstants; floor: GasModel["floor"] }
 >;
-const modelOf = (schedule: string): GasModel => {
-  const s = S[schedule] as (typeof S)[string];
+/** The SDK's model of one (target, schedule) pair (efs-gas-model/3). */
+const modelOf = (pair: string): GasModel => {
+  const s = S[pair] as (typeof S)[string];
   return {
     ...(s.executionGas ?? s.constants),
-    schedule,
+    schedule: pair.split("/")[1] as string,
+    pair,
     ...(s.executionGas ? { total: s.constants } : {}),
     ...(s.floor ? { floor: s.floor } : {}),
   } as GasModel;
 };
-const P = modelOf("prague");
-const A = modelOf("amsterdam");
+const P = modelOf("prague/prague");
+const A = modelOf("prague/amsterdam");
 const T = A.total as GasConstants;
 const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const purposeOf = (row: string): Hex =>
@@ -136,15 +138,15 @@ describe("the list release's later rows", () => {
   it("every constant of the vendored model is carried, or named here as a measurement the SDK never prices", () => {
     // The tripwire for a later release: a new row in gas/model.json fails here until the SDK prices it (the
     // generated table carries only the rows codegen lists, so this reads the vendored files themselves).
-    for (const name of ["prague", "amsterdam"]) {
+    for (const name of Object.keys(model.profiles)) {
       const carried = new Set(Object.keys((S[name] as (typeof S)[string]).constants));
       const sources = [
         model.profiles[name].constants,
         model.profiles[name].floor.kernel,
-        release.gasModel.schedules[name].constants,
-        release.gasModel.schedules[name].floor.kernel,
-        ...(release.gasModel.schedules[name].executionGas
-          ? [release.gasModel.schedules[name].executionGas]
+        release.gasModel.pairs[name].constants,
+        release.gasModel.pairs[name].floor.kernel,
+        ...(release.gasModel.pairs[name].executionGas
+          ? [release.gasModel.pairs[name].executionGas]
           : []),
       ] as Record<string, unknown>[];
       for (const c of sources)
@@ -342,8 +344,8 @@ describe("the list release's later rows", () => {
   for (const [key, row, k, across, revision, tier] of COMPOSITES) {
     it(`${key}: the model's prediction${tier === "short" ? ", plus the long tier's price" : ""}`, () => {
       for (const [name, m, total] of [
-        ["prague", P, P],
-        ["amsterdam", A, T],
+        ["prague/prague", P, P],
+        ["prague/amsterdam", A, T],
       ] as const) {
         const v = (model.profiles[name].validation as Record<string, number & string>[]).find(
           (x) => x["key"] === key,
@@ -366,7 +368,7 @@ describe("the list release's later rows", () => {
         expect(modelGas(acts, total), `${name} all gas`).toBe(
           (v["predicted"] as number) + offset(total),
         );
-        if (name === "amsterdam")
+        if (name === "prague/amsterdam")
           expect(modelGas(acts, m), "amsterdam execution").toBe(
             (v["predictedExecutionGas"] as number) + offset(m),
           );

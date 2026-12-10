@@ -142,7 +142,20 @@ describe("fileChunks (fixture)", () => {
     );
     expect(bad.parts).toEqual([]);
     expect(bad.failure).toMatchObject({ grade: "MISMATCH", emitted: 0n });
-    const web3 = await failure(fileChunks(efs, await opened("remote.txt")));
-    expect(web3.failure.grade).toBe("UNAVAILABLE"); // the seed's locator names the zero address
+    // the seed's remote.txt names a revision its own gateway serves (efs-fixture-seed/6, contracts e51cfe9): verified
+    const remote = await opened("remote.txt");
+    const served = await collect(fileChunks(efs, remote));
+    expect(sha256(join(served))).toBe(remote.sha256);
+    // bytes no other location carries, at a locator that names no gateway (the zero address, as the seed's did
+    // before /6): UNAVAILABLE. (The seed's own bytes would be found again at the location it publishes for them.)
+    const nowhere = {
+      ...remote,
+      sha256: `0x${"ab".repeat(32)}` as Hex,
+      locations: [
+        { scheme: "web3", uri: `web3://0x${"0".repeat(40)}:${efs.deployment.chainId}/remote.txt` },
+      ],
+    };
+    const web3 = await failure(fileChunks(efs, nowhere));
+    expect(web3.failure.grade).toBe("UNAVAILABLE");
   });
 });

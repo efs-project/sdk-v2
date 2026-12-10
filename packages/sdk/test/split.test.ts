@@ -22,10 +22,10 @@ import { ACTION, type ActionData } from "../src/actions/types.ts";
 import type { Hex } from "../src/core/hex.ts";
 import { ZERO_WORD } from "../src/core/hex.ts";
 import type { ChainFacts, DeploymentInfo } from "../src/deployment/manifest.ts";
-import { GAS_ENVELOPE, GAS_SCHEDULES } from "../src/generated/gas.ts";
+import { GAS_PLANNING, GAS_SCHEDULES } from "../src/generated/gas.ts";
 
 /** The contracts' fitted prague model, as generated from release.json gasModel. */
-const MODEL: GasModel = { ...GAS_SCHEDULES.prague.constants, schedule: "prague" };
+const MODEL: GasModel = { ...GAS_SCHEDULES["prague/prague"].constants, schedule: "prague" };
 /** Every BIND row set to `n`. */
 const bindsAt = (n: number) => ({
   bindHeadFresh: n,
@@ -146,7 +146,7 @@ describe("splitPublications", () => {
 
   it("never plans more of one shape per transaction than the contracts' envelope", () => {
     // The rule counts model gas only, as the envelope does: the headroom covers intrinsic and calldata gas.
-    expect(GAS_ENVELOPE.txGasCap).toBe(16_777_216);
+    expect(GAS_PLANNING.txGasCap).toBe(16_777_216);
     const count = (n: number, shape: string) => {
       const r = split(Array.from({ length: 200 }, (_, i) => publish(n + (i % 2), shape)));
       if (!r.ok) throw new Error(r.reason.detail);
@@ -193,7 +193,7 @@ describe("splitPublications", () => {
 });
 
 describe("the list tiers: every later statement at the long tier, first at its place or not", () => {
-  const C = GAS_SCHEDULES.prague.constants;
+  const C = GAS_SCHEDULES["prague/prague"].constants;
   const w = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
   /** A bind-kind action at place (purpose p, subject q). */
   const at = (kind: number, row: BindRow, p: number, q: number, first = false): PlannedAction => ({
@@ -287,7 +287,10 @@ describe("the list tiers: every later statement at the long tier, first at its p
 
 describe("gasPlanFor", () => {
   const dep = (chain: ChainFacts | null) => ({ chain }) as unknown as DeploymentInfo;
+  // an efs-deployment/1 chain block (no target, no pair): its schedule maps to the one pair that prices it
   const osaka: ChainFacts = {
+    target: null,
+    pair: null,
     hardfork: "osaka",
     feeSchedule: "prague",
     txGasCap: 16_777_216n,
@@ -302,7 +305,11 @@ describe("gasPlanFor", () => {
       headroom: 0.15,
       blockGasLimit: 30_000_000n,
     });
-    expect(p.ok && p.model).toMatchObject({ schedule: "prague", fixed: MODEL.fixed });
+    expect(p.ok && p.model).toMatchObject({
+      schedule: "prague",
+      pair: "prague/prague",
+      fixed: MODEL.fixed,
+    });
     expect(p.ok && p.model.total).toBeUndefined();
   });
 
@@ -323,8 +330,8 @@ describe("gasPlanFor", () => {
   it("amsterdam: the cap counts execution gas, and all gas must also fit the block", () => {
     const p = gasPlanFor(dep({ ...osaka, hardfork: "amsterdam", feeSchedule: "amsterdam" }));
     if (!p.ok) throw new Error(p.reason.detail);
-    expect(p.model.fixed).toBe(GAS_SCHEDULES.amsterdam.executionGas.fixed);
-    expect(p.model.total?.fixed).toBe(GAS_SCHEDULES.amsterdam.constants.fixed);
+    expect(p.model.fixed).toBe(GAS_SCHEDULES["prague/amsterdam"].executionGas.fixed);
+    expect(p.model.total?.fixed).toBe(GAS_SCHEDULES["prague/amsterdam"].constants.fixed);
     // Two chunks fit the cap on execution gas, but not a small block on all gas.
     const two = [publish(8192), publish(8192)];
     const base = { model: p.model, limits: LIMITS, txGasCap: p.txGasCap };
@@ -428,9 +435,9 @@ describe("packBatches", () => {
 
 /** The release's prague model, with its kernel floor (formula 3). */
 const FLOORED = {
-  ...GAS_SCHEDULES.prague.constants,
+  ...GAS_SCHEDULES["prague/prague"].constants,
   schedule: "prague",
-  floor: GAS_SCHEDULES.prague.floor,
+  floor: GAS_SCHEDULES["prague/prague"].floor,
 } as unknown as GasModel;
 const releases = (n: number) => Array.from({ length: n }, () => plain(ACTION.RELEASE));
 
@@ -629,8 +636,8 @@ describe("the kernel's floor (formula 3)", () => {
   });
 });
 
-describe("first use (efs-gas-model/2, contracts 615b511 items 85 to 87; gas-plan.mjs firstUse)", () => {
-  const X = GAS_SCHEDULES.amsterdam.executionGas as unknown as GasModel;
+describe("first use (efs-gas-model/2 and /3, contracts 615b511 items 85 to 87; gas-plan.mjs firstUse)", () => {
+  const X = GAS_SCHEDULES["prague/amsterdam"].executionGas as unknown as GasModel;
   const F = (X as { first: NonNullable<GasModel["first"]> }).first;
   const bind = (row: BindRow): PlannedAction => ({
     ...plain(ACTION.BIND),
@@ -647,9 +654,12 @@ describe("first use (efs-gas-model/2, contracts 615b511 items 85 to 87; gas-plan
     bind("bindFolderFreshFile"),
   ];
 
-  it("the release's worked example: 233,310 on amsterdam's execution gas", () => {
-    expect(firstUseGas(createFile, X)).toBe(233_310);
-    expect(modelGas(createFile, X)).toBe(1_346_787);
+  // 233,310 at contracts 615b511 (tools/RELEASE.md's worked example); the build-targets release (e51cfe9 item 95)
+  // moved the terms slightly: 233,302, which tools/gas-plan.mjs firstUse gives for the same five keys, and an E of
+  // 1,346,791 (was 1,346,787), which its planner("prague/amsterdam").check gives for the five actions.
+  it("the release's worked example: 233,302 on prague/amsterdam's execution gas", () => {
+    expect(firstUseGas(createFile, X)).toBe(233_302);
+    expect(modelGas(createFile, X)).toBe(1_346_791);
   });
 
   it("each distinct key once; the shared terms once each; CREATE alone has none", () => {
@@ -691,10 +701,10 @@ describe("first use (efs-gas-model/2, contracts 615b511 items 85 to 87; gas-plan
     );
   });
 
-  it("a table without first-use terms (an efs-gas-model/1 edition) adds none: its fixed carries the median", () => {
+  it("a table without first-use terms (a caller's own model) adds none: its fixed carries the median", () => {
     const old = { ...X } as GasModel;
     delete (old as { first?: unknown }).first;
     expect(firstUseGas(createFile, old)).toBe(0);
-    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 233_310);
+    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 233_302);
   });
 });

@@ -1,0 +1,51 @@
+{
+  "schema": "efs-chain/1",
+  "chainId": 31337,
+  "name": "Local anvil (the fixture)",
+  "shortName": "local",
+  "target": "prague",
+  "schedule": "prague",
+  "hardfork": "osaka",
+  "blockGasLimit": 30000000,
+  "feeModel": {
+    "kind": "eip1559"
+  },
+  "txGasCap": {
+    "cap": 16777216,
+    "protocol": true
+  },
+  "calldataFloor": true,
+  "factory": {
+    "name": "arachnid",
+    "address": "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+    "presence": "unknown"
+  },
+  "coin": {
+    "symbol": "ETH"
+  },
+  "realNetwork": false,
+  "deployable": false,
+  "samplePack": "humanode-library",
+  "modules": {
+    "biomapper": {
+      "log": "0x3f2B3E471b207475519989369d5E4F2cAbd0A39F",
+      "logRuntimeHash": null,
+      "biomapper": "0x82309C161eD219A0f36C5915A4a3e710B1141C7C",
+      "multicall3": null
+    }
+  },
+  "notes": {
+    "deployable": "false: the fixture's own chain. A loopback anvil is a rehearsal, which needs no profile and is never a network run; nothing is ever deployed to a network named local",
+    "hardfork": "tools/efs-fixture.mjs DEFAULT_HARDFORK: anvil --hardfork osaka --enable-tx-gas-limit, so EIP-7825's cap is enforced as on mainnet and Sepolia",
+    "blockGasLimit": "anvil 1.8.3's default block gas limit (release/efs-deployment.json chain.blockGasLimit)",
+    "txGasCap": "EIP-7825 (Osaka), enforced by anvil only with --enable-tx-gas-limit, which the fixture passes",
+    "calldataFloor": "EIP-7623 is in Prague; osaka includes it",
+    "factory.presence": "a fixture creates Arachnid's proxy itself from its presigned transaction (plan step F0); a plain anvil has it built in unless started with --disable-default-create2-deployer, which the fixture passes",
+    "samplePack": "the PM's ruling (docs/design/compat-targets.md section 12): the local dev chain names the Humanode library, so what is tested locally is what the demo shows. A name only: no contracts tool reads it",
+    "modules.biomapper.log": "FIXED: integrations/biomapper/standin/standin.mjs installs Humanode's mock with anvil_setCode at Testnet 5's own BiomapperLog address, the same on every fresh local chain (it is not deployed, so no nonce or salt moves it). Present only after the stand-in has run",
+    "modules.biomapper.logRuntimeHash": "the stand-in's code is Humanode's mock, not Humanode's proxy, so no hash is pinned: a gate here never earns the verified-humans badge (integrations/poll/README.md)",
+    "modules.biomapper.multicall3": "a plain anvil has no Multicall3",
+    "modules.biomapper": "the Biomapper stand-in (integrations/biomapper/standin), run by hand on a local anvil; without it these addresses hold no code",
+    "modules.biomapper.biomapper": "FIXED, as log: the stand-in installs Humanode's mock Biomapper at Testnet 5's Biomapper address with anvil_setCode"
+  }
+}

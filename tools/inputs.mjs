@@ -5,17 +5,11 @@
 //   node tools/inputs.mjs sync --from ../contracts-v2 [--ref <commit>]
 //                                                         copy the snapshot files AT A COMMIT (git archive; default
 //                                                         HEAD) and update lock.json. Working-tree edits are ignored.
-//   node tools/inputs.mjs sync-edition --name <schedule> --from <dir> [--ref <commit>]
-//                                                         copy an edition's gas-model files AT A COMMIT into
-//                                                         protocol-inputs/editions/<schedule>/ and record them in
-//                                                         lock.json `editions` (a sync of the main snapshot keeps them)
 //   node tools/inputs.mjs verify                          check every vendored file against lock.json
 //
-// An edition (PM 2026-12-06, James's edition ruling in planning c26c633) is a build of the same contracts for an
-// older EVM, deployed on chains the main build can't run on (Humanode's Shanghai: no MCOPY, TSTORE or TLOAD). Its
-// ABIs, errors and constants must equal the main snapshot's (codegen refuses otherwise), so all it may contribute is
-// data: the fee schedule it alone is measured on, named after that schedule. The main snapshot stays the one the SDK
-// is generated from; an edition never replaces a schedule the main snapshot has.
+// One codebase builds for every target (James 2026-12-08, one build from main; contracts e51cfe9, the build-targets
+// release): the main snapshot carries each target's artifacts, plan and sample, and the gas model prices every
+// (target, schedule) pair. The per-schedule "editions" vendored before it are gone.
 //
 // James (2026-11-24): release digest pinning waits until the MVP works, so the lock records the contracts
 // commit plus per-file sha256. The digest slot (`releaseDigest`) is filled once release pinning starts.
@@ -29,21 +23,18 @@ import { fail, ok, ROOT, run, walk } from "./lib/util.mjs";
 
 const DEST = join(ROOT, "protocol-inputs/contracts");
 const LOCK = join(ROOT, "protocol-inputs/lock.json");
-const EDITIONS = "protocol-inputs/editions";
-/** What an edition contributes: its fee schedule's gas model, and the release whose abi/errors/constants codegen compares. */
-export const EDITION_SNAPSHOT = [
-  "release/release.json",
-  "gas/model.json",
-  "test/vectors/gas-schedules.json",
-];
 /** What the SDK consumes. Directories are copied whole. Everything else in the contracts repo is out of scope. */
 const SNAPSHOT = [
-  "release/release.json",
-  "release/errors.json",
-  "release/efs-deployment.json",
-  "release/expected.json",
-  "deploy/plan.json",
+  // The build-targets release (contracts e51cfe9, items 90 to 100): one release over every target. Per target t:
+  // release/<t>/ (the sample deployment and expected), deploy/<t>/plan.json and artifacts/<t>/. chains/ picks a
+  // chain's (target, schedule) pair; compat/targets.json names the targets (read by the vendored tools/targets.mjs).
+  "release",
+  "deploy/prague/plan.json",
+  "deploy/shanghai/plan.json",
   "artifacts",
+  "chains",
+  "compat/targets.json",
+  "compat/id-code.json",
   "vectors/layout.json",
   // The release digest covers these together (contracts tools/RELEASE.md "What changes for a consumer"): the gas
   // model (planning rule, kernel floor, tag-list terms, read bounds), the ABI snapshots, and every vector file (ids,
@@ -58,6 +49,7 @@ const SNAPSHOT = [
   "tools/efs-fixture.mjs",
   "tools/fixture-registry.mjs",
   "tools/deploy-plan.mjs",
+  "tools/targets.mjs",
   "schemas",
   // The Solidity consumer closure, re-exported by @efs/solidity (tools/solidity.mjs): interfaces outside
   // internal/ and the compile-in libraries. The closure probe is vendored as the reference for what it must cover.
@@ -128,13 +120,6 @@ if (cmd === "sync") {
   const { commit, missing } = archiveInto(resolve(values.from), values.ref, SNAPSHOT, DEST);
   for (const p of missing) console.warn(`! ${p} is absent at ${commit.slice(0, 12)}; skipped`);
   const files = hashes("protocol-inputs/contracts");
-  // An edition is synced on its own (sync-edition) and survives a sync of the main snapshot.
-  let editions;
-  try {
-    editions = readLock().editions;
-  } catch {
-    editions = undefined;
-  }
   const lock = {
     schema: "efs-sdk-protocol-inputs/1",
     contracts: {
@@ -143,54 +128,16 @@ if (cmd === "sync") {
       releaseDigest: null,
       files,
     },
-    ...(editions ? { editions } : {}),
   };
   writeLock(lock);
   ok(`synced ${Object.keys(files).length} files from contracts ${commit.slice(0, 12)}`);
-} else if (cmd === "sync-edition") {
-  const name = values.name;
-  if (!values.from || !name || !/^[a-z][a-z0-9-]*$/.test(name))
-    throw new Error(
-      "sync-edition needs --name <schedule> (lower case) and --from <contracts checkout>",
-    );
-  const dir = `${EDITIONS}/${name}`;
-  const { commit, missing } = archiveInto(
-    resolve(values.from),
-    values.ref,
-    EDITION_SNAPSHOT,
-    join(ROOT, dir),
-  );
-  if (missing.length)
-    throw new Error(`sync-edition: ${missing.join(", ")} absent at ${commit.slice(0, 12)}`);
-  const lock = readLock();
-  lock.editions = {
-    ...(lock.editions ?? {}),
-    [name]: { repo: "https://github.com/efs-project/contracts-v2", commit, files: hashes(dir) },
-  };
-  writeLock(lock);
-  ok(
-    `synced edition ${name} (${EDITION_SNAPSHOT.length} files) from contracts ${commit.slice(0, 12)}`,
-  );
 } else if (cmd === "verify") {
   const lock = readLock();
-  let bad = verifyDir("protocol-inputs/contracts", lock.contracts.files);
-  const named = Object.keys(lock.editions ?? {});
-  for (const [name, e] of Object.entries(lock.editions ?? {}))
-    bad += verifyDir(`${EDITIONS}/${name}`, e.files);
-  let vendored = [];
-  try {
-    vendored = readdirSync(join(ROOT, EDITIONS));
-  } catch {}
-  for (const d of vendored.filter((d) => !named.includes(d))) {
-    fail(`${EDITIONS}/${d}: an edition not in lock.json`);
-    bad++;
-  }
+  const bad = verifyDir("protocol-inputs/contracts", lock.contracts.files);
   if (!bad)
     ok(
-      `protocol inputs match lock.json (contracts ${lock.contracts.commit.slice(0, 12)}, ${Object.keys(lock.contracts.files).length} files${named.map((n) => `; edition ${n} ${lock.editions[n].commit.slice(0, 12)}`).join("")})`,
+      `protocol inputs match lock.json (contracts ${lock.contracts.commit.slice(0, 12)}, ${Object.keys(lock.contracts.files).length} files)`,
     );
 } else {
-  throw new Error(
-    "usage: node tools/inputs.mjs sync --from <dir> | sync-edition --name <schedule> --from <dir> | verify",
-  );
+  throw new Error("usage: node tools/inputs.mjs sync --from <dir> | verify");
 }

@@ -12,10 +12,10 @@ import { openObject } from "../../src/files/folders.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex }; files: { name: string; subjectId: SubjectId }[] };
+  seed: { root: { directoryRecordId: Hex }; files: { name: string; subjectId: SubjectId }[] };
 };
 const file = deployment.seed.files.find((f) => f.name === "readme.txt")?.subjectId as SubjectId;
-const folder = deployment.seed.folder.directoryRecordId;
+const folder = deployment.seed.root.directoryRecordId;
 
 /** A client whose wire traffic is counted: one request per fetch, one call per JSON-RPC entry in it. */
 function counted() {

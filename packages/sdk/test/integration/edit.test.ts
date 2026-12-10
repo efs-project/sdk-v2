@@ -18,11 +18,11 @@ import { putInline } from "./recipes.ts";
 type SeedFile = { name: string; subjectId: SubjectId; headRecordId: RecordId; length: number };
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { folder: { directoryRecordId: Hex }; files: SeedFile[] };
+  seed: { root: { directoryRecordId: Hex }; files: SeedFile[] };
 };
 const seeded = (name: string): SeedFile =>
   deployment.seed.files.find((f) => f.name === name) as SeedFile;
-const docs = deployment.seed.folder.directoryRecordId;
+const docs = deployment.seed.root.directoryRecordId;
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 // anvil's well-known development accounts #6 and #9 (public test keys), used by no other test file
 const carol = privateKeyToAccount(

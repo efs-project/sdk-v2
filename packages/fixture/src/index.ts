@@ -69,11 +69,12 @@ export interface FixtureSeedFile {
 }
 
 export interface FixtureSeed {
-  root: { directoryRecordId: Hex; subjectId: Hex; principalId: Hex };
-  folder: { name: string; directoryRecordId: Hex; subjectId: Hex };
+  /** The Realm root, where the seed's files sit (efs-fixture-seed/6; before it they sat in a "docs" folder). */
+  root: { directoryRecordId: Hex; principalId: Hex; scopeKey: Hex };
   /**
-   * readme.txt (inline), big.bin (a span tree), remote.txt (an external web3:// locator) and kite.txt (an external
-   * bzz:// root), owned by the fixture principal.
+   * readme.txt (inline), big.bin (a span tree), remote.txt (an external web3:// locator naming an inline revision of
+   * the same bytes, served by the fixture's gateway) and kite.txt (an external bzz:// root), owned by the fixture
+   * principal.
    */
   files: readonly FixtureSeedFile[];
   [key: string]: unknown;
@@ -218,7 +219,7 @@ export async function startFixtureChain(o: StartFixtureOptions = {}): Promise<Fi
     "--home",
     home,
     "--artifacts",
-    join(CONTRACTS, "artifacts"),
+    join(CONTRACTS, "artifacts", "prague"),
     "--ttl",
     String(o.ttlSeconds ?? 900),
     "--json",
