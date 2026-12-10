@@ -44,6 +44,7 @@ const bob = acct(701);
 const stale = acct(702);
 const big = acct(703);
 const dave = acct(704);
+const eve = acct(705);
 const pr = (a: { address: Hex }) => efs.lens.principalOf(a.address);
 const empties = Array.from({ length: 63 }, (_, i) => pr(acct(800 + i)));
 
@@ -63,6 +64,7 @@ const word = (s: string) => keccak256(toHex(s)) as Hex;
 const P = word("positions.test.purpose");
 const S = word("positions.test.subject");
 const at = { purpose: P, subject: S };
+const P5 = word("positions.test.empty");
 const role = (i: number) => word(`positions.test.role.${i}`);
 
 /** One publication of statements at (purpose, subject), each targeting the author's own padded address. */
@@ -113,7 +115,7 @@ async function all(e: Efs, o: Parameters<typeof positionsAt>[2]) {
 }
 
 beforeAll(async () => {
-  for (const a of [alice, bob, stale, big, dave])
+  for (const a of [alice, bob, stale, big, dave, eve])
     await rpc("anvil_setBalance", [a.address, "0x56bc75e2d63100000"]);
   // alice: roles 0–29, oldest first. bob: a yes at 0–4 (alice's too) and at 100–104 (his own), and a lone
   // "not this" at 5 (alice's).
@@ -134,6 +136,11 @@ beforeAll(async () => {
     ...[40, 41, 42].map((i) => ({ role: role(i), kind: "not this" as const })),
     { role: role(43) },
   ]);
+  // eve: three lone "not this" at their own purpose (a listing of three entries and no rows).
+  await state(
+    eve,
+    [50, 51, 52].map((i) => ({ role: role(i), kind: "not this" as const, purpose: P5 })),
+  );
 }, 300_000);
 
 describe("positionsAt: the reader's constants are the chain's", () => {
@@ -248,6 +255,27 @@ describe("positionsAt: paging (fixture)", () => {
     });
   });
 
+  it('"silence" pages join to its one-page listing too', async () => {
+    const o = { lens: [bob.address, alice.address], policy: "silence" as const };
+    const one = present(await positionsAt(efs, at, o));
+    const { rows, pages } = await all(efs, { ...o, rows: 7 });
+    expect(rows).toEqual(one.rows);
+    expect(pages.length).toBeGreaterThan(4);
+    expect(pages.at(-1)).toMatchObject({ finished: true });
+  });
+
+  it("a fresh listing that ended empty over several calls is UNKNOWN, never 'nothing here'", async () => {
+    // rows: 1 makes each call read one entry: three calls, three lone "not this", no row. The chain vouches for the
+    // index only on one call, so an empty end over several calls proves nothing.
+    const p = await positionsAt(efs, { purpose: P5, subject: S }, { lens: [eve.address], rows: 1 });
+    expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "NOT_YET_DECIDABLE" } });
+    // The same listing in one call is the chain's to vouch for: an empty COMPLETE page.
+    const one = present(
+      await positionsAt(efs, { purpose: P5, subject: S }, { lens: [eve.address] }),
+    );
+    expect(one).toMatchObject({ rows: [], finished: true, coverage: { state: "COMPLETE" } });
+  });
+
   it("a page that may read 3 entries can come back empty and unfinished: read on", async () => {
     // dave's first three entries are lone "not this": listed, never a row.
     const p = present(await positionsAt(efs, at, { lens: [dave.address], entries: 3 }));
@@ -293,6 +321,51 @@ describe("positionsAt: paging (fixture)", () => {
       /altered/,
     );
     await misuse({ lens: [alice.address], cursor: { ...next, next: "0x" } }, /altered/);
+    // The count read and the total: read past the total, not a count, or not the raw index in the first author's list.
+    expect(next).toMatchObject({ read: "3", total: "30" });
+    await misuse({ lens: [alice.address], cursor: { ...next, read: "30" } }, /altered/);
+    await misuse({ lens: [alice.address], cursor: { ...next, read: "4" } }, /altered/);
+    await misuse({ lens: [alice.address], cursor: { ...next, read: "03" } }, /altered/);
+    await misuse({ lens: [alice.address], cursor: { ...next, total: "x" } }, /altered/);
+    await misuse({ lens: [alice.address], cursor: { ...next, total: "3" } }, /altered/);
+    // Stopped past the first author: the count must still cover the entries read in this author's list, and the rows.
+    // eve has no entries at P, so [eve, dave] stops in dave's list at raw index 2 with nothing selected.
+    const inDave = present(
+      await positionsAt(efs, at, { lens: [eve.address, dave.address], entries: 2 }),
+    ).next as PositionsCursor;
+    expect(inDave).toMatchObject({ read: "2" });
+    await misuse(
+      { lens: [eve.address, dave.address], cursor: { ...inDave, read: "1" } },
+      /altered/,
+    );
+    // [bob, alice] after 12 entries: in alice's list at raw index 1, with bob's 10 rows selected.
+    const inAlice = present(
+      await positionsAt(efs, at, { lens: [bob.address, alice.address], entries: 12 }),
+    ).next as PositionsCursor;
+    expect(inAlice).toMatchObject({ read: "12" });
+    await misuse(
+      { lens: [bob.address, alice.address], cursor: { ...inAlice, read: "5" } },
+      /altered/,
+    );
+    // A cursor from another chain: the same ledger address serves every chain (CREATE3).
+    const elsewhere = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: { ...deployment, chainId: Number(deployment.chainId) + 1 },
+    });
+    const e = await positionsAt(elsewhere, at, { lens: [alice.address], cursor: next }).catch(
+      (x: unknown) => x,
+    );
+    expect((e as EfsFault).code).toBe("MISUSE");
+    expect((e as Error).message).toMatch(/another listing/);
+  });
+
+  it("a cursor whose total is not the lists' total: BASIS_STALE, read again from the start", async () => {
+    // Past the local checks (read < total), the chain's own total decides.
+    const p = present(await positionsAt(efs, at, { lens: [alice.address], rows: 3 }));
+    const next = p.next as PositionsCursor;
+    expect(
+      await positionsAt(efs, at, { lens: [alice.address], cursor: { ...next, total: "31" } }),
+    ).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE", retry: "after-replan" } });
   });
 
   it("the author's list changed after the listing started: BASIS_STALE, read again from the start", async () => {
@@ -314,6 +387,21 @@ describe("positionsAt: paging (fixture)", () => {
     });
     const again = present(await positionsAt(efs, at2, { lens: [stale.address] }));
     expect(again.rows.map((r) => r.role)).toEqual([0, 1, 2, 3, 9].map(role));
+  });
+
+  it('"silence": the author\'s list changed after the listing started: BASIS_STALE', async () => {
+    const P2 = word("positions.test.stale.silence");
+    const at2 = { purpose: P2, subject: S };
+    const o = { lens: [stale.address], policy: "silence" as const };
+    await state(
+      stale,
+      [0, 1, 2, 3].map((i) => ({ role: role(i), purpose: P2 })),
+    );
+    const first = present(await positionsAt(efs, at2, { ...o, rows: 2 }));
+    await state(stale, [{ role: role(9), purpose: P2, kind: "not this" as const }]);
+    expect(
+      await positionsAt(efs, at2, { ...o, cursor: first.next as PositionsCursor }),
+    ).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE", retry: "after-replan" } });
   });
 });
 
@@ -457,6 +545,16 @@ const lie = (f: (p: Page) => void, when?: (calldata: string) => boolean) =>
     when,
   );
 
+/** A scan stopped at its budget, dressed as the end of a whole listing the index vouches for. */
+function falseEnd(p: Page, n: bigint) {
+  p.scanStatus = 1;
+  p.next.lensIndex = n;
+  p.next.rawIndex = 0n;
+  p.next.scope = ZERO_WORD;
+  p.completeFromOrigin = p.startsAtOrigin;
+  p.listingCoverage = p.startsAtOrigin ? 3 : 2;
+}
+
 describe("positionsAt: an endpoint that lies about one field of a page is refused (fixture)", () => {
   const two = { lens: [bob.address, alice.address] };
   const refusedFor = async (
@@ -541,6 +639,45 @@ describe("positionsAt: an endpoint that lies about one field of a page is refuse
         p.next.basis.admissionHighWater = BigInt(p.next.basis.admissionHighWater as bigint) + 1n;
       },
       /origin/,
+    ],
+    [
+      "a scan that read every entry without ending",
+      (p) => {
+        p.rawTotal = p.scanned;
+      },
+      /read every entry without ending/,
+      { ...two, entries: 12 },
+    ],
+    [
+      "a row of the next author at a resume point that starts that author's list",
+      (p) => {
+        // bob's 11 entries end the call at (1, 0): no entry of alice was read, so no row can be hers.
+        const r = p.rows.at(-1) as Page["rows"][0];
+        r.selection.selectedIndex = 1;
+        r.selection.principalId = pr(alice);
+      },
+      /out of Lens order/,
+      { ...two, entries: 11 },
+    ],
+    [
+      '"silence": a false end on a first call',
+      (p) => falseEnd(p, 2n),
+      /ended before reading every entry/,
+      { ...two, policy: "silence", entries: 12 },
+    ],
+    [
+      '"silence": a row that names another author',
+      (p) => {
+        (p.rows[0] as Page["rows"][0]).selection.principalId = pr(alice);
+      },
+      /another author than its Lens index/,
+      { ...two, policy: "silence" },
+    ],
+    [
+      "a false end on a first call",
+      (p) => falseEnd(p, 2n),
+      /ended before reading every entry/,
+      { ...two, entries: 12 },
     ],
     [
       "an ended scan with a resume point",
@@ -739,6 +876,48 @@ describe("positionsAt: an endpoint that lies about one field of a page is refuse
     await refusedFor(
       e,
       /listed twice/,
+      { lens: [big.address], rows: 500 },
+      { purpose: P3, subject: S },
+    );
+  });
+
+  it("a false end on the second call of a page", async () => {
+    // The second call (its calldata carries a cursor) may read 2 of the last 4 entries; it says the listing ended.
+    const e = lie(
+      (p) => falseEnd(p, 1n),
+      (data) => !data.includes("0".repeat(64 * 12)),
+    );
+    await refusedFor(
+      e,
+      /ended before reading every entry/,
+      { lens: [big.address], rows: 500, entries: listCallEntries(1) + 2 },
+      { purpose: P3, subject: S },
+    );
+  });
+
+  it("a false end on a continuation page", async () => {
+    const first = present(await positionsAt(efs, at, { ...two, entries: 12 }));
+    await refusedFor(
+      lie((p) => falseEnd(p, 2n)),
+      /ended before reading every entry/,
+      {
+        ...two,
+        entries: 3,
+        cursor: first.next as PositionsCursor,
+      },
+    );
+  });
+
+  it("the lists' total changed between two calls of one page", async () => {
+    const e = lie(
+      (p) => {
+        p.rawTotal = BigInt(p.rawTotal) + 1n;
+      },
+      (data) => !data.includes("0".repeat(64 * 12)),
+    );
+    await refusedFor(
+      e,
+      /total changed within one listing/,
       { lens: [big.address], rows: 500 },
       { purpose: P3, subject: S },
     );

@@ -14,6 +14,14 @@
 // cursor, bound to the query and to its origin basis. The chain answers BASIS_STALE when an author's list changed
 // after the origin: the listing is then read again from the start. Every reply is checked against what the SDK
 // asked and against itself before it is used; a reply that breaks a law is the endpoint's fault (fail over).
+// The end is counted, not taken on the reply's word: the lists' total length (`rawTotal`) is the same on every call
+// and page of one listing, the entries read since the start travel in the cursor, and a listing ends exactly when
+// they reach that total (the chain steps past every list it has read to the end, so a scan that read the last entry
+// always ends).
+// What one endpoint's word still decides: a reply consistent with itself and with the chain's law can still omit a
+// statement the chain holds (count its entry as skipped, or a shorter total on a listing's first call). COMPLETE
+// therefore rests on one endpoint's word, as every single-endpoint read does. Each page checks that no position is
+// listed twice on it; a caller joining pages must treat a position repeated on a later page as the endpoint's fault.
 import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -53,12 +61,19 @@ export interface PositionRow {
   admission: bigint;
 }
 
-/** Continues a listing. Plain data; valid only for the same deployment, (purpose, subject), Lens and policy. */
+/**
+ * Continues a listing. Plain data; valid only for the same chain, deployment, (purpose, subject), Lens and policy.
+ * Every field is checked: an edited cursor is MISUSE before any request, or a refusal (never other rows).
+ */
 export interface PositionsCursor {
   v: 1;
   query: Hex;
   /** The chain's cursor (LensReader `Cursor`), ABI-encoded. */
   next: Hex;
+  /** List entries read since the listing's start (a decimal string). */
+  read: string;
+  /** Every Lens author's list length together at the start (a decimal string): the listing ends when `read` is this. */
+  total: string;
 }
 
 export interface PositionsAtOpts extends CallOpts {
@@ -76,9 +91,11 @@ export interface PositionsAtOpts extends CallOpts {
 export type PositionsCoverage =
   | { state: "COMPLETE" }
   /**
-   * MORE_PAGES: `next` continues the listing. RESUMED: the listing ended, but on a page reached by continuation (or
-   * by a second call), which the chain never vouches for as the whole listing. INDEX_PARTIAL: one call read the whole
-   * listing from its start, but the index cannot vouch that it holds every entry.
+   * MORE_PAGES: `next` continues the listing. RESUMED: the listing ended, but over more than one call (a continued
+   * page, or a page of several calls), and the chain vouches for the index only on a whole listing read in one call:
+   * the rows are every entry the lists hold, but whether the index holds every statement is not known.
+   * INDEX_PARTIAL: one call read the whole listing from its start, and the index cannot vouch that it holds every
+   * statement.
    */
   | { state: "PARTIAL"; why: "MORE_PAGES" | "RESUMED" | "INDEX_PARTIAL" };
 
@@ -96,7 +113,10 @@ export type PositionsPage =
       counts: {
         /** List entries read on this page. */
         scanned: number;
-        /** Entries that returned no row: the position is decided (or hidden) by another author, or not a yes. */
+        /**
+         * Entries that returned no row: the position is decided (or hidden) by an earlier author, or the author's own
+         * statement there is not a yes ("not this", or released).
+         */
         skipped: number;
         /** Every Lens author's list length together (entries ever listed, not rows). */
         rawTotal: bigint;
@@ -308,6 +328,10 @@ type Asked = {
   budget: number;
   /** The basis the page's first call observed (null for the first call of a page). */
   observed: ChainBasis | null;
+  /** Entries read since the listing's start, before this call. */
+  readBefore: bigint;
+  /** The lists' total length the listing started with (null on the listing's first call). */
+  total: bigint | null;
 };
 
 /**
@@ -356,7 +380,14 @@ export function listPageFault(p: ChainPage, a: Asked): string | null {
   if (k < k0) return "the scan went back";
   if (k === k0 && j !== j0 + scanned) return "the resume point is not where the scan stopped";
   if (k > k0 && j > scanned) return "the resume point is past the entries read";
-  if (origin && scanned > BigInt(p.rawTotal)) return "more entries read than the lists hold";
+  // The end, counted: the lists' total is the listing's own, and the listing ends exactly when every entry is read.
+  const rawTotal = BigInt(p.rawTotal);
+  if (a.total !== null && rawTotal !== a.total)
+    return "the lists' total changed within one listing";
+  const readAfter = a.readBefore + scanned;
+  if (readAfter > rawTotal) return "more entries read than the lists hold";
+  if (exhausted && readAfter !== rawTotal) return "a scan ended before reading every entry";
+  if (!exhausted && readAfter === rawTotal) return "a scan read every entry without ending";
   const selected = BigInt(a.sent.selectedSoFar) + BigInt(p.rows.length);
   if (BigInt(p.selectedSoFar) !== selected || BigInt(nx.selectedSoFar) !== selected)
     return "the selected count does not add up";
@@ -370,7 +401,8 @@ export function listPageFault(p: ChainPage, a: Asked): string | null {
   const highWater = origin
     ? BigInt(obs.admissionHighWater)
     : BigInt(a.sent.basis.admissionHighWater);
-  const last = exhausted ? BigInt(n) - 1n : k;
+  // A resume point at the start of an author's list (raw index 0): nothing of that author was read.
+  const last = exhausted ? BigInt(n) - 1n : j === 0n ? k - 1n : k;
   let prev = k0;
   const seen = new Set<string>();
   for (const r of p.rows) {
@@ -432,6 +464,9 @@ export async function positionsAt(
     utf8Encode(
       JSON.stringify([
         "efs-sdk/positions-cursor/1",
+        // The chain and Realm: one ledger address serves every chain (CREATE3), so the chain's query hash alone is
+        // not enough.
+        d.chainId,
         d.realmId,
         purpose,
         subject,
@@ -441,6 +476,8 @@ export async function positionsAt(
     ),
   );
   let start = ZERO_CURSOR;
+  let startRead = 0n;
+  let startTotal: bigint | null = null;
   if (o.cursor) {
     if (o.cursor.v !== 1 || o.cursor.query !== query)
       throw misuse(
@@ -450,8 +487,19 @@ export async function positionsAt(
     // The chain's own checks, made here first, so an edited cursor is MISUSE before any request, never an
     // endpoint's fault: bound to this query and Lens, from a real origin, at a resume point inside the Lens.
     const k = c ? Number(c.lensIndex) : -1;
+    const num = (x: unknown) =>
+      typeof x === "string" && /^(0|[1-9][0-9]{0,30})$/.test(x) ? BigInt(x) : -1n;
+    const read = num(o.cursor.read);
+    const total = num(o.cursor.total);
     if (
       !c ||
+      // The count read and the total: an unfinished listing (read < total), at least the entries of the author it
+      // stopped in, exactly those when it stopped in the first author's list, and no fewer than the rows selected.
+      // (A malformed count is -1, below any raw index.)
+      read >= total ||
+      read < c.rawIndex ||
+      (k === 0 && read !== c.rawIndex) ||
+      c.selectedSoFar > read ||
       c.basis.executionSet === ZERO_WORD ||
       lower(c.lensHash) !== lensHash ||
       lower(c.queryHash) !== queryHash ||
@@ -460,6 +508,8 @@ export async function positionsAt(
     )
       throw misuse("this cursor was altered: continue a listing only with the `next` it gave");
     start = c;
+    startRead = read;
+    startTotal = total;
   }
   const none: Evidence = { attempts: [], requests: 0 };
   const pin = await efs.at("latest", o);
@@ -482,6 +532,7 @@ export async function positionsAt(
         next: ChainCursor;
         oneOriginCall: boolean;
         chainComplete: boolean;
+        readSoFar: bigint;
         counts: { scanned: number; rawTotal: bigint; calls: number; backoffs: number };
       }
     | { kind: "refused"; reason: Reason };
@@ -501,6 +552,8 @@ export async function positionsAt(
       let backoffs = 0;
       let read = 0;
       let rawTotal = 0n;
+      let readSoFar = startRead;
+      let total = startTotal;
       let exhausted = false;
       let chainComplete = false;
       const seen = new Set<string>();
@@ -565,6 +618,19 @@ export async function positionsAt(
           };
         const bad = endpointFault(Number(p.q.status));
         if (bad) return { ok: false, retryElsewhere: true, reason: bad };
+        if (calls === 0 && total !== null && BigInt(p.rawTotal) !== total)
+          // The lists are not the ones the listing started on (or the cursor's total was edited): start again.
+          return {
+            ok: true,
+            value: {
+              kind: "refused",
+              reason: reason(
+                "BASIS_STALE",
+                "after-replan",
+                "the lists changed after the listing started: read it again from the start",
+              ),
+            },
+          };
         const law = listPageFault(p, {
           purpose,
           subject,
@@ -575,6 +641,8 @@ export async function positionsAt(
           sent: cursor,
           budget,
           observed,
+          readBefore: readSoFar,
+          total,
         });
         if (law) return fault(law);
         for (const x of p.rows) {
@@ -599,7 +667,9 @@ export async function positionsAt(
         calls++;
         observed = p.q.observed;
         read += Number(p.scanned);
+        readSoFar += BigInt(p.scanned);
         rawTotal = BigInt(p.rawTotal);
+        total = rawTotal;
         cursor = p.next;
         if (p.scanStatus === SCAN_EXHAUSTED) {
           exhausted = true;
@@ -615,6 +685,7 @@ export async function positionsAt(
           next: cursor,
           oneOriginCall: calls === 1 && !o.cursor,
           chainComplete,
+          readSoFar,
           counts: { scanned: read, rawTotal, calls, backoffs },
         },
       };
@@ -644,8 +715,9 @@ export async function positionsAt(
       : v.oneOriginCall
         ? { state: "PARTIAL", why: "INDEX_PARTIAL" }
         : { state: "PARTIAL", why: "RESUMED" };
-  // A whole listing read in one call that ended with nothing, which the index can't vouch for: never "nothing here".
-  if (v.rows.length === 0 && coverage.state === "PARTIAL" && coverage.why === "INDEX_PARTIAL")
+  // A whole listing read on this page (from its start) that ended with nothing, which the index can't vouch for:
+  // never "nothing here" (the folders.ts rule).
+  if (!o.cursor && v.exhausted && v.rows.length === 0 && coverage.state !== "COMPLETE")
     return refused(
       reason(
         "NOT_YET_DECIDABLE",
@@ -660,7 +732,17 @@ export async function positionsAt(
     subject,
     rows: v.rows,
     finished: v.exhausted,
-    ...(v.exhausted ? {} : { next: { v: 1, query, next: encodeCursor(v.next) } }),
+    ...(v.exhausted
+      ? {}
+      : {
+          next: {
+            v: 1,
+            query,
+            next: encodeCursor(v.next),
+            read: v.readSoFar.toString(),
+            total: v.counts.rawTotal.toString(),
+          },
+        }),
     coverage,
     counts: {
       scanned: v.counts.scanned,

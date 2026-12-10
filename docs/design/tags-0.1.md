@@ -494,21 +494,33 @@ positionsAt(efs, { purpose, subject }, { lens?, policy?, rows?, entries?, cursor
 - **Order:** the Lens's first author's list, then the next author's, each oldest first (by first statement).
 - **The page laws** are the topic readers' (5.2): rows wanted and entries to read, whichever comes first; a short or
   empty page with `finished: false` means "read on with `next`"; only the chain's end finishes a listing.
+  - The end is counted, not taken on the reply's word: the lists' total length is the same on every call and page of
+    one listing, the entries read since the start travel in the cursor, and the listing ends exactly when they reach
+    that total. (The chain steps past every list it has read to the end, so a scan that read the last entry ends.)
   - Coverage: COMPLETE only for a listing read from its start in one call that the index vouches for. Otherwise
-    PARTIAL, saying why: `MORE_PAGES`, `RESUMED` (ended on a page reached by continuation or a second call) or
-    `INDEX_PARTIAL` (one call read it all, the index can't vouch). A whole listing that ended empty and that the index
-    can't vouch for is UNKNOWN, never "nothing here".
-  - `counts.skipped` says how many entries read gave no row: positions another author decides or hides.
-- **The cursor** is plain data, bound to the deployment, (purpose, subject), Lens and policy, and carries the chain's
-  own cursor, which the chain binds to the listing's origin. An author's list that changed after the origin makes the
-  next page UNKNOWN `BASIS_STALE` (after-replan): read again from the start. A cursor from another listing, or one
-  that was edited where the SDK can check it (the scope, the Lens, the query, its encoding), is MISUSE before any
-  request.
+    PARTIAL, saying why: `MORE_PAGES`, `RESUMED` (ended over more than one call: a continued page, or a page of
+    several calls; every entry was read, but the chain vouches for the index only on one call) or `INDEX_PARTIAL`
+    (one call read it all, the index can't vouch). A listing read on one page from its start that ended empty, and is
+    not COMPLETE, is UNKNOWN, never "nothing here".
+  - `counts.skipped` says how many entries read gave no row: positions an earlier author decides or hides, or where
+    the author's own statement is not a yes ("not this", or released).
+- **The cursor** is plain data, bound to the chain id, deployment, (purpose, subject), Lens and policy (one ledger
+  address serves every chain under CREATE3, so the chain id is part of it; the folder, removed, topic, merged and
+  lookup cursors are bound to the chain id too). It carries the chain's own cursor, which the chain binds to the
+  listing's origin, and the entries read and the lists' total. An author's list that changed after the origin (or a
+  total that is not the lists') makes the next page UNKNOWN `BASIS_STALE` (after-replan): read again from the start. A
+  cursor from another listing, or one that was edited where the SDK can check it (the scope, the Lens, the query, its
+  encoding, a count read that does not fit the resume point or the rows selected), is MISUSE before any request.
 - **Every reply is checked before it is used:** the scan's bounds and end, the cursor it hands back (this query,
   this Lens, the origin's basis, a resume point the scan could have reached), the coverage claims, one basis across
   a page's calls, and each row (its position its own, at most once, a yes decided by the Lens author it names, in
   Lens order, a known target, admitted no later than the origin). A reply that breaks one is the endpoint's fault:
   the read fails over, and with no endpoint left it is UNKNOWN.
+- **What one endpoint's word still decides.** A reply consistent with itself and with the chain's law can still
+  leave out a statement the chain holds: count its entry as skipped, or give a shorter total on a listing's first
+  call. COMPLETE rests on one endpoint's word, as every single-endpoint read does. Each page checks that no position
+  is listed twice on it; a caller joining pages must treat a position repeated on a later page as the endpoint's
+  fault.
 - **Calls stay under the call cap:** each entry reads every Lens author's head, so the per-call budget falls with
   the Lens size (limits register). A refused call is asked again with half the budget.
 

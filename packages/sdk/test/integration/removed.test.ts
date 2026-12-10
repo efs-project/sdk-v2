@@ -37,6 +37,15 @@ const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   seed: { files: { name: string; headRecordId: RecordId }[] };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+
+/** The same deployment on another chain id: one ledger address serves every chain (CREATE3), so cursors carry the chain. */
+const otherChain = createEfs({
+  rpcs: [fixture.rpcUrl],
+  deployment: {
+    ...deployment,
+    chainId: Number((deployment as unknown as { chainId: number }).chainId) + 1,
+  },
+});
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
 const dana = mnemonicToAccount("test test test test test test test test test test test junk", {
   addressIndex: 15,
@@ -151,6 +160,9 @@ describe("listRemoved (fixture)", () => {
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.coverage).toEqual({ state: "PARTIAL", why: "MORE_PAGES" });
     names.push(...page.rows.map((r) => r.name));
+    await expect(
+      listRemoved(otherChain, { folder, author: me }, { limit: 2, cursor: page.next as never }),
+    ).rejects.toThrow(/another listing/);
     let guard = 0;
     while (page.status === "PRESENT" && page.next && guard++ < 10) {
       page = await listRemoved(efs, { folder, author: me }, { limit: 2, cursor: page.next });

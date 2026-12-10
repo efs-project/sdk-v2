@@ -28,6 +28,15 @@ const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+
+/** The same deployment on another chain id: one ledger address serves every chain (CREATE3), so cursors carry the chain. */
+const otherChain = createEfs({
+  rpcs: [fixture.rpcUrl],
+  deployment: {
+    ...deployment,
+    chainId: Number((deployment as unknown as { chainId: number }).chainId) + 1,
+  },
+});
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
 const docs: FolderRef = root; // the seed's folder: the Realm root (seed /6)
 const t = (deployment as unknown as { typeIds: Record<string, Hex> }).typeIds;
@@ -130,6 +139,9 @@ describe("folder reads (fixture)", () => {
     );
     const elsewhere: FolderRef = { kind: "folder", directory: `0x${"9e".repeat(32)}` as RecordId };
     await expect(listFolder(efs, elsewhere, { limit: 1, cursor })).rejects.toThrow(
+      /another listing/,
+    );
+    await expect(listFolder(otherChain, docs, { limit: 1, cursor })).rejects.toThrow(
       /another listing/,
     );
   });

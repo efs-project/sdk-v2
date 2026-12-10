@@ -451,6 +451,9 @@ export async function topicItems(
     utf8Encode(
       JSON.stringify([
         "efs-sdk/topic-cursor/1",
+        // The chain and Realm: one ledger address serves every chain (CREATE3), so a place id alone is not enough.
+        d.chainId,
+        d.realmId,
         view,
         id,
         o.below === true,
@@ -1247,7 +1250,10 @@ async function paged<R, X>(
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
   const query = keccak256(
-    utf8Encode(JSON.stringify(["efs-sdk/topic-lookup/1", fn, key, o.sample ?? 0])),
+    // The chain and Realm: one ledger address serves every chain (CREATE3), so a key alone is not enough.
+    utf8Encode(
+      JSON.stringify(["efs-sdk/topic-lookup/1", d.chainId, d.realmId, fn, key, o.sample ?? 0]),
+    ),
   );
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor belongs to another lookup");

@@ -36,6 +36,15 @@ import { type Edit, sel, tampered, tamperedCalls } from "./tamper.ts";
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+
+/** The same deployment on another chain id: one ledger address serves every chain (CREATE3), so cursors carry the chain. */
+const otherChain = createEfs({
+  rpcs: [fixture.rpcUrl],
+  deployment: {
+    ...deployment,
+    chainId: Number((deployment as unknown as { chainId: number }).chainId) + 1,
+  },
+});
 const MNEMONIC = "test test test test test test test test test test test junk";
 const ella = mnemonicToAccount(MNEMONIC, { addressIndex: 24 });
 const finn = mnemonicToAccount(MNEMONIC, { addressIndex: 25 });
@@ -544,6 +553,13 @@ describe("topicItemsMerged (fixture)", () => {
     );
     await expect(
       topicItemsMerged(efs, ["ma1"], { view: "mine", lens: lens(E), cursor: first.next as never }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
+    await expect(
+      topicItemsMerged(otherChain, ["mc1"], {
+        view: "mine",
+        lens: lens(E),
+        cursor: first.next as never,
+      }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(
       topicItemsMerged(efs, ["mc1"], {

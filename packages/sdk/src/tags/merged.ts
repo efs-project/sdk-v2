@@ -249,6 +249,9 @@ export async function topicItemsMerged(
       utf8Encode(
         JSON.stringify([
           "efs-sdk/merged-cursor/1",
+          // The chain and Realm: one ledger address serves every chain (CREATE3), so a place id alone is not enough.
+          efs.deployment.chainId,
+          efs.deployment.realmId,
           view,
           id,
           below,

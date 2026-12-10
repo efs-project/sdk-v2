@@ -50,6 +50,15 @@ const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   root: { directoryRecordId: RecordId };
 };
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+
+/** The same deployment on another chain id: one ledger address serves every chain (CREATE3), so cursors carry the chain. */
+const otherChain = createEfs({
+  rpcs: [fixture.rpcUrl],
+  deployment: {
+    ...deployment,
+    chainId: Number((deployment as unknown as { chainId: number }).chainId) + 1,
+  },
+});
 const root: FolderRef = { kind: "folder", directory: deployment.root.directoryRecordId };
 const MNEMONIC = "test test test test test test test test test test test junk";
 const ann = mnemonicToAccount(MNEMONIC, { addressIndex: 13 });
@@ -248,6 +257,14 @@ describe("tags (fixture)", () => {
     );
     expect(rows.map((r) => r.thing)).toEqual([files[2]?.subject]);
     expect(pages.length).toBeGreaterThan(2);
+    const cursor = (pages[0] as { next?: unknown }).next;
+    await expect(
+      topicItems(otherChain, words, {
+        lens: { principals: [A] },
+        entries: 3,
+        cursor: cursor as never,
+      }),
+    ).rejects.toThrow(/another listing/);
     for (const p of pages.slice(0, -1)) {
       expect(p).toMatchObject({ status: "PRESENT", finished: false });
       expect(p.status === "PRESENT" && p.next).toBeTruthy();
@@ -529,6 +546,9 @@ describe("tags: the review's cases (fixture)", () => {
       throw new Error(`${first.status}: ${"reason" in first ? first.reason.detail : ""}`);
     expect(first.rows.map((r) => r.topic)).toEqual([pathId(T, ["x"])]);
     expect(first.finished).toBe(false);
+    await expect(
+      wordPage(otherChain, "x", { limit: 1, cursor: first.next as never }),
+    ).rejects.toThrow(/another lookup/);
     const rest = await wordPage(efs, "x", { limit: 1, cursor: first.next as never });
     expect(rest.status === "PRESENT" && rest.rows.map((r) => r.topic)).toEqual([
       pathId(T, ["brands", "x"]),

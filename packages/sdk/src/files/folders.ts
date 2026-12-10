@@ -657,6 +657,9 @@ const queryOf = (
     utf8Encode(
       JSON.stringify([
         "efs-sdk/folder-cursor/1",
+        // The chain and Realm: one ledger address serves every chain (CREATE3), so a folder id alone is not enough.
+        efs.deployment.chainId,
+        efs.deployment.realmId,
         parentSubject(efs, folder),
         principals,
         [...kinds].sort(),

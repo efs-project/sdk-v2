@@ -170,8 +170,19 @@ function decode<T>(
     return bad(functionName);
   }
 }
-const queryOf = (folder: Hex, author: Hex): Hex =>
-  keccak256(utf8Encode(JSON.stringify(["efs-sdk/removed-cursor/1", lower(folder), lower(author)])));
+/** A listing's identity: its chain and Realm (one ledger address serves every chain under CREATE3), folder and author. */
+const queryOf = (efs: Efs, folder: Hex, author: Hex): Hex =>
+  keccak256(
+    utf8Encode(
+      JSON.stringify([
+        "efs-sdk/removed-cursor/1",
+        efs.deployment.chainId,
+        efs.deployment.realmId,
+        lower(folder),
+        lower(author),
+      ]),
+    ),
+  );
 
 type RawHead = {
   state: number;
@@ -202,7 +213,7 @@ export async function listRemoved(
     throw misuse(`limit is a whole number from 1 to ${MAX_LIMIT}`);
   const walk = historyBudget(o);
   const author = lower(input.author) as PrincipalId;
-  const query = queryOf(subject, author);
+  const query = queryOf(efs, subject, author);
   if (
     o.cursor &&
     (o.cursor.v !== 1 ||
