@@ -437,10 +437,19 @@ describe("Biomapper's generation, read on the chain a poll is counted on (PM 202
       false,
     ])) as { hash: string };
     expect(b.hash).toBe(g.basis.blockHash);
-    // the files chain has no BiomapperLog at that address: read there, the same call is never PRESENT
+    // without the reader, the same call reads the files chain, at one of its blocks. The stand-in log is placed there
+    // too (biomapper and biomapper-vote place the same code at LOG; setCode keeps its storage), so the answer does not
+    // depend on which test files ran first: with no code there it is UNKNOWN, with code a proven answer
+    await onFiles("anvil_setCode", [LOG, standin.runtime.biomapperLog]);
     const own = await currentGeneration(efs, { log: LOG });
-    expect(own.status).not.toBe("PRESENT");
     expect(own.chainId).toBe(FILES_CHAIN);
+    if (own.status === "UNKNOWN") throw new Error(own.reason.code);
+    expect(own.basis.chainId).toBe(FILES_CHAIN);
+    const fb = (await onFiles("eth_getBlockByNumber", [
+      `0x${own.basis.blockNumber.toString(16)}`,
+      false,
+    ])) as { hash: string };
+    expect(fb.hash).toBe(own.basis.blockHash);
   });
 
   it("isUniqueHuman with the reader, at the generation's own basis on the count chain", async () => {
