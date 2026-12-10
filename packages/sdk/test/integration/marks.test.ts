@@ -15,12 +15,13 @@ import { ledgerViewsAbi, topicLookupReaderAbi } from "../../src/generated/abis.t
 import {
   type FolderPlanResult,
   type FolderReview,
+  folderRefusal,
   planFolderMark,
   planNewFolder,
 } from "../../src/tags/marks.ts";
 import { planTag } from "../../src/tags/plan.ts";
 import { ROOT_PLACE, SUBFOLDER, type SubfolderRow, subFolders } from "../../src/tags/subfolders.ts";
-import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
+import { checkWord, pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { lyingEfs } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -111,6 +112,7 @@ describe("planNewFolder (fixture)", () => {
       ],
       records: 5,
       hiddenAbove: [],
+      outcome: "NEW_FOLDER",
     });
     expect(
       p.review.marks.map((m) => [m.child.words.join("/"), m.before, m.after, m.first]),
@@ -147,6 +149,7 @@ describe("planNewFolder (fixture)", () => {
     expect(r.marks.map((m) => [m.child.words.join("/"), m.before, m.after, m.first])).toEqual([
       ["mkone/mktwo", 0, 1, false],
     ]);
+    expect(r.outcome).toBe("WALK_MARK_PINNED");
     expect(r.records).toBe(0);
     expect((await shown(["mkone"])).get("mktwo")).toMatchObject({ pinned: true });
   });
@@ -159,6 +162,7 @@ describe("planNewFolder (fixture)", () => {
     await state(wk, [raw(ACTION.BIND, path, 2n, 2)]);
     const r = await run(wk, planNewFolder(efs, wk, { path }));
     expect(r.marks.map((m) => [m.before, m.after])).toEqual([[2, 3]]);
+    expect(r.outcome).toBe("WALK_MARK_PINNED");
     expect((await shown([])).get("mkbits")).toMatchObject({ number: 3, pinned: true });
   });
 
@@ -179,8 +183,64 @@ describe("planNewFolder (fixture)", () => {
     await run(wk, planFolderMark(efs, wk, { path: ["mkhid"], act: "notThis" }));
     const r = await run(wk, planNewFolder(efs, wk, { path: ["mkhid", "mkunder"] }));
     expect(r.hiddenAbove).toEqual([{ words: ["mkhid"], id: id(["mkhid"]) }]);
+    expect(r.outcome).toBe("NEW_FOLDER");
     expect(r.marks.map((m) => m.child.words.join("/"))).toEqual(["mkhid/mkunder"]);
     expect((await shown([])).has("mkhid")).toBe(false);
+  });
+
+  it('outcome: PINNED (registered, never marked by you), SHOWN_AGAIN (your own "not this"), ALREADY_PINNED', async () => {
+    // mkone is kim's; lee never marked it.
+    const lp = await run(wl, planNewFolder(efs, wl, { path: ["mkone"] }));
+    expect(lp).toMatchObject({
+      outcome: "PINNED",
+      records: 0,
+      marks: [{ before: null, after: 1 }],
+    });
+    await run(wl, planFolderMark(efs, wl, { path: ["mkagain"], act: "notThis" }));
+    const again = await run(wl, planNewFolder(efs, wl, { path: ["mkagain"] }));
+    expect(again).toMatchObject({ outcome: "SHOWN_AGAIN", marks: [{ before: -1, after: 1 }] });
+    // Pinned below, and the walk's level above released by hand: only the walk writes.
+    await run(wk, planNewFolder(efs, wk, { path: ["mkap", "mkapin"] }));
+    await state(wk, [{ ...raw(ACTION.RELEASE, ["mkap"], 1n, 0), target: ZERO_WORD }]);
+    const ap = await run(wk, planNewFolder(efs, wk, { path: ["mkap", "mkapin"] }));
+    expect(ap.outcome).toBe("ALREADY_PINNED");
+    expect(ap.marks.map((m) => m.child.words.join("/"))).toEqual(["mkap"]);
+  });
+
+  it("a mark sent before its child's registration: the kernel's E_TARGET_MISSING, named CHILD_NOT_REGISTERED", async () => {
+    const p = planned(await planNewFolder(efs, wk, { path: ["mkorder", "mkchild"] }));
+    const actions = p.parts.flatMap((x) => x.actions);
+    const bodies = p.parts.flatMap((x) => x.bodies);
+    // Marks first, then the registration: the order the planner never makes.
+    const idx = actions.map((_, i) => i);
+    const order = [
+      ...idx.filter((i) => (actions[i] as ActionData).kind !== ACTION.PUBLISH),
+      ...idx.filter((i) => (actions[i] as ActionData).kind === ACTION.PUBLISH),
+    ];
+    const plan = await wk.planActions({
+      actions: order.map((i) => actions[i] as ActionData),
+      bodies: order.map((i) => bodies[i] as Hex),
+      effects: [],
+    });
+    if (plan.status !== "PLANNED") throw new Error(toJson(plan));
+    const r = await wk.run(plan.plan);
+    expect(folderRefusal(r.send)).toEqual({
+      code: "CHILD_NOT_REGISTERED",
+      child: id(["mkorder"]),
+      leaf: 0,
+    });
+    // Anything else is not this refusal.
+    expect(folderRefusal(null)).toBeNull();
+    expect(
+      folderRefusal({
+        revert: { selector: "0x1c708df6", error: "E_REJECTED", args: [0, id(["mkorder"])] },
+      }),
+    ).toBeNull();
+    expect(
+      folderRefusal({
+        revert: { selector: "0xbdc2c981", error: "E_TARGET_MISSING", args: [0, "0x01"] },
+      }),
+    ).toBeNull();
   });
 });
 
@@ -188,7 +248,7 @@ describe("planFolderMark (fixture)", () => {
   it("unmark: an empty pinned folder is released; the cascade is not run", async () => {
     await run(wk, planNewFolder(efs, wk, { path: ["mkempty"] }));
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkempty"], act: "unmark" }));
-    expect(r).toMatchObject({ dataInside: false, cascade: "not run" });
+    expect(r).toMatchObject({ dataInside: false, cascade: "not run", unpin: "RELEASED" });
     expect(r.marks).toMatchObject([{ before: 1, after: null, first: false }]);
     expect((await shown([])).has("mkempty")).toBe(false);
     // Nothing of yours left to unmark.
@@ -201,7 +261,7 @@ describe("planFolderMark (fixture)", () => {
   it("unmark: a pinned folder with data inside stays, as a mark of 0; then there is nothing to change", async () => {
     // mkone/mktwo is pinned and holds kim's mark of mkthree.
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkone", "mktwo"], act: "unmark" }));
-    expect(r).toMatchObject({ dataInside: true });
+    expect(r).toMatchObject({ dataInside: true, unpin: "KEPT_DATA_INSIDE" });
     expect(r.cascade).toBeUndefined();
     expect(r.marks).toMatchObject([{ before: 1, after: 0 }]);
     expect((await shown(["mkone"])).get("mktwo")).toMatchObject({ number: 0, pinned: false });
@@ -220,12 +280,16 @@ describe("planFolderMark (fixture)", () => {
     if (tagged.status !== "PLANNED") throw new Error(toJson(tagged));
     expect((await wk.runSequence(tagged.parts)).state).toBe("COMPLETE");
     const r = await run(wk, planFolderMark(efs, wk, { path, act: "unmark" }));
-    expect(r).toMatchObject({ dataInside: true, marks: [{ before: 1, after: 0 }] });
+    expect(r).toMatchObject({
+      dataInside: true,
+      unpin: "KEPT_DATA_INSIDE",
+      marks: [{ before: 1, after: 0 }],
+    });
   });
 
   it("unmark: other bits keep a mark even when empty (3 → 2)", async () => {
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkbits"], act: "unmark" }));
-    expect(r).toMatchObject({ dataInside: false });
+    expect(r).toMatchObject({ dataInside: false, unpin: "KEPT_OTHER_BITS" });
     expect(r.marks).toMatchObject([{ before: 3, after: 2 }]);
   });
 
@@ -261,6 +325,13 @@ describe("planFolderMark (fixture)", () => {
       planFolderMark(efs, wk, { path: ["mkone"], act: "pin" as never }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(planNewFolder(efs, wk, { path: [] })).rejects.toMatchObject({ code: "MISUSE" });
+    // A word the chain refuses: the same code checkWord gives, typed, before any read.
+    const bad = checkWord("mk!bad");
+    if (bad.ok) throw new Error("mk!bad should be refused");
+    await expect(planNewFolder(efs, wk, { path: ["mkone", "mk!bad"] })).rejects.toMatchObject({
+      code: "MISUSE",
+      details: { index: 1, code: bad.code, rule: bad.rule },
+    });
   });
 });
 
@@ -268,13 +339,17 @@ describe("folder-mark writers: an endpoint that lies (fixture)", () => {
   it("a head in a state this SDK does not know: nothing is written", async () => {
     const e = lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, "headsAt", (out) => {
       const o = [...out] as [number, unknown, number, { state: number }[]];
-      return [o[0], o[1], o[2], o[3].map((h) => ({ ...h, state: 4 }))];
+      // Every output kept (headsAt has five): the lie is the state alone.
+      return [o[0], o[1], o[2], o[3].map((h) => ({ ...h, state: 4 })), ...out.slice(4)];
     });
     const w = await createWriter(e, {
       authorizer: { kind: "local", profile: "direct", account: kim },
       journal: memoryJournal(),
     });
-    expect(await planNewFolder(e, w, { path: ["mkone"] })).toMatchObject({ status: "UNKNOWN" });
+    expect(await planNewFolder(e, w, { path: ["mkone"] })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { detail: "a mark head in a state this SDK does not know (4)" },
+    });
   });
 
   it("an unknown count is read as data inside: unmark keeps the mark (a change of number)", async () => {
@@ -289,6 +364,10 @@ describe("folder-mark writers: an endpoint that lies (fixture)", () => {
       journal: memoryJournal(),
     });
     const p = planned(await planFolderMark(e, w, { path: ["mkcount"], act: "unmark" }));
-    expect(p.review).toMatchObject({ dataInside: null, marks: [{ before: 1, after: 0 }] });
+    expect(p.review).toMatchObject({
+      dataInside: null,
+      unpin: "KEPT_DATA_UNKNOWN",
+      marks: [{ before: 1, after: 0 }],
+    });
   });
 });

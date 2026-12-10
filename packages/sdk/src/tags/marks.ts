@@ -26,7 +26,7 @@ import { ACTION, type ActionData, type EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import type { Efs } from "../client.js";
-import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
+import { EfsFault, misuse, type Reason, type RevertInfo, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
 import {
@@ -127,6 +127,21 @@ export interface FolderReview {
    */
   dataInside?: boolean | null;
   cascade?: "not run";
+  /**
+   * newFolder: what the save does to the folder's own place in its parent, for the reader. NEW_FOLDER: its path is
+   * registered by this save (public and permanent, owned by nobody) and pinned. PINNED: registered, not marked by the
+   * author (never, or released), now pinned. WALK_MARK_PINNED: the author's walk mark gains bit 0 (a number change).
+   * SHOWN_AGAIN: the author's own "not this" is replaced by a pin. ALREADY_PINNED: nothing at the folder; only the
+   * walk above writes (a level the author had released).
+   */
+  outcome?: "NEW_FOLDER" | "PINNED" | "WALK_MARK_PINNED" | "SHOWN_AGAIN" | "ALREADY_PINNED";
+  /**
+   * unmark: what Unpin does to the folder in the author's own view. KEPT_DATA_INSIDE: it stays shown, as a walk mark,
+   * because the author has data in it (DATA_UNKNOWN: a count could not be read, so it is treated as data).
+   * KEPT_OTHER_BITS: it stays, because the mark's number keeps other bits. RELEASED: the author says nothing there any
+   * more, so it stops showing for them unless another Lens author marks it.
+   */
+  unpin?: "KEPT_DATA_INSIDE" | "KEPT_DATA_UNKNOWN" | "KEPT_OTHER_BITS" | "RELEASED";
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -565,6 +580,28 @@ async function plan(
     const s = headState(a.state);
     return s === "BOUND" ? a.strength : s === "MASKED" ? -1 - a.strength : null;
   };
+  const outcome: FolderReview["outcome"] =
+    act !== "newFolder"
+      ? undefined
+      : newTopics.some((x) => x.id === folder.child)
+        ? "NEW_FOLDER"
+        : st === "MASKED"
+          ? "SHOWN_AGAIN"
+          : st === "BOUND"
+            ? (h.strength & PINNED_BIT) === PINNED_BIT
+              ? "ALREADY_PINNED"
+              : "WALK_MARK_PINNED"
+            : "PINNED";
+  const unpin: FolderReview["unpin"] =
+    act !== "unmark"
+      ? undefined
+      : statements[0]?.after === null
+        ? "RELEASED"
+        : dataInside === null
+          ? "KEPT_DATA_UNKNOWN"
+          : dataInside
+            ? "KEPT_DATA_INSIDE"
+            : "KEPT_OTHER_BITS";
   const review: FolderReview = {
     kind: "efs.folderReview",
     author: me,
@@ -583,9 +620,32 @@ async function plan(
     hiddenAbove,
     ...(dataInside !== undefined ? { dataInside } : {}),
     ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(unpin ? { unpin } : {}),
     parts: total,
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
   return { kind: "efs.folderPlan", status: "PLANNED", parts, review, basis };
+}
+
+/**
+ * A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's
+ * E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. A
+ * planner orders registrations before marks, so this means the registration part did not land (or a caller reordered
+ * the parts): run the registration again, or plan the folder again. Null for any other refusal. Reads a Reason, a send
+ * result or anything carrying a decoded `revert`.
+ */
+export function folderRefusal(
+  x: unknown,
+): { code: "CHILD_NOT_REGISTERED"; child: Hex; leaf: number } | null {
+  const r =
+    typeof x === "object" && x !== null
+      ? ((x as { revert?: unknown }).revert as RevertInfo | undefined)
+      : undefined;
+  if (typeof r !== "object" || r === null) return null;
+  if (r.error !== "E_TARGET_MISSING" || !Array.isArray(r.args) || r.args.length !== 2) return null;
+  const [leaf, child] = r.args;
+  if (typeof child !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(child)) return null;
+  return { code: "CHILD_NOT_REGISTERED", child: lower(child as Hex), leaf: Number(leaf) };
 }

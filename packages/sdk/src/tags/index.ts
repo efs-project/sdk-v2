@@ -55,6 +55,7 @@ export type {
   FolderReview,
 } from "./marks.js";
 export {
+  folderRefusal,
   markAction,
   markRow,
   notThisAction,

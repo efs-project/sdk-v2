@@ -228,12 +228,14 @@ export function placeOf(
   const step = fold ?? foldWord;
   const words = (p as readonly string[]).map((typed, i) => {
     const f = step(typed);
-    if (!f.ok) throw misuse(`word ${i} does not fold (${f.rule})`, { index: i });
+    if (!f.ok) throw misuse(`word ${i} does not fold (${f.rule})`, { index: i, rule: f.rule });
     const w = f.word;
     const c = checkWord(w);
     if (!c.ok)
       throw misuse(`word ${i} is not a word the chain admits (code ${c.code}: ${c.rule})`, {
         index: i,
+        code: c.code,
+        rule: c.rule,
       });
     if (adds) {
       const st = checkStableWord(w);

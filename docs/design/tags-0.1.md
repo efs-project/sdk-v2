@@ -629,8 +629,22 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   `releaseProperty`; a yes on a released or hidden head `restoreProperty`, or `bindPropertyAfterNo` when the author
   never said yes there. eth_estimateGas decides before each send.
 - **The review** lists every mark statement in publication order with its number before and after and whether it
-  is a first statement, the topics registered, and for unmark `dataInside`. Parts carry `folders.register` and
-  `folders.mark` effects; their journal kinds come with the effects slice.
+  is a first statement, the topics registered (public and permanent, owned by nobody), the levels hidden above, and
+  the planned gas per part. Two typed outcomes say what the save does in the author's own view:
+  - New folder, `outcome`: `NEW_FOLDER` (this save registers its path), `PINNED` (registered, not marked by the
+    author), `WALK_MARK_PINNED` (a walk mark gains bit 0), `SHOWN_AGAIN` (the author's own "not this" becomes a
+    pin) or `ALREADY_PINNED` (only the walk above writes);
+  - Unpin, `unpin` with `dataInside`: `KEPT_DATA_INSIDE`, `KEPT_DATA_UNKNOWN` (a count could not be read, so data),
+    `KEPT_OTHER_BITS` (it stays shown) or `RELEASED` (it stops showing unless another Lens author marks it).
+  Parts carry `folders.register` and `folders.mark` effects; their journal kinds come with the effects slice.
+- **A refused save.** The kernel refuses a yes whose child place has no record yet (`E_TARGET_MISSING`, with the
+  action's `leaf` and the missing `target`), before any validator, today and after the places release's laws. The
+  planners order registrations before marks, so this means a registration part did not land or the parts were
+  reordered; `folderRefusal(x)` names it from a send result or a Reason (`{ code: "CHILD_NOT_REGISTERED", child, leaf }`, else null). A first "not this"
+  has no target, so its "registered before" refusal is the places release's law 18, mapped when that is vendored.
+- **Words** are checked as every tag planner checks them, before any read: `foldWord`, `checkWord` and
+  `checkStableWord` are pure and synchronous for a dialog's as-you-type line, and the planner throws MISUSE with the
+  same `{ index, code, rule }`.
 
 ## 6. What this design guards against
 
