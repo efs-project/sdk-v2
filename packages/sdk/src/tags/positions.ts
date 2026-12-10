@@ -7,9 +7,14 @@
 //   word, known to this SDK or not.
 // The page laws are the topic readers': a page reads at most `entries` list entries and returns at most `rows` rows;
 // positions that another author decides (or hides) return nothing, so a page may be short or empty while entries
-// remain. Only the chain's EXHAUSTED ends a listing; every other page carries a cursor. COMPLETE only for a whole
-// listing read from its origin in one call that the index vouches for. A fresh listing that ends with no rows and
-// that the index cannot vouch for is UNKNOWN, never "nothing here".
+// remain. Only the chain's EXHAUSTED ends a listing; every other page carries a cursor. COMPLETE only on the page that
+// ends a listing, and only when the index vouches for every author's list: for a listing read in one call, the
+// chain's own completeFromOrigin; for one that ended over several calls or pages, the index's coverage of every
+// author's list, read at the last page's block (the chain's per-list rule: COMPLETE from admission 1 through the high
+// water). That is honest because the lists did not change since the listing started (the chain refuses a continuation
+// past any list's mark, and the total below refuses a changed length): lists complete now and unchanged since the
+// start were complete then. A fresh listing that ends with no rows and is not COMPLETE is UNKNOWN, never "nothing
+// here". (No cross-check of the total against the store's list heads: the same endpoint would answer both.)
 // The cursor law (LensReader._admit): a first page sends the all-zero cursor; a continuation carries the chain's own
 // cursor, bound to the query and to its origin basis. The chain answers BASIS_STALE when an author's list changed
 // after the origin: the listing is then read again from the start. Every reply is checked against what the SDK
@@ -31,12 +36,13 @@ import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals, ZERO_WORD } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
-import { lensReaderAbi } from "../generated/abis.js";
+import { indexAbi, lensReaderAbi } from "../generated/abis.js";
 import { FILES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
 import { positionKey, scopeKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
-import { decoded } from "./plan.js";
+import { callsIn } from "./filenames.js";
+import { callOf, decoded } from "./plan.js";
 import { endpointFault, MAX_BACKOFFS } from "./read.js";
 
 /** Which author decides a position: "mask" (an earlier author's "not this" hides it) or "silence" (only a yes). */
@@ -91,11 +97,11 @@ export interface PositionsAtOpts extends CallOpts {
 export type PositionsCoverage =
   | { state: "COMPLETE" }
   /**
-   * MORE_PAGES: `next` continues the listing. RESUMED: the listing ended, but over more than one call (a continued
-   * page, or a page of several calls), and the chain vouches for the index only on a whole listing read in one call:
+   * COMPLETE (on the page that ends a listing): the whole listing, every page from its start, holds every statement.
+   * MORE_PAGES: `next` continues the listing. RESUMED: the listing ended over more than one call (a continued page,
+   * or a page of several calls), and the index, asked at the last page's block, cannot vouch for every author's list:
    * the rows are every entry the lists hold, but whether the index holds every statement is not known.
-   * INDEX_PARTIAL: one call read the whole listing from its start, and the index cannot vouch that it holds every
-   * statement.
+   * INDEX_PARTIAL: one call read the whole listing from its start, and the chain said the index cannot vouch.
    */
   | { state: "PARTIAL"; why: "MORE_PAGES" | "RESUMED" | "INDEX_PARTIAL" };
 
@@ -532,6 +538,7 @@ export async function positionsAt(
         next: ChainCursor;
         oneOriginCall: boolean;
         chainComplete: boolean;
+        indexVouches: boolean;
         readSoFar: bigint;
         counts: { scanned: number; rawTotal: bigint; calls: number; backoffs: number };
       }
@@ -676,6 +683,35 @@ export async function positionsAt(
           break;
         }
       }
+      const oneOriginCall = calls === 1 && !o.cursor;
+      // A listing that ended over several calls or pages: the chain vouches for the index only on one call, so ask
+      // the index itself, at this page's block, whether every author's list is complete. A one-call listing keeps the
+      // chain's own word (completeFromOrigin, from the same coverage in the same call) and never takes this read.
+      let indexVouches = false;
+      const { address: index, scopeFamily } = d.index;
+      if (exhausted && !oneOriginCall && observed && index && scopeFamily) {
+        const high = BigInt(observed.admissionHighWater);
+        const reads = scopes.map((sc) => callOf(index, indexAbi, "coverage", [scopeFamily, sc]));
+        ctx.requests += reads.length;
+        const out = await callsIn(s, basis.blockHash, reads);
+        indexVouches = true;
+        for (const x of out) {
+          const c = decoded<readonly [number, bigint, bigint, number]>(indexAbi, "coverage", x);
+          if (!c.ok) return c;
+          const [state, from, through] = c.value;
+          // The list reads at this block found every author's coverage PARTIAL or COMPLETE (an UNKNOWN one makes the
+          // reader answer UNKNOWN, with no rows), so any other answer here contradicts them.
+          if (Number(state) !== COVERAGE_PARTIAL && Number(state) !== COVERAGE_COMPLETE)
+            return fault("a coverage that the list reads at the same block contradict");
+          // The chain's own per-list rule (LensReader._inventory): COMPLETE from admission 1 through the high water.
+          if (
+            Number(state) !== COVERAGE_COMPLETE ||
+            BigInt(from) !== 1n ||
+            BigInt(through) !== high
+          )
+            indexVouches = false;
+        }
+      }
       return {
         ok: true,
         value: {
@@ -683,8 +719,9 @@ export async function positionsAt(
           rows,
           exhausted,
           next: cursor,
-          oneOriginCall: calls === 1 && !o.cursor,
+          oneOriginCall,
           chainComplete,
+          indexVouches,
           readSoFar,
           counts: { scanned: read, rawTotal, calls, backoffs },
         },
@@ -710,10 +747,12 @@ export async function positionsAt(
   if (v.kind === "refused") return refused(v.reason);
   const coverage: PositionsCoverage = !v.exhausted
     ? { state: "PARTIAL", why: "MORE_PAGES" }
-    : v.oneOriginCall && v.chainComplete
-      ? { state: "COMPLETE" }
-      : v.oneOriginCall
-        ? { state: "PARTIAL", why: "INDEX_PARTIAL" }
+    : v.oneOriginCall
+      ? v.chainComplete
+        ? { state: "COMPLETE" }
+        : { state: "PARTIAL", why: "INDEX_PARTIAL" }
+      : v.indexVouches
+        ? { state: "COMPLETE" }
         : { state: "PARTIAL", why: "RESUMED" };
   // A whole listing read on this page (from its start) that ended with nothing, which the index can't vouch for:
   // never "nothing here" (the folders.ts rule).

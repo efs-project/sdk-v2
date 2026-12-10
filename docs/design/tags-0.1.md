@@ -497,11 +497,20 @@ positionsAt(efs, { purpose, subject }, { lens?, policy?, rows?, entries?, cursor
   - The end is counted, not taken on the reply's word: the lists' total length is the same on every call and page of
     one listing, the entries read since the start travel in the cursor, and the listing ends exactly when they reach
     that total. (The chain steps past every list it has read to the end, so a scan that read the last entry ends.)
-  - Coverage: COMPLETE only for a listing read from its start in one call that the index vouches for. Otherwise
-    PARTIAL, saying why: `MORE_PAGES`, `RESUMED` (ended over more than one call: a continued page, or a page of
-    several calls; every entry was read, but the chain vouches for the index only on one call) or `INDEX_PARTIAL`
-    (one call read it all, the index can't vouch). A listing read on one page from its start that ended empty, and is
-    not COMPLETE, is UNKNOWN, never "nothing here".
+  - Coverage: COMPLETE only on the page that ends a listing, when the index vouches for every Lens author's list. A
+    listing read in one call keeps the chain's own word (`completeFromOrigin`, the same coverage read by the chain
+    in the same call; no second read, so no second answer can overrule it). A listing that ended over several calls
+    or pages asks the index, at its last page's block, for each author's list coverage (one `coverage` read per
+    author, batched, on that page only) and takes the chain's per-list rule: COMPLETE from admission 1 through the
+    high water. That is honest because the lists did not change since the listing started (the chain refuses a
+    continuation past any list's mark, and the total refuses a changed length): lists complete now and unchanged
+    since the start were complete then. A coverage reply the list reads at the same block contradict (UNKNOWN, or no
+    state) is the endpoint's fault. Otherwise PARTIAL, saying why: `MORE_PAGES`, `RESUMED` (ended over more than one
+    call, and the index can't vouch) or `INDEX_PARTIAL` (one call read it all, the chain said the index can't vouch).
+    A listing read on one page from its start that ended empty, and is not COMPLETE, is UNKNOWN, never "nothing
+    here".
+  - No cross-check of the total against the store's list heads (`scopeHead`): the same endpoint answers both, so a
+    consistent liar passes either way; it would buy nothing.
   - `counts.skipped` says how many entries read gave no row: positions an earlier author decides or hides, or where
     the author's own statement is not a yes ("not this", or released).
 - **The cursor** is plain data, bound to the chain id, deployment, (purpose, subject), Lens and policy (one ledger

@@ -10,12 +10,13 @@ import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { ACTION } from "../../src/actions/types.ts";
+import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { fromJson, toJson } from "../../src/core/json.ts";
 import { EMPTY_BASIS } from "../../src/files/bytes.ts";
-import { lensReaderAbi } from "../../src/generated/abis.ts";
+import { indexAbi, lensReaderAbi } from "../../src/generated/abis.ts";
 import { GAS_READS } from "../../src/generated/gas.ts";
 import { positionKey, scopeKey } from "../../src/protocol/keys.ts";
 import {
@@ -27,7 +28,7 @@ import {
   type PositionsPage,
   positionsAt,
 } from "../../src/tags/positions.ts";
-import { lyingEfs } from "./lying.ts";
+import { lyingEfs, lyingFetch } from "./lying.ts";
 import { type Edit, sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -249,10 +250,8 @@ describe("positionsAt: paging (fixture)", () => {
       });
       expect(p.status === "PRESENT" && p.rows.length).toBeLessThanOrEqual(7);
     }
-    expect(pages.at(-1)).toMatchObject({
-      finished: true,
-      coverage: { state: "PARTIAL", why: "RESUMED" },
-    });
+    // The last page vouches for the whole listing: the index holds every author's list complete at its block.
+    expect(pages.at(-1)).toMatchObject({ finished: true, coverage: { state: "COMPLETE" } });
   });
 
   it('"silence" pages join to its one-page listing too', async () => {
@@ -264,12 +263,15 @@ describe("positionsAt: paging (fixture)", () => {
     expect(pages.at(-1)).toMatchObject({ finished: true });
   });
 
-  it("a fresh listing that ended empty over several calls is UNKNOWN, never 'nothing here'", async () => {
-    // rows: 1 makes each call read one entry: three calls, three lone "not this", no row. The chain vouches for the
-    // index only on one call, so an empty end over several calls proves nothing.
-    const p = await positionsAt(efs, { purpose: P5, subject: S }, { lens: [eve.address], rows: 1 });
-    expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "NOT_YET_DECIDABLE" } });
-    // The same listing in one call is the chain's to vouch for: an empty COMPLETE page.
+  it("a listing that ended empty over several calls, which the index vouches for: an empty COMPLETE page", async () => {
+    // rows: 1 makes each call read one entry: three calls, three lone "not this", no row. The index, asked at the
+    // page's block, holds eve's list complete.
+    const p = present(
+      await positionsAt(efs, { purpose: P5, subject: S }, { lens: [eve.address], rows: 1 }),
+    );
+    expect(p).toMatchObject({ rows: [], finished: true, coverage: { state: "COMPLETE" } });
+    expect(p.counts.calls).toBe(3);
+    // The same listing in one call is the chain's own to vouch for: an empty COMPLETE page.
     const one = present(
       await positionsAt(efs, { purpose: P5, subject: S }, { lens: [eve.address] }),
     );
@@ -470,7 +472,7 @@ describe("positionsAt: the per-call budget (fixture)", () => {
     );
     expect(p.counts.calls).toBe(2);
     expect(p.rows).toHaveLength(listCallEntries(1) + 4);
-    expect(p).toMatchObject({ finished: true, coverage: { state: "PARTIAL", why: "RESUMED" } });
+    expect(p).toMatchObject({ finished: true, coverage: { state: "COMPLETE" } });
   });
 
   it("a node that refuses a call is asked again with half the budget", async () => {
@@ -976,5 +978,170 @@ describe("positionsAt: an endpoint that lies about one field of a page is refuse
       status: "UNKNOWN",
       reason: { code: "NOT_YET_DECIDABLE" },
     });
+  });
+});
+
+// ---- the index's coverage, asked on a listing that ended over several calls or pages
+
+/** An endpoint whose every `coverage` reply is edited by `f` (state, from, through, phase), for the lists `when` takes. */
+const coverageLie = (
+  f: (c: [number, bigint, bigint, number]) => void,
+  when?: (calldata: string) => boolean,
+  inner?: FetchLike,
+) =>
+  lyingFetch(
+    indexAbi,
+    "coverage",
+    (out) => {
+      const c = [...out] as [number, bigint, bigint, number];
+      f(c);
+      return c;
+    },
+    when,
+    inner,
+  );
+const withFetch = (fetch: FetchLike) => createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch });
+
+describe("positionsAt: the index vouches for a listing that ended over several calls (fixture)", () => {
+  const atBig = { purpose: P3, subject: S };
+  const several = { lens: [big.address], rows: 500 };
+
+  it("a list the index holds PARTIAL: the ended listing is RESUMED, not COMPLETE", async () => {
+    const p = present(
+      await positionsAt(
+        withFetch(
+          coverageLie((c) => {
+            c[0] = 2;
+          }),
+        ),
+        atBig,
+        several,
+      ),
+    );
+    expect(p).toMatchObject({ finished: true, coverage: { state: "PARTIAL", why: "RESUMED" } });
+    expect(p.rows).toHaveLength(listCallEntries(1) + 4);
+  });
+
+  it("COMPLETE, but not from admission 1, or not through the high water: RESUMED (the chain's own rule)", async () => {
+    for (const f of [
+      (c: [number, bigint, bigint, number]) => {
+        c[1] = 2n;
+      },
+      (c: [number, bigint, bigint, number]) => {
+        c[2] -= 1n;
+      },
+      (c: [number, bigint, bigint, number]) => {
+        c[2] += 1n;
+      },
+    ])
+      expect(
+        present(await positionsAt(withFetch(coverageLie(f)), atBig, several)).coverage,
+      ).toEqual({
+        state: "PARTIAL",
+        why: "RESUMED",
+      });
+  });
+
+  it("a coverage the list reads at the same block contradict (UNKNOWN, or no state) is the endpoint's fault", async () => {
+    for (const state of [0, 1, 4]) {
+      const p = await positionsAt(
+        withFetch(
+          coverageLie((c) => {
+            c[0] = state;
+          }),
+        ),
+        atBig,
+        several,
+      );
+      expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+      expect(p.status === "UNKNOWN" && p.reason.detail).toMatch(/contradict/);
+    }
+  });
+
+  it("one author's list held PARTIAL is enough: a continued listing's last page is RESUMED", async () => {
+    // Only alice's list, in a Lens of two, paged 7 rows at a time.
+    const alices = scopeKey(pr(alice), P, S).slice(2).toLowerCase();
+    const e = withFetch(
+      coverageLie(
+        (c) => {
+          c[0] = 2;
+        },
+        (data) => data.toLowerCase().includes(alices),
+      ),
+    );
+    const { pages } = await all(e, { lens: [bob.address, alice.address], rows: 7 });
+    expect(pages.at(-1)).toMatchObject({
+      finished: true,
+      coverage: { state: "PARTIAL", why: "RESUMED" },
+    });
+  });
+
+  it("an empty listing over several calls whose list the index holds PARTIAL: UNKNOWN, never 'nothing here'", async () => {
+    const p = await positionsAt(
+      withFetch(
+        coverageLie((c) => {
+          c[0] = 2;
+        }),
+      ),
+      { purpose: P5, subject: S },
+      { lens: [eve.address], rows: 1 },
+    );
+    expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "NOT_YET_DECIDABLE" } });
+  });
+
+  it("a one-call listing keeps the chain's own word and never asks the index", async () => {
+    // The call's own completeFromOrigin is the same coverage, read by the chain in the same call: no second read, so a
+    // coverage reply can neither raise an INDEX_PARTIAL listing to COMPLETE nor lower a COMPLETE one.
+    const clean = present(await positionsAt(efs, at, { lens: [alice.address] }));
+    expect(clean.coverage).toEqual({ state: "COMPLETE" });
+    expect(clean.evidence.requests).toBe(1); // the one list call, nothing else
+    const lowered = present(
+      await positionsAt(
+        withFetch(
+          coverageLie((c) => {
+            c[0] = 2;
+          }),
+        ),
+        at,
+        { lens: [alice.address] },
+      ),
+    );
+    expect(lowered.coverage).toEqual({ state: "COMPLETE" });
+    expect(lowered.evidence.requests).toBe(clean.evidence.requests);
+    // The list call says the index can't vouch; every coverage reply says COMPLETE: the list call wins.
+    const listSays = lyingFetch(lensReaderAbi, "list", (out) => {
+      const p = structuredClone(out[0]) as Page;
+      p.completeFromOrigin = false;
+      p.listingCoverage = 2;
+      return [p];
+    });
+    const raised = present(
+      await positionsAt(
+        withFetch(
+          coverageLie(
+            (c) => {
+              c[0] = 3;
+            },
+            undefined,
+            listSays,
+          ),
+        ),
+        at,
+        { lens: [alice.address] },
+      ),
+    );
+    expect(raised.coverage).toEqual({ state: "PARTIAL", why: "INDEX_PARTIAL" });
+    expect(raised.evidence.requests).toBe(clean.evidence.requests);
+  });
+
+  it("a listing asks the index once per Lens author, on its last page only", async () => {
+    // Two calls, then one coverage read for the one author.
+    const two = present(await positionsAt(efs, atBig, several));
+    expect([two.counts.calls, two.evidence.requests]).toEqual([2, 3]);
+    // Paged: the unfinished continued pages ask only the list; the last asks the index for both authors.
+    const { pages } = await all(efs, { lens: [bob.address, alice.address], rows: 7 });
+    for (const p of pages)
+      if (p.status === "PRESENT")
+        expect(p.evidence.requests).toBe(p.counts.calls + (p.finished ? 2 : 0));
   });
 });

@@ -16,13 +16,28 @@ export function lyingEfs(
   /** Forge only the calls whose calldata this accepts (default: every call to the function). */
   when: (calldata: string) => boolean = () => true,
 ): Efs {
+  return createEfs({
+    rpcs: [rpcUrl],
+    deployment,
+    fetch: lyingFetch(abi, functionName, edit, when),
+  });
+}
+
+/** The fetch behind `lyingEfs`, over `inner` (default: the real endpoint), so two lies can be stacked. */
+export function lyingFetch(
+  abi: readonly unknown[],
+  functionName: string,
+  edit: (outputs: unknown[]) => unknown[],
+  when: (calldata: string) => boolean = () => true,
+  inner: FetchLike = (url, init) => fetch(url, init as RequestInit) as never,
+): FetchLike {
   const item = (abi as { type: string; name?: string }[]).find(
     (x) => x.type === "function" && x.name === functionName,
   );
   if (!item) throw new Error(`no ${functionName} in the ABI`);
   const selector = toFunctionSelector(item as never);
   const lying: FetchLike = async (url, init) => {
-    const res = await fetch(url, init as RequestInit);
+    const res = (await inner(url, init)) as unknown as Response;
     const body = JSON.parse(init.body ?? "null");
     const json = await res.json();
     const reqs = (Array.isArray(body) ? body : [body]) as {
@@ -60,5 +75,5 @@ export function lyingEfs(
       headers: { "content-type": "application/json" },
     }) as never;
   };
-  return createEfs({ rpcs: [rpcUrl], deployment, fetch: lying });
+  return lying;
 }
