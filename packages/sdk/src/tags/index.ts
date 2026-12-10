@@ -6,6 +6,7 @@
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
  * give (labelOf, topicName) under a Lens. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
+ * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * See docs/design/tags-0.1.md.
  */
 
@@ -46,6 +47,21 @@ export type {
 export { fileNames } from "./filenames.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
+export type {
+  FolderAct,
+  FolderInput,
+  FolderMarkReview,
+  FolderPlanResult,
+  FolderReview,
+} from "./marks.js";
+export {
+  markAction,
+  markRow,
+  notThisAction,
+  planFolderMark,
+  planNewFolder,
+  unmarkAction,
+} from "./marks.js";
 export type {
   MergedCursor,
   MergedHow,

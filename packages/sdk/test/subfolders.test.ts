@@ -4,8 +4,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ACTION } from "../src/actions/types.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { bindingKey, positionKey, scopeKey } from "../src/protocol/keys.ts";
+import { markAction, markRow, notThisAction, unmarkAction } from "../src/tags/marks.ts";
 import {
   PINNED_BIT,
   ROOT_PLACE,
@@ -86,5 +88,80 @@ describe("folder marks: the vectors", () => {
     }
     // The walk ends at the root: the last step marks the top-level place in `/`.
     expect(place(v.walk.steps.at(-1).in)).toBe(ROOT_PLACE);
+  });
+});
+
+describe("folder marks: the writers' statements and rows, against the vectors", () => {
+  type Raw = Record<
+    "kind" | "purpose" | "subject" | "role" | "target" | "expectedRevision" | "saltOrStrength",
+    unknown
+  >;
+  const norm = (a: Raw) => ({
+    kind: Number(a.kind),
+    purpose: String(a.purpose).toLowerCase(),
+    subject: String(a.subject).toLowerCase(),
+    role: String(a.role).toLowerCase(),
+    target: String(a.target).toLowerCase(),
+    expectedRevision: BigInt(a.expectedRevision as string),
+    saltOrStrength: String(a.saltOrStrength).toLowerCase(),
+  });
+
+  it("each statement is the SDK's own builder's", () => {
+    expect(v.statements).toHaveLength(5);
+    for (const s of v.statements) {
+      const a = s.action;
+      const rev = BigInt(a.expectedRevision);
+      const strength = Number(BigInt(a.saltOrStrength));
+      const mine =
+        a.kind === ACTION.BIND
+          ? markAction(a.subject, a.role, rev, strength)
+          : a.kind === ACTION.UNBIND
+            ? notThisAction(a.subject, a.role, rev)
+            : unmarkAction(a.subject, a.role, rev);
+      expect(norm(mine as never), s.label).toEqual(norm(a));
+    }
+  });
+
+  it("each statement is priced by the vectors' row, from the head it writes", () => {
+    const heads: Record<string, { state: number; targetKind: number }[]> = {
+      "never set": [{ state: 0, targetKind: 0 }],
+      yes: [{ state: 1, targetKind: 1 }],
+      "released or not-this, was yes once": [
+        { state: 3, targetKind: 1 },
+        { state: 2, targetKind: 1 },
+      ],
+      "not-this, never yes": [{ state: 2, targetKind: 0 }],
+    };
+    // Each row's statement, by its kind: the vectors name them in words.
+    const kinds: Record<string, number> = {
+      "a first yes (the walk, New folder)": ACTION.BIND,
+      "a change of number (pin, unpin)": ACTION.BIND,
+      "not this on a yes": ACTION.UNBIND,
+      "release of a yes (the cascade)": ACTION.RELEASE,
+      "yes again after a release, or after a not-this that followed a yes": ACTION.BIND,
+      "a first not-this": ACTION.UNBIND,
+      "yes after a first not-this": ACTION.BIND,
+      "release of a first not-this": ACTION.RELEASE,
+    };
+    const kindOf = (statement: string) => {
+      const k = kinds[statement];
+      if (k === undefined) throw new Error(`a pricing row this test does not know: ${statement}`);
+      return k;
+    };
+    expect(v.pricing.rows).toHaveLength(8);
+    for (const r of v.pricing.rows) {
+      const hs = heads[r.headBefore];
+      expect(hs, r.headBefore).toBeDefined();
+      for (const h of hs ?? [])
+        expect(markRow(kindOf(r.statement), h), r.statement).toEqual({
+          row: r.row,
+          first: r.first,
+        });
+    }
+  });
+
+  it("a strength outside 0..65,535 is MISUSE", () => {
+    expect(() => markAction(ROOT_PLACE, ROOT_PLACE, 0n, 65536)).toThrow(/0..65,535/);
+    expect(() => markAction(ROOT_PLACE, ROOT_PLACE, 0n, -1)).toThrow(/0..65,535/);
   });
 });

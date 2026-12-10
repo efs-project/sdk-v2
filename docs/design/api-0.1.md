@@ -2831,6 +2831,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LIST_MAX_BUDGET` | const | LensReader.MAX_BUDGET: entries one call scans at most (a larger budget is clamped). |
 | `loadConfig` | function | One setting, cascading (James 2026-12-08, "config is local first"): at the place, the user's device value, then the user's published value, then the OS maintainer's, then EFS defaults' (FOLDER_ORDER); then one place up, to the root ("nearest", the default; `order: "author"` swaps the loops). |
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
+| `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
+| `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). |
+| `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
 | `pathIds` | function | Every prefix's topic id, from the root word down: ids[k] is the topic of the first k + 1 words. |
@@ -2841,7 +2844,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `placesUp` | function | The places a config walk reads, deepest first: the place, then each path above it up to its first word. |
 | `planBroader` | function | Plan "this topic is narrower than that one" (or, with `remove`, take yours back). |
 | `planDeny` | const | Plan "not this" for each target at this topic (or home), with number n < 0 (default −1). |
+| `planFolderMark` | const | Unmark (unpin), "not this" (hide) or unhide one folder in its parent. |
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
+| `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
@@ -2872,6 +2877,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicPath` | function | A topic's words, root first, read from its path records, at any depth (the chain has no cap). |
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
+| `unmarkAction` | const | The author says nothing about `child` in `parent` any more (RELEASE). |
 | `untagAction` | function | Back to "said nothing": a TAG RELEASE of your own statement. |
 | `VIEW_KEY` | const | A place's view (efs-view/1): data, read through a Lens by loadView. |
 | `wordPage` | function | Every place whose own word is `word`: its root topic /<word> first, then each registered path ending in it. |
@@ -2892,6 +2898,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FileNameRow` | interface |  |
 | `FileNamesOpts` | interface |  |
 | `FileNamesResult` | type |  |
+| `FolderAct` | type |  |
+| `FolderInput` | interface |  |
+| `FolderMarkReview` | interface |  |
+| `FolderPlanResult` | type |  |
+| `FolderReview` | interface |  |
 | `GrammarCheck` | type |  |
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |
 | `Label` | interface | A label the Lens chose: its text, its language, who said it, and the text record. |

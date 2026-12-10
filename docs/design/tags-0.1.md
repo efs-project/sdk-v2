@@ -599,6 +599,39 @@ other bits are reserved, and a reader shows any yes.
   endpoint. A place that answers "no such place" on a continuation page, or after part 1 showed children of it,
   contradicts what was read and is the endpoint's fault, never the end.
 
+### 5.9 Folder-mark writers (`planNewFolder`, `planFolderMark`)
+
+```ts
+planNewFolder(efs, writer, { path }, opts)                                  // New folder, or "show this folder here"
+planFolderMark(efs, writer, { path, act: "unmark" | "notThis" | "unhide" }, opts)
+```
+
+The rules are contracts `docs/design/folder-marks.md` §7 (cb35766); the statements and pricing rows are checked
+against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the builders `markAction`, `notThisAction`,
+`unmarkAction` and `markRow`.
+
+- **Raw heads only.** Every head a writer writes is the author's own, read with `LedgerViews.headsAt` at the latest
+  block, with its revision. A Lens reader gives no revision for a released head, and a BIND written from it fails the
+  whole publication (E_CAS); re-marking a released level is tested. A head state above 3 stops the plan (UNKNOWN).
+- **planNewFolder** registers the path's missing word pages and path records first, then walks the levels above
+  the folder top down (never set or released: a mark of number 0; a yes: nothing; the author's own "not this":
+  nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits
+  over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write. The walk in the other write planners (files,
+  tags) is the next slice.
+- **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
+  tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
+  change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
+  `cascade: "not run"`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number.
+- **notThis** (Hide, §7.6): UNBIND strength 0 (number −1), registering the path if needed; it may be said of a folder
+  never marked. **unhide**: a RELEASE of your own "not this" (REFUSED `NOT_STATED` without one).
+- **Pricing**, from the head written (§8): a first statement of either sign `bindPropertyFresh` (first); a change of
+  number `bindPropertyRebind` (over-prices by about 43k); "not this" on a later head `unbindProperty`; a release
+  `releaseProperty`; a yes on a released or hidden head `restoreProperty`, or `bindPropertyAfterNo` when the author
+  never said yes there. eth_estimateGas decides before each send.
+- **The review** lists every mark statement in publication order with its number before and after and whether it
+  is a first statement, the topics registered, and for unmark `dataInside`. Parts carry `folders.register` and
+  `folders.mark` effects; their journal kinds come with the effects slice.
+
 ## 6. What this design guards against
 
 | Pitfall | Guard |
