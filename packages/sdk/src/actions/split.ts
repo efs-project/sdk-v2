@@ -1282,7 +1282,8 @@ export function feeScheduleOf(
 /**
  * The gas model and cap to split with on this deployment's chain: its (target, schedule) pair (feeScheduleOf).
  * Refused, never guessed, when the document has no `chain` block, names a pair this SDK was not generated with or
- * records it as unmeasured, or records a kernel floor the model does not price.
+ * records it as unmeasured, is an efs-deployment/1 document off the prague target (shanghai: redeploy from the
+ * current release), or records a kernel floor the model does not price.
  */
 export function gasPlanFor(d: DeploymentInfo): GasPlan {
   const chain = d.chain;
@@ -1315,6 +1316,20 @@ export function gasPlanFor(d: DeploymentInfo): GasPlan {
     };
   }
   const { name, pair, schedule: sch } = found;
+  // An efs-deployment/1 document predates build targets: its bytes are known only on the prague target. On shanghai
+  // they came from the retired edition, not the shanghai target these figures were measured on (PM 2026-12-09), so
+  // planning there is refused; reads (feeScheduleOf's bounds) are unaffected.
+  if (typeof chain.target !== "string" && sch.target !== "prague")
+    return {
+      ok: false,
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        `this efs-deployment/1 document is on the ${name} fee schedule, whose bytes came from before build targets ` +
+          `(the retired ${name} edition), not the ${sch.target} target this SDK's ${pair} figures were measured on: ` +
+          "redeploy from the current release (an efs-deployment/2 document names its target); reading is unaffected",
+      ),
+    };
   const base = sch.executionGas
     ? { ...sch.executionGas, schedule: name, pair, total: sch.constants }
     : { ...sch.constants, schedule: name, pair };

@@ -347,15 +347,41 @@ export function refusal(code: number): { status: "UNKNOWN" | "INVALID"; reason: 
   };
 }
 
-/** The gas model's read bounds for this deployment's (target, schedule) pair; prague/prague's when it has none. */
+type ReadBounds = {
+  pageTimesLens: {
+    mineExact: number;
+    mineBelow: number;
+    everyoneExact: number;
+    everyoneBelow: number;
+  };
+  maxRows: number;
+  limitEntries: number;
+};
+const RECOMMENDED = GAS_READS.recommended as unknown as Record<string, ReadBounds>;
+/**
+ * With no pair: each field the smallest any pair recommends (PM 2026-12-09), so a document whose pair is unmeasured
+ * or unknown (a Shanghai one with `pair: null`) never starts above its own chain's bounds.
+ */
+const LEAST: ReadBounds = (() => {
+  const all = Object.values(RECOMMENDED);
+  const min = (f: (r: ReadBounds) => number) => Math.min(...all.map(f));
+  return {
+    pageTimesLens: {
+      mineExact: min((r) => r.pageTimesLens.mineExact),
+      mineBelow: min((r) => r.pageTimesLens.mineBelow),
+      everyoneExact: min((r) => r.pageTimesLens.everyoneExact),
+      everyoneBelow: min((r) => r.pageTimesLens.everyoneBelow),
+    },
+    maxRows: min((r) => r.maxRows),
+    limitEntries: min((r) => r.limitEntries),
+  };
+})();
+
+/** The gas model's read bounds for this deployment's (target, schedule) pair; the least of every pair's without one. */
 /** @internal */
-export function bounds(efs: Efs): (typeof GAS_READS.recommended)["prague/prague"] {
+export function bounds(efs: Efs): ReadBounds {
   const pair = feeScheduleOf(efs.deployment)?.pair;
-  const rec = GAS_READS.recommended as unknown as Record<
-    string,
-    (typeof GAS_READS.recommended)["prague/prague"]
-  >;
-  return (pair !== undefined ? rec[pair] : undefined) ?? GAS_READS.recommended["prague/prague"];
+  return (pair !== undefined ? RECOMMENDED[pair] : undefined) ?? LEAST;
 }
 
 /** @internal */

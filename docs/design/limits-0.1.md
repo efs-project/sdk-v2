@@ -21,7 +21,7 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 
 | Limit | Value | Source | Reason | Raise | Flag |
 |---|---|---|---|---|---|
-| Gas per transaction | 2^24 (16,777,216), the deployment's `chain.txGasCap` | chain (EIP-7825) | the protocol cap | no | |
+| Gas per transaction | the deployment's `chain.txGasCap`; 2^24 (16,777,216) when the document states none | chain (EIP-7825 where the chain has it; the document's cap otherwise) | prague and amsterdam: EIP-7825's protocol cap. Shanghai (Humanode Testnet 5) has no protocol cap: the document's cap is used (30,000,000 there; the chain's hard limit is 52,000,000) | the document's `chain.txGasCap` (no SDK option) | with no cap in the document a Shanghai chain still plans at 2^24 (owed, below) |
 | Planning headroom | 15% of the cap | gas (`planning.headroomPercent`) | covers intrinsic gas, calldata and the model's worst under-prediction (3.41% at e51cfe9, prague/amsterdam execution gas) | `headroom` option | |
 | One action that can't fit | refused `OVER_TX_GAS_CAP` with the model's figure (`~N gas …; the budget is B (cap C)`) | gas | e.g. a first tag deeper than 219 words on prague or 204 on amsterdam (the least that exists along the path; up to 355 / 325; 615b511 figures) | `txGasCap` on a chain with a larger cap | |
 | Actions per publication | `limits.maxActionsPerPublication` (64) | deployment | the kernel's refusal | no (planners split) | |
@@ -80,3 +80,18 @@ is gas: a first TAG statement plans to 219 to 355 words on prague and 204 to 325
 | RPC attempt timeout | 10 s | SDK | | `timeoutMs` | |
 | Gateway timeout | 10 s | SDK | | `gateways.timeoutMs` | |
 | Behind-node wait | 4 s | SDK | | `reads.behindWaitMs` | |
+
+## Owed after the build-targets re-vendor (PM 2026-12-09)
+
+No code yet; each is written here so it is not lost.
+
+- **The per-pair cap is generated and never read.** `GAS_SCHEDULES[pair].txGasCap` (null for shanghai/shanghai: a
+  parameter with no default) is generated, but `txGasCapOf` uses 2^24 whenever the document states no cap, even on
+  shanghai, where the model says there is no default. A Shanghai document without `chain.txGasCap` should be refused
+  for planning or required to state one.
+- **A document with no resolvable pair** (pair null, unknown, or not target/schedule) skips the fee-schedule probe
+  and is treated as non-reservoir by `gasLimitOf`. Planning refuses it, so nothing is sent; reads still use the least
+  bounds of every pair.
+- **A deployment document should name the release its bytes came from**, so the SDK can say when its figures were
+  measured on other bytes (the general case behind refusing efs-deployment/1 on shanghai). It belongs with the gas
+  refit, before Sepolia.

@@ -14,6 +14,7 @@ import { feeScheduleOf, gasPlanFor, TX_GAS_CAP } from "../src/actions/split.ts";
 import { type DeploymentInfo, validateDeploymentManifest } from "../src/deployment/manifest.ts";
 import { FRESH_SLOT_GAS, GAS_READS, GAS_SCHEDULES } from "../src/generated/gas.ts";
 import { PROTOCOL_INPUTS } from "../src/generated/inputs.ts";
+import { bounds } from "../src/tags/read.ts";
 
 const root = join(import.meta.dirname, "../../..");
 const vendored = (p: string) =>
@@ -190,6 +191,69 @@ describe("planning by pair", () => {
       chain: { ...byFork, hardfork: "amsterdam" },
     });
     expect(feeScheduleOf(amsterdam)?.pair).toBe("prague/amsterdam");
+  });
+
+  it("an efs-deployment/1 document on the shanghai schedule is read, never planned for: redeploy from this release", () => {
+    // PM 2026-12-09: a /1 document predates build targets; on shanghai its bytes came from the retired edition, not the
+    // shanghai target this SDK's figures were measured on (the edition's `fixed` was 333,844, the target's is 286,875).
+    // No live network has one (Testnet 5 will be /2 from e51cfe9). Reading needs no gas model and stays.
+    const { target: _t, pair: _p, ...v1chain } = sample("prague").chain;
+    const d = ok({
+      schema: "efs-deployment/1",
+      chain: { ...v1chain, hardfork: "shanghai", feeSchedule: "shanghai", txGasCap: 30_000_000 },
+    });
+    expect(feeScheduleOf(d)?.pair).toBe("shanghai/shanghai"); // reads keep their bounds
+    const plan = gasPlanFor(d);
+    expect(plan).toMatchObject({
+      ok: false,
+      reason: { code: "UNSUPPORTED_PROFILE", retry: "never" },
+    });
+    if (!plan.ok) {
+      expect(plan.reason.detail).toMatch(/efs-deployment\/1/);
+      expect(plan.reason.detail).toMatch(/redeploy from the current release/);
+    }
+    // the same chain as efs-deployment/2 on the shanghai target plans
+    expect(gasPlanFor(testnet5()).ok).toBe(true);
+    // /1 on prague keeps planning, and the target rule never touches a /1 amsterdam document
+    expect(gasPlanFor(ok({ schema: "efs-deployment/1", chain: v1chain })).ok).toBe(true);
+    const { feeSchedule: _f, ...byFork } = v1chain;
+    const amsterdam = gasPlanFor(
+      ok({ schema: "efs-deployment/1", chain: { ...byFork, hardfork: "amsterdam" } }),
+    );
+    // (this sample's kernel floor is prague's, so amsterdam refuses for the floor, as before: never for the target)
+    expect(amsterdam).toMatchObject({
+      ok: false,
+      reason: { detail: expect.stringMatching(/kernel floor/) },
+    });
+  });
+
+  it("read bounds: the pair's own, and with no pair the smallest of every pair's, field by field (PM 2026-12-09)", () => {
+    const at = (deployment: DeploymentInfo) => bounds({ deployment } as never);
+    expect(at(testnet5())).toEqual(GAS_READS.recommended["shanghai/shanghai"]);
+    expect(at(ok({}))).toEqual(GAS_READS.recommended["prague/prague"]);
+    // a Shanghai document whose pair is unmeasured never starts above shanghai's own bounds
+    const unmeasured = ok(
+      {
+        chain: { ...testnet5().chain, txGasCap: 30_000_000, blockGasLimit: 60_000_000, pair: null },
+      },
+      sample("shanghai"),
+    );
+    expect(feeScheduleOf(unmeasured)).toBeUndefined();
+    const all = Object.values(GAS_READS.recommended);
+    const least = (f: (r: (typeof all)[number]) => number) => Math.min(...all.map(f));
+    const want = {
+      pageTimesLens: {
+        mineExact: least((r) => r.pageTimesLens.mineExact),
+        mineBelow: least((r) => r.pageTimesLens.mineBelow),
+        everyoneExact: least((r) => r.pageTimesLens.everyoneExact),
+        everyoneBelow: least((r) => r.pageTimesLens.everyoneBelow),
+      },
+      maxRows: least((r) => r.maxRows),
+      limitEntries: least((r) => r.limitEntries),
+    };
+    expect(at(unmeasured)).toEqual(want);
+    // today that is shanghai's row: no field above it
+    expect(want).toEqual(GAS_READS.recommended["shanghai/shanghai"]);
   });
 
   it("the limit on shanghai is the estimate × 1.25 clamped at the document's cap, and never shows over it", () => {

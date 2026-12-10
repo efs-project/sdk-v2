@@ -36,6 +36,8 @@ const vectors = JSON.parse(readFileSync(join(IN, "test/vectors/floor-plan.json")
   /** efs/vectors/floor-plan/2: every map keyed by (target, schedule) pair, "<target>/<schedule>". */
   txGasCap: Record<string, number>;
   schedules: Record<string, Record<string, Vector>>;
+  /** The same shapes at more caps, where a pair's cap is the document's (shanghai: Testnet 5 plans above 2^24). */
+  caps: Record<string, Record<string, Record<string, Vector>>>;
   deepestPaths: Record<string, Record<string, DepthVector>>;
 };
 /** test/vectors/floor-plan.json `deepestPaths` (contracts 615b511, gas-plan.mjs deepestPaths). */
@@ -154,8 +156,29 @@ const capOf = (pair: string): number => {
   if (typeof c !== "number") throw new Error(`floor-plan.json has no txGasCap for ${pair}`);
   return c;
 };
-/** The reference planner of a pair, told the cap where the pair has no protocol cap. */
-const refOf = (pair: string) => planner(model, pair, { txGasCap: capOf(pair) });
+/** The reference planner of a pair at a cap (the pair's vectors' cap unless one is given). */
+const refOf = (pair: string, cap: number = capOf(pair)) => planner(model, pair, { txGasCap: cap });
+/**
+ * Every set of verdicts the vectors carry: each pair's at its txGasCap, and each pair's at every cap in `caps` (PM
+ * 2026-12-09: shanghai's cap is the document's, 30M on Testnet 5, so its planning is checked at each cap stated).
+ * `sizes` names the SDK_SIZES row: the pair, or "<pair>@<cap>".
+ */
+const RUNS: { pair: string; cap: number; rows: Record<string, Vector>; sizes: string }[] = [
+  ...Object.entries(vectors.schedules).map(([pair, rows]) => ({
+    pair,
+    cap: capOf(pair),
+    rows,
+    sizes: pair,
+  })),
+  ...Object.entries(vectors.caps).flatMap(([pair, byCap]) =>
+    Object.entries(byCap).map(([cap, rows]) => ({
+      pair,
+      cap: Number(cap),
+      rows,
+      sizes: `${pair}@${cap}`,
+    })),
+  ),
+];
 const GUARD_LIMITS_OF = {
   maxReadSetPrincipals: GAS_PLANNING.limits.maxReadSetPrincipals,
   maxReadSetPositions: GAS_PLANNING.limits.maxReadSetPositions,
@@ -244,6 +267,36 @@ const SDK_SIZES: Record<string, Record<string, number>> = {
     movesToFreshGuarded: 19,
     folderRestoresGuarded: 46,
   },
+  // floor-plan.json caps (PM 2026-12-09): the same shapes at 2^24, 30M (Testnet 5's document cap) and 60M; the
+  // short-tier shapes stop at or below the vectors' k (no entry count claimed)
+  "shanghai/shanghai@16777216": {
+    tagRestores: 47,
+    folderRestores: 47,
+    tagYesesAfterLoneNoes: 44,
+    createFilesAtRemovedNames: 10,
+    createFilesAtRemovedNamesNoName: 12,
+    movesIntoRemovedNames: 18,
+    movesIntoRemovedNamesNoName: 25,
+    movesToFresh: 20,
+    movesToFreshGuarded: 19,
+    folderRestoresGuarded: 46,
+  },
+  "shanghai/shanghai@30000000": {
+    createFilesAtRemovedNames: 12,
+    createFilesAtRemovedNamesNoName: 16,
+    movesIntoRemovedNames: 21,
+    movesIntoRemovedNamesNoName: 32,
+    movesToFresh: 32,
+    movesToFreshGuarded: 32,
+  },
+  "shanghai/shanghai@60000000": {
+    createFilesAtRemovedNames: 12,
+    createFilesAtRemovedNamesNoName: 16,
+    movesIntoRemovedNames: 21,
+    movesIntoRemovedNamesNoName: 32,
+    movesToFresh: 32,
+    movesToFreshGuarded: 32,
+  },
 };
 /** A guarded shape's read set at k units (gas-plan.mjs shapes' `guard`), and the reference planner's guard limits. */
 type RefGuard = {
@@ -308,10 +361,19 @@ const heads = (acts: readonly PlannedAction[]) => acts.flatMap((a) => a.guard ??
 const GUARD_LIMITS = new Set(["maxReadSetPrincipals", "maxReadSetPositions", "maxReadCount"]);
 
 describe("the planning rule reproduces the contracts' shared verdicts", () => {
-  for (const [schedule, rows] of Object.entries(vectors.schedules)) {
+  it("every cap the vectors carry is checked: shanghai/shanghai at 2^24, 30M and 60M", () => {
+    expect(Object.keys(vectors.caps)).toEqual(["shanghai/shanghai"]);
+    expect(Object.keys(vectors.caps["shanghai/shanghai"] ?? {})).toEqual([
+      "16777216",
+      "30000000",
+      "60000000",
+    ]);
+    expect(RUNS.map((r) => r.sizes)).toContain("shanghai/shanghai@30000000");
+  });
+  for (const { pair: schedule, cap, rows, sizes } of RUNS) {
     const m = modelFor(schedule);
-    const budget = budgetOf(BigInt(capOf(schedule)), GAS_PLANNING.headroomPercent / 100);
-    const ref = refOf(schedule) as {
+    const budget = budgetOf(BigInt(cap), GAS_PLANNING.headroomPercent / 100);
+    const ref = refOf(schedule, cap) as {
       check: (
         a: RefAction[],
         o?: { guard?: RefGuard },
@@ -323,7 +385,7 @@ describe("the planning rule reproduces the contracts' shared verdicts", () => {
       ) => number;
     };
     for (const [name, v] of Object.entries(rows)) {
-      it(`${schedule}: ${name}, ${v.k} per publication`, () => {
+      it(`${sizes}: ${name}, ${v.k} per publication`, () => {
         expect(budget).toBe(v.budget);
         const units = (all[name] as { units: number }).units;
         const g = guardOf(name);
@@ -337,9 +399,9 @@ describe("the planning rule reproduces the contracts' shared verdicts", () => {
           ? (nextWant as { refused: string | null }).refused
           : v.next.refused;
         if (short) {
-          expect(k, "the SDK's batch, stated").toBe(SDK_SIZES[schedule]?.[name]);
+          expect(k, "the SDK's batch, stated").toBe(SDK_SIZES[sizes]?.[name]);
           expect(k).toBeLessThanOrEqual(v.k);
-        } else expect(SDK_SIZES[schedule]?.[name]).toBeUndefined();
+        } else expect(SDK_SIZES[sizes]?.[name]).toBeUndefined();
         const acts = plannedOf(name, k, v.k);
         if (g) {
           // the SDK's read set is the reference's, head for head (guardGrid: a complete grid)
@@ -386,7 +448,7 @@ describe("the planning rule reproduces the contracts' shared verdicts", () => {
         const r = splitPublications(plannedOf(name, run, v.k), {
           model: m,
           limits: LIMITS,
-          txGasCap: BigInt(capOf(schedule)),
+          txGasCap: BigInt(cap),
         });
         if (!r.ok) throw new Error(r.reason.detail);
         expect(r.parts[0]?.actions.length).toBe(k * units);
