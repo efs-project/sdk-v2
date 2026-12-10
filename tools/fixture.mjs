@@ -13,6 +13,9 @@ const VENDOR = join(ROOT, "protocol-inputs/contracts");
 const CLI = join(VENDOR, "tools/efs-fixture.mjs");
 /** The SDK's own lease registry, so its instances never mix with a developer's or the client's. */
 export const FIXTURE_HOME = process.env.EFS_SDK_FIXTURE_HOME ?? join(tmpdir(), "efs-sdk-fixtures");
+/** Optional chain port range LOW-HIGH (e.g. 18800-18814), so parallel runs on one machine keep to agreed ports.
+ *  Unset: the fixture's default range. */
+export const PORT_RANGE = process.env.EFS_SDK_FIXTURE_PORT_RANGE;
 
 function cli(args, timeoutMs) {
   mkdirSync(FIXTURE_HOME, { recursive: true });
@@ -37,6 +40,7 @@ export function up(name, { ttlSeconds = 900 } = {}) {
       stateDir,
       "--ttl",
       String(ttlSeconds),
+      ...(PORT_RANGE ? ["--port-range", PORT_RANGE] : []),
       "--json",
     ],
     120_000,
