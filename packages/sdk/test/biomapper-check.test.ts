@@ -11,6 +11,7 @@ import { createEfs } from "../src/client.ts";
 import type { Hex } from "../src/core/hex.ts";
 import {
   BIOMAPPER_CHAINS,
+  createCountReader,
   currentGeneration,
   isUniqueHuman,
 } from "../src/integrations/biomapper/index.ts";
@@ -161,5 +162,27 @@ describe("the Biomapper check", () => {
     await expect(
       currentGeneration(efs, { log: LOG, basis: { ...BASIS, chainId: 1 } }),
     ).rejects.toThrow(/chain/);
+  });
+
+  it("with a count reader for a chain that lists no BiomapperLog and no `log`: MISUSE, and nothing is read", async () => {
+    const { efs } = endpoint();
+    let asked = 0;
+    const counting = async () => {
+      asked++;
+      throw new Error("no request may be made");
+    };
+    const unlisted = createCountReader({
+      chainId: 999_999,
+      rpcs: ["http://127.0.0.1:1"],
+      fetch: counting as never,
+    });
+    expect(BIOMAPPER_CHAINS[999_999]).toBeUndefined();
+    await expect(currentGeneration(efs, { count: unlisted })).rejects.toThrow(
+      /no BiomapperLog is listed for chain 999999/,
+    );
+    await expect(isUniqueHuman(efs, HUMAN, GEN, { count: unlisted })).rejects.toThrow(
+      /no BiomapperLog is listed for chain 999999/,
+    );
+    expect(asked).toBe(0);
   });
 });

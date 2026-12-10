@@ -2158,8 +2158,14 @@ Biomapper (`test/integrations-boundary.test.ts`).
   block the account was biomapped in), NOT_UNIQUE (the log answered 0) or UNKNOWN. A failed read, a reply that does
   not decode, and no contract at the address are all UNKNOWN, never NOT_UNIQUE. Both reads are pinned to one basis
   by block hash. `o.basis` reuses another read's block, and `o.log` names the log (the default is the one
-  `BIOMAPPER_CHAINS` lists for the client's chain; none listed is MISUSE). A check always names its generation:
-  "unique in the latest" alone would let one person count twice across a generation change.
+  `BIOMAPPER_CHAINS` lists for the chain read; none listed and none given is MISUSE, before anything is read). With
+  `o.count`, a reader from `createCountReader` (PM 2026-12-09), both read the chain a poll is counted on instead of
+  the client's own, at one block of that chain: a seed writing a poll on Testnet 5 that is counted on Humanode
+  mainnet reads the generation there. A reader for the client's own chain is MISUSE, as on the poll calls, and so is
+  a basis from another chain than the reader's. No node is refused: a generation is a fact the node answers, and only
+  a gate's label refuses anvil or Hardhat (R1). Every result carries `chainId`, the chain read; `basis` names its
+  block. A check always names its generation: "unique in the latest" alone would let one person count twice across
+  a generation change.
 - **The poll file** (`efs-poll/1`) is an ordinary EFS file of JSON with `format`, `question`, `choices` (2 to 256
   `{ label, target }`, each target a revision id) and `count`. `count` is `{ kind: "counter", chainId, counter, gate,
   scope }`, or `{ kind: "tags", chainId, gate, scope }` for the fallback. Unknown fields are refused.

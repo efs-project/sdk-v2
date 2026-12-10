@@ -20,7 +20,9 @@ import type { ParentRef } from "../../src/files/folders.ts";
 import {
   type CountReader,
   createCountReader,
+  currentGeneration,
   encodePoll,
+  isUniqueHuman,
   type OpenedPoll,
   openPoll,
   type PollFile,
@@ -408,5 +410,65 @@ describe("tally and vote on the count chain", () => {
     // a retract never calls the gate: the pinned counter's own NoVote is trusted whatever the gate is
     const back = await planRetract(efs, { account: V1, poll: r.poll }, { count: reader });
     expect(back.status).toBe("UNCHANGED");
+  });
+});
+
+describe("Biomapper's generation, read on the chain a poll is counted on (PM 2026-12-09)", () => {
+  const onBiomapper = async (data: string) => {
+    const hash = await onCount("eth_sendTransaction", [
+      { from: SENDER, to: BIOMAPPER, data, gas: "0x7a120" },
+    ]);
+    await mined(hash);
+    const r = (await onCount("eth_getTransactionReceipt", [hash])) as { blockNumber: string };
+    return BigInt(r.blockNumber);
+  };
+
+  it("currentGeneration with the reader: the count chain's log, at one of its blocks, named by chain and block", async () => {
+    const begun = await onBiomapper(standin.control.selectors.initGeneration);
+    const g = await currentGeneration(efs, { count: reader });
+    if (g.status !== "PRESENT") throw new Error(g.status);
+    expect(g.generation).toBe(begun);
+    // the default log is the one listed for the reader's chain, the stand-in's address here
+    expect(g.log).toBe(LOG);
+    expect(g.chainId).toBe(COUNT_CHAIN);
+    expect(g.basis.chainId).toBe(COUNT_CHAIN);
+    const b = (await onCount("eth_getBlockByNumber", [
+      `0x${g.basis.blockNumber.toString(16)}`,
+      false,
+    ])) as { hash: string };
+    expect(b.hash).toBe(g.basis.blockHash);
+    // the files chain has no BiomapperLog at that address: read there, the same call is never PRESENT
+    const own = await currentGeneration(efs, { log: LOG });
+    expect(own.status).not.toBe("PRESENT");
+    expect(own.chainId).toBe(FILES_CHAIN);
+  });
+
+  it("isUniqueHuman with the reader, at the generation's own basis on the count chain", async () => {
+    const g = await currentGeneration(efs, { count: reader });
+    if (g.status !== "PRESENT") throw new Error(g.status);
+    const before = await isUniqueHuman(efs, V1, g.generation, { count: reader, basis: g.basis });
+    expect(before).toMatchObject({ status: "NOT_UNIQUE", chainId: COUNT_CHAIN });
+    const at = await onBiomapper(standin.control.selectors.biomap + word(V1) + word(V1));
+    const after = await isUniqueHuman(efs, V1, g.generation, { count: reader });
+    expect(after).toMatchObject({ status: "UNIQUE", biomappedAt: at, chainId: COUNT_CHAIN });
+    if (after.status === "UNIQUE") expect(after.basis.chainId).toBe(COUNT_CHAIN);
+  });
+
+  it("MISUSE: a reader for the files chain, a basis from the files chain, anything not a reader", async () => {
+    // `log` is given, so only the reader's checks can refuse (a missing log would refuse for its own reason)
+    const own = createCountReader({ chainId: FILES_CHAIN, rpcs: [fixture.rpcUrl] });
+    await expect(currentGeneration(efs, { count: own, log: LOG })).rejects.toSatisfy(misuse);
+    await expect(isUniqueHuman(efs, V1, 1n, { count: own, log: LOG })).rejects.toSatisfy(misuse);
+    const pin = await efs.at("latest");
+    if (pin.status !== "VERIFIED") throw new Error(pin.status);
+    await expect(
+      currentGeneration(efs, { count: reader, log: LOG, basis: pin.basis }),
+    ).rejects.toSatisfy(misuse);
+    await expect(
+      currentGeneration(efs, {
+        count: { kind: "biomapper.countReader", chainId: COUNT_CHAIN },
+        log: LOG,
+      }),
+    ).rejects.toSatisfy(misuse);
   });
 });
