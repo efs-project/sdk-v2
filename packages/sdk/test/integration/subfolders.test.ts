@@ -3,7 +3,7 @@
 // back under a Lens. The groups, the child check by id, the root as a parent, the counts, paging across both parts,
 // the snapshot that joins them, and refusals.
 import { readFileSync } from "node:fs";
-import { keccak256, pad, toHex } from "viem";
+import { decodeFunctionData, keccak256, pad, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -12,7 +12,12 @@ import { createEfs } from "../../src/client.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { fromJson, toJson } from "../../src/core/json.ts";
-import { lensReaderAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
+import {
+  indexAbi,
+  ledgerReadsAbi,
+  lensReaderAbi,
+  topicLookupReaderAbi,
+} from "../../src/generated/abis.ts";
 import {
   ROOT_PLACE,
   SUBFOLDER,
@@ -29,7 +34,7 @@ import {
   textRecordId,
   topicTypesOf,
 } from "../../src/tags/topics.ts";
-import { lyingEfs } from "./lying.ts";
+import { lyingEfs, lyingFetch } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -356,5 +361,239 @@ describe("subFolders: an endpoint that lies is refused or read as unknown (fixtu
       cursor: (pages[0] as { next: SubfoldersCursor }).next,
     });
     expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
+});
+
+describe("subFolders: the review of 4eb7f23 (fixture)", () => {
+  const lens = { principals: [pr(bob), pr(alice), pr(carol)] };
+  const unknownCode = async (e: typeof efs, o: SubfoldersOpts = { lens }) => {
+    let cursor: SubfoldersCursor | undefined;
+    for (let i = 0; i < 60; i++) {
+      const p = await subFolders(e, ["sfa"], { ...o, ...(cursor ? { cursor } : {}) });
+      if (p.status !== "PRESENT") return p;
+      if (p.finished) return p;
+      cursor = p.next as SubfoldersCursor;
+    }
+    throw new Error("never finished");
+  };
+
+  it("a record read that lies about a body is the endpoint's fault, never 'not a child'", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, ledgerReadsAbi, "bodySlice", (out) => {
+      const b = out[1] as Hex;
+      return [out[0], b.length > 2 ? `${b.slice(0, -2)}${b.endsWith("00") ? "01" : "00"}` : b];
+    });
+    expect(await subFolders(e, ["sfa"], { lens })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+    // A header with another Type: the body no longer hashes to the id under it.
+    const f = lyingEfs(fixture.rpcUrl, deployment, ledgerReadsAbi, "record", (out) => {
+      const h = out[1] as { typeId: Hex };
+      return [out[0], { ...h, typeId: keccak256(toHex("another type")) }, out[2], out[3]];
+    });
+    expect(await subFolders(f, ["sfa"], { lens })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+  });
+
+  it("a header that says a word page is longer than 255 bytes is a fault: at the root nothing else would catch it", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, ledgerReadsAbi, "record", (out) => {
+      const h = out[1] as Record<string, unknown>;
+      return [out[0], { ...h, length: 1000 }, out[2], out[3]];
+    });
+    expect(
+      await subFolders(e, { kind: "root" }, { lens: { principals: [pr(alice)] } }),
+    ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
+
+  it("records that lie ABSENT in every read: part 1 shows nothing, and part 2 refuses the end", async () => {
+    const absent = (out: unknown[]) => [3, ...out.slice(1)];
+    const inner = lyingFetch(ledgerReadsAbi, "record", (out) => {
+      const h = out[1] as Record<string, unknown>;
+      return [3, { ...h, typeId: ZERO_WORD, length: 0 }, "0x", out[3]];
+    });
+    const e = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: lyingFetch(
+        ledgerReadsAbi,
+        "bodySlice",
+        (out) => [absent(out)[0], "0x"],
+        undefined,
+        inner,
+      ),
+    });
+    const first = present(await subFolders(e, ["sfa"], { lens }));
+    expect(first.rows).toEqual([]);
+    expect(first.skipped.notAChild).toBe(5);
+    // Part 2's own reads lie too: topicChildren's check of each child's record refuses them first.
+    expect(
+      await subFolders(e, ["sfa"], { lens, cursor: first.next as SubfoldersCursor }),
+    ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
+
+  it("a resolveManyAt that says yes for an unmarked child, or hides a shown one, is caught at the end", async () => {
+    // The children asked about, read from the call itself, so the lie can name each child as its own target.
+    let roles: Hex[] = [];
+    const flip = (to: "yes" | "masked" | "swap") =>
+      lyingEfs(
+        fixture.rpcUrl,
+        deployment,
+        lensReaderAbi,
+        "resolveManyAt",
+        (out) => {
+          const [q, sels] = out as [unknown, Record<string, unknown>[]];
+          return [
+            q,
+            sels.map((s, i) =>
+              to === "yes" && Number(s["status"]) === 3
+                ? {
+                    ...s,
+                    status: 2,
+                    target: roles[i],
+                    targetKind: 1,
+                    principalId: pr(acct(799)),
+                    selectedIndex: 0,
+                    strength: 0,
+                  }
+                : to === "masked" && Number(s["status"]) === 2
+                  ? { ...s, status: 4 }
+                  : to === "swap" && Number(s["status"]) === 2 && roles[i] === id("sfa/sfx")
+                    ? { ...s, status: 3 }
+                    : to === "swap" && Number(s["status"]) === 2 && roles[i] === id("sfa/sfw")
+                      ? { ...s, target: roles[i] }
+                      : s,
+            ),
+          ];
+        },
+        (calldata) => {
+          const { args } = decodeFunctionData({ abi: lensReaderAbi, data: calldata as Hex });
+          roles = ((args ?? [])[1] as unknown as { role: Hex }[]).map((c) => c.role);
+          return true;
+        },
+      );
+    // Nobody in this Lens marks anything: every child is unmarked, and the lie says yes for each.
+    expect(await unknownCode(flip("yes"), { lens: { principals: [pr(acct(799))] } })).toMatchObject(
+      {
+        status: "UNKNOWN",
+        reason: { code: "NOT_YET_DECIDABLE" },
+      },
+    );
+    // The same count, another child: sfx's yes said absent, and sfw's yes (whose target is sfz) said to be sfw.
+    expect(await unknownCode(flip("swap"))).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "NOT_YET_DECIDABLE" },
+    });
+    // The children part 1 showed, hidden in part 2.
+    expect(await unknownCode(flip("masked"))).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "NOT_YET_DECIDABLE" },
+    });
+  });
+
+  it("a row whose target is not a record is no sub-folder (part 1 keeps record rows only)", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, lensReaderAbi, "list", (out) => {
+      const [p] = out as [{ rows: { selection: Record<string, unknown> }[] }];
+      return [
+        { ...p, rows: p.rows.map((r) => ({ ...r, selection: { ...r.selection, targetKind: 2 } })) },
+      ];
+    });
+    const p = present(await subFolders(e, ["sfa"], { lens, groups: ["marked"] }));
+    expect(p.rows).toEqual([]);
+    expect(p.skipped.notAChild).toBe(5);
+  });
+
+  it("a caller's fold never drops a child from part 2: the children are read by id", async () => {
+    // A fold under which "sfw" is not its own fold: before the fix, part 2 left sfw out and counted it nowhere.
+    const fold = (w: string) => ({ ok: true as const, word: w === "sfw" ? "sfw-folded" : w });
+    const { rows } = await all(efs, ["sfa"], { lens, groups: ["unmarked"], fold });
+    expect(rows.map((x) => x.word)).toContain("sfw");
+  });
+
+  it("part 2 reports part 1's coverage on every page, the last one too", async () => {
+    const { pages } = await all(efs, ["sfa"], { lens, rows: 1 });
+    const two = pages.filter((p) => p.status === "PRESENT" && p.part === 2);
+    expect(two.length).toBeGreaterThan(1);
+    for (const p of two) expect(p).toMatchObject({ coverage: { state: "COMPLETE" } });
+    // An index that can't vouch: part 1 ends PARTIAL, and so does every part-2 page.
+    const e = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: lyingFetch(indexAbi, "coverage", (out) => [2, ...out.slice(1)]),
+    });
+    const partial = await all(e, ["sfa"], { lens, rows: 1 });
+    const last = partial.pages.at(-1) as Extract<SubfoldersPage, { status: "PRESENT" }>;
+    expect(last).toMatchObject({
+      part: 2,
+      finished: true,
+      coverage: { state: "PARTIAL", why: "RESUMED" },
+    });
+  });
+
+  it("a place with no children after part 1 showed some is a fault, not the end", async () => {
+    const e = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "children", (out) => {
+      const [info] = out as [{ q: { status: number } }, unknown[]];
+      return [{ ...info, q: { ...info.q, status: 3 } }, []];
+    });
+    expect(await unknownCode(e)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", detail: "part 1 showed children of a place that has none" },
+    });
+  });
+
+  it("a place whose children were listed and now has none, mid-listing, is a fault, not the end", async () => {
+    let calls = 0;
+    const e = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "children",
+      (out) => {
+        const [info] = out as [{ q: { status: number } }, unknown[]];
+        return [{ ...info, q: { ...info.q, status: 3 } }, []];
+      },
+      () => ++calls > 1,
+    );
+    const p = await unknownCode(e, { lens, rows: 1 });
+    expect(p).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", detail: "a place whose children were listed now has none" },
+    });
+  });
+
+  it("no honest race on this release: a mark whose child is no record yet is refused (E_TARGET_MISSING)", async () => {
+    // The target is the child record itself, so a mark can't be admitted before its child's record, and records are
+    // never removed. The tally check above still catches an endpoint that drops or adds a child between the parts.
+    await expect(send(alice, [mark("sfa", id("sfa/sfrace"))])).rejects.toThrow(/E_TARGET_MISSING/);
+  });
+
+  it("smaller: NOT_LISTED at the root without 'marked'; notListed on every page; no lookup reader; a huge origin", async () => {
+    expect(await subFolders(efs, { kind: "root" }, { lens, groups: ["hidden"] })).toEqual({
+      kind: "efs.subfoldersPage",
+      status: "NOT_LISTED",
+      parent: ROOT_PLACE,
+      groups: ["hidden"],
+      why: "NO_CHILD_LIST_AT_ROOT",
+    });
+    const below = present(await subFolders(efs, ["sfa"], { lens }));
+    expect(below.notListed).toBeNull();
+    const noLookup = createEfs({
+      rpcs: [fixture.rpcUrl],
+      // A deployment from before the tag release: no topic lookup reader.
+      deployment: {
+        ...deployment,
+        readers: { ...deployment.readers, topicLookupReader: undefined },
+      },
+    });
+    const p = present(
+      await subFolders(noLookup, { kind: "root" }, { lens: { principals: [pr(alice)] } }),
+    );
+    expect(p.rows.length).toBeGreaterThan(0);
+    for (const r of p.rows) expect(r).toMatchObject({ inside: null, empty: null });
+    const two = (await all(efs, ["sfa"], { lens })).pages[0] as { next: SubfoldersCursor };
+    await expect(
+      subFolders(efs, ["sfa"], { lens, cursor: { ...two.next, origin: "18446744073709551616" } }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
   });
 });

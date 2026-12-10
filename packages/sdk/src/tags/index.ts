@@ -124,6 +124,7 @@ export type {
   SubfoldersCursor,
   SubfoldersOpts,
   SubfoldersPage,
+  SubfoldersTally,
 } from "./subfolders.js";
 export {
   PINNED_BIT,

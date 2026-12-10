@@ -541,9 +541,10 @@ subFolders(efs, parent, { lens?, groups?, rows?, counts?, cursor?, fold? }) // a
 
 Folder marks (contracts `docs/design/folder-marks.md`, vectors `test/vectors/folder-marks.json`, vendored at
 contracts cb35766): a sub-folder shows in its parent when a Lens author marks it there, a statement of its own purpose
-`SUBFOLDER = keccak256("efs/purpose/subfolder/1")` (the working word; James confirms the name, and it is named in one
-place, `SUBFOLDER_WORD`). Subject: the parent place. Role and target: the child place. Number: bit 0 (`PINNED_BIT`)
-says made on purpose; clear, added by the walk on save; other bits are reserved, and a reader shows any yes.
+`SUBFOLDER = keccak256(SUBFOLDER_WORD)`. The word is the working one (`efs/purpose/subfolder/1`) and is reopened: it is
+named in one place, `SUBFOLDER_WORD`, and nothing else is derived from its spelling. Subject: the parent place. Role
+and target: the child place. Number: bit 0 (`PINNED_BIT`) says made on purpose; clear, added by the walk on save;
+other bits are reserved, and a reader shows any yes.
 
 - **The parent** is the root (`{ kind: "root" }` or no words), a place by its words, or `{ kind: "topic", id }`. The
   root is `ROOT_PLACE = keccak256("efs/place/root/1")`, a constant on every chain, never registered: the parent of
@@ -551,25 +552,39 @@ says made on purpose; clear, added by the walk on save; other bits are reserved,
 - **One reader, one paging law, a `group` per row.** Part 1, `marked`: the positions the Lens decides yes, read with
   `positionsAt` (policy "mask": an earlier author's "not this" hides). Part 2, below a place only: the place's
   registered children the Lens does not show, `hidden` (an earlier Lens author says "not this", named with their
-  index and number) or `unmarked`. The root has no list of its children (every word ever used is a page), so part 2
-  is not read there and the page says `notListed: { groups, why: "NO_CHILD_LIST_AT_ROOT" }`.
-- **One snapshot.** Part 2 classifies each child with `LensReader.resolveManyAt` *as of part 1's origin* (the
-  `origin` positionsAt now returns): a child shown in part 1 is never repeated in part 2, and one marked after the
-  origin shows as unmarked until the next read, never twice and never not at all. An origin past the chain's high
-  water is BASIS_STALE (after-replan).
+  index and number) or `unmarked`. The children are read by id, never folded, so a caller's `fold` (which applies to
+  the parent's words only) never drops one.
+- **What can't be listed is never missed.** The root has no list of its children (every word ever used is a page), so
+  part 2 is not read there. Every PRESENT page carries `notListed` (null when every group asked for is listed, else
+  `{ groups, why: "NO_CHILD_LIST_AT_ROOT" }`), and a request at the root for no group it can list is the page state
+  `NOT_LISTED`, answered without a read.
+- **One snapshot, checked.** Part 2 classifies each child with `LensReader.resolveManyAt` *as of part 1's origin*
+  (the `origin` positionsAt returns). The cursor carries an order-free tally of the children part 1 showed (a count
+  and the sum of their hashes mod 2^256); part 2 tallies the children it finds marked yes for the child itself, and on
+  its last page the two must be equal, else the listing is UNKNOWN (`NOT_YET_DECIDABLE`, after-replan: read it again
+  from the start). So no child is lost between the parts or told twice, whatever one endpoint says. (On this release
+  the mark's target is the child record itself, so the chain refuses a mark before its child's record:
+  `E_TARGET_MISSING`. Only an endpoint can make the parts disagree.)
 - **The child check, by id** (nothing on the current release judges a mark). A marked row is a sub-folder only when
-  its target is its role and the role is the parent's child: at the root, a record whose body is a word and whose id
-  is that word's page; below, a path record whose id, recomputed from (this parent, its page's word), is the role. The
-  word is read in the same check and names the row. A row that fails is skipped without an error and counted in
-  `skipped.notAChild`.
+  its target is a record and is its role, and the role is the parent's child: at the root a word page (the role is
+  the word's page id), below a path record whose id, recomputed from (this parent, its page's word), is the role.
+  Each record is read with its Type and body, and its id recomputed from them: a body that does not hash to its id,
+  or a header that says a body is longer than it is, is the endpoint's fault, never "not a child". A row that is not
+  a child is skipped without an error and counted in `skipped.notAChild`.
 - **Counts** (`counts`, default true; marked rows): the deciding author's own live entries in the child, read in the
   row's batch: named entries, tags and sub-folder marks (`TopicLookupReader.entryCount`, `live`). A count that is not
-  PRESENT and COMPLETE is unknown, so `inside` is null, never zero. `empty` says whether that author has data inside;
-  a tag counts (`TAGS_ARE_DATA_INSIDE`, PM ruling 2026-12-10, reversible by James; the one switch the walk and the
-  cascade will read). Cost: three counts a row, and two record reads a row below the root (one at the root).
-- **Coverage** is part 1's (positionsAt's), on the page that ends part 1. **The cursor** is bound to the chain id,
-  deployment, parent, Lens and groups, and carries part 1's cursor or part 2's origin and children cursor; each inner
-  cursor is checked by its own reader.
+  PRESENT and COMPLETE, or a deployment with no topic lookup reader, gives `inside: null` and `empty: null`: unknown,
+  which a caller treats as "has data", never as empty. A tag counts (`TAGS_ARE_DATA_INSIDE`, PM ruling 2026-12-10,
+  reversible by James; the one switch the walk and the cascade read). Cost: three counts a row, and two record reads
+  (header and body) a level, one level at the root and two below.
+- **Coverage** is part 1's (positionsAt's) on every page: PARTIAL MORE_PAGES until part 1 ends, then its final
+  coverage on the page that ends it and on every part-2 page. **The cursor** is bound to the chain id, deployment,
+  parent, Lens and groups, and carries part 1's cursor and tally, or part 2's origin, coverage, both tallies and the
+  children cursor; each inner cursor is checked by its own reader, and an origin above 2^64 − 1 or a malformed tally
+  or coverage is MISUSE.
+- **Faults in part 2.** An endpoint behind part 1's origin answers BASIS_STALE: the read fails over to another
+  endpoint. A place that answers "no such place" on a continuation page, or after part 1 showed children of it,
+  contradicts what was read and is the endpoint's fault, never the end.
 
 ## 6. What this design guards against
 

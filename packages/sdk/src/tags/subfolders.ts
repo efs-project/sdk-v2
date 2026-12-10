@@ -15,7 +15,6 @@
 // batch: named entries, tags and sub-folder marks (TopicLookupReader.entryCount, `live`). A count that is not PRESENT
 // and COMPLETE is unknown, never zero. `empty` says whether that author has data inside (tags count; one switch).
 import { bytesToHex, keccak256 } from "viem";
-import type { CallRequest } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -26,10 +25,16 @@ import { ledgerReadsAbi, lensReaderAbi, topicLookupReaderAbi } from "../generate
 import { FILES, PURPOSES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
+import { recordId } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { callOf, decoded } from "./plan.js";
-import { type PositionsCoverage, type PositionsCursor, positionsAt } from "./positions.js";
+import {
+  type PositionsCoverage,
+  type PositionsCursor,
+  type PositionTargetKind,
+  positionsAt,
+} from "./positions.js";
 import { placeId, type TopicPlace, topicChildren } from "./read.js";
 import { checkWord, childId, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
 
@@ -72,11 +77,20 @@ export interface SubfolderRow {
   pinned?: boolean;
   /**
    * marked, with `counts` (the default): the deciding author's own live entries in the child. null when any count is
-   * not PRESENT and COMPLETE (unknown, never zero).
+   * not PRESENT and COMPLETE, or the deployment has no topic lookup reader: unknown, never zero.
    */
   inside?: { entries: bigint; tags: bigint; folders: bigint } | null;
-  /** marked, with counts: true when the deciding author has no data inside (tags count); null when unknown. */
+  /**
+   * marked, with counts: true when the deciding author has no data inside (tags count). null: unknown, which a
+   * caller treats as "has data" (folder-marks.md §7.1), never as empty.
+   */
   empty?: boolean | null;
+}
+
+/** An order-free tally of child ids: how many, and the sum of their hashes mod 2^256 (two decimal/hex strings). */
+export interface SubfoldersTally {
+  count: string;
+  digest: Hex;
 }
 
 /** Continues a listing. Plain data; valid only for the same chain, deployment, parent, Lens and groups. */
@@ -86,8 +100,14 @@ export interface SubfoldersCursor {
   /** Part 1 (the marked listing) carries its own cursor; part 2 carries the origin and the children cursor. */
   part: 1 | 2;
   marked?: PositionsCursor;
+  /** The children part 1 showed so far (part 1), or in all (part 2). Part 2's marked children must match it. */
+  shown: SubfoldersTally;
   /** The marked listing's origin admission (part 2), a decimal string. */
   origin?: string;
+  /** Part 1's coverage (part 2): every part-2 page reports it. */
+  coverage?: PositionsCoverage;
+  /** The children part 2 found marked yes so far (part 2): at the end, the same tally as `shown`. */
+  found?: SubfoldersTally;
   children?: { v: 1; query: Hex; next: Hex };
 }
 
@@ -110,22 +130,33 @@ export type SubfoldersPage =
       status: "PRESENT";
       parent: Hex;
       rows: readonly SubfolderRow[];
-      /** True only when every part asked for has ended. A short or empty page is not the end. */
+      /** True only when every part asked for and listable has ended. A short or empty page is not the end. */
       finished: boolean;
       next?: SubfoldersCursor;
       /** Which part this page read: 1 the marked listing, 2 the place's other children. */
       part: 1 | 2;
       /**
-       * Part 1's coverage on the page that ended it (positionsAt's: COMPLETE when the index vouches for every Lens
-       * author's list); PARTIAL MORE_PAGES before; on part 2 pages, none.
+       * Part 1's coverage (positionsAt's): PARTIAL MORE_PAGES before part 1 ends, then on the page that ends it and on
+       * every part-2 page, COMPLETE when the index vouches for every Lens author's list, else PARTIAL.
        */
-      coverage?: PositionsCoverage;
-      /** Groups not listed here, and why: at the root there is no list of its children (every word ever used). */
-      notListed?: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" };
+      coverage: PositionsCoverage;
+      /**
+       * Groups asked for that this listing cannot list, and why, on every page; null when it lists them all. At the
+       * root there is no list of its children (every word ever used is a page): "hidden" and "unmarked" are not read.
+       */
+      notListed: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" } | null;
       /** Marks that are not a sub-folder (not a child of this parent by id, or a target that is not the child). */
       skipped: { notAChild: number };
       basis: Basis;
       evidence: Evidence;
+    }
+  | {
+      /** Nothing asked for can be listed (at the root, only "hidden" or "unmarked"): no read was made. */
+      kind: "efs.subfoldersPage";
+      status: "NOT_LISTED";
+      parent: Hex;
+      groups: readonly SubfolderGroup[];
+      why: "NO_CHILD_LIST_AT_ROOT";
     }
   | {
       kind: "efs.subfoldersPage";
@@ -144,6 +175,46 @@ const fault = (why: string): Step<never> => ({
   retryElsewhere: true,
   reason: reason("RPC_ERROR", "transient", why),
 });
+const MAX_U64 = (1n << 64n) - 1n;
+const TWO_256 = 1n << 256n;
+
+type Tally = { count: bigint; digest: bigint };
+const EMPTY_TALLY: Tally = { count: 0n, digest: 0n };
+const tallyAdd = (t: Tally, ids: readonly Hex[]): Tally =>
+  ids.reduce(
+    (a, id) => ({
+      count: a.count + 1n,
+      digest: (a.digest + BigInt(keccak256(lower(id)))) % TWO_256,
+    }),
+    t,
+  );
+const tallyOut = (t: Tally): SubfoldersTally => ({
+  count: t.count.toString(),
+  digest: `0x${t.digest.toString(16).padStart(64, "0")}` as Hex,
+});
+const tallyIn = (x: unknown): Tally => {
+  const t = x as SubfoldersTally;
+  if (
+    !t ||
+    typeof t.count !== "string" ||
+    !/^(0|[1-9][0-9]{0,19})$/.test(t.count) ||
+    BigInt(t.count) > MAX_U64 ||
+    !isWordHex(t.digest)
+  )
+    throw misuse("this cursor was altered");
+  return { count: BigInt(t.count), digest: BigInt(t.digest) };
+};
+const coverageIn = (x: unknown): PositionsCoverage => {
+  const c = x as { state?: unknown; why?: unknown };
+  if (c?.state === "COMPLETE" && Object.keys(c).length === 1) return { state: "COMPLETE" };
+  if (
+    c?.state === "PARTIAL" &&
+    (c.why === "RESUMED" || c.why === "INDEX_PARTIAL") &&
+    Object.keys(c).length === 2
+  )
+    return { state: "PARTIAL", why: c.why };
+  throw misuse("this cursor was altered");
+};
 
 /** The parent's id, and whether it is the root. */
 function parentOf(efs: Efs, p: SubfolderParent, fold?: FoldStep): { id: Hex; root: boolean } {
@@ -185,14 +256,68 @@ export const subfoldersQuery = (
 type Marked = {
   role: Hex;
   target: Hex;
+  targetKind: PositionTargetKind;
   author: PrincipalId;
   lensIndex: number;
   number: number;
 };
 
 /**
- * @internal Each marked row checked as a child of `parent` by id and named, with its counts: at the block `at`, on
- * one endpoint. A row whose role is no record, or whose records do not make it (parent, its word), is not a child.
+ * @internal Records by id at the block `at`: each one's Type and its body when the body is at most 255 bytes (null
+ * when longer), or null for a proven absence. The id recomputed from the Type and body proves both, and the length:
+ * a body that does not hash to its id, or any other answer, is the endpoint's fault, so a real child is never turned
+ * into "not a child". (The child check then needs no Type test: the role recomputed from the word is the proof.)
+ */
+async function recordsAt(
+  ctx: Ctx,
+  s: Session,
+  at: Hex,
+  ids: readonly Hex[],
+): Promise<Step<({ type: Hex; body: Uint8Array | null } | null)[]>> {
+  if (ids.length === 0) return { ok: true, value: [] };
+  const d = ctx.efs.deployment;
+  const calls = ids.flatMap((id) => [
+    callOf(d.readers.ledgerReads, ledgerReadsAbi, "record", [d.ledger, id]),
+    callOf(d.readers.ledgerReads, ledgerReadsAbi, "bodySlice", [d.ledger, id, 0, 255]),
+  ]);
+  ctx.requests += calls.length;
+  const out = await callsIn(s, at, calls);
+  const value: ({ type: Hex; body: Uint8Array | null } | null)[] = [];
+  for (const [i, id] of ids.entries()) {
+    const h = decoded<[number, { typeId: Hex; length: number }]>(
+      ledgerReadsAbi,
+      "record",
+      out[2 * i],
+    );
+    if (!h.ok) return h;
+    const b = decoded<[number, Hex]>(ledgerReadsAbi, "bodySlice", out[2 * i + 1]);
+    if (!b.ok) return b;
+    const hs = chainStatus(h.value[0]);
+    const bs = chainStatus(b.value[0]);
+    if (hs === "ABSENT_PROVEN" && bs === "ABSENT_PROVEN") {
+      value.push(null);
+      continue;
+    }
+    const type = lower(h.value[1].typeId);
+    const length = Number(h.value[1].length);
+    const body = hexToBytes(b.value[1]);
+    if (length > 255) {
+      if (body.length !== 255) return fault("a record's body slice is not the length asked for");
+      value.push({ type, body: null });
+      continue;
+    }
+    if (lower(recordId(type, body)) !== lower(id))
+      return fault("a record whose body does not hash to its id");
+    value.push({ type, body });
+  }
+  return { ok: true, value };
+}
+
+/**
+ * @internal Each marked row checked as a child of `parent` by id and named, with its counts when `counts`: at the
+ * block `at`, on one endpoint. A row is a sub-folder when its target is a record, the role itself, and the role is
+ * the parent's child: at the root a word page, below it a path record (this parent, a word page). Any other row is
+ * not a child (counted); any answer that does not hold together is the endpoint's fault.
  */
 async function decorate(
   ctx: Ctx,
@@ -205,55 +330,43 @@ async function decorate(
 ): Promise<Step<{ rows: SubfolderRow[]; notAChild: number }>> {
   const d = ctx.efs.deployment;
   const t = topicTypesOf(d);
-  const slice = (id: Hex, n: number): CallRequest =>
-    callOf(d.readers.ledgerReads, ledgerReadsAbi, "bodySlice", [d.ledger, id, 0, n]);
-  const body = (x: Parameters<typeof decoded>[2]): Step<Uint8Array | null> => {
-    const b = decoded<[number, Hex]>(ledgerReadsAbi, "bodySlice", x);
-    if (!b.ok) return b;
-    const st = chainStatus(b.value[0]);
-    if (st === "ABSENT_PROVEN") return { ok: true, value: null };
-    if (st !== "PRESENT") return fault(`a record read answered ${st}`);
-    return { ok: true, value: hexToBytes(b.value[1]) };
-  };
-  // A mark whose target is not its role is not a sub-folder (folder-marks.md §5.2). (A target that is not a record
-  // is a role that is not one either, and the child check below refuses it.)
-  const candidates = rows.filter((r) => lower(r.target) === lower(r.role));
+  // A mark whose target is not a record, or not its role, is not a sub-folder (folder-marks.md §5.2).
+  const candidates = rows.filter(
+    (r) => r.targetKind === "record" && lower(r.target) === lower(r.role),
+  );
   let notAChild = rows.length - candidates.length;
   // 1. The role's own record: at the root its word page (the word), elsewhere its path record (parent, page).
-  ctx.requests += candidates.length;
-  const first = await callsIn(
+  const first = await recordsAt(
+    ctx,
     s,
     at,
-    candidates.map((r) => slice(r.role, root ? 255 : 64)),
+    candidates.map((r) => r.role),
   );
+  if (!first.ok) return first;
   const words = new Map<Hex, string>();
   const pages: { r: Marked; page: Hex }[] = [];
   for (const [i, r] of candidates.entries()) {
-    const b = body(first[i]);
-    if (!b.ok) return b;
-    if (b.value === null) continue;
+    const rec = first.value[i];
+    if (!rec?.body) continue;
     if (root) {
-      const w = decodeWord(b.value);
+      const w = decodeWord(rec.body);
       if (w !== null && wordPageId(t, w) === lower(r.role)) words.set(lower(r.role), w);
-    } else if (b.value.length === 64)
-      // A path record's body is (parent, page): the role recomputed from (this parent, the page's word) below proves
-      // the Type, the parent and the word at once.
-      pages.push({ r, page: lower(bytesToHex(b.value.subarray(32, 64))) });
+    } else if (rec.body.length === 64 && lower(bytesToHex(rec.body.subarray(0, 32))) === parent)
+      pages.push({ r, page: lower(bytesToHex(rec.body.subarray(32, 64))) });
   }
   // 2. Below the root: each page's word, and the role recomputed from (parent, word).
-  if (pages.length > 0) {
-    ctx.requests += pages.length;
-    const second = await callsIn(
-      s,
-      at,
-      pages.map((x) => slice(x.page, 255)),
-    );
-    for (const [i, x] of pages.entries()) {
-      const b = body(second[i]);
-      if (!b.ok) return b;
-      const w = b.value === null ? null : decodeWord(b.value);
-      if (w !== null && childId(t, parent, w) === lower(x.r.role)) words.set(lower(x.r.role), w);
-    }
+  const second = await recordsAt(
+    ctx,
+    s,
+    at,
+    pages.map((x) => x.page),
+  );
+  if (!second.ok) return second;
+  for (const [i, x] of pages.entries()) {
+    const rec = second.value[i];
+    if (!rec?.body) continue;
+    const w = decodeWord(rec.body);
+    if (w !== null && childId(t, parent, w) === lower(x.r.role)) words.set(lower(x.r.role), w);
   }
   const children = candidates.filter((r) => words.has(lower(r.role)));
   notAChild += candidates.length - children.length;
@@ -313,7 +426,8 @@ async function decorate(
           number: r.number,
           pinned: (r.number & PINNED_BIT) === PINNED_BIT,
         };
-        if (counts && lookup) {
+        if (counts) {
+          // No topic lookup reader: the counts are unknown, never absent.
           const c = inside.get(lower(r.role)) ?? null;
           row.inside = c;
           row.empty =
@@ -354,26 +468,22 @@ export async function subFolders(
   if (c && c.part !== 1 && c.part !== 2) throw misuse("this cursor was altered");
   const others = groups.filter((g) => g !== "marked");
   // At the root there is no list of children (every word ever used is a page): part 2 is not read there.
+  if (root && !groups.includes("marked"))
+    return {
+      kind: "efs.subfoldersPage",
+      status: "NOT_LISTED",
+      parent: id,
+      groups: others,
+      why: "NO_CHILD_LIST_AT_ROOT",
+    };
   const part2 = !root && others.length > 0;
   const notListed =
-    root && others.length > 0 ? { groups: others, why: "NO_CHILD_LIST_AT_ROOT" as const } : {};
-  const part = c?.part ?? 1;
+    root && others.length > 0 ? { groups: others, why: "NO_CHILD_LIST_AT_ROOT" as const } : null;
   const { lens: _l, groups: _g, rows: _r, counts: _c, cursor: _x, fold: _f, ...call } = o;
-  return part === 1
-    ? markedPage(efs, {
-        id,
-        root,
-        groups,
-        rows,
-        counts,
-        principals,
-        query,
-        part2,
-        notListed,
-        o,
-        call,
-      })
-    : otherPage(efs, { id, groups, rows, principals, query, o, call, c: c as SubfoldersCursor });
+  const common = { id, groups, rows, principals, query, call };
+  return (c?.part ?? 1) === 1
+    ? markedPage(efs, { ...common, root, counts, part2, notListed, c })
+    : otherPage(efs, { ...common, c: c as SubfoldersCursor });
 }
 
 type Common = {
@@ -382,7 +492,6 @@ type Common = {
   rows: number;
   principals: Hex[];
   query: Hex;
-  o: SubfoldersOpts;
   /** The call options alone (endpoint and abort), never the listing's own. */
   call: CallOpts;
 };
@@ -393,9 +502,13 @@ async function markedPage(
     root: boolean;
     counts: boolean;
     part2: boolean;
-    notListed: { groups?: readonly SubfolderGroup[]; why?: "NO_CHILD_LIST_AT_ROOT" };
+    notListed: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" } | null;
+    c: SubfoldersCursor | undefined;
   },
 ): Promise<SubfoldersPage> {
+  if (a.c && (a.c.marked === undefined || a.c.origin !== undefined || a.c.found !== undefined))
+    throw misuse("this cursor was altered");
+  const before = a.c ? tallyIn(a.c.shown) : EMPTY_TALLY;
   const page = await positionsAt(
     efs,
     { purpose: SUBFOLDER, subject: a.id },
@@ -404,7 +517,7 @@ async function markedPage(
       lens: { principals: a.principals as PrincipalId[] },
       policy: "mask",
       rows: a.rows,
-      ...(a.o.cursor?.marked ? { cursor: a.o.cursor.marked } : {}),
+      ...(a.c?.marked ? { cursor: a.c.marked } : {}),
     },
   );
   if (page.status !== "PRESENT")
@@ -420,16 +533,16 @@ async function markedPage(
   const marked: Marked[] = page.rows.map((r) => ({
     role: r.role,
     target: r.target,
+    targetKind: r.targetKind,
     author: r.author,
     lensIndex: r.lensIndex,
     number: r.number,
   }));
-  // Rows of part 1 are decorated only when they are returned.
+  // Every row is child-checked (part 2 is checked against what part 1 showed); counts only for rows returned.
   const want = a.groups.includes("marked");
   const d = await onEndpoint(
     efs._internal.pool,
-    (s) =>
-      decorate(ctx, s, page.basis.blockHash, a.id, a.root, want ? marked : [], want && a.counts),
+    (s) => decorate(ctx, s, page.basis.blockHash, a.id, a.root, marked, want && a.counts),
     a.call,
   );
   const evidence: Evidence = {
@@ -445,10 +558,24 @@ async function markedPage(
       basis: page.basis,
       evidence,
     };
+  const shown = tallyOut(
+    tallyAdd(
+      before,
+      d.value.rows.map((r) => r.place),
+    ),
+  );
   const next: SubfoldersCursor | undefined = !page.finished
-    ? { v: 1, query: a.query, part: 1, marked: page.next as PositionsCursor }
+    ? { v: 1, query: a.query, part: 1, marked: page.next as PositionsCursor, shown }
     : a.part2
-      ? { v: 1, query: a.query, part: 2, origin: page.origin.toString() }
+      ? {
+          v: 1,
+          query: a.query,
+          part: 2,
+          shown,
+          origin: page.origin.toString(),
+          coverage: page.coverage,
+          found: tallyOut(EMPTY_TALLY),
+        }
       : undefined;
   return {
     kind: "efs.subfoldersPage",
@@ -459,7 +586,7 @@ async function markedPage(
     ...(next ? { next } : {}),
     part: 1,
     coverage: page.coverage,
-    ...(a.notListed.groups ? { notListed: a.notListed as never } : {}),
+    notListed: a.notListed,
     skipped: { notAChild: d.value.notAChild },
     basis: page.basis,
     evidence,
@@ -467,16 +594,19 @@ async function markedPage(
 }
 
 async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise<SubfoldersPage> {
-  const origin = /^(0|[1-9][0-9]{0,19})$/.test(a.c.origin ?? "")
-    ? BigInt(a.c.origin as string)
-    : -1n;
-  if (origin < 0n || a.c.marked !== undefined) throw misuse("this cursor was altered");
+  const text = a.c.origin ?? "";
+  const origin = /^(0|[1-9][0-9]{0,19})$/.test(text) ? BigInt(text) : -1n;
+  if (origin < 0n || origin > MAX_U64 || a.c.marked !== undefined)
+    throw misuse("this cursor was altered");
+  const shown = tallyIn(a.c.shown);
+  const before = tallyIn(a.c.found);
+  const coverage = coverageIn(a.c.coverage);
+  // The children by id alone: never folded, so a child whose word is not its own fold is still listed.
   const page = await topicChildren(
     efs,
     { kind: "topic", id: a.id },
     {
       ...a.call,
-      ...(a.o.fold ? { fold: a.o.fold } : {}),
       limit: Math.min(a.rows, 64),
       ...(a.c.children ? { cursor: a.c.children } : {}),
     },
@@ -489,8 +619,14 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
     ...(basis ? { basis } : {}),
     evidence: evidence ?? page.evidence,
   });
-  if (page.status === "ABSENT_PROVEN")
-    // No registered topic at the place: nothing can be below it, so part 2 is empty and ended.
+  const contradicts = (why: string) => reason("RPC_ERROR", "transient", why);
+  if (page.status === "ABSENT_PROVEN") {
+    // No registered place: nothing is below it. On a continuation page, or after part 1 showed children of it, that
+    // contradicts what was read before.
+    if (a.c.children)
+      return unknown(contradicts("a place whose children were listed now has none"));
+    if (shown.count > 0n)
+      return unknown(contradicts("part 1 showed children of a place that has none"));
     return {
       kind: "efs.subfoldersPage",
       status: "PRESENT",
@@ -498,17 +634,20 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
       rows: [],
       finished: true,
       part: 2,
+      coverage,
+      notListed: null,
       skipped: { notAChild: 0 },
       basis: page.basis,
       evidence: page.evidence,
     };
+  }
   if (page.status !== "PRESENT") return unknown(page.reason, page.basis);
   const ctx: Ctx = { efs, requests: 0 };
   const children = page.rows.map((r) => ({ place: lower(r.topic), word: r.word as string }));
-  const d = await onEndpoint<SubfolderRow[]>(
+  const d = await onEndpoint<{ rows: SubfolderRow[]; yes: Hex[] }>(
     efs._internal.pool,
-    async (s): Promise<Step<SubfolderRow[]>> => {
-      if (children.length === 0) return { ok: true, value: [] };
+    async (s): Promise<Step<{ rows: SubfolderRow[]; yes: Hex[] }>> => {
+      if (children.length === 0) return { ok: true, value: { rows: [], yes: [] } };
       // Each child's mark position under the Lens, as of the marked listing's origin: the same snapshot.
       ctx.requests += 1;
       const [out] = await callsIn(s, page.basis.blockHash, [
@@ -535,14 +674,15 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
       if (!r.ok) return r;
       const [q, sels] = r.value;
       const qs = chainStatus(Number(q.status));
+      // The origin came from an endpoint that had reached it: this one is behind. Another may not be.
       if (qs === "BASIS_STALE")
         return {
           ok: false,
-          retryElsewhere: false,
+          retryElsewhere: true,
           reason: reason(
             "BASIS_STALE",
-            "after-replan",
-            "the listing's origin is past this block: read it again from the start",
+            "transient",
+            "this endpoint is behind the listing's origin",
           ),
         };
       if (qs === "UNKNOWN")
@@ -553,12 +693,13 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
         };
       if (qs !== "PRESENT" || sels.length !== children.length)
         return fault(`resolveManyAt answered ${qs}`);
-      const out2: SubfolderRow[] = [];
+      const rows: SubfolderRow[] = [];
+      const yes: Hex[] = [];
       for (const [i, x] of children.entries()) {
         const sel = sels[i] as (typeof sels)[number];
         const st = chainStatus(Number(sel.status));
         if (st === "ABSENT_PROVEN") {
-          out2.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
+          rows.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
           continue;
         }
         if (st !== "PRESENT" && st !== "MASKED") return fault(`a child's mark answered ${st}`);
@@ -566,7 +707,7 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
         if (lower(a.principals[k] ?? "0x") !== lower(sel.principalId))
           return fault("a selection names another author than its Lens index");
         if (st === "MASKED") {
-          out2.push({
+          rows.push({
             group: "hidden",
             place: x.place as TopicId,
             word: x.word,
@@ -576,11 +717,13 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
           });
           continue;
         }
-        // A yes: a mark of the child itself is part 1's row; one whose target is not the child is no sub-folder.
-        if (lower(sel.target) !== x.place || Number(sel.targetKind) !== FILES.targetKind.RECORD)
-          out2.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
+        // A yes marking the child itself: part 1 showed it (checked against part 1's tally at the end). A yes whose
+        // target is not the child, or not a record, is no sub-folder.
+        if (lower(sel.target) === x.place && Number(sel.targetKind) === FILES.targetKind.RECORD)
+          yes.push(x.place as Hex);
+        else rows.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
       }
-      return { ok: true, value: out2 };
+      return { ok: true, value: { rows, yes } };
     },
     a.call,
   );
@@ -589,23 +732,42 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
     requests: page.evidence.requests + ctx.requests,
   };
   if (!d.ok) return unknown(d.reason, page.basis, evidence);
+  const found = tallyAdd(before, d.value.yes);
+  // At the end, the children marked yes here are exactly those part 1 showed: else a child would be lost (shown by
+  // neither part) or told twice, and the listing is not one snapshot. A record that lands between the two parts does
+  // this with no lie at all: the listing is read again from the start.
+  if (page.finished && (found.count !== shown.count || found.digest !== shown.digest))
+    return unknown(
+      reason(
+        "NOT_YET_DECIDABLE",
+        "after-replan",
+        "the children marked in part 2 are not the ones part 1 showed (a child registered between the parts, or an endpoint lied): read the listing again from the start",
+      ),
+      page.basis,
+      evidence,
+    );
   const next: SubfoldersCursor | undefined = page.finished
     ? undefined
     : {
         v: 1,
         query: a.query,
         part: 2,
+        shown: tallyOut(shown),
         origin: origin.toString(),
+        coverage,
+        found: tallyOut(found),
         children: page.next as NonNullable<typeof page.next>,
       };
   return {
     kind: "efs.subfoldersPage",
     status: "PRESENT",
     parent: a.id,
-    rows: d.value.filter((r) => a.groups.includes(r.group)),
+    rows: d.value.rows.filter((r) => a.groups.includes(r.group)),
     finished: next === undefined,
     ...(next ? { next } : {}),
     part: 2,
+    coverage,
+    notListed: null,
     skipped: { notAChild: 0 },
     basis: page.basis,
     evidence,

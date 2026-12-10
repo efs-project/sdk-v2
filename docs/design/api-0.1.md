@@ -2933,6 +2933,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SubfoldersCursor` | interface | Continues a listing. |
 | `SubfoldersOpts` | interface |  |
 | `SubfoldersPage` | type |  |
+| `SubfoldersTally` | interface | An order-free tally of child ids: how many, and the sum of their hashes mod 2^256 (two decimal/hex strings). |
 | `SynonymOpts` | interface |  |
 | `SynonymsResult` | type |  |
 | `TagAt` | type | What tagAt read: the Lens's answer at (place, thing), with every Lens author's stance, or why it can't be read. |
