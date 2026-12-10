@@ -3,12 +3,13 @@
 // back under a Lens. The groups, the child check by id, the root as a parent, the counts, paging across both parts,
 // the snapshot that joins them, and refusals.
 import { readFileSync } from "node:fs";
-import { decodeFunctionData, keccak256, pad, toHex } from "viem";
+import { bytesToHex, decodeFunctionData, hexToBytes, keccak256, pad, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
+import { encode } from "../../src/content/codec.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { fromJson, toJson } from "../../src/core/json.ts";
@@ -19,6 +20,7 @@ import {
   lensReaderAbi,
   topicLookupReaderAbi,
 } from "../../src/generated/abis.ts";
+import { recordId } from "../../src/protocol/keys.ts";
 import {
   ROOT_PLACE,
   SUBFOLDER,
@@ -409,7 +411,7 @@ describe("subFolders: the review of 4eb7f23 (fixture)", () => {
     ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
   });
 
-  it("records that lie ABSENT in every read: part 1 shows nothing, and part 2 refuses the end", async () => {
+  it("records that lie ABSENT in every read: part 1 refuses them (a marked record exists)", async () => {
     const absent = (out: unknown[]) => [3, ...out.slice(1)];
     const inner = lyingFetch(ledgerReadsAbi, "record", (out) => {
       const h = out[1] as Record<string, unknown>;
@@ -426,13 +428,10 @@ describe("subFolders: the review of 4eb7f23 (fixture)", () => {
         inner,
       ),
     });
-    const first = present(await subFolders(e, ["sfa"], { lens }));
-    expect(first.rows).toEqual([]);
-    expect(first.skipped.notAChild).toBe(5);
-    // Part 2's own reads lie too: topicChildren's check of each child's record refuses them first.
-    expect(
-      await subFolders(e, ["sfa"], { lens, cursor: first.next as SubfoldersCursor }),
-    ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+    expect(await subFolders(e, ["sfa"], { lens })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", detail: "a marked record reads as absent" },
+    });
   });
 
   it("a resolveManyAt that says yes for an unmarked child, or hides a shown one, is caught at the end", async () => {
@@ -680,6 +679,93 @@ describe("subFolders: the reader's own head beside the Lens (`me`, fixture)", ()
       const e = lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, "headsAt", lie);
       const p = await subFolders(e, ["sfa"], { lens, me: bob.address });
       expect(p, `lie ${i}`).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+    }
+  });
+});
+
+describe("subFolders: a marked record never reads as absent (fixture)", () => {
+  const lens = { principals: [pr(bob), pr(alice), pr(carol)] };
+  /** A lie of ABSENT in both reads of a record (header and body), for the ids `lied` accepts. */
+  const absentFor = (lied: (id: Hex) => boolean) => {
+    const idOf = (calldata: string) =>
+      (decodeFunctionData({ abi: ledgerReadsAbi, data: calldata as Hex }).args?.[1] ?? "0x") as Hex;
+    const when = (calldata: string) => lied(idOf(calldata).toLowerCase() as Hex);
+    const inner = lyingFetch(
+      ledgerReadsAbi,
+      "record",
+      (out) => [
+        3,
+        { ...(out[1] as Record<string, unknown>), typeId: ZERO_WORD, length: 0 },
+        "0x",
+        out[3],
+      ],
+      when,
+    );
+    return createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: lyingFetch(ledgerReadsAbi, "bodySlice", () => [3, "0x"], when, inner),
+    });
+  };
+  const marked = ["marked"] as const;
+
+  it("stage 1, the role's record: below a place with only 'marked' asked, and at the root", async () => {
+    const roles = new Set([id("sfa/sfx"), id("sfa/sfz"), id("sfa"), id("sfb")].map(lower));
+    const e = absentFor((x) => roles.has(x));
+    expect(await subFolders(e, ["sfa"], { lens, groups: marked })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", detail: "a marked record reads as absent" },
+    });
+    expect(
+      await subFolders(e, { kind: "root" }, { lens: { principals: [pr(alice)] } }),
+    ).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", detail: "a marked record reads as absent" },
+    });
+  });
+
+  it("stage 2, the path record's word page: below a place with only 'marked' asked", async () => {
+    const pages = new Set(["sfx", "sfy", "sfz", "sfw"].map((w) => lower(id(w))));
+    const e = absentFor((x) => pages.has(x));
+    expect(await subFolders(e, ["sfa"], { lens, groups: marked })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", detail: "a path record's word page reads as absent" },
+    });
+  });
+
+  it("honest: a marked record longer than 255 bytes is not a child, and no fault", async () => {
+    // (No Type here can publish a 64-byte body opening with a place id, so the path-Type check is a guard only.)
+    const bytesType = (deployment.typeIds as Record<string, Hex>)["files-bytes/1"] as Hex;
+    const body = bytesToHex(encode.chunk(new Uint8Array(300).fill(7)));
+    const long = recordId(bytesType, hexToBytes(body));
+    await send(
+      alice,
+      [
+        {
+          kind: ACTION.PUBLISH,
+          typeId: bytesType,
+          bodyHashOrRecordId: keccak256(body),
+          purpose: ZERO_WORD,
+          subject: ZERO_WORD,
+          role: ZERO_WORD,
+          target: ZERO_WORD,
+          expectedRevision: 0n,
+          saltOrStrength: ZERO_WORD,
+        } as ActionData,
+      ],
+      [body],
+    );
+    await send(alice, [mark("sfc", long)]);
+    for (const root of [false, true]) {
+      if (root) await send(alice, [mark("", long)]);
+      const p = present(
+        await subFolders(efs, root ? { kind: "root" } : ["sfc"], {
+          lens: { principals: [pr(alice)] },
+          groups: marked,
+        }),
+      );
+      expect(p.rows.map((r) => r.place)).not.toContain(long);
+      expect(p.skipped.notAChild).toBeGreaterThanOrEqual(1);
     }
   });
 });

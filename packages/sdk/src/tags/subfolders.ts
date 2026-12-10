@@ -464,11 +464,22 @@ async function decorate(
   const pages: { r: Marked; page: Hex }[] = [];
   for (const [i, r] of candidates.entries()) {
     const rec = first.value[i];
-    if (!rec?.body) continue;
+    // A Lens yes whose target is a record is admitted only while that record exists (E_TARGET_MISSING), and records
+    // are permanent: an absent one is the endpoint's fault, never "not a child". (With only "marked" asked, and always
+    // at the root, nothing later would catch it.)
+    if (!rec) return fault("a marked record reads as absent");
+    // Longer than 255 bytes: no word page or path record is, so not a child. Proving the length would cost a read of
+    // the whole body, and a lying endpoint gains nothing it can't already get by leaving a row out of the list.
+    if (!rec.body) continue;
     if (root) {
       const w = decodeWord(rec.body);
       if (w !== null && wordPageId(t, w) === lower(r.role)) words.set(lower(r.role), w);
-    } else if (rec.body.length === 64 && lower(bytesToHex(rec.body.subarray(0, 32))) === parent)
+    } else if (
+      // A path record's page is a checked reference; another Type's 64 bytes name nothing that must exist.
+      rec.type === lower(t.path) &&
+      rec.body.length === 64 &&
+      lower(bytesToHex(rec.body.subarray(0, 32))) === parent
+    )
       pages.push({ r, page: lower(bytesToHex(rec.body.subarray(32, 64))) });
   }
   // 2. Below the root: each page's word, and the role recomputed from (parent, word).
@@ -481,7 +492,9 @@ async function decorate(
   if (!second.ok) return second;
   for (const [i, x] of pages.entries()) {
     const rec = second.value[i];
-    if (!rec?.body) continue;
+    // The chain admitted the path record only with its page: an absent page is the endpoint's fault.
+    if (!rec) return fault("a path record's word page reads as absent");
+    if (!rec.body) continue;
     const w = decodeWord(rec.body);
     if (w !== null && childId(t, parent, w) === lower(x.r.role)) words.set(lower(x.r.role), w);
   }

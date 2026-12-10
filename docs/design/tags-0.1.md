@@ -569,8 +569,13 @@ other bits are reserved, and a reader shows any yes.
   its target is a record and is its role, and the role is the parent's child: at the root a word page (the role is
   the word's page id), below a path record whose id, recomputed from (this parent, its page's word), is the role.
   Each record is read with its Type and body, and its id recomputed from them: a body that does not hash to its id,
-  or a header that says a body is longer than it is, is the endpoint's fault, never "not a child". A row that is not
-  a child is skipped without an error and counted in `skipped.notAChild`.
+  or a header that says a body is longer than it is, is the endpoint's fault, never "not a child". So is a marked
+  record, or a path record's word page, that reads as absent: a yes naming a record is admitted only while it exists
+  (E_TARGET_MISSING), a path record only with its page, and records are permanent. This matters most where no part 2
+  follows (only "marked" asked, and always at the root). A record longer than 255 bytes is no word page or path
+  record, so not a child: proving its length would read the whole body, and a lying endpoint gains nothing it can't
+  get by leaving a row out. A row that is not a child is skipped without an error and counted in
+  `skipped.notAChild`.
 - **Counts** (`counts`, default true; marked rows): the deciding author's own live entries in the child, read in the
   row's batch: named entries, tags and sub-folder marks (`TopicLookupReader.entryCount`, `live`). A count that is not
   PRESENT and COMPLETE, or a deployment with no topic lookup reader, gives `inside: null` and `empty: null`: unknown,
