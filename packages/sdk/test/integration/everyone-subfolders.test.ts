@@ -228,34 +228,37 @@ describe("subFolders through everyone", () => {
     expect(paged.coverage).toEqual({ state: "COMPLETE" });
   });
 
-  it("one call's reads are bounded by the budget", async () => {
-    let cursor: SubfoldersCursor | undefined;
-    const spent: number[] = [];
-    for (let i = 0; i < 100; i++) {
-      const p = await subFolders(efs, [R], {
-        lens: { principals: [EVERYONE] },
-        budget: 4,
-        ...(cursor ? { cursor } : {}),
-      });
-      // Part 2 (the registered children nobody shows) is paged by rows, not by the budget.
-      if (p.status === "PRESENT" && p.part === 2) break;
-      spent.push(p.status === "NOT_LISTED" ? 0 : p.evidence.requests);
-      const next =
-        p.status === "PRESENT"
-          ? p.next
-          : p.status === "UNKNOWN" && p.reason.code === "UNFINISHED"
-            ? (p.reason as unknown as { next: SubfoldersCursor }).next
-            : undefined;
-      if (p.status === "UNKNOWN" && p.reason.code !== "UNFINISHED")
-        throw new Error(toJson(p.reason));
-      if (!next || (p.status === "PRESENT" && p.part === 2)) break;
-      cursor = next;
-    }
-    // A call: the pin and the probe of the cursor's block (2 to 3 requests), then at most the budget plus one row's
-    // checks (a row's checks are kept back before its pick, except on a call's first read).
-    expect(Math.max(...spent), spent.join(",")).toBeLessThanOrEqual(4 + 8 + 3);
-    expect(spent.length).toBeGreaterThan(3);
-  });
+  for (const budget of [4, 16])
+    it(`one call's reads are bounded by the budget (${budget}), and the listing takes as many calls as it needs`, async () => {
+      let cursor: SubfoldersCursor | undefined;
+      const spent: number[] = [];
+      const rows: SubfolderRow[] = [];
+      for (let i = 0; i < 100; i++) {
+        const p = await subFolders(efs, [R], {
+          lens: { principals: [EVERYONE] },
+          groups: ["marked"],
+          budget,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (p.status === "UNKNOWN" && p.reason.code !== "UNFINISHED")
+          throw new Error(toJson(p.reason));
+        if (p.status === "NOT_LISTED") throw new Error("not listed");
+        spent.push(p.evidence.requests);
+        if (p.status === "PRESENT") rows.push(...p.rows);
+        const next =
+          p.status === "PRESENT"
+            ? p.next
+            : (p.reason as unknown as { next: SubfoldersCursor }).next;
+        if (!next) break;
+        cursor = next;
+      }
+      // A call: the pin and the probe of the cursor's block (2 to 3 requests), then at most the budget plus one row's
+      // checks (8 here: a row's checks are kept back before its pick, except on a call's first read).
+      expect(Math.max(...spent), spent.join(",")).toBeLessThanOrEqual(budget + 8 + 3);
+      // Four marked children, each a pick and its checks (more than 16 reads in all): never one call.
+      expect(spent.length, spent.join(",")).toBeGreaterThan(1);
+      expect(rows.map((r) => r.word).sort()).toEqual(["c1", "c2", "c3", "c4"]);
+    });
 
   it("a write between two paged calls changes nothing: every page reads at the first call's block", async () => {
     const before = brief((await all([R], { lens: L() })).rows);
