@@ -71,14 +71,13 @@ try {
     planTag(efs, writer, { topic: ["Straße"], targets: [file] }),
     /not a word the chain admits/,
   );
-  //    Until the rule is chosen, a write that adds a tag refuses a word with a non-ASCII character a candidate rule
-  //    would change (the word guard), so a word's id can't move under the ruling: "École" waits, "école" is fine. Say
-  //    "can't be used until the tag text rule is chosen". Apps can check as the person types (checkStableWord).
+  //    The chain refuses a word holding a character its fold would change, such as a capital outside ASCII: "École"
+  //    is refused, "école" is fine (type the word as it folds). Apps can check as the person types (checkStableWord).
   assert.equal(checkStableWord("école").ok, true);
   assert.equal(checkStableWord("École").ok, false);
   await assert.rejects(planTag(efs, writer, { topic: ["École"], targets: [file] }), (e) => {
     assert.equal(e.code, "MISUSE");
-    assert.equal(e.details.rule, "unstable-until-ruled");
+    assert.match(e.details.rule, /^a refused character/);
     return true;
   });
   const tagged = await save(await planTag(efs, writer, { topic: ["Notes"], targets: [file] }));
