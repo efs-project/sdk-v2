@@ -78,6 +78,19 @@ describe("a label's language tag: the raw string is checked, never the engine's 
     expect(langTag("pt-BR")).toBe("pt-br");
     expect(langTag("EN")).toBe("en");
   });
+  it('admits "und" (BCP 47 undetermined: the label that names a path, contracts 06c8d97 display-name.md)', async () => {
+    expect(langTag("und")).toBe("und");
+    expect(langTag("UND")).toBe("und");
+    const lang = (e: unknown) => /BCP 47/.test(String((e as Error)?.message));
+    expect(
+      lang(
+        await planLabel(efs, ME, { topic: ["a"], lang: "und", text: "x" } as never).catch((e) => e),
+      ),
+    ).toBe(false);
+    expect(
+      lang(await labelOf(efs, ["a"], { lens: [ME.principal], langs: ["und"] }).catch((e) => e)),
+    ).toBe(false);
+  });
   it("planLabel and labelOf refuse them before any request", async () => {
     for (const lang of bad) {
       await expect(planLabel(efs, ME, { topic: ["a"], lang, text: "x" } as never)).rejects.toThrow(
