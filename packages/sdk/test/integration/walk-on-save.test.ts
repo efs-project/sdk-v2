@@ -441,9 +441,9 @@ describe("the walk in the other entry writers (fixture)", () => {
     await shownAll(["wsmv", "wsto"]);
   });
 
-  // The source empties, so the cascade (§7.5) rides on the last move, in its group, beside the walk's decision heads.
-  // At 2M the release fits that group; at 1.5M it doesn't, and the move still plans and lands with the release cut
-  // (TRUNCATED), the source's mark kept.
+  // The source empties, so the cascade (§7.5) takes its mark back. At 2M the release fits the last move's group (it
+  // rides with it, beside the walk's decision heads); at 1.5M it doesn't, and it follows in the next part (depth and
+  // room never refuse).
   it.each([
     { cap: 2_000_000n, src: "wsmsrc", dst: "wsmd", fits: true },
     { cap: 1_500_000n, src: "wsmsrt", dst: "wsmdt", fits: false },
@@ -480,10 +480,8 @@ describe("the walk in the other entry writers (fixture)", () => {
       expect(p.review).toMatchObject({ walk: "WALKED", marks: [] });
       expect(p.parts.length).toBeGreaterThan(1);
       const c = p.review.cascade;
-      expect(c?.releases.map((r) => r.child.words.join("/"))).toEqual(fits ? [src] : []);
-      expect(c?.stops.map((s) => [s.words.join("/"), s.why])).toEqual([
-        fits ? ["", "ROOT"] : [src, "TRUNCATED"],
-      ]);
+      expect(c?.releases.map((r) => r.child.words.join("/"))).toEqual([src]);
+      expect(c?.stops.map((s) => [s.words.join("/"), s.why])).toEqual([["", "ROOT"]]);
       const at = (w: readonly string[]) =>
         positionKey(SUBFOLDER, id(w.slice(0, -1)), id(w)).toLowerCase();
       let parts = 0;
@@ -505,18 +503,19 @@ describe("the walk in the other entry writers (fixture)", () => {
           expect(named.has(at([dst, w])), `part with ${[...into]}`).toBe(into.has(f));
       }
       expect(parts).toBeGreaterThan(1);
-      // The release, when it rides, is in the last part, with the last move.
+      // The release is in the last part: with the last move when it fits there, else in a part of its own after it.
       const releases = p.parts.map(
         (x) =>
           x.actions.filter(
             (a) => a.kind === ACTION.RELEASE && a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
           ).length,
       );
-      expect(releases).toEqual(p.parts.map((_, i) => (fits && i === p.parts.length - 1 ? 1 : 0)));
+      expect(releases).toEqual(p.parts.map((_, i) => (i === p.parts.length - 1 ? 1 : 0)));
+      expect(p.parts.at(-1)?.actions.length).toBe(fits ? 3 : 1);
       expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
       await shownAll([dst, one]);
       await shownAll([dst, two]);
-      expect((await shown([])).has(src)).toBe(!fits);
+      expect((await shown([])).has(src)).toBe(false);
     },
   );
 

@@ -770,7 +770,7 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   the author has data at X counting this publication's own actions (named entries, tags, marks; the
   `TopicLookupReader.entryCount` `live` counts); release the author's mark (parent(X), X) when it is a yes of number
   exactly 0 whose target is X; stop at anything else (`PINNED`, `OTHER_NUMBER`, `HIDDEN`, `RELEASED`,
-  `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`; and `TRUNCATED`, below). A count that is not PRESENT and
+  `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`). A count that is not PRESENT and
   COMPLETE, or below what the plan itself removes, stops it (`COUNT_UNKNOWN`): never release on unknown. A move's
   destination, and every level above it, counts as data (`DATA_PLACED`), so a rename in place changes nothing.
 - **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
@@ -778,18 +778,17 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last
   removal in one group, so they ride in that publication and a re-split never parts them; earlier removals land in
   earlier publications of the same sequence or the same one.
-- **Room for the releases.** A group never splits, and each release is one more bind, action and read-set position,
-  so a deep enough path has more releases than one publication holds (64 binds, 64 actions). Never a refusal for
-  depth: the deepest releases that fit the group ride (its binds, actions, read set and gas, measured with the
-  plan's own split options), and the level where they stop is a stop `TRUNCATED`. Releases are decided deepest
-  first, so any prefix of them is consistent: a kept release's released children are kept, a cut one's parent is
-  cut, and no level above the cut is visited. The cut level and every level above it stay marked (an empty folder
-  that still shows, never a folder with data that doesn't); a later removal there, or `planRemoveMine` at the
-  truncated level, takes them back with the same rule. Not put in following parts: §7.5 sends a cascade only in the
-  publication of its removal, never on its own later; a release relies on the release below it having landed, and
-  parts can land without the ones before them (a wallet batch that is not atomic), while a later part's read set
-  cannot require that release (a guard expects the head read at the plan's basis, the very head the earlier part
-  changes). The decision heads then take what room is left (below).
+- **Depth never refuses: an ordered series** (PM 2026-12-10). A group never splits, and each release is one more
+  bind, action and read-set position, so a deep enough path has more releases than one publication holds (64 binds,
+  64 actions). The deepest releases that fit the removal's group (its binds, actions, read set and gas, measured
+  with the plan's own split options) ride in it; the rest follow, deepest first and in no group, and the split packs
+  them into the following parts. Each part leaves a state the readers accept: every mark released so far is deeper
+  than every mark still standing, so a folder still shown is at worst empty, never one with data hidden, whichever
+  part is the last to land. A sequence sends a part only once the one before it has committed. A release in a later
+  part relies on the release below it in the part before, which no guard can state (that head's snapshot carries the
+  earlier part's own admission, known only once it lands): a save into that folder between the two parts is §7.5's
+  race. A series cut short (its later parts never sent) is finished by `planRepair` at the place, which reads the
+  chain again (below); the review's `releases` and `stops` describe the whole series.
 - **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
   guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
   counts are index reads, not heads: no guard covers them. These read guards join any the planner already carries
@@ -828,8 +827,13 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   at the same basis, every level's path record and the author's live data at the place (the three `entryCount`
   counts): REFUSED `PATH_ABSENT` (with `absent`, the levels whose record does not exist: a typo, or a path never
   registered; the walk registers none, and the kernel would refuse the mark `E_TARGET_MISSING`), REFUSED
-  `NOTHING_TO_REPAIR` when the author has no live data there (a mark would show an empty folder no cascade takes
-  back), UNKNOWN when a count is not PRESENT and COMPLETE (never a mark on unknown).
+  `NOTHING_TO_REPAIR` when the author has no live data there and nothing to take back (below), UNKNOWN when a
+  count is not PRESENT and COMPLETE (never a mark on unknown).
+- **planRepair's other half.** With no data of the author's at the place, a mark would show an empty folder: instead
+  it plans the cascade (§5.11) from the deepest level of the chain that is still a walk mark of 0, read at the same
+  basis (`cascade` in the review, `walk: "NONE"`, no `marks`), as the same ordered series of parts. It is how a
+  cascade series cut short is finished: from what the chain holds, never from the old plan. It stops where the
+  cascade stops (data, a pin, a hide); when it releases nothing, REFUSED `NOTHING_TO_REPAIR`.
 
 ## 6. What this design guards against
 

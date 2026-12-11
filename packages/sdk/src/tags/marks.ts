@@ -633,7 +633,8 @@ async function plan(
     if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };
     const withC = withCascade(planned, c.value, 1, cascadeRoom(splitOpts));
     cascade = withC.review;
-    planned.splice(0, planned.length, ...withC.actions);
+    // The series' later releases follow the group, deepest first (the split packs them into the following parts).
+    planned.splice(0, planned.length, ...withC.actions, ...withC.follow);
   }
 
   // ---- parts: registration first, then the marks top down (the folder's own last)

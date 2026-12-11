@@ -806,17 +806,18 @@ const markEffects = (
 ): EffectView[] =>
   actions
     .filter((a) => lower(a.action.purpose) === lower(SUBFOLDER) && !isWalkMark(a))
-    .map((a) => ({
-      code: "folders.mark",
-      args: {
-        parent: lower(a.action.subject),
-        child: lower(a.action.role),
-        kind: String(a.action.kind),
-        part: String(part),
-        parts: String(parts),
-      },
-      text: a.action.kind === ACTION.RELEASE ? "Stop showing an empty folder" : "Show a folder",
-    }));
+    .map((a) => markEffectOf(a, part, parts));
+const markEffectOf = (a: PlannedAction, part: number, parts: number): EffectView => ({
+  code: "folders.mark",
+  args: {
+    parent: lower(a.action.subject),
+    child: lower(a.action.role),
+    kind: String(a.action.kind),
+    part: String(part),
+    parts: String(parts),
+  },
+  text: a.action.kind === ACTION.RELEASE ? "Stop showing an empty folder" : "Show a folder",
+});
 
 interface Unit {
   /** The entry the actions serve, for the part's effects. */
@@ -824,6 +825,8 @@ interface Unit {
   actions: PlannedAction[];
   /** The unit's last action finishes it (the others store content only). */
   finishes: boolean;
+  /** A release of the cascade's series after the removal's group: its effect says it (markEffects skips it). */
+  cascade?: true;
 }
 
 /** The walk on save a plan carries (walkPlaces), and the registration actions its marks need first. */
@@ -990,7 +993,14 @@ async function toParts<R extends FolderReviewBase>(
       bodies: part.actions.map((a) => a.body),
       // ...and each folder mark of the cascade the part carries (the walk's say themselves in their own units), so the
       // save's effect names every mark it writes (holds).
-      effects: [...(said.length ? said : effects), ...markEffects(part.actions, i + 1, n)],
+      effects: [
+        ...(said.length ? said : effects),
+        ...markEffects(
+          part.actions.filter((a) => !(all[owner.get(a) as number] as Unit).cascade),
+          i + 1,
+          n,
+        ),
+      ],
       units: runs,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
@@ -1616,6 +1626,14 @@ async function cascadeOf(
       g.ok ? cascadeRoom(splitOptsOf(d, g.gas)) : { positions: readSetRoom(d.limits) },
     );
     out[out.length - 1] = { ...last, actions: c.actions };
+    // The series' later releases, deepest first, each its own unit (the split packs them into the following parts).
+    for (const a of c.follow)
+      out.push({
+        effect: (_stage, part, parts) => markEffectOf(a, part, parts),
+        actions: [a],
+        finishes: true,
+        cascade: true,
+      });
     plan = c.plan;
   }
   return { ok: true, value: { plan, units: out } };

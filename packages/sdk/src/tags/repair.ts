@@ -9,7 +9,13 @@
 import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
-import { atomicApprovals, batchGasOf, splitPublications } from "../actions/split.js";
+import {
+  atomicApprovals,
+  batchGasOf,
+  type SplitOptions,
+  splitPublications,
+} from "../actions/split.js";
+import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
@@ -22,7 +28,15 @@ import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
 import { chainStatus, headState } from "../protocol/status.js";
-import { readCascade } from "./cascade.js";
+import {
+  type CascadePlan,
+  type CascadeReview,
+  cascadePlan,
+  cascadeRoom,
+  markStop,
+  readCascade,
+  withCascade,
+} from "./cascade.js";
 import { isMarkOf } from "./markOf.js";
 import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
 import { PINNED_BIT, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
@@ -30,6 +44,7 @@ import { type TopicId, topicTypesOf } from "./topics.js";
 import {
   capDecisions,
   carryDecisions,
+  NO_WALK,
   readSetRoom,
   type Walk,
   type WalkReview,
@@ -175,11 +190,17 @@ export async function folderChain(
 export interface RepairInput {
   path: readonly string[];
 }
-/** What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts. */
+/**
+ * What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts; or, where
+ * you have no data at the place, the cascade that takes back your walk marks of the empty levels above it (`cascade`,
+ * `walk: "NONE"`, no `marks`).
+ */
 export interface FolderRepairReview extends WalkReview {
   kind: "efs.folderRepairReview";
   author: PrincipalId;
   place: { words: readonly string[]; id: TopicId };
+  /** The release direction: the cascade from the deepest level still walk-marked (null: the walk direction). */
+  cascade: CascadeReview | null;
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -208,7 +229,10 @@ export type FolderRepairPlanResult =
       absent: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
-  /** NOTHING_TO_REPAIR: you have no live data at the place (entries, tags or marks): a mark would show an empty folder. */
+  /**
+   * NOTHING_TO_REPAIR: you have no live data at the place (entries, tags or marks), so a mark would show an empty
+   * folder, and no walk mark of yours above it is left to take back (none, or the cascade stops at once: data, a pin).
+   */
   | {
       kind: "efs.folderRepairPlan";
       status: "REFUSED";
@@ -225,9 +249,11 @@ export type FolderRepairPlanResult =
  * relies on (already marks) ride as guarded heads on its last mark, as many as the read set has room for (never a
  * refusal for depth). It reads, on the walk's endpoint at its basis, every level's path record (PATH_ABSENT when one
  * is missing: the walk registers none, and the kernel would refuse the mark E_TARGET_MISSING) and the author's live
- * data at the place (NOTHING_TO_REPAIR when there is none: a mark would show an empty folder that no cascade takes
- * back; a count that is not PRESENT and COMPLETE is UNKNOWN, never a mark on unknown). The count is an index read,
- * not a head: data removed between this plan and its publication is not seen (the race of §7.5, the other way).
+ * data at the place (a count that is not PRESENT and COMPLETE is UNKNOWN, never a mark on unknown). The count is an
+ * index read, not a head: data removed between this plan and its publication is not seen (§7.5's race, the other way).
+ * With no data at the place it is the other half: the cascade (§7.5) from the deepest level of the chain that is still
+ * a walk mark of 0, read at the same basis, so a cascade series cut short (a removal's later parts never sent) is
+ * finished from what the chain holds, never from the old plan; NOTHING_TO_REPAIR when it releases nothing.
  */
 export async function planRepair(
   efs: Efs,
@@ -260,6 +286,7 @@ export async function planRepair(
   type Seen =
     | { absent: { words: readonly string[]; id: TopicId }[] }
     | { empty: true }
+    | { release: CascadePlan }
     | { walk: Walk };
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
@@ -339,7 +366,17 @@ export async function planRepair(
           return badReply("entryCount (more live entries than entries)");
         if (k !== countIdx[1] || TAGS_ARE_DATA_INSIDE) data += BigInt(live);
       }
-      if (data === 0n) return { ok: true, value: { empty: true } };
+      if (data === 0n) {
+        // The release direction: the cascade from the deepest level still a walk mark of 0 (its counts decide).
+        const rc = await readCascade(ctx, s, basis, me, guard.on, [words]);
+        if (!rc.ok) return rc;
+        const start = [...rc.value.levels]
+          .sort((a, b) => b.words.length - a.words.length)
+          .find((l) => markStop(l) === null);
+        if (!start) return { ok: true, value: { empty: true } };
+        const c = cascadePlan(rc.value, { starts: [start.id] }, me);
+        return { ok: true, value: c.actions.length ? { release: c } : { empty: true } };
+      }
       const w = await walkAt(efs, s, basis, me, t, [words], { guard: guard.on, ctx });
       return w.ok ? { ok: true, value: { walk: w.value } } : w;
     },
@@ -356,6 +393,7 @@ export async function planRepair(
     };
   if ("empty" in r.value)
     return { kind: "efs.folderRepairPlan", status: "REFUSED", code: "NOTHING_TO_REPAIR", basis };
+  if ("release" in r.value) return releasePlan(efs, me, place, r.value.release, o, basis);
   const walk = r.value.walk;
   if (walk.actions.length === 0)
     return {
@@ -427,6 +465,7 @@ export async function planRepair(
       kind: "efs.folderRepairReview",
       author: me,
       place,
+      cascade: null,
       ...walkReview("WALKED", {
         ...walk,
         unguarded: [
@@ -436,6 +475,86 @@ export async function planRepair(
             .map((l) => ({ words: l.words, id: l.child })),
         ],
       }),
+      parts: total,
+      prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
+      gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+    },
+    basis,
+  };
+}
+
+/** planRepair's release direction: the cascade's releases, deepest first, an ordered series of parts. */
+async function releasePlan(
+  efs: Efs,
+  me: PrincipalId,
+  place: { words: readonly string[]; id: TopicId },
+  c: CascadePlan,
+  o: TagPlanOpts,
+  basis: Basis,
+): Promise<FolderRepairPlanResult> {
+  const d = efs.deployment;
+  const g = await checkedGasSetup(efs, o);
+  if (!g.ok) return { kind: "efs.folderRepairPlan", status: "UNKNOWN", reason: g.reason, basis };
+  const gas = g.gas;
+  const splitOpts: SplitOptions = {
+    model: gas.model,
+    limits: d.limits,
+    txGasCap: gas.txGasCap,
+    headroom: gas.headroom,
+    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+    typeNames: gas.typeNames,
+    firstWrite: true,
+  };
+  const w = withCascade([], c, 1, cascadeRoom(splitOpts));
+  const split = splitPublications([...w.actions, ...w.follow], splitOpts);
+  if (!split.ok) return { kind: "efs.folderRepairPlan", status: "TOO_LARGE", reason: split.reason };
+  const maxParts = o.maxParts ?? 64;
+  if (split.parts.length > maxParts)
+    return {
+      kind: "efs.folderRepairPlan",
+      status: "TOO_LARGE",
+      reason: {
+        ...reason(
+          "LIMIT_EXCEEDED",
+          "never",
+          `${split.parts.length} publications; the limit is ${maxParts}`,
+        ),
+        parts: { maxParts, partsNeeded: split.parts.length },
+      },
+    };
+  const total = split.parts.length;
+  const parts = split.parts.map((part, k): SequencePartInput => {
+    const effects: EffectView[] = part.actions.map((a) => ({
+      code: "folders.mark",
+      args: {
+        parent: lower(a.action.subject),
+        child: lower(a.action.role),
+        kind: String(a.action.kind),
+        part: String(k + 1),
+        parts: String(total),
+      },
+      text: "Stop showing an empty folder",
+    }));
+    const heads = partGuardOf(part.actions);
+    return {
+      actions: part.actions.map((a) => a.action),
+      bodies: part.actions.map((a) => a.body),
+      effects,
+      ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
+      ...(heads.length ? { guard: heads } : {}),
+      ...batchGasOf(part),
+    };
+  });
+  return {
+    kind: "efs.folderRepairPlan",
+    status: "PLANNED",
+    parts,
+    review: {
+      kind: "efs.folderRepairReview",
+      author: me,
+      place,
+      cascade: w.review,
+      ...walkReview("NONE", NO_WALK),
       parts: total,
       prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
       gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },

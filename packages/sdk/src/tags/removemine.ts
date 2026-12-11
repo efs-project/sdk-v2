@@ -485,6 +485,8 @@ export async function planRemoveMine(
   let ownMark: FolderMarkReview | null = null;
   let cascadeReview: CascadeReview | null = null;
   let tail: PlannedAction[] = [];
+  // The cascade's later releases, deepest first, after the tail's group: each its own unit in the following parts.
+  let follow: PlannedAction[] = [];
   if (ownYes && emptied.get(xId)) {
     const snap = chain.snapshots.get(own.position);
     if (guard.on && !snap)
@@ -513,12 +515,13 @@ export async function planRemoveMine(
     const withC = withCascade([ownRelease], c, 1, cascadeRoom(splitOpts));
     cascadeReview = withC.review;
     tail = withC.actions;
+    follow = withC.follow;
   }
   if (inside === 0 && tail.length === 0)
     return { kind: "efs.removeMinePlan", status: "REFUSED", code: "NOT_STATED", basis };
 
   // ---- parts
-  const split = splitPublications([...actions, ...tail], splitOpts);
+  const split = splitPublications([...actions, ...tail, ...follow], splitOpts);
   if (!split.ok) return { kind: "efs.removeMinePlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   const more = split.parts.length > maxParts;

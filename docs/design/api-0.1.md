@@ -2936,7 +2936,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FolderMarkReview` | interface |  |
 | `FolderPlanResult` | type |  |
 | `FolderRepairPlanResult` | type |  |
-| `FolderRepairReview` | interface | What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts. |
+| `FolderRepairReview` | interface | What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts; or, where you have no data at the place, the cascade that takes back your walk marks of the empty levels above it (`cascade`, `walk: "NONE"`, no `marks`). |
 | `FolderReview` | interface |  |
 | `GrammarCheck` | type |  |
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |

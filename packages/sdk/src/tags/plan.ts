@@ -758,6 +758,8 @@ async function plan(
     firstWrite: true,
   };
   let cascade: CascadePlan | null = null;
+  // The series' later releases (after the last statement's group): each its own unit in the following parts.
+  let follow = new Set<PlannedAction>();
   if (seen.cascade && yesTaken > 0) {
     cascade = cascadePlan(
       seen.cascade,
@@ -767,7 +769,8 @@ async function plan(
     if (cascade.actions.length || cascade.decisions.length) {
       const last = statements.pop() as PlannedAction;
       const c = withCascade([last], cascade, 1, cascadeRoom(splitOpts));
-      statements.push(...c.actions);
+      statements.push(...c.actions, ...c.follow);
+      follow = new Set(c.follow);
       cascade = c.plan;
     }
   }
@@ -851,18 +854,22 @@ async function plan(
           text: `Register /${words.join("/")}`,
         };
     const effects: EffectView[] =
-      markEffects.length + stmtEffects.length
+      markEffects.length + stmtEffects.length + releasedEffects.length
         ? [...markEffects, ...stmtEffects, ...releasedEffects]
         : [regEffect];
     // Units: the registration this part carries is one run, and each mark and each statement is one; the cascade's
-    // releases join the unit of the statement they follow. A re-split never cuts a statement from the registration
-    // before it, and keeps the order.
+    // releases in the last statement's group join its unit, and the series' later ones are one each. A re-split never
+    // cuts a statement from the registration before it, and keeps the order.
     const units: PartUnit[] = [];
     const regCount = part.actions.filter((a) => regSet.has(a)).length;
     if (regCount) units.push({ actions: regCount, effect: regEffect });
     for (const e of [...markEffects, ...stmtEffects]) units.push({ actions: 1, effect: e });
     const lastUnit = units[units.length - 1];
-    if (released.length && lastUnit) lastUnit.actions += released.length;
+    const grouped = released.filter((a) => !follow.has(a)).length;
+    if (grouped && lastUnit) lastUnit.actions += grouped;
+    released.forEach((a, j) => {
+      if (follow.has(a)) units.push({ actions: 1, effect: releasedEffects[j] as EffectView });
+    });
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
