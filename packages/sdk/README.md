@@ -111,8 +111,9 @@ if (edit.status === "BASE_CHANGED") {
 - **What people type is folded.** Tag words go through `foldWord` (the word fold `efs/fold/1`: NFKC_Casefold plus
   the white-space step, at the chain's Unicode 18.0.0): a word is trimmed, its spaces become underscores, and its
   letters fold to lower case ("Notes" saves as `notes`, "École" as `école`, "Straße" as `strasse`: say so). An
-  all-ASCII word folds at once; for any other, `await loadWordFold()` once before calling `foldWord` yourself (its data
-  is a lazy chunk; the planners and reads load it themselves).
+  all-ASCII word folds at once, and so does a word the chain admits as it is (`école`, a joined emoji, a flag); for
+  any other (`École`), `await loadWordFold()` once before calling `foldWord` yourself (its data is a lazy chunk; the
+  planners and reads load it themselves).
 - **Words and names keep links working.** Of ASCII, a tag word holds only a–z, 0–9, `-`, `_` and `.` after the fold
   (letters of other scripts and emoji are judged by the word rules, not refused as ASCII), never ends with `.` and
   never starts with `-` (`checkWord` gives the chain's code: "c++" is code 3, "inc." 4, "-x" 9). A

@@ -14,8 +14,9 @@ What trips people up:
   `efs/fold/1`: NFKC_Casefold plus the white-space step, at the chain's Unicode 18.0.0), so `"Notes"` saves as
   `notes`, `"My Notes"` as `my_notes`, `"École"` as `école` and `"Straße"` as `strasse`. Say so ("Saved as école"),
   and put the folded form in the address bar. A word is trimmed, a run of white space (with any underscore touching
-  it) becomes one underscore, and letters fold to lower case. An all-ASCII word folds at once; any other word needs
-  the fold's data, its own chunk: `await loadWordFold()` once before calling `foldWord` yourself (the planners and
+  it) becomes one underscore, and letters fold to lower case. An all-ASCII word folds at once, and so does a word the
+  chain admits as it is (`école`, a joined emoji, a flag); any other word (`École`) needs the fold's data, its own
+  chunk: `await loadWordFold()` once before calling `foldWord` yourself (the planners and
   reads load it on their own). A topic is its path of words: `/cars/tesla` and `/people/tesla` are
   different topics, and `/tesla` (the word's page) shows every place the word is used.
 - **A page is not a list.** `topicItems`, `lensTagsOf` and the directory reads say `finished: true` only when the chain

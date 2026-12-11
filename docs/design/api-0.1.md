@@ -886,10 +886,12 @@ string that an app places in its route, for example after `#/files/`:
   docs/design/tags-0.1.md section 2), in force since the re-vendor of contracts 06c8d97: the white-space step
   (trimmed; a run of white space with the underscores touching it becomes one underscore), then NFKC_Casefold at the
   chain's Unicode 18.0.0 (its NFC is the SDK's own, `names/nfc.ts`), then the white-space step again. `École` folds
-  to `école`, `Straße` to `strasse`, `My Notes` to `my_notes`; a bidi control, invisible or tag character refuses
-  (FoldStep refusal). An all-ASCII word folds at once. Any other word needs the fold's data, its own lazy chunk:
-  `await loadWordFold()` once before a synchronous fold (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
-  `namedKeyForm`); before that such a word is MISUSE `FOLD_NOT_LOADED`. The async reads and planners load it
+  to `école`, `Straße` to `strasse`, `My Notes` to `my_notes`; joined emoji, flags and Persian and Indic joiners
+  are kept (the emoji release, contracts cc2411b), a joiner out of context is removed; a bidi control, invisible or
+  stray tag character refuses (FoldStep refusal). An all-ASCII word folds at once, and so does a word `checkWord`
+  admits as it is (`école`, a joined emoji, a flag: it is its own fold). Any other word needs the fold's data, its own
+  lazy chunk: `await loadWordFold()` once before a synchronous fold (`foldWord`, `checkStableWord`, `parseLink`,
+  `placeId`, `namedKeyForm`); before that such a word is MISUSE `FOLD_NOT_LOADED`. The async reads and planners load it
   themselves, and a failed load is `FOLD_UNAVAILABLE` (transient; UNKNOWN where the result can say so).
   `checkStableWord(word)` is the write guard: a word is stable when it is its own fold (check `not-folded`
   otherwise; only a caller's own fold can make one). A write that adds a statement refuses an unstable word as MISUSE
