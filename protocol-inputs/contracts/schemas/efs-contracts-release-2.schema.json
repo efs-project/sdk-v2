@@ -111,7 +111,7 @@
       "description": "the planning model's digest and its consumer-facing summary; every per-pair figure keyed by a measured pair",
       "required": ["schema", "path", "sha256", "pairs"],
       "properties": {
-        "schema": { "const": "efs-gas-model/3" },
+        "schema": { "const": "efs-gas-model/4" },
         "path": { "const": "gas/model.json" },
         "sha256": { "$ref": "#/$defs/sha256" },
         "pairs": { "type": "object", "minProperties": 1, "propertyNames": { "$ref": "#/$defs/pair" }, "additionalProperties": { "type": "object", "required": ["target", "schedule", "txGasCap", "constants"] } },

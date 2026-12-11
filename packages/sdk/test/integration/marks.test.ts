@@ -458,26 +458,22 @@ describe("folder-mark writers: what the plan relies on but does not write (PM re
     expect(c.review.unguarded).toEqual([]);
   });
 
-  it("a yes whose target is not the child is not a mark: the walk and the pin bind it again at its own revision", async () => {
-    // History before the laws: kim's raw yes at (root, mkt) and (root, mkx) pointing at another record.
+  it("a yes whose target is not the child can't be written: the chain refuses it (contracts 06c8d97, code 19)", async () => {
+    // Before the laws such history could be written, and the walk and the pin bind it again at its own revision
+    // (marks.ts keeps that path for a realm whose older generation holds it). On this release the chain refuses it.
     await run(wl, planNewFolder(efs, wl, { path: ["mkt"] }));
-    await run(wl, planNewFolder(efs, wl, { path: ["mkx"] }));
     await run(wl, planNewFolder(efs, wl, { path: ["mkoth"] }));
-    await state(wk, [
-      { ...raw(ACTION.BIND, ["mkt"], 0n, 0), target: id(["mkoth"]) },
-      { ...raw(ACTION.BIND, ["mkx"], 0n, 2), target: id(["mkoth"]) },
-    ]);
+    const p = await wk.planActions({
+      actions: [{ ...raw(ACTION.BIND, ["mkt"], 0n, 0), target: id(["mkoth"]) }],
+      bodies: ["0x" as Hex],
+      effects: [],
+    });
+    if (p.status !== "PLANNED") throw new Error(`plan: ${p.status}`);
+    const r = await wk.run(p.plan);
+    expect(r.reconcile?.outcome).not.toBe("COMMITTED");
+    // E_FILES_FINAL(19, leaf) inside the index's E_INDEX_CALL
+    expect(toJson(r)).toMatch(/0xaf7811e90{62}13/);
     expect((await shown([])).has("mkt")).toBe(false);
-    const r = await run(wk, planNewFolder(efs, wk, { path: ["mkt", "mktin"] }));
-    expect(r.marks.map((m) => [m.child.words.join("/"), m.before, m.after])).toEqual([
-      ["mkt", 0, 0],
-      ["mkt/mktin", null, 1],
-    ]);
-    expect((await shown([])).get("mkt")).toMatchObject({ number: 0 });
-    // The folder's own level: the pin keeps the head's other bits (2 becomes 3); it was not a mark, so PINNED.
-    const x = await run(wk, planNewFolder(efs, wk, { path: ["mkx"] }));
-    expect(x).toMatchObject({ outcome: "PINNED", marks: [{ before: 2, after: 3 }] });
-    expect((await shown([])).get("mkx")).toMatchObject({ number: 3 });
   });
 
   it("nothing to write: REFUSED UNCHANGED still says which level above is hidden", async () => {
@@ -504,9 +500,15 @@ describe("folder-mark writers: what the plan relies on but does not write (PM re
     await expect(planFolderMark(efs, wk, undefined as never)).rejects.toMatchObject({
       code: "MISUSE",
     });
-    await expect(planNewFolder(efs, wk, { path: ["straße"] })).rejects.toMatchObject({
+    // U+0378 is unassigned: the chain admits it in a word (ruled 2026-12-10), the interim stable-word check does not
+    await expect(planNewFolder(efs, wk, { path: ["a\u0378"] })).rejects.toMatchObject({
       code: "MISUSE",
-      details: { index: 0, code: "UNSTABLE", rule: "unstable-until-ruled", check: "nfkc-casefold" },
+      details: {
+        index: 0,
+        code: "UNSTABLE",
+        rule: "unstable-until-ruled",
+        check: "unassigned-or-private",
+      },
     });
   });
 });

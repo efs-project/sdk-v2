@@ -4,12 +4,12 @@
   "generator": "tools/folder-mark-vectors.mjs (viem encodeAbiParameters + keccak256; not written by tools/release.mjs)",
   "spec": "docs/design/folder-marks.md",
   "typeIds": {
-    "topic-word/1": "0xe742938125784d985d5eab20872be5045976e9fc0807804f173ece59a3fb3859",
-    "topic/1": "0x275a99cc5a7334c2ffd88257784015ec18f18ec8ffcd6b3e12233e5e3f67bfde"
+    "topic-word/1": "0x84e346d8637ca52be8dc432a1801176ff76acba99a22fce088bdca968601279d",
+    "topic/1": "0xf16432a5556a8679581e2bfcbbbb5aec0a0b9ac6f108436fd8d8416a340849e8"
   },
   "purpose": {
-    "name": "efs/purpose/subfolder/1",
-    "id": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018"
+    "name": "efs/purpose/child-mark/1",
+    "id": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2"
   },
   "root": {
     "name": "efs/place/root/1",
@@ -17,10 +17,10 @@
     "note": "keccak256 of the name; `/`, the place of the path with no words; the parent of every top-level place (a one-word path). No record leads to it: a writer or reader that climbs a path adds it after the top-level place"
   },
   "ids": {
-    "mark": "position (SUBFOLDER, parent place, child place), target = the child place (target kind 1, a record)",
-    "position": "Keys.position(SUBFOLDER, parent, child) = keccak256(abi.encode(keccak256(\"efs/position/1\"), SUBFOLDER, parent, child))",
+    "mark": "position (CHILD_MARK, parent place, child place), target = the child place (target kind 1, a record)",
+    "position": "Keys.position(CHILD_MARK, parent, child) = keccak256(abi.encode(keccak256(\"efs/position/1\"), CHILD_MARK, parent, child))",
     "place": "no words: root.id; one word: Keys.record(topic-word/1, word); more: Keys.record(topic/1, abi.encode(place(first n-1 words), wordPage(last word)))",
-    "authorScope": "Keys.scope(author, SUBFOLDER, parent): the key of the author's own list of marks at the parent (LensReader.list reads it)",
+    "authorScope": "Keys.scope(author, CHILD_MARK, parent): the key of the author's own list of marks at the parent (LensReader.list reads it)",
     "authorBinding": "Keys.binding(author, position): the key of the author's head at the position"
   },
   "number": {
@@ -57,66 +57,66 @@
       "parentPath": "/",
       "word": "humanode",
       "parent": "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-      "child": "0x5310565b612bbbf89938f2a33bcf15cab829434dbe63c65fcec0220bdc8f12e9",
+      "child": "0x2fc1caa12781c2da7a5b6d4d4b3a27389f2fedbf29955394d0e38e5f270a0e38",
       "atRoot": true,
-      "position": "0xe5ea85a16cc1502fb12a017ec83ed7bbc8bf23bb635a84ab7449e3c3de4713c1",
-      "authorBinding": "0x780a2fd6b71b0aa101d3884bd9c6f7b5d8e59bfae7dd2c210eaa4fb3c7f6179c",
-      "authorScope": "0x438ff2644c4f1692d1e711857bde0220114cc54e949b2e8b1044f49264e50569"
+      "position": "0xc46e541a397182783ea6896a1d6d9584a4fd9768d38043eae45964f9e91e3614",
+      "authorBinding": "0x9bbcc0dafcd7260422b580ab88c40ef5e9b6aac9b1e2de3d19d37f9800537f8b",
+      "authorScope": "0x240d75cb7ea721507a09a238fccd1a0d4d2e27c047f49f709123edb83e3ef60c"
     },
     {
       "path": "/humanode/projects/",
       "parentPath": "/humanode/",
       "word": "projects",
-      "parent": "0x5310565b612bbbf89938f2a33bcf15cab829434dbe63c65fcec0220bdc8f12e9",
-      "child": "0xc0ab73964658a4c864c928ef0b7cd60e9a3227ba3ecb728253c3487d2fb2314b",
+      "parent": "0x2fc1caa12781c2da7a5b6d4d4b3a27389f2fedbf29955394d0e38e5f270a0e38",
+      "child": "0x6817ebc52d2b0a5f5f58800ab1d45d4b9feb574470dcd62c011af63be07acc7f",
       "atRoot": false,
-      "position": "0x6da306dab93558189e52f444e0e88acbc8928576e6bccb3c4c824ff794f68a70",
-      "authorBinding": "0xf70aeb7400e86342c92ca0cc207ac12cbb78ae1afec3c19cd8f6fac18adbcef9",
-      "authorScope": "0xb287013fe54f26b5119eeb9fac9230fd39bf1499e43afffac56f4e055e1ffdc6"
+      "position": "0x9d2faa6840f2f869d86a2f7c42b940f8bc4b08810593abae06769f065f0be963",
+      "authorBinding": "0x0c2c13a00a5d0510388098d864503f4cb1060425b7b3eb19bbdb860a975f5d90",
+      "authorScope": "0x9a12ebfb0de63e83ad16fcae8c7d9fe324ddc379159fc9705ab3763b0f7b5962"
     },
     {
       "path": "/a/",
       "parentPath": "/",
       "word": "a",
       "parent": "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-      "child": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+      "child": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
       "atRoot": true,
-      "position": "0xf18ced2f2de02ed5a5fa87e2f3f878d15f6025982de471556093bf0d215adca9",
-      "authorBinding": "0x80b7418760a257c5b4a593716f455e87c9ea54c18733cfc2eeced52460f59270",
-      "authorScope": "0x438ff2644c4f1692d1e711857bde0220114cc54e949b2e8b1044f49264e50569"
+      "position": "0x6e2622617d1053f69cdb36d733f30e56ef956cd6ad191690a657938ee00e9822",
+      "authorBinding": "0x15e6a59ecd4044c34caf96d4bddb49587d19f5ee376406dfeb45b847ca8b7e74",
+      "authorScope": "0x240d75cb7ea721507a09a238fccd1a0d4d2e27c047f49f709123edb83e3ef60c"
     },
     {
       "path": "/a/b/",
       "parentPath": "/a/",
       "word": "b",
-      "parent": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-      "child": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
+      "parent": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+      "child": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
       "atRoot": false,
-      "position": "0xe0a1319fcfeef69a3efccc4db3d57f871ff9964707d8559405666d97ec61c7ef",
-      "authorBinding": "0x2eb2f8b7081e758c11ea4d4d2ac587838be3b7cef54b0f0a423bd0845d241b01",
-      "authorScope": "0xbd1bf60b9826e4c58a3d9ecc2d4fbbe09e391e2d2f3e42a7dfcdbef48e895fa8"
+      "position": "0x681cd78aee3707e52db494b74b37b6aa6f2be67507c7b0ee3e24bdfe902ee86f",
+      "authorBinding": "0xe9b8cfeef5ddc59928bc6e8028a2d90c3edf4ba67ebe6bec5de9b5843c87278d",
+      "authorScope": "0xfe5890554bbb814eef7b39b76afebee9df026734271b2b9f85c2b6cae8a8df6c"
     },
     {
       "path": "/a/b/c/",
       "parentPath": "/a/b/",
       "word": "c",
-      "parent": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-      "child": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
+      "parent": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+      "child": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
       "atRoot": false,
-      "position": "0x0279320e9843b66de69c8916ddafa5cc04921a531cbf355e81e9f366071e13c5",
-      "authorBinding": "0xcea8ca536664fc6464e417b213f9bf0aa29df59104aee625f40b3019c1675e94",
-      "authorScope": "0x353b1f1577f66a210a0eaaaa02e00b4be20c989d12698bdc9edaf181efc70b1f"
+      "position": "0x749759e40434c55839eeb0a6c49b228e30cf85c0ad196b30d3b0be98208f108a",
+      "authorBinding": "0x37cc8db15a4fb73b888034658ec68ccc8958c05d999fe7861aaa1995806fe8c6",
+      "authorScope": "0x0c477094e90430a8a4d382064935c20390c2a3a59ec7ff09d329ee65f2a1f365"
     },
     {
       "path": "/a/b/c/d/",
       "parentPath": "/a/b/c/",
       "word": "d",
-      "parent": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-      "child": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
+      "parent": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+      "child": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
       "atRoot": false,
-      "position": "0x7f8b151ce3ffd67b9dfa218cdd0706a55081a6d862e86e14077d6330dad92ff5",
-      "authorBinding": "0x29a9371da5ef0c38b33612a93d9dbd8271f87dad437569d98d1d0a188fbb06e1",
-      "authorScope": "0x41a3fa230e08eea7c9ef6934ea061c309df999e3057abf7f7392880636028a02"
+      "position": "0xaab6a0157ab3b5b6a6a4394ada7cd2184191620d6c4b097e3e3cf9f28d16c300",
+      "authorBinding": "0x49ec07fd53ab48fec3ec60bc5968de174de3ff290b16741bd850c3ba87de5e79",
+      "authorScope": "0xf54cd283bd2074f8054bedd66f22e01a6d33745d7728ee2962015662973a026c"
     }
   ],
   "walk": {
@@ -130,10 +130,10 @@
           "kind": 3,
           "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
           "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-          "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-          "subject": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-          "role": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
-          "target": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
+          "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+          "subject": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+          "role": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
+          "target": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
           "expectedRevision": "0",
           "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
         }
@@ -145,10 +145,10 @@
           "kind": 3,
           "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
           "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-          "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-          "subject": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-          "role": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-          "target": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
+          "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+          "subject": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+          "role": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+          "target": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
           "expectedRevision": "0",
           "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
         }
@@ -160,10 +160,10 @@
           "kind": 3,
           "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
           "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-          "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-          "subject": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-          "role": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-          "target": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
+          "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+          "subject": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+          "role": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+          "target": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
           "expectedRevision": "0",
           "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
         }
@@ -175,10 +175,10 @@
           "kind": 3,
           "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
           "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-          "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
+          "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
           "subject": "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-          "role": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-          "target": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+          "role": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+          "target": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
           "expectedRevision": "0",
           "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
         }
@@ -192,10 +192,10 @@
         "kind": 3,
         "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-        "subject": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-        "role": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
-        "target": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
+        "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+        "subject": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+        "role": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
+        "target": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
         "expectedRevision": "0",
         "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000001"
       }
@@ -206,10 +206,10 @@
         "kind": 3,
         "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-        "subject": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-        "role": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
-        "target": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
+        "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+        "subject": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+        "role": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
+        "target": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
         "expectedRevision": "0",
         "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
       }
@@ -220,9 +220,9 @@
         "kind": 7,
         "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-        "subject": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-        "role": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
+        "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+        "subject": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+        "role": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
         "target": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "expectedRevision": "0",
         "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
@@ -234,9 +234,9 @@
         "kind": 4,
         "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
-        "subject": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-        "role": "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a",
+        "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
+        "subject": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+        "role": "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a",
         "target": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "expectedRevision": "0",
         "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000000"
@@ -248,74 +248,86 @@
         "kind": 3,
         "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
         "bodyHashOrRecordId": "0x0000000000000000000000000000000000000000000000000000000000000000",
-        "purpose": "0xd49ef1bedf006cf50b1c57805c61a000e9925e634e49c1c5aea1d0a902c84018",
+        "purpose": "0x0c9529e9ba2f514b9c55e4fcd3b569a378863b403b03b5359c2f8bee7a4301f2",
         "subject": "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "role": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "target": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+        "role": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "target": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
         "expectedRevision": "0",
         "saltOrStrength": "0x0000000000000000000000000000000000000000000000000000000000000001"
       }
     }
   ],
   "pricing": {
-    "note": "which gas-model row prices each mark statement on the current release: a mark costs what the same statement costs at PROPERTY (asserted by test/readers/FolderMarks.t.sol: the same kernel floor, the same gas within 100)",
+    "note": "which gas-model rows price each mark statement (gas/model.json constants; tools/RELEASE.md, the folder-mark block): a mark has rows of its own, measured on marks. A first statement (the author's head at the position was never set) picks its row by two facts a planner reads: whether the parent is the root, and whether another author has stated the position (TopicLookupReader.authorCount(position) > 0); it then adds the list terms of the model's lists rule: lists.ownNew or lists.ownOpen by the author's own count at the parent (entryCount), and, when the statement files, lists.postingNew or lists.postingOpen by the parent's shared count (placeCount.filings), each counted as the publication's earlier statements leave it. A later statement picks its row by the head it finds, with the list tiers of laterRows.rule like every later row.",
     "rows": [
       {
         "statement": "a first yes (the walk, New folder)",
         "headBefore": "never set",
-        "row": "bindPropertyFresh",
+        "row": "bindMarkFreshTopic",
+        "atRoot": "bindMarkFreshRoot",
+        "secondAuthor": "bindMarkSecondAuthorTopic",
+        "secondAuthorAtRoot": "bindMarkSecondAuthorRoot",
         "first": true,
+        "lists": true,
         "honest": true
       },
       {
         "statement": "a change of number (pin, unpin)",
         "headBefore": "yes",
-        "row": "bindPropertyRebind",
+        "row": "bindMarkNumberChange",
         "first": false,
-        "honest": false,
-        "why": "the row is measured on a change of target; it over-prices a change of number by about 43k on prague"
+        "lists": false,
+        "honest": true
       },
       {
         "statement": "not this on a yes",
         "headBefore": "yes",
-        "row": "unbindProperty",
+        "row": "unbindMark",
         "first": false,
+        "lists": false,
         "honest": true
       },
       {
         "statement": "release of a yes (the cascade)",
         "headBefore": "yes",
-        "row": "releaseProperty",
+        "row": "releaseMark",
         "first": false,
+        "lists": false,
         "honest": true
       },
       {
         "statement": "yes again after a release, or after a not-this that followed a yes",
         "headBefore": "released or not-this, was yes once",
-        "row": "restoreProperty",
+        "row": "restoreMark",
         "first": false,
+        "lists": false,
         "honest": true
       },
       {
         "statement": "a first not-this",
         "headBefore": "never set",
-        "row": "bindPropertyFresh",
+        "row": "unbindMarkLoneTopic",
+        "atRoot": "unbindMarkLoneRoot",
+        "secondAuthor": "unbindMarkLoneSecondAuthorTopic",
+        "secondAuthorAtRoot": "unbindMarkLoneSecondAuthorRoot",
         "first": true,
-        "honest": false,
-        "why": "the model has no row for a first not-this at PROPERTY; this row's kernel floor is the same and its planned gas covers the measured cost"
+        "lists": true,
+        "honest": true
       },
       {
         "statement": "yes after a first not-this",
         "headBefore": "not-this, never yes",
-        "row": "bindPropertyAfterNo",
+        "row": "bindMarkAfterNo",
         "first": false,
+        "lists": false,
         "honest": true
       },
       {
         "statement": "release of a first not-this",
         "headBefore": "not-this, never yes",
-        "row": "releaseProperty",
+        "row": "releaseMark",
         "first": false,
+        "lists": false,
         "honest": true
       }
     ]
@@ -328,10 +340,10 @@
         "label": "a child path of a path",
         "parentPath": "a",
         "rolePath": "a/b",
-        "parent": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "role": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
+        "parent": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "role": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
         "roleType": "topic/1",
-        "roleBodyWord0": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+        "roleBodyWord0": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
         "isChild": true
       },
       {
@@ -339,7 +351,7 @@
         "parentPath": "",
         "rolePath": "a",
         "parent": "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "role": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+        "role": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
         "roleType": "topic-word/1",
         "roleBodyWord0": null,
         "isChild": true
@@ -348,20 +360,20 @@
         "label": "a grandchild is not a child",
         "parentPath": "a",
         "rolePath": "a/b/c",
-        "parent": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "role": "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
+        "parent": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "role": "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
         "roleType": "topic/1",
-        "roleBodyWord0": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
+        "roleBodyWord0": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
         "isChild": false
       },
       {
         "label": "another path is not a child",
         "parentPath": "a",
         "rolePath": "z/q",
-        "parent": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "role": "0x9c9bda58e84ccd7bcfc3b37261a363a55d97db07f10e41acb911dd43773e3528",
+        "parent": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "role": "0xe255841ace500658a8ee162d8506a0b710f14524e87e3f1f0d7c4396a3f35219",
         "roleType": "topic/1",
-        "roleBodyWord0": "0x1245db453063fd8c20aa020e67942b74974cef078088b5195bde185c7f6322c8",
+        "roleBodyWord0": "0x03c8a67c3620d0949420e9e888be5523bb049c471f8bd5badd5ca53ca4480309",
         "isChild": false
       },
       {
@@ -369,17 +381,17 @@
         "parentPath": "",
         "rolePath": "a/b",
         "parent": "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "role": "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
+        "role": "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
         "roleType": "topic/1",
-        "roleBodyWord0": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+        "roleBodyWord0": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
         "isChild": false
       },
       {
         "label": "a word page is not a child of a path",
         "parentPath": "a",
         "rolePath": "b",
-        "parent": "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "role": "0x10cee6588fad1ca0790f0c9e55c41786a751f58d4f4e36c8e47f58454cd0fa44",
+        "parent": "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "role": "0x50da8497b18d1b5f2ae50de5f11e65e339a5de5da50acd1a7434d14d82e8db9c",
         "roleType": "topic-word/1",
         "roleBodyWord0": null,
         "isChild": false
@@ -390,43 +402,43 @@
     "marks": {
       "parent": [
         "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "0x5310565b612bbbf89938f2a33bcf15cab829434dbe63c65fcec0220bdc8f12e9",
+        "0x2fc1caa12781c2da7a5b6d4d4b3a27389f2fedbf29955394d0e38e5f270a0e38",
         "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-        "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45"
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+        "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478"
       ],
       "child": [
-        "0x5310565b612bbbf89938f2a33bcf15cab829434dbe63c65fcec0220bdc8f12e9",
-        "0xc0ab73964658a4c864c928ef0b7cd60e9a3227ba3ecb728253c3487d2fb2314b",
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-        "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-        "0x385577b5fb0f410247002e40fb92a007bb61379783b9f392b289fec4e3d18b0a"
+        "0x2fc1caa12781c2da7a5b6d4d4b3a27389f2fedbf29955394d0e38e5f270a0e38",
+        "0x6817ebc52d2b0a5f5f58800ab1d45d4b9feb574470dcd62c011af63be07acc7f",
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+        "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+        "0x30326159219701a3010ce84f3ac0a4f0de0d57a5e98b8bb9914daf38e6edf86a"
       ],
       "position": [
-        "0xe5ea85a16cc1502fb12a017ec83ed7bbc8bf23bb635a84ab7449e3c3de4713c1",
-        "0x6da306dab93558189e52f444e0e88acbc8928576e6bccb3c4c824ff794f68a70",
-        "0xf18ced2f2de02ed5a5fa87e2f3f878d15f6025982de471556093bf0d215adca9",
-        "0xe0a1319fcfeef69a3efccc4db3d57f871ff9964707d8559405666d97ec61c7ef",
-        "0x0279320e9843b66de69c8916ddafa5cc04921a531cbf355e81e9f366071e13c5",
-        "0x7f8b151ce3ffd67b9dfa218cdd0706a55081a6d862e86e14077d6330dad92ff5"
+        "0xc46e541a397182783ea6896a1d6d9584a4fd9768d38043eae45964f9e91e3614",
+        "0x9d2faa6840f2f869d86a2f7c42b940f8bc4b08810593abae06769f065f0be963",
+        "0x6e2622617d1053f69cdb36d733f30e56ef956cd6ad191690a657938ee00e9822",
+        "0x681cd78aee3707e52db494b74b37b6aa6f2be67507c7b0ee3e24bdfe902ee86f",
+        "0x749759e40434c55839eeb0a6c49b228e30cf85c0ad196b30d3b0be98208f108a",
+        "0xaab6a0157ab3b5b6a6a4394ada7cd2184191620d6c4b097e3e3cf9f28d16c300"
       ],
       "authorBinding": [
-        "0x780a2fd6b71b0aa101d3884bd9c6f7b5d8e59bfae7dd2c210eaa4fb3c7f6179c",
-        "0xf70aeb7400e86342c92ca0cc207ac12cbb78ae1afec3c19cd8f6fac18adbcef9",
-        "0x80b7418760a257c5b4a593716f455e87c9ea54c18733cfc2eeced52460f59270",
-        "0x2eb2f8b7081e758c11ea4d4d2ac587838be3b7cef54b0f0a423bd0845d241b01",
-        "0xcea8ca536664fc6464e417b213f9bf0aa29df59104aee625f40b3019c1675e94",
-        "0x29a9371da5ef0c38b33612a93d9dbd8271f87dad437569d98d1d0a188fbb06e1"
+        "0x9bbcc0dafcd7260422b580ab88c40ef5e9b6aac9b1e2de3d19d37f9800537f8b",
+        "0x0c2c13a00a5d0510388098d864503f4cb1060425b7b3eb19bbdb860a975f5d90",
+        "0x15e6a59ecd4044c34caf96d4bddb49587d19f5ee376406dfeb45b847ca8b7e74",
+        "0xe9b8cfeef5ddc59928bc6e8028a2d90c3edf4ba67ebe6bec5de9b5843c87278d",
+        "0x37cc8db15a4fb73b888034658ec68ccc8958c05d999fe7861aaa1995806fe8c6",
+        "0x49ec07fd53ab48fec3ec60bc5968de174de3ff290b16741bd850c3ba87de5e79"
       ],
       "authorScope": [
-        "0x438ff2644c4f1692d1e711857bde0220114cc54e949b2e8b1044f49264e50569",
-        "0xb287013fe54f26b5119eeb9fac9230fd39bf1499e43afffac56f4e055e1ffdc6",
-        "0x438ff2644c4f1692d1e711857bde0220114cc54e949b2e8b1044f49264e50569",
-        "0xbd1bf60b9826e4c58a3d9ecc2d4fbbe09e391e2d2f3e42a7dfcdbef48e895fa8",
-        "0x353b1f1577f66a210a0eaaaa02e00b4be20c989d12698bdc9edaf181efc70b1f",
-        "0x41a3fa230e08eea7c9ef6934ea061c309df999e3057abf7f7392880636028a02"
+        "0x240d75cb7ea721507a09a238fccd1a0d4d2e27c047f49f709123edb83e3ef60c",
+        "0x9a12ebfb0de63e83ad16fcae8c7d9fe324ddc379159fc9705ab3763b0f7b5962",
+        "0x240d75cb7ea721507a09a238fccd1a0d4d2e27c047f49f709123edb83e3ef60c",
+        "0xfe5890554bbb814eef7b39b76afebee9df026734271b2b9f85c2b6cae8a8df6c",
+        "0x0c477094e90430a8a4d382064935c20390c2a3a59ec7ff09d329ee65f2a1f365",
+        "0xf54cd283bd2074f8054bedd66f22e01a6d33745d7728ee2962015662973a026c"
       ]
     },
     "words": [
@@ -455,20 +467,20 @@
         "b"
       ],
       "parent": [
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
         "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
         "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91"
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835"
       ],
       "role": [
-        "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-        "0x1d01a23ea8c7d8cbbe4ffeb4d080ae39cb5f2b84db35fd30d8db8f742c87fe91",
-        "0x598d363e1d2b93c83d7b740ef82a01c67d0a9f50963ca9ef7564a8a925a3ad45",
-        "0x9c9bda58e84ccd7bcfc3b37261a363a55d97db07f10e41acb911dd43773e3528",
-        "0xe19ebefedd7323d1b7d7517aca797bc51c464a1ceaf9872c2db3b76d2ec658c5",
-        "0x10cee6588fad1ca0790f0c9e55c41786a751f58d4f4e36c8e47f58454cd0fa44"
+        "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+        "0x4934a70facfc6566561aa90bf8bab56f7a8a528960e251df5fd648011affa835",
+        "0x818f10999e2475577a8944129e6957be55a31d26b065a759904f14613d8f5478",
+        "0xe255841ace500658a8ee162d8506a0b710f14524e87e3f1f0d7c4396a3f35219",
+        "0xe2bff0a465dbf382c781daab8b59c2ca94802b9a0280beb9f9fc8b8471274188",
+        "0x50da8497b18d1b5f2ae50de5f11e65e339a5de5da50acd1a7434d14d82e8db9c"
       ],
       "isChild": [
         true,

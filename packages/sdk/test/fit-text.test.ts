@@ -39,6 +39,12 @@ describe("fitText", () => {
     expect(fitText(long, TEXT_MAX_BYTES)).toEqual({ text: "a".repeat(255), bytes: 255, cut: true });
   });
 
+  it("does not balance direction controls: a cut can keep an RLI and drop its PDI (the reader balances for display)", () => {
+    // RLI (3 bytes) "abc" PDI (3 bytes) "!": cut at 6 bytes keeps the opener and drops the closer
+    const t = "\u2067abc\u2069!";
+    expect(fitText(t, 6)).toEqual({ text: "\u2067abc", bytes: 6, cut: true });
+  });
+
   it("keeps a 255-byte text ending in a family emoji whole, and drops the whole family one byte over", () => {
     expect(textBytes(FAMILY)).toBe(25);
     const exact = "a".repeat(230) + FAMILY;

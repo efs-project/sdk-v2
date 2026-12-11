@@ -918,18 +918,26 @@ describe("the interim fold on a real chain (fixture)", () => {
     await expect(planTag(efs, wc, { topic: ["Straße"], targets: [fileRef] })).rejects.toThrow(
       /not a word the chain admits/,
     );
-    // Until the fold is ruled, a write refuses a word a ruling could fold differently (here É): an app can show the
-    // copy. Reads and links still take it as typed, so nothing written earlier becomes unreachable.
-    await expect(planTag(efs, wc, { topic: ["École"], targets: [fileRef] })).rejects.toMatchObject({
-      code: "MISUSE",
-      details: { rule: "unstable-until-ruled", check: "lowercase" },
-    });
-    await expect(planTag(efs, wc, { topic: ["École"], targets: [fileRef] })).rejects.toThrow(
-      /can't be used until the tag text rule is chosen/,
+    // A capital the fold changes (here É) is refused by the chain's own grammar since the raw-text release (contracts
+    // 06c8d97, code 7), for writes, reads and links alike.
+    await expect(planTag(efs, wc, { topic: ["\u00c9cole"], targets: [fileRef] })).rejects.toThrow(
+      /code 7/,
     );
-    expect((await topicItems(efs, ["École"], { view: "mine", lens: lens(C) })).status).toBe(
+    await expect(
+      topicItems(efs, ["\u00c9cole"], { view: "mine", lens: lens(C) }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
+    expect(parseLink("\u00c9cole")).toMatchObject({ status: "INVALID", rule: "bad-word", code: 7 });
+    // Until the fold is ruled, a write refuses a word the chain admits but a ruling could fold differently (here an
+    // unassigned code point, U+0378): an app can show the copy. Reads and links still take it as typed.
+    await expect(
+      planTag(efs, wc, { topic: ["a\u0378"], targets: [fileRef] }),
+    ).rejects.toMatchObject({
+      code: "MISUSE",
+      details: { rule: "unstable-until-ruled", check: "unassigned-or-private" },
+    });
+    expect((await topicItems(efs, ["a\u0378"], { view: "mine", lens: lens(C) })).status).toBe(
       "PRESENT",
     );
-    expect(parseLink("École")).toMatchObject({ status: "OK", target: { words: ["École"] } });
+    expect(parseLink("a%CD%B8")).toMatchObject({ status: "OK", target: { words: ["a\u0378"] } });
   });
 });

@@ -62,11 +62,14 @@ describe("foldWord (interim, all-ASCII words only)", () => {
     expect(checkWord(fold("   "))).toMatchObject({ ok: false, code: 1 });
   });
 
-  it("mixed words stay as today: an ASCII capital is still refused, and other capitals pass as typed", () => {
+  it("mixed words pass through as typed: an ASCII capital is still refused, and the chain refuses other capitals", () => {
     expect(checkWord(fold("Straße"))).toMatchObject({ ok: false, code: 3 });
     expect(checkWord(fold("My École"))).toMatchObject({ ok: false, code: 3 });
-    // É is not ASCII: the grammar admits it today, as typed (a word a ruling may fold differently: Q53).
-    expect(checkWord(fold("École")).ok).toBe(true);
+    // É is not ASCII: the interim fold keeps it, and since the raw-text release (contracts 06c8d97) the chain refuses
+    // every scalar NFKC_Casefold changes (code 7). ß too (it folds to "ss").
+    expect(checkWord(fold("École"))).toMatchObject({ ok: false, code: 7 });
+    expect(checkWord(fold("straße"))).toMatchObject({ ok: false, code: 7 });
+    expect(checkWord(fold("école")).ok).toBe(true);
   });
 
   it("`a b` and `a_b` are one topic", () => {

@@ -3,7 +3,7 @@
 // constants: shared by the tag planners and reads (src/tags/topics.ts re-exports checkWord) and by the link grammar
 // (src/names/links.ts, part of the startup router's import graph), so a link names only words the chain can hold.
 import { utf8Encode } from "../core/platform.js";
-import { TOPICS } from "../generated/constants.js";
+import { TOPICS, WORD_REFUSED } from "../generated/constants.js";
 
 export type GrammarCheck =
   | { ok: true; bytes: Uint8Array }
@@ -17,8 +17,9 @@ const WORD_RULES: Readonly<Record<number, string>> = {
   3: "an ASCII character other than a-z, 0-9, '-', '_' and '.'",
   4: "ends with '.'",
   6: "'0x' and 40 lowercase hex characters (an address)",
-  7: "a refused character (whitespace, a control, an invisible or bidi character, a joiner or a noncharacter)",
+  7: "a refused character (one the fold changes, white space, a control, a format, invisible, private-use or noncharacter code point, or a symbol or punctuation mark outside the admitted ones)",
   9: "starts with '-'",
+  14: "not its own NFC: marks out of canonical order, or a sequence that has a composed form",
 };
 
 /** The ASCII bytes a word may hold (TOPICS.wordAscii: a-z 0-9 - _ .), as a 128-entry table. */
@@ -28,20 +29,24 @@ const WORD_ASCII: readonly boolean[] = (() => {
   return t;
 })();
 
-/** @internal The refused class of a scalar (TopicProfile.REFUSED), or 0 when it is not refused. */
-export function refusedClass(cp: number): number {
-  const table = TOPICS.refused as unknown as readonly (readonly [number, number, number])[];
+/**
+ * @internal Whether `cp` is in a flat table of sorted, disjoint inclusive ranges [lo, hi, lo, hi, …] (the generated
+ * WORD_REFUSED and TEXT_REFUSED).
+ */
+export function inRanges(table: readonly number[], cp: number): boolean {
   let lo = 0;
-  let hi = table.length - 1;
+  let hi = table.length / 2 - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    const [a, b, cls] = table[mid] as readonly [number, number, number];
-    if (cp < a) hi = mid - 1;
-    else if (cp > b) lo = mid + 1;
-    else return cls;
+    if (cp < (table[2 * mid] as number)) hi = mid - 1;
+    else if (cp > (table[2 * mid + 1] as number)) lo = mid + 1;
+    else return true;
   }
-  return 0;
+  return false;
 }
+
+/** @internal Whether a word refuses the scalar `cp` from U+0080 (code 7: topics.json refused.word, Unicode 18.0.0). */
+export const wordRefuses = (cp: number): boolean => inRanges(WORD_REFUSED, cp);
 
 /** @internal Strict UTF-8: the scalar at `i` and its length, or null (overlong, surrogate, above U+10FFFF, truncated). */
 export function scalarAt(b: Uint8Array, i: number): { cp: number; n: number } | null {
@@ -81,26 +86,41 @@ const fail = (code: number): GrammarCheck => ({
 });
 
 /**
- * The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict
- * UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not
- * '0x' and 40 lowercase hex digits. It returns the chain's FIRST refusal: the length (1); then, scanning from the
- * first byte, the first of malformed UTF-8 (2), an ASCII byte outside the 39 (3) or a refused scalar (7); then a
- * trailing '.' (4), a leading '-' (9), an address (6).
+ * The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the raw-text release, contracts 06c8d97): 1–255
+ * bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table; its own NFC; not
+ * ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. It returns the chain's FIRST refusal:
+ * the length (1); then, scanning from the first byte, the first of malformed UTF-8 (2), an ASCII byte outside the 39
+ * (3) or a refused scalar (7); then a word that is not its own NFC (14); then a trailing '.' (4), a leading '-' (9), an
+ * address (6).
+ *
+ * Code 14 is judged by this engine's NFC (String.prototype.normalize), which matches the chain's Unicode 18.0.0 NFC for
+ * every scalar the engine's Unicode assigns. An engine whose Unicode is older than 18.0 can admit a word with a mark
+ * new in 18.0 that the chain refuses (the chain refuses it, so nothing is written); the pinned NFC arrives with the
+ * fold data (src/names/word-fold.ts).
  */
 export function checkWord(word: string | Uint8Array): GrammarCheck {
   const b = typeof word === "string" ? utf8Encode(word) : word;
   if (b.length === 0 || b.length > TOPICS.wordMax) return fail(1);
+  const cps: number[] = [];
+  let wide = false;
   for (let i = 0; i < b.length; ) {
     const c = b[i] as number;
     if (c < 0x80) {
       if (!WORD_ASCII[c]) return fail(3);
+      cps.push(c);
       i++;
       continue;
     }
     const s = scalarAt(b, i);
     if (!s) return fail(2);
-    if (refusedClass(s.cp) !== 0) return fail(7);
+    if (wordRefuses(s.cp)) return fail(7);
+    cps.push(s.cp);
+    wide = true;
     i += s.n;
+  }
+  if (wide) {
+    const text = String.fromCodePoint(...cps);
+    if (text.normalize("NFC") !== text) return fail(14);
   }
   if (b[b.length - 1] === 0x2e) return fail(4);
   if (b[0] === 0x2d) return fail(9);

@@ -22,16 +22,25 @@
 // The headroom covers the 21,000 intrinsic gas, the calldata and the model's error. eth_estimateGas on the exact call
 // stays the authority before anything is sent, and the gas limit comes from the estimate, never from V.
 //
+// Lists (efs-gas-model/4, the raw-text release): every row is measured with its lists in use and the append inside a
+// word. An append to an empty list, or one that opens a word, adds a list term (constants.lists; gas-plan.mjs
+// listState, appendsOf). The SDK adds them where the reference planner does: the record lists of every PUBLISH and
+// REUSE (the author's, the Type's and, for a new record, the Type's distinct records; reckoned per publication, every
+// count unread, gas-plan.mjs withRecordLists), the two reference lists of a new topic/1 record, and the author's own
+// and the shared list of a first TAG, FOLDER or folder-mark statement (PlannedAction.lists; unread when a planner
+// gives none). A topic-word/1 word's bytes add the word rule's terms (constants.wordRule; gas-plan.mjs wordRuleCost).
+//
 // A guarded publication (the read-set guard, contracts 19891fe: each guarded head rides on the action it belongs to,
 // PlannedAction.guard) adds the guard's terms once to E and once to K (gas/model.json profiles.<schedule>.guard;
 // gas-plan.mjs guardCost), and must stay within the Realm's read-set grid: n principals × m positions, n ≤
 // maxReadSetPrincipals, m ≤ maxReadSetPositions, n·m ≤ maxReadCount. A publication is cut by whichever binds first,
 // the grid or gas, and never so that its guarded heads stop forming one grid (every principal at every position).
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
-import type { Hex } from "../core/hex.js";
+import { type Hex, hexToBytes } from "../core/hex.js";
+import { utf8DecodeStrict } from "../core/platform.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
-import { ACTION, PURPOSES } from "../generated/constants.js";
-import { GAS_LATER_ROWS, GAS_PLANNING, GAS_SCHEDULES, GAS_TAG_LISTS } from "../generated/gas.js";
+import { ACTION, PURPOSES, TOPICS } from "../generated/constants.js";
+import { GAS_LATER_ROWS, GAS_LISTS, GAS_PLANNING, GAS_SCHEDULES } from "../generated/gas.js";
 import {
   type GuardHead,
   type GuardLimits,
@@ -45,8 +54,24 @@ import {
 } from "./guard.js";
 import type { ActionData } from "./types.js";
 
-/** The per-level terms a first TAG statement pays at each proper ancestor of its topic (tagLists). */
+/** The per-level terms a first TAG statement pays at each proper ancestor of its topic (gas/model.json lists.rollUps). */
 export type TagLevel = "mineNew" | "mineExisting" | "sharedNew" | "sharedExisting";
+
+/**
+ * A list term (efs-gas-model/4 constants.lists): an append to an empty list (`…New`) or one that opens a storage word
+ * (`…Open`), in a posting list (a place's shared list, a roll-up, a record list) or an author's own list at a place.
+ */
+export type ListTerm = "ownNew" | "ownOpen" | "postingNew" | "postingOpen";
+/** Counts of list terms (gas-plan.mjs `lists`): each adds constants.lists[term] once per count. */
+export type ListTerms = Readonly<Partial<Record<ListTerm, number>>>;
+/** A topic word's byte terms (efs-gas-model/4 constants.wordRule; gas-plan.mjs wordRuleCost). */
+export interface WordRuleTerms {
+  perByte: number;
+  wideFixed: number;
+  wideScalar: number;
+  wideAscii: number;
+  wideByteBound: number;
+}
 
 /** Rows with a new-place tier: a later statement first at its place in a publication pays `<row>NewPlace`. */
 export type NewPlaceRow =
@@ -59,7 +84,12 @@ export type NewPlaceRow =
   | "releaseFolder"
   | "restoreFolder"
   | "bindFolderRebind"
-  | "bindFolderAfterNo";
+  | "bindFolderAfterNo"
+  | "unbindMark"
+  | "releaseMark"
+  | "restoreMark"
+  | "bindMarkNumberChange"
+  | "bindMarkAfterNo";
 /** Rows with long tiers: a later statement in a long or unknown-length list pays `<row>LongNewPlace` or `<row>LongSamePlace`. */
 export type LongRow =
   | "unbindTag"
@@ -81,7 +111,11 @@ export type LongRow =
   | "unbindBroader"
   | "releaseBroader"
   | "restoreBroader"
-  | "bindBroaderAfterNo";
+  | "bindBroaderAfterNo"
+  | "unbindMark"
+  | "releaseMark"
+  | "restoreMark"
+  | "bindMarkAfterNo";
 /** The list tiers' constants (gas/model.json laterLists; contracts 6d11858 item 47, 04526b1 item 57). */
 export type TierConstant =
   | `${NewPlaceRow}NewPlace`
@@ -143,6 +177,20 @@ export interface GasConstants extends Readonly<Record<TierConstant, number>> {
   releaseBroader: number;
   restoreBroader: number;
   bindBroaderAfterNo: number;
+  /** Folder marks (efs-gas-model/4): first statements by place and author, and the later rows (BindRow). */
+  bindMarkFreshRoot: number;
+  bindMarkFreshTopic: number;
+  bindMarkSecondAuthorRoot: number;
+  bindMarkSecondAuthorTopic: number;
+  unbindMarkLoneRoot: number;
+  unbindMarkLoneTopic: number;
+  unbindMarkLoneSecondAuthorRoot: number;
+  unbindMarkLoneSecondAuthorTopic: number;
+  unbindMark: number;
+  releaseMark: number;
+  restoreMark: number;
+  bindMarkNumberChange: number;
+  bindMarkAfterNo: number;
   withdraw: number;
   /** Added once to a principal's first publication ever. */
   firstWriteSurcharge: number;
@@ -153,6 +201,10 @@ export interface GasConstants extends Readonly<Record<TierConstant, number>> {
    */
   historyWordOpen: number;
   tagLevel: Readonly<Record<TagLevel, number>>;
+  /** The list terms (efs-gas-model/4 constants.lists); zero on the kernel's table. */
+  lists: Readonly<Record<ListTerm, number>>;
+  /** A topic-word/1 word's byte terms (efs-gas-model/4 constants.wordRule). */
+  wordRule: WordRuleTerms;
   /**
    * The read-set guard's terms on this table (gas/model.json profiles.<schedule>.guard: `constants` for all gas,
    * `split.executionGas` for amsterdam's E, `kernel` for K): added once per guarded publication. A table without them
@@ -290,7 +342,25 @@ export type BindRow =
   | "unbindBroader"
   | "releaseBroader"
   | "restoreBroader"
-  | "bindBroaderAfterNo";
+  | "bindBroaderAfterNo"
+  /**
+   * Folder marks (efs-gas-model/4): BIND(CHILD_MARK, parent, child → child). A first statement's row says whether the
+   * parent is the root (`…Root`) or a topic (`…Topic`) and whether another author marked at that position first
+   * (`…SecondAuthor…`): see markRow in src/tags/marks.ts.
+   */
+  | "bindMarkFreshRoot"
+  | "bindMarkFreshTopic"
+  | "bindMarkSecondAuthorRoot"
+  | "bindMarkSecondAuthorTopic"
+  | "unbindMarkLoneRoot"
+  | "unbindMarkLoneTopic"
+  | "unbindMarkLoneSecondAuthorRoot"
+  | "unbindMarkLoneSecondAuthorTopic"
+  | "unbindMark"
+  | "releaseMark"
+  | "restoreMark"
+  | "bindMarkNumberChange"
+  | "bindMarkAfterNo";
 const BIND_ROWS: readonly BindRow[] = [
   "bindHeadFresh",
   "bindHeadRebind",
@@ -317,6 +387,13 @@ const BIND_ROWS: readonly BindRow[] = [
   "bindBroaderFresh",
   "restoreBroader",
   "bindBroaderAfterNo",
+  "bindMarkFreshRoot",
+  "bindMarkFreshTopic",
+  "bindMarkSecondAuthorRoot",
+  "bindMarkSecondAuthorTopic",
+  "restoreMark",
+  "bindMarkNumberChange",
+  "bindMarkAfterNo",
 ];
 const UNBIND_ROWS: readonly BindRow[] = [
   "unbindHead",
@@ -326,6 +403,11 @@ const UNBIND_ROWS: readonly BindRow[] = [
   "unbindProperty",
   "unbindSame",
   "unbindBroader",
+  "unbindMarkLoneRoot",
+  "unbindMarkLoneTopic",
+  "unbindMarkLoneSecondAuthorRoot",
+  "unbindMarkLoneSecondAuthorTopic",
+  "unbindMark",
 ];
 const RELEASE_ROWS: readonly BindRow[] = [
   "releaseHead",
@@ -334,6 +416,7 @@ const RELEASE_ROWS: readonly BindRow[] = [
   "releaseProperty",
   "releaseSame",
   "releaseBroader",
+  "releaseMark",
 ];
 /** Rows that are never a first statement: the author's head at the position already exists. */
 const LATER_ROWS: ReadonlySet<BindRow> = new Set<BindRow>([
@@ -356,6 +439,10 @@ const LATER_ROWS: ReadonlySet<BindRow> = new Set<BindRow>([
   "bindSameAfterNo",
   "restoreBroader",
   "bindBroaderAfterNo",
+  "unbindMark",
+  "restoreMark",
+  "bindMarkNumberChange",
+  "bindMarkAfterNo",
 ]);
 /** Later statements that are re-binds (a BIND on a BOUND head): the work model's re-bind row, and no long tier. */
 const REBIND_ROWS: ReadonlySet<BindRow> = new Set<BindRow>([
@@ -363,6 +450,7 @@ const REBIND_ROWS: ReadonlySet<BindRow> = new Set<BindRow>([
   "bindFolderRebind",
   "bindTagNumberChange",
   "bindPropertyRebind",
+  "bindMarkNumberChange",
 ]);
 const NEW_PLACE_ROWS: ReadonlySet<BindRow> = new Set<NewPlaceRow>([
   "unbindTag",
@@ -375,6 +463,11 @@ const NEW_PLACE_ROWS: ReadonlySet<BindRow> = new Set<NewPlaceRow>([
   "restoreFolder",
   "bindFolderRebind",
   "bindFolderAfterNo",
+  "unbindMark",
+  "releaseMark",
+  "restoreMark",
+  "bindMarkNumberChange",
+  "bindMarkAfterNo",
 ]);
 const LONG_ROWS: ReadonlySet<BindRow> = new Set<LongRow>([
   "unbindTag",
@@ -397,6 +490,10 @@ const LONG_ROWS: ReadonlySet<BindRow> = new Set<LongRow>([
   "releaseBroader",
   "restoreBroader",
   "bindBroaderAfterNo",
+  "unbindMark",
+  "releaseMark",
+  "restoreMark",
+  "bindMarkAfterNo",
 ]);
 
 export interface PlannedAction {
@@ -418,8 +515,16 @@ export interface PlannedAction {
    * `expectedRevision`, which the kernel checks exactly.
    */
   bindRow?: BindRow;
-  /** For a first TAG statement: the per-level terms it pays at its topic's proper ancestors (tagLists). */
+  /** For a first TAG statement: the per-level terms it pays at its topic's proper ancestors (lists.rollUps). */
   levels?: Readonly<Partial<Record<TagLevel, number>>>;
+  /**
+   * The list terms this action adds beyond its row (efs-gas-model/4; gas-plan.mjs `lists`). For a first TAG, FOLDER or
+   * folder-mark statement: its own and shared lists at its place (firstListsOf) plus, for a tag, the roll-ups that open
+   * a word; absent on such a statement, its place's lists are taken as unread (firstListsOf(), the dearest start). For
+   * a new topic/1 PUBLISH: its two reference lists; absent, unread. Never the record lists, which the split reckons
+   * per publication.
+   */
+  lists?: ListTerms;
   /** Consecutive actions with the same group id are kept in one publication. */
   group?: number;
   /**
@@ -529,23 +634,92 @@ function tierKey(row: BindRow, later: boolean, firstAtPlace: boolean): BindRow |
   return row;
 }
 
+/** The word Type's shape (gas/model.json wordRule.shape): its bytes add the word rule's terms. */
+const WORD_SHAPE = "topic-word/1";
+/** The Type whose new records append to their reference lists (gas/model.json lists.records.referenceLists). */
+const REFERENCE_LIST_TYPE = "topic/1";
+/** Purposes whose first statements append to the author's own list and the shared list at the place. */
+const FIRST_LIST_PURPOSES: ReadonlySet<string> = new Set([
+  PURPOSES.tag,
+  PURPOSES.folder,
+  PURPOSES.childMark,
+]);
 /**
- * The model's gas for one action (without the per-publication terms). `firstAtPlace` (for a later statement): no
- * earlier later statement of the same publication is at its place (purpose, subject); omitted, true, the dearer
- * reading. modelGas and publicationGas work it out for each action of the list they price. A later statement is
- * corrected for its own position in its binding (historyWordAdds).
+ * A scalar that may make the word rule take a segment apart (gas-plan.mjs NOT_PLAIN; gas/model.json wordRule.plain):
+ * a combining mark, a conjoining jamo vowel or trailing consonant, U+16D67 or U+16D68, or a scalar this engine does not
+ * assign (Cn), so an engine older than the chain's Unicode never classes a mark it does not know as plain. Planning
+ * only: a word it misjudges is priced by its bytes' upper bound, never below it.
+ */
+const NOT_PLAIN = /[\p{M}\p{Cn}\u1160-\u11FF\uD7B0-\uD7FF\u{16D67}\u{16D68}]/u;
+
+/** The sum of list-term counts at a table's prices. */
+function listGas(m: GasConstants, t: ListTerms | undefined): number {
+  let g = 0;
+  for (const [k, n] of Object.entries(t ?? {})) g += m.lists[k as ListTerm] * (n ?? 0);
+  return g;
+}
+
+/**
+ * What a topic-word/1 body's bytes cost in the word rule (gas-plan.mjs wordRuleCost with wordOf): perByte × bytes; for
+ * a word with a byte outside ASCII also wideFixed, plus wideScalar × its scalars outside ASCII + wideAscii × its ASCII
+ * bytes when the word is plain, else wideByteBound × all its bytes.
+ */
+export function wordRuleGas(m: GasConstants, body: Hex): number {
+  const b = hexToBytes(body);
+  const w = m.wordRule;
+  let ascii = 0;
+  let scalars = 0;
+  for (const x of b) {
+    if (x < 0x80) ascii++;
+    else if (x >= 0xc0) scalars++;
+  }
+  let g = w.perByte * b.length;
+  if (scalars === 0) return g;
+  const text = utf8DecodeStrict(b);
+  const plain = text !== undefined && !NOT_PLAIN.test(text);
+  g +=
+    w.wideFixed +
+    (plain ? w.wideScalar * scalars + w.wideAscii * ascii : w.wideByteBound * b.length);
+  return g;
+}
+
+/** The gas of a new record of `shape` with `body`, its word and reference-list terms included. */
+function publishNewGas(a: PlannedAction, m: GasConstants, shape: string, base: number): number {
+  const n = bodyLen(a.body);
+  let g = base + m.perWord * Math.ceil(n / 32) + m.perByte * n;
+  if (shape === WORD_SHAPE) g += wordRuleGas(m, a.body);
+  if (shape.split(" ")[0] === REFERENCE_LIST_TYPE)
+    g += listGas(
+      m,
+      a.lists ?? addLists(appendsOf("posting", undefined), appendsOf("posting", undefined)),
+    );
+  else g += listGas(m, a.lists);
+  return g;
+}
+
+/**
+ * The model's gas for one action (without the per-publication terms and the record lists, which publicationGas and
+ * modelGas add). `firstAtPlace` (for a later statement): no earlier later statement of the same publication is at its
+ * place (purpose, subject); omitted, true, the dearer reading. modelGas and publicationGas work it out for each action
+ * of the list they price. A later statement is corrected for its own position in its binding (historyWordAdds). A
+ * first TAG, FOLDER or folder-mark statement adds its `lists`, or, without them, its place's lists unread.
  */
 export function actionGas(a: PlannedAction, m: GasConstants, firstAtPlace = true): number {
   const k = a.action.kind;
   if (k === ACTION.PUBLISH) {
-    if (a.exists) return m.publishExisting;
+    if (a.exists) return m.publishExisting + listGas(m, a.lists);
+    const known = a.shape !== undefined ? m.publishNew[a.shape] : undefined;
+    if (a.shape !== undefined && known !== undefined) return publishNewGas(a, m, a.shape, known);
+    // an unknown shape: the dearest any shape could cost with this body (a word only while the body could be one)
     const n = bodyLen(a.body);
-    const base =
-      (a.shape !== undefined ? m.publishNew[a.shape] : undefined) ??
-      Math.max(0, ...Object.values(m.publishNew));
-    return base + m.perWord * Math.ceil(n / 32) + m.perByte * n;
+    return Math.max(
+      0,
+      ...Object.entries(m.publishNew)
+        .filter(([shape]) => shape !== WORD_SHAPE || n <= TOPICS.wordMax)
+        .map(([shape, base]) => publishNewGas(a, m, shape, base)),
+    );
   }
-  if (k === ACTION.REUSE) return m.reuse;
+  if (k === ACTION.REUSE) return m.reuse + listGas(m, a.lists);
   if (k === ACTION.CREATE) return m.create;
   if (k === ACTION.WITHDRAW) return m.withdraw;
   if (isBindLike(k)) {
@@ -568,10 +742,40 @@ export function actionGas(a: PlannedAction, m: GasConstants, firstAtPlace = true
           );
     for (const [level, n] of Object.entries(a.levels ?? {}))
       g += m.tagLevel[level as TagLevel] * (n ?? 0);
-    return g;
+    const unreadPlace =
+      !later && k !== ACTION.RELEASE && FIRST_LIST_PURPOSES.has(a.action.purpose.toLowerCase());
+    return g + listGas(m, a.lists ?? (unreadPlace ? firstListsOf() : undefined));
   }
   // an unknown kind: priced high, never zero
   return Math.max(m.create, ...BIND_ROWS.map((r) => m[r]), ...UNBIND_ROWS.map((r) => m[r]));
+}
+
+/**
+ * The record lists of a publication (gas/model.json lists.records; gas-plan.mjs withRecordLists, every count unread):
+ * every PUBLISH and REUSE appends to the author's record list and its Type's, and a new record also to its Type's list
+ * of distinct records. The terms of each list are charged on the first action that appends to it: the result is each
+ * action's extra gas. A record's Type is its `typeId`, else its shape's first word; without either, its own list.
+ */
+function recordListGases(actions: readonly PlannedAction[], m: GasConstants): number[] {
+  const lists = new Map<string, { first: number; n: number }>();
+  const note = (name: string, i: number) => {
+    const l = lists.get(name) ?? { first: i, n: 0 };
+    l.n++;
+    lists.set(name, l);
+  };
+  actions.forEach((a, i) => {
+    const k = a.action.kind;
+    if (k !== ACTION.PUBLISH && k !== ACTION.REUSE) return;
+    const id = a.action.typeId.toLowerCase();
+    const type = /^0x0+$/.test(id) ? (a.shape?.split(" ")[0] ?? `#${i}`) : id;
+    note("byAuthor", i);
+    note(`byType ${type}`, i);
+    if (k === ACTION.PUBLISH && !a.exists) note(`distinct ${type}`, i);
+  });
+  const out = actions.map(() => 0);
+  for (const l of lists.values())
+    out[l.first] = (out[l.first] as number) + listGas(m, appendsOf("posting", undefined, l.n));
+  return out;
 }
 
 const rows = (k: number): readonly BindRow[] =>
@@ -610,7 +814,8 @@ const placeOf = (a: PlannedAction): string =>
 /** Each action's model gas in order, each later statement priced first at its place or not, within this list. */
 function actionGases(actions: readonly PlannedAction[], m: GasConstants): number[] {
   const at = firstAtPlaces(actions);
-  return actions.map((a, i) => actionGas(a, m, at[i]));
+  const records = recordListGases(actions, m);
+  return actions.map((a, i) => actionGas(a, m, at[i]) + (records[i] as number));
 }
 
 /** For each action, whether it is the first later statement at its place in the list (true for every other action). */
@@ -1059,10 +1264,79 @@ export function budgetOf(txGasCap: bigint, headroom = 0.15): number {
   return Number((txGasCap * BigInt(100 - percent)) / 100n);
 }
 
-/** `tagLists.priceAsNew`: whether a roll-up list holding `entries` entries is priced as a new list. */
-export function priceAsNew(entries: number): boolean {
-  const r = GAS_TAG_LISTS.priceAsNew;
-  return (r.entries as readonly number[]).includes(entries) || entries % r.entriesMultipleOf === 0;
+/** A list's kind (gas/model.json lists): a posting list, or an author's own list at a place (the bitmap store). */
+export type ListKind = "posting" | "own";
+
+/**
+ * The state of a list's next append from its count before (gas-plan.mjs listState): "new" (the list is empty), "open"
+ * (the append opens a storage word) or "inside".
+ */
+export function listState(kind: ListKind, entries: number): "new" | "open" | "inside" {
+  if (!Number.isInteger(entries) || entries < 0)
+    throw new EfsFault("INVARIANT", `a list count is a non-negative integer, not ${entries}`);
+  const r = GAS_LISTS[kind];
+  if ((r.new as readonly number[]).includes(entries)) return "new";
+  const o = r.open;
+  if ((o.entries as readonly number[]).includes(entries)) return "open";
+  if (o.entriesMultipleOf > 0 && entries % o.entriesMultipleOf === 0) return "open";
+  if (
+    o.entriesModulo > 0 &&
+    (o.remainders as readonly number[]).includes(entries % o.entriesModulo)
+  )
+    return "open";
+  return "inside";
+}
+
+/**
+ * The list terms of `n` appends, one after another, to one list holding `start` entries before the first
+ * (gas-plan.mjs appendsOf, without a constants table: the reference's rule for its shared verdicts). A count not read
+ * (`start` undefined) is priced at the dearest start: from one entry (the first append opens a word) when the count `n`
+ * itself opens a word, else from an empty list (gas/model.json lists.unread).
+ */
+export function appendsOf(kind: ListKind, start: number | undefined, n = 1): ListTerms {
+  if (n === 0) return {};
+  const from = (s0: number): ListTerms => {
+    const t: Partial<Record<ListTerm, number>> = {};
+    for (let j = 0; j < n; j++) {
+      const st = listState(kind, s0 + j);
+      if (st === "inside") continue;
+      const k: ListTerm = `${kind}${st === "new" ? "New" : "Open"}`;
+      t[k] = (t[k] ?? 0) + 1;
+    }
+    return t;
+  };
+  if (start !== undefined) return from(start);
+  return listState(kind, n) === "open" ? from(1) : from(0);
+}
+
+/** Sums list-term counts (gas-plan.mjs addLists). */
+export function addLists(...terms: (ListTerms | undefined)[]): ListTerms {
+  const out: Partial<Record<ListTerm, number>> = {};
+  for (const t of terms)
+    for (const [k, n] of Object.entries(t ?? {}))
+      if (n) out[k as ListTerm] = (out[k as ListTerm] ?? 0) + n;
+  return out;
+}
+
+/**
+ * The list terms of one first TAG, FOLDER or folder-mark statement (either sign; gas-plan.mjs firstListsOf): `own` =
+ * the author's own list at the place before it (TopicLookupReader.entryCount(author, purpose, place, below = false)),
+ * `shared` = the place's shared count (placeCount(purpose, place, below = false).filings), null when the statement files
+ * nothing there (a first "not this" at a position another author stated). Both counts include the publication's own
+ * earlier first statements at that place. A count left out is unread: the dearest start.
+ */
+export function firstListsOf(own?: number, shared?: number | null): ListTerms {
+  return addLists(appendsOf("own", own), shared === null ? {} : appendsOf("posting", shared));
+}
+
+/**
+ * One roll-up level of a first TAG statement (gas/model.json lists.rollUps; gas-plan.mjs rollUpsOf): a roll-up list
+ * holding `count` entries is priced `…New` when empty, else `…Existing`, plus one lists.postingOpen when its append
+ * opens a word.
+ */
+export function rollUpOf(count: number): { level: "New" | "Existing"; opens: number } {
+  const st = listState("posting", count);
+  return { level: st === "new" ? "New" : "Existing", opens: st === "open" ? 1 : 0 };
 }
 
 /**

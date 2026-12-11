@@ -117,7 +117,7 @@ error E_SUCCESSOR(uint8 code); // none: 1 codehash 2 controller field 3 owner 4 
 error E_RETIRED(); // none
 error E_CANARY(uint8 lane); // none
 error E_GENESIS(uint8 step); // none: 0 already run 1 limits hash 2 controller address 3 registry proxy address 4 ledger proxy address 5..8 post-checks 9 implementation codehash 10 initcode hash 11 creation failed
-error E_DEPLOYER(uint8 step); // none: 0 already run 1 plan hash 2 store or reads-contract address 3 generation address 4 generation ledger
+error E_DEPLOYER(uint8 step); // none: 0 already run 1 plan hash 2 store or reads-contract address 3 generation address 4 generation ledger 5 creation code hash
 
 // ---- reader directory (design §5.13) ----------------------------------------------------------------------
 error E_READER(address reader, uint8 code); // none: 1 already listed 2 names another ledger 3 malformed reply 4 list full

@@ -54,10 +54,14 @@ export type {
   GasModel,
   GasPlan,
   KernelQuote,
+  ListKind,
+  ListTerm,
+  ListTerms,
   PlannedAction,
   SplitOptions,
   SplitPart,
   SplitResult,
+  WordRuleTerms,
 } from "./split.js";
 export {
   actionGas,

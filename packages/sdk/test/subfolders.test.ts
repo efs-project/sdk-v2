@@ -152,11 +152,21 @@ describe("folder marks: the writers' statements and rows, against the vectors", 
     for (const r of v.pricing.rows) {
       const hs = heads[r.headBefore];
       expect(hs, r.headBefore).toBeDefined();
-      for (const h of hs ?? [])
+      for (const h of hs ?? []) {
         expect(markRow(kindOf(r.statement), h), r.statement).toEqual({
           row: r.row,
           first: r.first,
         });
+        // a first statement's row by where it is: under the root, and after another author (efs-gas-model/4)
+        const at = r as { atRoot?: string; secondAuthor?: string; secondAuthorAtRoot?: string };
+        if (r.first) {
+          expect(markRow(kindOf(r.statement), h, { atRoot: true }).row).toBe(at.atRoot);
+          expect(markRow(kindOf(r.statement), h, { secondAuthor: true }).row).toBe(at.secondAuthor);
+          expect(markRow(kindOf(r.statement), h, { atRoot: true, secondAuthor: true }).row).toBe(
+            at.secondAuthorAtRoot,
+          );
+        } else expect(at.atRoot).toBeUndefined();
+      }
     }
   });
 

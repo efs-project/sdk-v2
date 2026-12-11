@@ -1,25 +1,26 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "efs-gas-model/3",
-  "title": "efs-gas-model/3 — a per-action gas model of one native-lane publication",
-  "description": "Written by tools/gas-model.mjs from test/integration/GasModel.t.sol. gas(publication) = fixed + Σ cost(action); PUBLISH new = publishNew[shape] + perWord·ceil(n/32) + perByte·n; a first TAG on an n-word topic adds tagLevel terms per proper ancestor. Planning only: eth_estimateGas stays the authority before sending. Includes the 21,000 intrinsic cost and the call's calldata (the measured publications are transactions of their own; the model's note); excludes refunds. profiles.<schedule>.floor carries the kernel's index-floor quote inputs and the kernel's own share (design §10.4); planning the rule a planner sizes a publication by: max(E, V) ≤ floor(txGasCap × (100 − headroomPercent) / 100). Since efs-gas-model/3 every per-pair figure is keyed by (target, schedule) pair, \"<target>/<schedule>\" (tools/targets.mjs PAIRS: prague/prague, prague/amsterdam, shanghai/shanghai): profiles, planning.txGasCapBySchedule, reads.schedules. targetDelta compares the shanghai target with the default one.",
+  "$id": "efs-gas-model/4",
+  "title": "efs-gas-model/4 — a per-action gas model of one native-lane publication",
+  "description": "Written by tools/gas-model.mjs from test/integration/GasModel.t.sol. gas(publication) = fixed + Σ cost(action); PUBLISH new = publishNew[shape] + perWord·ceil(n/32) + perByte·n; a first TAG on an n-word topic adds tagLevel terms per proper ancestor; an append to an empty list or one that opens a word adds a constants.lists term (the top-level lists); a topic-word/1 word adds constants.wordRule terms for its bytes (the top-level wordRule). Planning only: eth_estimateGas stays the authority before sending. Includes the 21,000 intrinsic cost and the call's calldata (the measured publications are transactions of their own; the model's note); excludes refunds. profiles.<schedule>.floor carries the kernel's index-floor quote inputs and the kernel's own share (design §10.4); planning the rule a planner sizes a publication by: max(E, V) ≤ floor(txGasCap × (100 − headroomPercent) / 100). Since efs-gas-model/3 every per-pair figure is keyed by (target, schedule) pair, \"<target>/<schedule>\" (tools/targets.mjs PAIRS: prague/prague, prague/amsterdam, shanghai/shanghai): profiles, planning.txGasCapBySchedule, reads.schedules. targetDelta compares the shanghai target with the default one. Since efs-gas-model/4: the folder-mark rows, constants.lists with the top-level lists rule (it replaces tagLists), and constants.wordRule with the top-level wordRule.",
   "type": "object",
   "required": [
     "schema",
     "note",
     "method",
     "planning",
-    "tagLists",
+    "lists",
     "laterLists",
     "laterRows",
     "profiles",
     "source",
     "targetDelta",
-    "reads"
+    "reads",
+    "wordRule"
   ],
   "properties": {
     "schema": {
-      "const": "efs-gas-model/3"
+      "const": "efs-gas-model/4"
     },
     "note": {
       "type": "string"
@@ -36,7 +37,9 @@
         "laterProbe",
         "tagLevels",
         "pairs",
-        "pairKey"
+        "pairKey",
+        "lists",
+        "wordRule"
       ]
     },
     "profiles": {
@@ -64,7 +67,8 @@
             "maximaExcludeStates",
             "midList",
             "maxMidListOverErrorPercent",
-            "maxMidListOverErrorComposite"
+            "maxMidListOverErrorComposite",
+            "wideWords"
           ],
           "properties": {
             "guard": {
@@ -214,7 +218,35 @@
                 "first",
                 "laterProbe",
                 "firstWriteSurcharge",
-                "tagLevel"
+                "tagLevel",
+                "bindMarkFreshRoot",
+                "bindMarkFreshTopic",
+                "bindMarkSecondAuthorRoot",
+                "bindMarkSecondAuthorTopic",
+                "unbindMarkLoneRoot",
+                "unbindMarkLoneTopic",
+                "unbindMarkLoneSecondAuthorRoot",
+                "unbindMarkLoneSecondAuthorTopic",
+                "bindMarkNumberChange",
+                "unbindMark",
+                "releaseMark",
+                "restoreMark",
+                "bindMarkAfterNo",
+                "unbindMarkNewPlace",
+                "releaseMarkNewPlace",
+                "restoreMarkNewPlace",
+                "bindMarkNumberChangeNewPlace",
+                "bindMarkAfterNoNewPlace",
+                "unbindMarkLongNewPlace",
+                "unbindMarkLongSamePlace",
+                "releaseMarkLongNewPlace",
+                "releaseMarkLongSamePlace",
+                "restoreMarkLongNewPlace",
+                "restoreMarkLongSamePlace",
+                "bindMarkAfterNoLongNewPlace",
+                "bindMarkAfterNoLongSamePlace",
+                "lists",
+                "wordRule"
               ],
               "properties": {
                 "fixed": {
@@ -372,6 +404,47 @@
                 },
                 "restoreBroader": {
                   "type": "integer"
+                },
+                "lists": {
+                  "type": "object",
+                  "description": "The list terms (method.lists): what an append to an empty list (ownNew, postingNew) and one that opens a word (ownOpen, postingOpen) cost beyond an append inside a word, in the author's own list at a place (own) and in a list of the posting store (posting). Every row that appends to a list is measured inside a word.",
+                  "required": [
+                    "ownNew",
+                    "ownOpen",
+                    "postingNew",
+                    "postingOpen"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "wordRule": {
+                  "type": "object",
+                  "description": "A topic-word/1 word's bytes in the word rule (method.wordRule): perByte for every byte of every word; for a word with a byte outside ASCII, wideFixed once and wideScalar a scalar outside ASCII + wideAscii an ASCII byte (a plain word) or wideByteBound a byte (every other word). The wide terms are upper bounds.",
+                  "required": [
+                    "perByte",
+                    "wideFixed",
+                    "wideScalar",
+                    "wideAscii",
+                    "wideByteBound"
+                  ],
+                  "properties": {
+                    "perByte": {
+                      "type": "number"
+                    },
+                    "wideFixed": {
+                      "type": "integer"
+                    },
+                    "wideScalar": {
+                      "type": "integer"
+                    },
+                    "wideAscii": {
+                      "type": "integer"
+                    },
+                    "wideByteBound": {
+                      "type": "integer"
+                    }
+                  }
                 }
               }
             },
@@ -405,9 +478,17 @@
                       "longLists",
                       "beyondClaim",
                       "midList",
-                      "guarded"
+                      "guarded",
+                      "wideWords"
                     ],
                     "description": "The state the composite is measured in: the author's lists at the positions it touches are new (listsNew) or already hold entries (listsExist, the ordinary case); for later statements: at distinct places with the author's lists at most laterLists.shortTierMaxEntries long (acrossPlaces), at entry 48 of a 49-entry list, alone in its bits word (acrossPlacesBitsWord), in lists longer than the short tier and shorter than the claim (withinClaim), in lists of laterLists.claimEntries + 1 entries (longLists, the floor's claim), or in longer lists (beyondClaim: reported with its errors, excluded from the stated maxima and from the 15% bound, maximaExcludeStates)."
+                  },
+                  "lists": {
+                    "type": "object",
+                    "description": "The publication's list facts as the suite read them from the chain: how many of its appends land on an empty list or open a word (the counts of constants.lists its prediction adds).",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
                   }
                 },
                 "required": [
@@ -562,7 +643,9 @@
                     "first",
                     "laterProbe",
                     "firstWriteSurcharge",
-                    "tagLevel"
+                    "tagLevel",
+                    "lists",
+                    "wordRule"
                   ]
                 }
               }
@@ -607,6 +690,20 @@
                   ]
                 }
               }
+            },
+            "wideWords": {
+              "type": "object",
+              "description": "The words priced by an upper bound (state wideWords): their over-prediction, stated on its own.",
+              "required": [
+                "note",
+                "composites",
+                "maxOverErrorPercent",
+                "maxOverErrorComposite",
+                "maxOverGas",
+                "maxOverGasComposite",
+                "minOverGas",
+                "minOverGasComposite"
+              ]
             }
           }
         },
@@ -638,7 +735,8 @@
             "maxMidListOverErrorPercent",
             "maxMidListOverErrorComposite",
             "maxMidListOverExecutionErrorPercent",
-            "maxMidListOverExecutionErrorComposite"
+            "maxMidListOverExecutionErrorComposite",
+            "wideWords"
           ],
           "properties": {
             "guard": {
@@ -730,7 +828,8 @@
                       "longLists",
                       "beyondClaim",
                       "midList",
-                      "guarded"
+                      "guarded",
+                      "wideWords"
                     ],
                     "description": "The state the composite is measured in: the author's lists at the positions it touches are new (listsNew) or already hold entries (listsExist, the ordinary case); for later statements: at distinct places with the author's lists at most laterLists.shortTierMaxEntries long (acrossPlaces), at entry 48 of a 49-entry list, alone in its bits word (acrossPlacesBitsWord), in lists longer than the short tier and shorter than the claim (withinClaim), in lists of laterLists.claimEntries + 1 entries (longLists, the floor's claim), or in longer lists (beyondClaim: reported with its errors, excluded from the stated maxima and from the 15% bound, maximaExcludeStates)."
                   },
@@ -745,6 +844,13 @@
                   "executionErrorPercent": {
                     "type": "number",
                     "description": "(predictedExecutionGas − measuredExecutionGas) / measuredExecutionGas × 100, two decimals: the composite's error on execution gas, the gas the 2^24 cap counts on this schedule."
+                  },
+                  "lists": {
+                    "type": "object",
+                    "description": "The publication's list facts as the suite read them from the chain: how many of its appends land on an empty list or open a word (the counts of constants.lists its prediction adds).",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
                   }
                 },
                 "required": [
@@ -924,7 +1030,9 @@
                     "first",
                     "laterProbe",
                     "firstWriteSurcharge",
-                    "tagLevel"
+                    "tagLevel",
+                    "lists",
+                    "wordRule"
                   ]
                 }
               }
@@ -969,6 +1077,96 @@
                   ]
                 }
               }
+            },
+            "wideWords": {
+              "type": "object",
+              "description": "The words priced by an upper bound (state wideWords): their over-prediction, stated on its own.",
+              "required": [
+                "note",
+                "composites",
+                "maxOverErrorPercent",
+                "maxOverErrorComposite",
+                "maxOverGas",
+                "maxOverGasComposite",
+                "minOverGas",
+                "minOverGasComposite"
+              ]
+            },
+            "constants": {
+              "type": "object",
+              "required": [
+                "bindMarkFreshRoot",
+                "bindMarkFreshTopic",
+                "bindMarkSecondAuthorRoot",
+                "bindMarkSecondAuthorTopic",
+                "unbindMarkLoneRoot",
+                "unbindMarkLoneTopic",
+                "unbindMarkLoneSecondAuthorRoot",
+                "unbindMarkLoneSecondAuthorTopic",
+                "bindMarkNumberChange",
+                "unbindMark",
+                "releaseMark",
+                "restoreMark",
+                "bindMarkAfterNo",
+                "unbindMarkNewPlace",
+                "releaseMarkNewPlace",
+                "restoreMarkNewPlace",
+                "bindMarkNumberChangeNewPlace",
+                "bindMarkAfterNoNewPlace",
+                "unbindMarkLongNewPlace",
+                "unbindMarkLongSamePlace",
+                "releaseMarkLongNewPlace",
+                "releaseMarkLongSamePlace",
+                "restoreMarkLongNewPlace",
+                "restoreMarkLongSamePlace",
+                "bindMarkAfterNoLongNewPlace",
+                "bindMarkAfterNoLongSamePlace",
+                "lists",
+                "wordRule"
+              ],
+              "properties": {
+                "lists": {
+                  "type": "object",
+                  "description": "The list terms (method.lists): what an append to an empty list (ownNew, postingNew) and one that opens a word (ownOpen, postingOpen) cost beyond an append inside a word, in the author's own list at a place (own) and in a list of the posting store (posting). Every row that appends to a list is measured inside a word.",
+                  "required": [
+                    "ownNew",
+                    "ownOpen",
+                    "postingNew",
+                    "postingOpen"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "wordRule": {
+                  "type": "object",
+                  "description": "A topic-word/1 word's bytes in the word rule (method.wordRule): perByte for every byte of every word; for a word with a byte outside ASCII, wideFixed once and wideScalar a scalar outside ASCII + wideAscii an ASCII byte (a plain word) or wideByteBound a byte (every other word). The wide terms are upper bounds.",
+                  "required": [
+                    "perByte",
+                    "wideFixed",
+                    "wideScalar",
+                    "wideAscii",
+                    "wideByteBound"
+                  ],
+                  "properties": {
+                    "perByte": {
+                      "type": "number"
+                    },
+                    "wideFixed": {
+                      "type": "integer"
+                    },
+                    "wideScalar": {
+                      "type": "integer"
+                    },
+                    "wideAscii": {
+                      "type": "integer"
+                    },
+                    "wideByteBound": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
             }
           }
         },
@@ -992,7 +1190,8 @@
             "midList",
             "maxMidListOverErrorPercent",
             "maxMidListOverErrorComposite",
-            "plannedAtCaps"
+            "plannedAtCaps",
+            "wideWords"
           ],
           "properties": {
             "guard": {
@@ -1142,7 +1341,35 @@
                 "first",
                 "laterProbe",
                 "firstWriteSurcharge",
-                "tagLevel"
+                "tagLevel",
+                "bindMarkFreshRoot",
+                "bindMarkFreshTopic",
+                "bindMarkSecondAuthorRoot",
+                "bindMarkSecondAuthorTopic",
+                "unbindMarkLoneRoot",
+                "unbindMarkLoneTopic",
+                "unbindMarkLoneSecondAuthorRoot",
+                "unbindMarkLoneSecondAuthorTopic",
+                "bindMarkNumberChange",
+                "unbindMark",
+                "releaseMark",
+                "restoreMark",
+                "bindMarkAfterNo",
+                "unbindMarkNewPlace",
+                "releaseMarkNewPlace",
+                "restoreMarkNewPlace",
+                "bindMarkNumberChangeNewPlace",
+                "bindMarkAfterNoNewPlace",
+                "unbindMarkLongNewPlace",
+                "unbindMarkLongSamePlace",
+                "releaseMarkLongNewPlace",
+                "releaseMarkLongSamePlace",
+                "restoreMarkLongNewPlace",
+                "restoreMarkLongSamePlace",
+                "bindMarkAfterNoLongNewPlace",
+                "bindMarkAfterNoLongSamePlace",
+                "lists",
+                "wordRule"
               ],
               "properties": {
                 "fixed": {
@@ -1300,6 +1527,47 @@
                 },
                 "restoreBroader": {
                   "type": "integer"
+                },
+                "lists": {
+                  "type": "object",
+                  "description": "The list terms (method.lists): what an append to an empty list (ownNew, postingNew) and one that opens a word (ownOpen, postingOpen) cost beyond an append inside a word, in the author's own list at a place (own) and in a list of the posting store (posting). Every row that appends to a list is measured inside a word.",
+                  "required": [
+                    "ownNew",
+                    "ownOpen",
+                    "postingNew",
+                    "postingOpen"
+                  ],
+                  "additionalProperties": {
+                    "type": "integer"
+                  }
+                },
+                "wordRule": {
+                  "type": "object",
+                  "description": "A topic-word/1 word's bytes in the word rule (method.wordRule): perByte for every byte of every word; for a word with a byte outside ASCII, wideFixed once and wideScalar a scalar outside ASCII + wideAscii an ASCII byte (a plain word) or wideByteBound a byte (every other word). The wide terms are upper bounds.",
+                  "required": [
+                    "perByte",
+                    "wideFixed",
+                    "wideScalar",
+                    "wideAscii",
+                    "wideByteBound"
+                  ],
+                  "properties": {
+                    "perByte": {
+                      "type": "number"
+                    },
+                    "wideFixed": {
+                      "type": "integer"
+                    },
+                    "wideScalar": {
+                      "type": "integer"
+                    },
+                    "wideAscii": {
+                      "type": "integer"
+                    },
+                    "wideByteBound": {
+                      "type": "integer"
+                    }
+                  }
                 }
               }
             },
@@ -1333,9 +1601,17 @@
                       "longLists",
                       "beyondClaim",
                       "midList",
-                      "guarded"
+                      "guarded",
+                      "wideWords"
                     ],
                     "description": "The state the composite is measured in: the author's lists at the positions it touches are new (listsNew) or already hold entries (listsExist, the ordinary case); for later statements: at distinct places with the author's lists at most laterLists.shortTierMaxEntries long (acrossPlaces), at entry 48 of a 49-entry list, alone in its bits word (acrossPlacesBitsWord), in lists longer than the short tier and shorter than the claim (withinClaim), in lists of laterLists.claimEntries + 1 entries (longLists, the floor's claim), or in longer lists (beyondClaim: reported with its errors, excluded from the stated maxima and from the 15% bound, maximaExcludeStates)."
+                  },
+                  "lists": {
+                    "type": "object",
+                    "description": "The publication's list facts as the suite read them from the chain: how many of its appends land on an empty list or open a word (the counts of constants.lists its prediction adds).",
+                    "additionalProperties": {
+                      "type": "integer"
+                    }
                   }
                 },
                 "required": [
@@ -1490,7 +1766,9 @@
                     "first",
                     "laterProbe",
                     "firstWriteSurcharge",
-                    "tagLevel"
+                    "tagLevel",
+                    "lists",
+                    "wordRule"
                   ]
                 }
               }
@@ -1546,6 +1824,20 @@
                   "shapes"
                 ]
               }
+            },
+            "wideWords": {
+              "type": "object",
+              "description": "The words priced by an upper bound (state wideWords): their over-prediction, stated on its own.",
+              "required": [
+                "note",
+                "composites",
+                "maxOverErrorPercent",
+                "maxOverErrorComposite",
+                "maxOverGas",
+                "maxOverGasComposite",
+                "minOverGas",
+                "minOverGasComposite"
+              ]
             }
           }
         }
@@ -1773,37 +2065,6 @@
         }
       }
     },
-    "tagLists": {
-      "type": "object",
-      "description": "When a roll-up list's next append is priced as new (tagLevel.mineNew / sharedNew): entries ∈ priceAsNew.entries or entries % priceAsNew.entriesMultipleOf == 0.",
-      "required": [
-        "priceAsNew",
-        "note"
-      ],
-      "properties": {
-        "priceAsNew": {
-          "type": "object",
-          "required": [
-            "entries",
-            "entriesMultipleOf"
-          ],
-          "properties": {
-            "entries": {
-              "type": "array",
-              "items": {
-                "type": "integer"
-              }
-            },
-            "entriesMultipleOf": {
-              "type": "integer"
-            }
-          }
-        },
-        "note": {
-          "type": "string"
-        }
-      }
-    },
     "laterRows": {
       "type": "object",
       "description": "The measured statement position of every later row (tools/gas-plan.mjs historyWordAdds): rows maps a constants name to the head's revision before the measured statement, whether the binding's history list opened a word for it, and for a BIND whether it named the stored target, a new one or a head that never bound; rule says how a planner selects a row from the head view and corrects for another position (the profile's historyWordOpen constant).",
@@ -1930,6 +2191,240 @@
             "worstPercent",
             "worstPercentRow"
           ]
+        }
+      }
+    },
+    "lists": {
+      "type": "object",
+      "description": "Read by the planner with constants.lists (method.lists): the state of a list's next append from its count (new: the count is in new.entries; open: it is in open.entries, a multiple of open.entriesMultipleOf, or count % open.entriesModulo is in open.remainders; otherwise inside a word, no term), which lists an action appends to, and the read of each count. Replaces the tagLists rule of efs-gas-model/3.",
+      "required": [
+        "posting",
+        "own",
+        "firstStatements",
+        "rollUps",
+        "records",
+        "unread",
+        "note"
+      ],
+      "properties": {
+        "posting": {
+          "type": "object",
+          "description": "A list of the posting store: a place's shared list, a roll-up, a record list.",
+          "required": [
+            "new",
+            "open",
+            "constants",
+            "note"
+          ],
+          "properties": {
+            "new": {
+              "type": "object",
+              "required": [
+                "entries"
+              ],
+              "properties": {
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "open": {
+              "type": "object",
+              "properties": {
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "entriesMultipleOf": {
+                  "type": "integer"
+                },
+                "entriesModulo": {
+                  "type": "integer"
+                },
+                "remainders": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "constants": {
+              "type": "object",
+              "required": [
+                "new",
+                "open"
+              ],
+              "properties": {
+                "new": {
+                  "type": "string"
+                },
+                "open": {
+                  "type": "string"
+                }
+              }
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "own": {
+          "type": "object",
+          "description": "An author's own list at a place (the bitmap store).",
+          "required": [
+            "new",
+            "open",
+            "constants",
+            "note"
+          ],
+          "properties": {
+            "new": {
+              "type": "object",
+              "required": [
+                "entries"
+              ],
+              "properties": {
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "open": {
+              "type": "object",
+              "properties": {
+                "entries": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "entriesMultipleOf": {
+                  "type": "integer"
+                },
+                "entriesModulo": {
+                  "type": "integer"
+                },
+                "remainders": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "constants": {
+              "type": "object",
+              "required": [
+                "new",
+                "open"
+              ],
+              "properties": {
+                "new": {
+                  "type": "string"
+                },
+                "open": {
+                  "type": "string"
+                }
+              }
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "firstStatements": {
+          "type": "object",
+          "required": [
+            "purposes",
+            "own",
+            "shared",
+            "notCounted"
+          ],
+          "properties": {
+            "purposes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "own": {
+              "type": "string"
+            },
+            "shared": {
+              "type": "string"
+            },
+            "notCounted": {
+              "type": "string"
+            }
+          }
+        },
+        "rollUps": {
+          "type": "string"
+        },
+        "records": {
+          "type": "object",
+          "required": [
+            "lists",
+            "referenceLists",
+            "note"
+          ],
+          "properties": {
+            "lists": {
+              "type": "string"
+            },
+            "referenceLists": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "note": {
+              "type": "string"
+            }
+          }
+        },
+        "unread": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "wordRule": {
+      "type": "object",
+      "description": "Read by the planner with constants.wordRule (method.wordRule): which words are wide, which wide words are plain, and what counts as a scalar.",
+      "required": [
+        "shape",
+        "wide",
+        "plain",
+        "scalars",
+        "note"
+      ],
+      "properties": {
+        "shape": {
+          "type": "string"
+        },
+        "wide": {
+          "type": "string"
+        },
+        "plain": {
+          "type": "string"
+        },
+        "scalars": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
         }
       }
     }

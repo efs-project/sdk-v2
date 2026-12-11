@@ -203,23 +203,38 @@ export const planFolderMark = async (
   return plan(efs, writer, input.path, input.act, o);
 };
 
-/** The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). */
+/**
+ * The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`; efs-gas-model/4, a mark's
+ * own rows). A first statement's row also depends on where it is: `atRoot` (the parent is the root) and `secondAuthor`
+ * (another author has stated the position: TopicLookupReader.authorCount(position) > 0). Left out, each takes the
+ * dearer reading: a topic parent, and no other author. Its list terms (the author's own and the shared list at the
+ * parent) are left to the split, which takes them as unread when the plan gives none.
+ */
 export function markRow(
   kind: number,
   h: Pick<Head, "state" | "targetKind">,
+  where: { atRoot?: boolean; secondAuthor?: boolean } = {},
 ): {
   row: BindRow;
   first: boolean;
 } {
   const st = headState(h.state);
   if (st === "UNRECOGNIZED") throw new EfsFault("INVARIANT", "a mark priced on an unknown head");
-  if (kind === ACTION.RELEASE) return { row: "releaseProperty", first: false };
-  // A first statement of either sign: the model has no first-"not this" row at PROPERTY; bindPropertyFresh's floor is
-  // the same and its gas covers the measured cost (the vectors' note).
-  if (st === "UNSET") return { row: "bindPropertyFresh", first: true };
-  if (kind === ACTION.UNBIND) return { row: "unbindProperty", first: false };
-  if (st === "BOUND") return { row: "bindPropertyRebind", first: false };
-  return { row: neverBoundHead(h) ? "bindPropertyAfterNo" : "restoreProperty", first: false };
+  if (kind === ACTION.RELEASE) return { row: "releaseMark", first: false };
+  if (st === "UNSET") {
+    const at = where.atRoot ? "Root" : "Topic";
+    const second = where.secondAuthor ? "SecondAuthor" : "";
+    return {
+      row:
+        kind === ACTION.UNBIND
+          ? (`unbindMarkLone${second}${at}` as BindRow)
+          : (`bindMark${second || "Fresh"}${at}` as BindRow),
+      first: true,
+    };
+  }
+  if (kind === ACTION.UNBIND) return { row: "unbindMark", first: false };
+  if (st === "BOUND") return { row: "bindMarkNumberChange", first: false };
+  return { row: neverBoundHead(h) ? "bindMarkAfterNo" : "restoreMark", first: false };
 }
 
 async function plan(
@@ -520,7 +535,9 @@ async function plan(
   }
   const plannedStatements: PlannedAction[] = statements.map((x) => {
     const head = seen.heads.get(x.k) as Head;
-    const { row, first } = markRow(x.action.kind, head);
+    const { row, first } = markRow(x.action.kind, head, {
+      atRoot: (levels[x.k]?.parent as string) === ROOT_PLACE,
+    });
     const snap = seen.snapshots.get(x.k);
     if (guard.on && !snap)
       throw new EfsFault("INVARIANT", "a head this plan writes was not read for its guard");

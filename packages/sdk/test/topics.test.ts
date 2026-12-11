@@ -35,6 +35,16 @@ import {
 const IN = join(import.meta.dirname, "../../../protocol-inputs/contracts/test/vectors");
 const topics = JSON.parse(readFileSync(join(IN, "topics.json"), "utf8"));
 const numbers = JSON.parse(readFileSync(join(IN, "numbers.json"), "utf8"));
+const fold = JSON.parse(readFileSync(join(IN, "fold.json"), "utf8")) as {
+  refusedWord: [number, number][];
+  refusedText: [number, number][];
+};
+const nfc = JSON.parse(readFileSync(join(IN, "nfc.json"), "utf8")) as {
+  nfc: string[];
+  notNfc: string[];
+};
+const isScalar = (c: number) => c >= 0x80 && c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff);
+const inTable = (t: [number, number][], c: number) => t.some(([lo, hi]) => c >= lo && c <= hi);
 const T: TopicTypes = {
   word: topics.typeIds["topic-word/1"],
   path: topics.typeIds["topic/1"],
@@ -86,6 +96,72 @@ describe("the word grammar (TopicProfile.wordRefusal)", () => {
       const r = checkWord(new Uint8Array([0x61, c, 0x61]));
       expect(r.ok, `0x${c.toString(16)}`).toBe(g.wordAscii.includes(String.fromCharCode(c)));
     }
+  });
+});
+
+describe("the refused tables (the raw-text release, contracts 06c8d97)", () => {
+  it("a word refuses exactly fold.json's refusedWord from U+0080 (code 7): each range's ends refused, its neighbours not", () => {
+    for (const [lo, hi] of fold.refusedWord) {
+      for (const c of [lo, hi])
+        expect(checkWord(`a${String.fromCodePoint(c)}`), `U+${c.toString(16)}`).toMatchObject({
+          ok: false,
+          code: 7,
+        });
+      for (const c of [lo - 1, hi + 1])
+        if (isScalar(c) && !inTable(fold.refusedWord, c)) {
+          const r = checkWord(`a${String.fromCodePoint(c)}`);
+          expect(r.ok ? 0 : r.code, `U+${c.toString(16)}`).not.toBe(7);
+        }
+    }
+  });
+  it("a text refuses exactly fold.json's refusedText from U+0080 (C1 code 22, the rest 23), and admits the rest", () => {
+    for (const [lo, hi] of fold.refusedText)
+      for (const c of [lo, hi, lo + ((hi - lo) >> 1)])
+        expect(checkText(`a${String.fromCodePoint(c)}`), `U+${c.toString(16)}`).toMatchObject({
+          ok: false,
+          code: c <= 0x9f ? 22 : 23,
+        });
+    // admitted as written since the release: tab, direction controls, invisibles, tag characters, U+FFFD, private use
+    for (const t of [
+      "a\tb",
+      "a\u202eb",
+      "\u2067x",
+      "a\u200bb",
+      "a\ufeffb",
+      "a\u{e0041}b",
+      "a\ufffdb",
+      "a\ue000b",
+      "a\u0378b",
+    ])
+      expect(checkText(t).ok, JSON.stringify(t)).toBe(true);
+    for (const [t, code] of [
+      ["a\nb", 22],
+      ["a\rb", 22],
+      ["a\u007fb", 22],
+      ["a\u0085b", 22],
+      ["a\u2028b", 23],
+      ["a\ufdd0b", 23],
+      ["a\u{10ffff}b", 23],
+    ] as const)
+      expect(checkText(t), JSON.stringify(t)).toMatchObject({ ok: false, code });
+  });
+  it("a word that is not its own NFC is code 14 (nfc.json), but for words with a mark this engine's Unicode lacks", () => {
+    const unknownToEngine = /\p{Cn}/u;
+    for (const h of nfc.nfc) {
+      const r = checkWord(bytes(h));
+      expect(r.ok ? 0 : r.code, h).not.toBe(14);
+    }
+    const gaps: string[] = [];
+    for (const h of nfc.notNfc) {
+      const r = checkWord(bytes(h));
+      if (r.ok || r.code !== 14) {
+        // the engine's NFC can't see a mark it doesn't assign: the chain refuses the word, the SDK admits it
+        expect(unknownToEngine.test(new TextDecoder().decode(bytes(h))), h).toBe(true);
+        gaps.push(h);
+      }
+    }
+    // Node 24 is Unicode 17.0: 15 words; an engine at 18.0 has none
+    expect(gaps.length).toBeLessThanOrEqual(15);
   });
 });
 

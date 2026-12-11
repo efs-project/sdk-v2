@@ -16,10 +16,13 @@ import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
+  addLists,
   atomicApprovals,
   batchGasOf,
+  firstListsOf,
+  type ListTerms,
   type PlannedAction,
-  priceAsNew,
+  rollUpOf,
   splitPublications,
 } from "../actions/split.js";
 import type { ActionData, EffectView } from "../actions/types.js";
@@ -597,21 +600,34 @@ async function plan(
   const reviews: TagStatementReview[] = [];
   const mineFiled = seen.mineBelow.map(Number);
   const sharedFiled = seen.sharedBelow.map(Number);
+  /**
+   * A first statement's roll-up levels and list terms (gas/model.json lists.rollUps and lists.firstStatements): each
+   * proper ancestor's roll-up (the author's, and the shared one when it files) is new when empty, else existing plus a
+   * postingOpen when its append opens a word, counted as this plan's earlier statements leave it; the place's own and
+   * shared lists are unread (firstListsOf), the shared one left out when the statement files nothing there.
+   */
   const levels = (
     shared: boolean,
-  ): Partial<Record<"mineNew" | "mineExisting" | "sharedNew" | "sharedExisting", number>> => {
+  ): {
+    levels: Partial<Record<"mineNew" | "mineExisting" | "sharedNew" | "sharedExisting", number>>;
+    lists: ListTerms;
+  } => {
     const out: Record<string, number> = {};
+    let opens = 0;
+    const one = (filed: number[], a: number, which: "mine" | "shared") => {
+      const r = rollUpOf(filed[a] ?? 0);
+      out[`${which}${r.level}`] = (out[`${which}${r.level}`] ?? 0) + 1;
+      opens += r.opens;
+      filed[a] = (filed[a] ?? 0) + 1;
+    };
     ancestors.forEach((_, a) => {
-      const m = priceAsNew(mineFiled[a] ?? 0) ? "mineNew" : "mineExisting";
-      out[m] = (out[m] ?? 0) + 1;
-      mineFiled[a] = (mineFiled[a] ?? 0) + 1;
-      if (shared) {
-        const sh = priceAsNew(sharedFiled[a] ?? 0) ? "sharedNew" : "sharedExisting";
-        out[sh] = (out[sh] ?? 0) + 1;
-        sharedFiled[a] = (sharedFiled[a] ?? 0) + 1;
-      }
+      one(mineFiled, a, "mine");
+      if (shared) one(sharedFiled, a, "shared");
     });
-    return out;
+    return {
+      levels: out,
+      lists: addLists(firstListsOf(undefined, shared ? undefined : null), { postingOpen: opens }),
+    };
   };
   for (const [i, x] of things.entries()) {
     const head = seen.heads[i] as RawHead;
@@ -660,7 +676,7 @@ async function plan(
               : "restoreTag",
         firstStatement: first,
         // a first yes files every roll-up: the author's own and the shared one at each ancestor
-        ...(first && ancestors.length ? { levels: levels(true) } : {}),
+        ...(first ? levels(true) : {}),
       };
     } else {
       first = state === "UNSET";
@@ -670,7 +686,7 @@ async function plan(
         bindRow: first ? "unbindTagLone" : "unbindTag",
         firstStatement: first,
         // a first "not this" files the author's roll-up, and the shared one only at a fresh pair
-        ...(first && ancestors.length ? { levels: levels(freshPair) } : {}),
+        ...(first ? levels(freshPair) : {}),
       };
     }
     // A guarded plan guards the head this statement writes.

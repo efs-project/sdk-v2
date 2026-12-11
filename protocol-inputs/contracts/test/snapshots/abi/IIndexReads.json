@@ -10,6 +10,7 @@
     "0x1cfd6871": "coverageOfSpec(bytes32,bytes32,uint8)",
     "0x0ce15e45": "coverageOfType(bytes32,bytes32)",
     "0x56d017e5": "digestSpecCount(bytes32)",
+    "0x79846bd9": "familyRecipe(bytes32)",
     "0x56397c35": "ledger()",
     "0x1c317828": "liveManifestCopy()",
     "0xf5baf0d7": "manifest()",
@@ -499,6 +500,25 @@
           "name": "",
           "type": "uint256",
           "internalType": "uint256"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
+      "name": "familyRecipe",
+      "inputs": [
+        {
+          "name": "family",
+          "type": "bytes32",
+          "internalType": "FamilyId"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes32",
+          "internalType": "bytes32"
         }
       ],
       "stateMutability": "view"

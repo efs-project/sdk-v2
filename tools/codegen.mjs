@@ -175,6 +175,7 @@ const files = {};
     "test/vectors/topics.json",
     "test/vectors/numbers.json",
     "test/vectors/names.json",
+    "test/vectors/fold.json",
   ]);
   src += `/** Action kinds (Actions.sol). \`*_RESERVED\` kinds are refused by the ledger. */\n`;
   src += `export const ACTION_KINDS = ${literal(c.actionKinds)} as const;\n\n`;
@@ -215,6 +216,11 @@ const files = {};
       purposes.BROADER,
       '"Broader": `BIND(BROADER, topic, role = parent → parent)`, a topic\'s optional parent topic.',
     ],
+    [
+      "childMark",
+      purposes.CHILD_MARK,
+      "A folder mark: `BIND(CHILD_MARK, parent place, role = child place → child place)`; a child shows in its parent (contracts docs/design/folder-marks.md).",
+    ],
   ];
   src += "export const PURPOSES = {\n";
   src += purposeDocs
@@ -251,14 +257,48 @@ const files = {};
   const nv = json("test/vectors/numbers.json");
   if (!tc || typeof tc.wordMax !== "number" || typeof tc.textMax !== "number")
     throw new Error("codegen: constants.topics needs wordMax and textMax");
-  const refused = (tv.refused?.entries ?? []).map((e) => [e.lo, e.hi, e.class]);
-  for (let i = 0; i < refused.length; i++) {
-    const [lo, hi, cls] = refused[i];
-    if (!(Number.isInteger(lo) && Number.isInteger(hi) && lo <= hi && Number.isInteger(cls)))
-      throw new Error(`codegen: topics refused entry ${i} is malformed`);
-    if (i > 0 && lo <= refused[i - 1][1])
-      throw new Error("codegen: topics refused ranges must be sorted and disjoint");
-  }
+  // The raw-text release (contracts 06c8d97 items 101 to 103): the refused tables are packed, six bytes a range (lo
+  // 3 | hi 3), with their keccak256; each is decoded here, checked against its hash, and cross-checked with the fold
+  // data's copy (test/vectors/fold.json refusedWord, refusedText) and the name grammar's (names.json refusedScalars).
+  const fold = json("test/vectors/fold.json");
+  const unpack = (what, t) => {
+    const hex = t?.packed;
+    if (typeof hex !== "string" || !/^0x([0-9a-f]{12})+$/.test(hex))
+      throw new Error(`codegen: topics.json refused.${what}.packed is not six-byte ranges`);
+    if (keccak256(hex) !== t.keccak256)
+      throw new Error(`codegen: topics.json refused.${what}.packed is not its keccak256`);
+    // A row whose lo has bit 23 set (0x800000; word only) is a step row: lo, lo + 2, … up to hi (contracts
+    // src/profiles/TopicTables.sol). Expanded here into single ranges, the form fold.json carries.
+    const out = [];
+    for (let i = 2; i < hex.length; i += 12) {
+      const raw = Number.parseInt(hex.slice(i, i + 6), 16);
+      const hi = Number.parseInt(hex.slice(i + 6, i + 12), 16);
+      if (raw & 0x800000) {
+        if (what !== "word") throw new Error(`codegen: topics.json refused.${what} has a step row`);
+        for (let c = raw & 0x7fffff; c <= hi; c += 2) out.push([c, c]);
+      } else out.push([raw, hi]);
+    }
+    if (hex.length !== 2 + 12 * t.count)
+      throw new Error(
+        `codegen: topics.json refused.${what} packs ${(hex.length - 2) / 12} rows, not ${t.count}`,
+      );
+    out.forEach(([lo, hi], i) => {
+      if (lo > hi || lo < 0x80 || (i > 0 && lo <= out[i - 1][1]))
+        throw new Error(
+          `codegen: topics.json refused.${what} range ${i} is not sorted, disjoint and from U+0080`,
+        );
+    });
+    return out;
+  };
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const wordRefused = unpack("word", tv.refused?.word);
+  const textRefused = unpack("text", tv.refused?.text);
+  if (!same(wordRefused, fold.refusedWord))
+    throw new Error("codegen: topics.json refused.word differs from fold.json refusedWord");
+  if (!same(textRefused, fold.refusedText))
+    throw new Error("codegen: topics.json refused.text differs from fold.json refusedText");
+  if (JSON.stringify(tv.grammar?.textAsciiAdmittedControls) !== "[9]")
+    throw new Error("codegen: topics.json grammar.textAsciiAdmittedControls is not [9] (tab)");
   if (!Number.isInteger(nv.maxStrength))
     throw new Error("codegen: numbers.json has no maxStrength");
   // The ASCII a word may hold (the list release, contracts 04526b1 item 53: exactly a-z 0-9 - _ .); every other ASCII
@@ -272,8 +312,14 @@ const files = {};
   )
     throw new Error("codegen: topics.json grammar.wordAscii must be distinct printable ASCII");
   src +=
-    "/** Topics: the word and text limits, the ASCII a word may hold, the refused-scalar classes and their sorted inclusive ranges [lo, hi, class]. */\n";
-  src += `export const TOPICS = ${JSON.stringify({ wordMax: tc.wordMax, textMax: tc.textMax, wordAscii, refusedClasses: tc.refusedClasses, refused })} as const;\n\n`;
+    "/** Topics: the word and text limits and the ASCII a word may hold (test/vectors/topics.json). */\n";
+  src += `export const TOPICS = ${JSON.stringify({ wordMax: tc.wordMax, textMax: tc.textMax, wordAscii })} as const;\n\n`;
+  src +=
+    "/** The scalars from U+0080 a word refuses (code 7; topics.json refused.word, Unicode 18.0.0): sorted, disjoint inclusive ranges, flat [lo, hi, lo, hi, …]. */\n";
+  src += `export const WORD_REFUSED: readonly number[] = ${JSON.stringify(wordRefused.flat())};\n\n`;
+  src +=
+    "/** The scalars from U+0080 a text refuses (topics.json refused.text): the same set a name refuses (names.json refusedScalars). C1 is code 22, the rest code 23. Flat [lo, hi, …]. */\n";
+  src += `export const TEXT_REFUSED: readonly number[] = ${JSON.stringify(textRefused.flat())};\n\n`;
   // File names (the list release, contracts 04526b1 item 54): the live name profile and the ASCII it refuses beyond
   // controls and DEL, read from test/vectors/names.json, never kept by hand.
   const nm = json("test/vectors/names.json");
@@ -287,8 +333,12 @@ const files = {};
     new Set(asciiRefused).size !== asciiRefused.length
   )
     throw new Error("codegen: names.json grammar.asciiRefused must be distinct printable ASCII");
+  if (!same(nm.grammar?.refusedScalars, textRefused))
+    throw new Error(
+      "codegen: names.json grammar.refusedScalars differs from topics.json refused.text",
+    );
   src +=
-    "/** File and folder names: the live name profile and the printable ASCII it refuses (controls and DEL are refused too). */\n";
+    "/** File and folder names: the live name profile and the printable ASCII it refuses (controls and DEL are refused too). From U+0080 a name refuses TEXT_REFUSED. */\n";
   src += `export const FILE_NAMES = ${JSON.stringify({ profile: nameProfiles[0], asciiRefused })} as const;\n\n`;
   src +=
     "/** The largest strength a BIND or UNBIND carries (BindingNumber.MAX_STRENGTH): numbers run −(max + 1)..max. */\n";
@@ -296,15 +346,14 @@ const files = {};
   files["constants.ts"] = src;
 }
 
-// ---- Gas model (release.json gasModel, efs-gas-model/3, the build-targets release, contracts e51cfe9 item 95):
+// ---- Gas model (release.json gasModel, efs-gas-model/4, the raw-text release, contracts 06c8d97; /3 was the
+// build-targets release, contracts e51cfe9 item 95):
 // planning constants per (target, schedule) pair, keyed "<target>/<schedule>". Every row the splitter prices is
 // required, so a renamed or missing row fails codegen instead of pricing an action at zero.
 {
   const g = json("release/release.json").gasModel;
-  if (g?.schema !== "efs-gas-model/3")
-    throw new Error(
-      "codegen: release.json gasModel is not efs-gas-model/3 (the build-targets release)",
-    );
+  if (g?.schema !== "efs-gas-model/4")
+    throw new Error("codegen: release.json gasModel is not efs-gas-model/4 (the raw-text release)");
   const ROWS = [
     "fixed",
     "perWord",
@@ -358,8 +407,25 @@ const files = {};
     "releaseHead",
     "restoreHead",
     "historyWordOpen",
+    // Folder marks (efs-gas-model/4; contracts docs/design/folder-marks.md): BIND(CHILD_MARK, parent, child → child).
+    // A first statement's row says whether its parent is the root and whether another author marked there first.
+    "bindMarkFreshRoot",
+    "bindMarkFreshTopic",
+    "bindMarkSecondAuthorRoot",
+    "bindMarkSecondAuthorTopic",
+    "unbindMarkLoneRoot",
+    "unbindMarkLoneTopic",
+    "unbindMarkLoneSecondAuthorRoot",
+    "unbindMarkLoneSecondAuthorTopic",
+    "unbindMark",
+    "releaseMark",
+    "restoreMark",
+    "bindMarkNumberChange",
+    "bindMarkAfterNo",
   ];
   const TAG_LEVELS = ["mineNew", "mineExisting", "sharedNew", "sharedExisting"];
+  const LIST_TERMS = ["ownNew", "ownOpen", "postingNew", "postingOpen"];
+  const WORD_RULE_TERMS = ["perByte", "wideFixed", "wideScalar", "wideAscii", "wideByteBound"];
   // The list tiers (contracts 6d11858, tools/RELEASE.md item 47; the list release's after-no and label-restore tiers,
   // 04526b1 item 57): a later statement first at its place in a publication pays <row>NewPlace (where the row has one),
   // and one in a long or unknown-length list pays <row>LongNewPlace or <row>LongSamePlace. Every one is required, so a
@@ -375,6 +441,11 @@ const files = {};
     "restoreFolder",
     "bindFolderRebind",
     "bindFolderAfterNo",
+    "unbindMark",
+    "releaseMark",
+    "restoreMark",
+    "bindMarkNumberChange",
+    "bindMarkAfterNo",
   ];
   const LONG_ROWS = [
     "unbindTag",
@@ -397,6 +468,10 @@ const files = {};
     "releaseBroader",
     "restoreBroader",
     "bindBroaderAfterNo",
+    "unbindMark",
+    "releaseMark",
+    "restoreMark",
+    "bindMarkAfterNo",
   ];
   const TIERS = [
     ...NEW_PLACE_ROWS.map((r) => `${r}NewPlace`),
@@ -443,6 +518,16 @@ const files = {};
       if (typeof tl[k] !== "number") throw new Error(`codegen: gasModel ${where}.tagLevel.${k}`);
     if (typeof c.laterProbe !== "number" || !Number.isFinite(c.laterProbe))
       throw new Error(`codegen: gasModel ${where}.laterProbe must be a number`);
+    // efs-gas-model/4: the list terms (constants.lists) and a topic word's byte terms (constants.wordRule)
+    const terms = (name, keys) =>
+      Object.fromEntries(
+        keys.map((k) => {
+          const v = c[name]?.[k];
+          if (typeof v !== "number" || !Number.isFinite(v))
+            throw new Error(`codegen: gasModel ${where}.${name}.${k} must be a number`);
+          return [k, v];
+        }),
+      );
     return Object.fromEntries([
       ...ROWS.map((k) => [k, c[k]]),
       ...TIERS.map((k) => [k, c[k]]),
@@ -450,6 +535,8 @@ const files = {};
       ["tagLevel", Object.fromEntries(TAG_LEVELS.map((k) => [k, tl[k]]))],
       ["first", firstOf(where, c.first, pn)],
       ["laterProbe", c.laterProbe],
+      ["lists", terms("lists", LIST_TERMS)],
+      ["wordRule", terms("wordRule", WORD_RULE_TERMS)],
     ]);
   };
   // The kernel's floor inputs, per schedule: every field the planning rule reads is required (formula 3, contracts
@@ -528,8 +615,8 @@ const files = {};
         "codegen: gas/model.json is not the model release.json gasModel.sha256 commits to",
       );
     const model = JSON.parse(modelBytes.toString("utf8"));
-    if (model.schema !== "efs-gas-model/3")
-      throw new Error("codegen: gas/model.json is not efs-gas-model/3");
+    if (model.schema !== "efs-gas-model/4")
+      throw new Error("codegen: gas/model.json is not efs-gas-model/4");
     const pct = (where, v) => {
       if (typeof v !== "number" || !Number.isFinite(v))
         throw new Error(`codegen: gas/model.json ${where} must be a number`);
@@ -637,7 +724,7 @@ const files = {};
       );
   let src = header(["release/release.json", "gas/model.json", "test/vectors/gas-schedules.json"]);
   src +=
-    "/**\n * The contracts' fitted gas model, by (target, schedule) pair, keyed \"<target>/<schedule>\" (release.json gasModel,\n * efs-gas-model/3). Planning only; eth_estimateGas on the exact call decides before sending. `executionGas` is set\n * where the per-transaction cap counts execution gas only (then `constants`, all gas, must also fit the block).\n * `txGasCap` null: the cap is the chain's own limit, which the deployment document states. Never apply one pair's\n * constants to another.\n */\n";
+    "/**\n * The contracts' fitted gas model, by (target, schedule) pair, keyed \"<target>/<schedule>\" (release.json gasModel,\n * efs-gas-model/4). Planning only; eth_estimateGas on the exact call decides before sending. `executionGas` is set\n * where the per-transaction cap counts execution gas only (then `constants`, all gas, must also fit the block).\n * `txGasCap` null: the cap is the chain's own limit, which the deployment document states. Never apply one pair's\n * constants to another.\n */\n";
   src += `export const GAS_SCHEDULES = ${literal(schedules)} as const;\n\n`;
   const pl = g.planning;
   if (
@@ -693,12 +780,46 @@ const files = {};
   src +=
     "/** Each later row's measured position (gas/model.json laterRows): whether its statement opened the binding's history word. */\n";
   src += `export const GAS_LATER_ROWS = ${literal(opens)} as const;\n\n`;
-  const pan = g.tagLists?.priceAsNew;
-  if (!Array.isArray(pan?.entries) || typeof pan?.entriesMultipleOf !== "number")
-    throw new Error("codegen: gasModel.tagLists.priceAsNew needs entries and entriesMultipleOf");
+  // The list rule (gas/model.json lists, efs-gas-model/4; gas-plan.mjs listState): the state of a list's next append
+  // from its count before, for a posting list and an author's own list. Read from the model, never kept by hand.
+  const listRule = (kind) => {
+    const r = g.lists?.[kind];
+    const ints = (v) => Array.isArray(v) && v.every((x) => Number.isInteger(x) && x >= 0);
+    const o = r?.open ?? {};
+    if (
+      !ints(r?.new?.entries) ||
+      (o.entries !== undefined && !ints(o.entries)) ||
+      (o.entriesMultipleOf !== undefined &&
+        !(Number.isInteger(o.entriesMultipleOf) && o.entriesMultipleOf > 0)) ||
+      (o.entriesModulo !== undefined &&
+        !(Number.isInteger(o.entriesModulo) && o.entriesModulo > 0 && ints(o.remainders))) ||
+      r?.constants?.new !== `${kind}New` ||
+      r?.constants?.open !== `${kind}Open`
+    )
+      throw new Error(`codegen: gasModel.lists.${kind} is not a list rule this SDK reads`);
+    return {
+      new: r.new.entries,
+      open: {
+        entries: o.entries ?? [],
+        entriesMultipleOf: o.entriesMultipleOf ?? 0,
+        entriesModulo: o.entriesModulo ?? 0,
+        remainders: o.remainders ?? [],
+      },
+    };
+  };
+  const fs = g.lists?.firstStatements?.purposes;
+  if (!Array.isArray(fs) || [...fs].sort().join() !== "CHILD_MARK,FOLDER,TAG")
+    throw new Error(
+      "codegen: gasModel.lists.firstStatements.purposes must be TAG, FOLDER and CHILD_MARK",
+    );
+  if (JSON.stringify(g.lists?.records?.referenceLists) !== JSON.stringify(["topic/1"]))
+    throw new Error("codegen: gasModel.lists.records.referenceLists must be [topic/1]");
   src +=
-    "/** A roll-up list holding one of `entries`, or a multiple of `entriesMultipleOf` (zero included), takes a fresh word on its next append: price that append as new. */\n";
-  src += `export const GAS_TAG_LISTS = ${literal({ priceAsNew: { entries: pan.entries, entriesMultipleOf: pan.entriesMultipleOf } })} as const;\n\n`;
+    "/** The list rule (gas/model.json lists): a list's next append is new when its count is in `new`, opens a word when it is in `open.entries`, a positive multiple of `open.entriesMultipleOf` or has a remainder in `open.remainders` modulo `open.entriesModulo` (0: unused), else stays inside a word. */\n";
+  src += `export const GAS_LISTS = ${literal({ posting: listRule("posting"), own: listRule("own") })} as const;\n\n`;
+  const wr = g.wordRule;
+  if (wr?.shape !== "topic-word/1")
+    throw new Error("codegen: gasModel.wordRule.shape must be topic-word/1");
   const rd = g.reads;
   if (
     typeof rd?.callGasCap !== "number" ||

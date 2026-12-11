@@ -73,10 +73,13 @@ describe("checkStableWord", () => {
 
 describe("writes only", () => {
   it("adding a statement refuses an unstable word, with copy an app can show; taking one back does not", () => {
-    expect(() => placeOf(T, ["École"], undefined, true)).toThrow(
+    // U+0378 is unassigned: the chain admits it in a word (ruled 2026-12-10), the interim stable-word check does not
+    expect(() => placeOf(T, ["a\u0378"], undefined, true)).toThrow(
       /can't be used until the tag text rule is chosen/,
     );
-    expect(placeOf(T, ["École"], undefined, false).words).toEqual(["École"]);
+    expect(placeOf(T, ["a\u0378"], undefined, false).words).toEqual(["a\u0378"]);
+    // a capital the fold changes is refused by the chain's own grammar (code 7), adding or taking back
+    expect(() => placeOf(T, ["École"], undefined, false)).toThrow(/code 7/);
     expect(placeOf(T, ["café"], undefined, true).words).toEqual(["café"]);
   });
 });

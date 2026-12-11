@@ -238,6 +238,7 @@ export type WordDetail =
   | "leading-dash"
   | "address-shaped"
   | "refused-character"
+  | "not-nfc"
   | "fold-refused";
 /** Every WordDetail once: a Record over the union, so a member missing here or extra is a type error. */
 const WORD_DETAIL_SET: Readonly<Record<WordDetail, true>> = {
@@ -251,6 +252,7 @@ const WORD_DETAIL_SET: Readonly<Record<WordDetail, true>> = {
   "leading-dash": true,
   "address-shaped": true,
   "refused-character": true,
+  "not-nfc": true,
   "fold-refused": true,
 };
 /** Every WordDetail, for a client that wants to check its message map at runtime too. */
@@ -622,7 +624,10 @@ function checkNames(decoded: readonly string[], at: number): string[] | LinkPars
 const ADDRESS_SHAPE = /^0x[0-9a-f]{40}$/i;
 
 /** The link grammar's own fold-independent word rules (wordRule). */
-type OwnRule = Exclude<WordDetail, "malformed-utf8" | "refused-character" | "fold-refused">;
+type OwnRule = Exclude<
+  WordDetail,
+  "malformed-utf8" | "refused-character" | "not-nfc" | "fold-refused"
+>;
 /** The chain's code (checkWord) for each of the link grammar's own word rules, and a name for the codes it lacks. */
 const RULE_CODE: Readonly<Record<OwnRule, number>> = {
   length: 1,
@@ -634,8 +639,8 @@ const RULE_CODE: Readonly<Record<OwnRule, number>> = {
   "leading-dash": 9,
   "address-shaped": 6,
 };
-// The chain's word codes (topic-word/1, contracts 04526b1 item 53); 5 is unused since the list release. Only 2 and 7
-// can reach this table today (wordRule refuses the others first, typed or folded); every code is named anyway, and an
+// The chain's word codes (topic-word/1, contracts 04526b1 item 53; 14 since the raw-text release, contracts 06c8d97:
+// a word that is not its own NFC); 5 is unused since the list release. Only 2, 7 and 14 can reach this table today (wordRule refuses the others first, typed or folded); every code is named anyway, and an
 // unnamed one is an INVARIANT fault, never a raw code in `detail`.
 /** @internal The detail for each of the chain's word codes (exported for the test that every code has one). */
 export const CODE_NAME: Readonly<Record<number, WordDetail>> = {
@@ -646,6 +651,7 @@ export const CODE_NAME: Readonly<Record<number, WordDetail>> = {
   6: "address-shaped",
   7: "refused-character",
   9: "leading-dash",
+  14: "not-nfc",
 };
 
 /** Printable ASCII a word may hold, typed: a word's own (TOPICS.wordAscii), and A–Z and a space, which a fold changes. */

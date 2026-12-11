@@ -86,9 +86,16 @@ type GraphemeSegmenter = new (
  * (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks
  * is kept whole or dropped whole. For display and for fitting a field, e.g. a comment to TEXT_MAX_BYTES. It decides no
  * identity: where it cuts follows the runtime's Unicode version (Intl.Segmenter's data), so two runtimes may cut one
- * text differently. It does not check text/1's grammar: a cut text can still be refused by planTextTag (a tag
- * character, say). Sizes are counted as textBytes counts them. MISUSE when `maxBytes` is not a non-negative integer,
+ * text differently. It does not check text/1's grammar: a cut text can still be refused by planTextTag (a line
+ * separator, say). Sizes are counted as textBytes counts them. MISUSE when `maxBytes` is not a non-negative integer,
  * and when the runtime has no Intl.Segmenter (never a cut by code point instead).
+ *
+ * The cut does not balance direction controls: it can keep an isolate or embedding opener (U+2066..U+2068,
+ * U+202A..U+202E) and drop its closer, so the kept prefix can carry an unclosed RLI or RLO. That is the stored text's
+ * own state as much as the cut's: a reader shows ANY text/1 (cut or not) in its own isolating element (`<bdi>`, or
+ * `dir="auto"` with `unicode-bidi: isolate`) AND from a display-only copy whose unclosed openers are closed (a PDI per
+ * open isolate, a PDF per open embedding or override); the stored text is never changed. See "Showing a stored text"
+ * in docs/design/tags-0.1.md.
  */
 export function fitText(text: string, maxBytes: number): FittedText {
   if (typeof text !== "string") throw misuse("fitText's text is a string");
@@ -119,8 +126,9 @@ export type TextRefusalCode =
   /** Chain code 20, past TEXT_MAX_BYTES. */
   | "TEXT_TOO_LONG"
   /**
-   * Chain codes 21 (bytes that aren't strict UTF-8), 22 (a C0 or C1 control, or DEL) and 23 (a bidi control, an
-   * invisible character or a noncharacter): `chainCode` says which.
+   * Chain codes 21 (bytes that aren't strict UTF-8), 22 (a control other than tab: C0 with LF and CR, DEL, C1) and 23
+   * (U+2028, U+2029 or a noncharacter): `chainCode` says which. Since the raw-text release (contracts 06c8d97) a
+   * direction control, an invisible or format character, a tag character, U+FFFD and private use are admitted.
    */
   | "TEXT_NOT_ALLOWED"
   /** You already tag this text here with a yes: posting it again would change nothing. */

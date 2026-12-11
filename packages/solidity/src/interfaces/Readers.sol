@@ -10,7 +10,10 @@ import {RecordHeader} from "./Views.sol";
 // they list in `supportedProfiles()` and return UNSUPPORTED otherwise; they pin layoutId through
 // `BasisCommit.executionSet` and return BASIS_STALE/UNSUPPORTED as data. Listing-coverage law: a paged reader's
 // coverage is the listing's, COMPLETE only when `completeFromOrigin`; a page produced from a continuation is at
-// most PARTIAL. `scanStatus` (both page structs, and `TopicPageInfo`): 1 EXHAUSTED (the scope list ended) 2 LIMIT (row
+// most PARTIAL. `scopesComplete` (both page structs) is the index's own word, the same on every page of a listing:
+// true when it reports every principal's scope list COMPLETE from admission 1 through the page's basis. So a caller
+// who paged a listing from the origin to an EXHAUSTED last page, with every page saying `scopesComplete`, holds the
+// whole listing, and needs no other read to learn it. `scanStatus` (both page structs, and `TopicPageInfo`): 1 EXHAUSTED (the scope list ended) 2 LIMIT (row
 // limit reached; for the topic views, entry limit) 3 GAS (gasReserve early stop) 4 ROWS (the topic views' `maxRows`
 // reached); 0 and 5..255 reserved.
 
@@ -59,6 +62,8 @@ struct Page {
     bool startsAtOrigin;
     bool completeFromOrigin;
     Coverage listingCoverage;
+    /// The index vouches for every principal's list (see the listing-coverage law above); false on a refusal.
+    bool scopesComplete;
 }
 
 /// @title IReader — the surface every reader listed in the directory implements (design §5.13)
@@ -165,6 +170,8 @@ interface IFilesPageReader is IReader {
         uint8 scanStatus;
         bool startsAtOrigin;
         bool completeFromOrigin;
+        /// The index vouches for every principal's list (see the listing-coverage law above); false on a refusal.
+        bool scopesComplete;
     }
 
     function listDirectory(
@@ -362,8 +369,8 @@ interface ITopicMineReader is IReader {
 
 /// @title ITopicEveryoneReader — the public views of a place (design §5.13, §11; docs/TAG-DESIGN.md §6)
 interface ITopicEveryoneReader is IReader {
-    /// `everyone` / `raw` query: the place list at `purpose` (TAG or FOLDER), or with `below` (TAG only) the
-    /// roll-up; `raw` skips the lens; `sample` newest authors are sampled per row (0: none).
+    /// `everyone` / `raw` query: the place list at `purpose` (TAG, FOLDER or CHILD_MARK), or with `below` (TAG only)
+    /// the roll-up; `raw` skips the lens; `sample` newest authors are sampled per row (0: none).
     struct PlaceQuery {
         bytes32 purpose;
         bytes32 place;
@@ -388,7 +395,11 @@ interface ITopicEveryoneReader is IReader {
 /// @title ITopicLookupReader — one position's authors, a thing's places, counts, word pages and children (design §5.13,
 ///        §11)
 interface ITopicLookupReader is IReader {
-    /// The authors of one position, newest first-stated first; at most 64 rows per page.
+    /// The authors of one position, newest first-stated first; at most 64 rows per page. Served and refused as
+    /// `authorCount` is: a position of TAG, FOLDER or the folder mark from `position-authors`, a position of HEAD
+    /// from `head-authors` (everyone's versions of a file), a stated position of any other purpose INVALID, a list
+    /// the live generation does not file for the purpose UNSUPPORTED, a list whose recipe this reader cannot name
+    /// UNKNOWN (see `placeCount`), and a position nobody has stated anything at PRESENT with no rows.
     function byName(
         bytes32 position,
         BasisCommit calldata expected,
@@ -408,13 +419,29 @@ interface ITopicLookupReader is IReader {
 
     /// An "about" count of a place at `purpose`, or below it (TAG): `positionsEver`, the distinct positions that ever
     /// received a statement (the list's `live`, including positions nobody says yes to now: never the number of rows
-    /// a public view returns, and never a loop bound), and `filings` (the list's `count`).
+    /// a public view returns, and never a loop bound), and `filings` (the list's `count`). Served for TAG, FOLDER
+    /// and the folder mark at the place, and for TAG below it. The index keeps no such list for any other purpose:
+    /// refused (INVALID, coverage UNKNOWN), never answered 0. A live generation that does not file the purpose in
+    /// the list (the first release's files no folder mark; `FamilyRecipe`) is refused too: UNSUPPORTED, coverage
+    /// UNKNOWN. That holds for every topic read, of this reader and the two others, and UNSUPPORTED is said only
+    /// under a recipe the reader can name: a caller may act on it (a writer stops writing statements nothing would
+    /// show). A list whose recipe the reader cannot name (a later release's generation behind an older reader), or
+    /// could not read, is UNKNOWN, coverage UNKNOWN: the reader knows nothing of what that list files, and says
+    /// neither "none" nor "not kept". This covers the exact list, the roll-ups below a place, a thing's places and
+    /// the authors of a position, for TAG as for the other purposes.
     function placeCount(bytes32 purpose, bytes32 place, bool below, BasisCommit calldata expected)
         external
         view
         returns (Qualified memory, Coverage, uint64 positionsEver, uint64 filings);
 
-    /// A position's authors: `statements` who ever stated anything there, `yes` who say yes now.
+    /// A position's authors: `statements` who ever stated anything there, `yes` who say yes now. Served for a
+    /// position of TAG, FOLDER or the folder mark (the `position-authors` list) and of HEAD (the `head-authors`
+    /// list: everyone's versions of a file). The index keeps no authors list for any other purpose: a position of
+    /// another purpose that holds a statement is refused (INVALID, coverage UNKNOWN), never answered 0, and so is a
+    /// stated position whose list the live generation does not file for its purpose (UNSUPPORTED: the first
+    /// release's generation and a folder mark; `FamilyRecipe`) or files under a recipe this reader cannot name
+    /// (UNKNOWN; see `placeCount`). A position nobody has stated anything at answers PRESENT 0 and 0 for every
+    /// purpose, which is then true.
     function authorCount(bytes32 position, BasisCommit calldata expected)
         external
         view

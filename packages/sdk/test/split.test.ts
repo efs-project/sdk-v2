@@ -10,11 +10,11 @@ import {
   type GasModel,
   gasPlanFor,
   kernelQuote,
+  listState,
   modelGas,
   type PlannedAction,
   packBatches,
   partGas,
-  priceAsNew,
   publicationGas,
   splitPublications,
 } from "../src/actions/split.ts";
@@ -76,7 +76,8 @@ describe("splitPublications", () => {
   it("prices an 8 KB chunk like the contracts measured, so two chunks fit one transaction", () => {
     const one = publicationGas([publish(8192)], MODEL) - publicationGas([], MODEL);
     expect(one).toBeGreaterThan(6_090_000); // 6.09M measured, plus its calldata
-    expect(one).toBeLessThan(6_300_000);
+    // and, since efs-gas-model/4, its three record lists unread (one word opened in each: 3 × 17,100)
+    expect(one).toBeLessThan(6_350_000);
     const r = split(Array.from({ length: 10 }, () => publish(8192)));
     expect(r.ok && r.parts.map((p) => p.actions.length)).toEqual([2, 2, 2, 2, 2]);
     expect(r.ok && r.parts.every((p) => p.gas <= r.budget)).toBe(true);
@@ -154,7 +155,9 @@ describe("splitPublications", () => {
     };
     expect(count(8191, "files-bytes/1")).toBe(2); // contracts envelope: chunk × 2
     const spans = count(95, "files-span/1");
-    expect(spans).toBe(38); // contracts envelope: spanNode × 38
+    // contracts envelope: spanNode × 42 (efs-gas-model/4; 38 before), which leaves the record lists out: the SDK adds
+    // them (every count unread), so it plans one fewer
+    expect(spans).toBe(41);
   });
 
   it("prices BINDs by row, and the first-write surcharge only on the first part", () => {
@@ -629,10 +632,20 @@ describe("the kernel's floor (formula 3)", () => {
     expect(packBatches([part, part, part], g).every((b) => b.length * one <= budgetOf(CAP))).toBe(
       true,
     );
-    expect(priceAsNew(0)).toBe(true);
-    expect(priceAsNew(1)).toBe(true);
-    expect(priceAsNew(2)).toBe(false);
-    expect(priceAsNew(10)).toBe(true);
+    // the posting list rule (gas/model.json lists.posting): empty is new; one entry or a multiple of five opens a word
+    expect(listState("posting", 0)).toBe("new");
+    expect(listState("posting", 1)).toBe("open");
+    expect(listState("posting", 2)).toBe("inside");
+    expect(listState("posting", 10)).toBe("open");
+    // an author's own list (lists.own): 1, 6, 11, … open a word
+    expect([0, 1, 2, 5, 6, 11].map((n) => listState("own", n))).toEqual([
+      "new",
+      "open",
+      "inside",
+      "inside",
+      "open",
+      "open",
+    ]);
   });
 });
 
@@ -656,10 +669,12 @@ describe("first use (efs-gas-model/2 and /3, contracts 615b511 items 85 to 87; g
 
   // 233,310 at contracts 615b511 (tools/RELEASE.md's worked example); the build-targets release (e51cfe9 item 95)
   // moved the terms slightly: 233,302, which tools/gas-plan.mjs firstUse gives for the same five keys, and an E of
-  // 1,346,791 (was 1,346,787), which its planner("prague/amsterdam").check gives for the five actions.
-  it("the release's worked example: 233,302 on prague/amsterdam's execution gas", () => {
-    expect(firstUseGas(createFile, X)).toBe(233_302);
-    expect(modelGas(createFile, X)).toBe(1_346_791);
+  // 1,346,791 (was 1,346,787), which its planner("prague/amsterdam").check gives for the five actions. The raw-text
+  // release (06c8d97, efs-gas-model/4, refitted): 245,345, and an E of 1,329,167, which check gives for the five
+  // actions with their record lists (withRecordLists, every count unread).
+  it("the release's worked example: 245,345 on prague/amsterdam's execution gas", () => {
+    expect(firstUseGas(createFile, X)).toBe(245_345);
+    expect(modelGas(createFile, X)).toBe(1_329_167);
   });
 
   it("each distinct key once; the shared terms once each; CREATE alone has none", () => {
@@ -705,6 +720,6 @@ describe("first use (efs-gas-model/2 and /3, contracts 615b511 items 85 to 87; g
     const old = { ...X } as GasModel;
     delete (old as { first?: unknown }).first;
     expect(firstUseGas(createFile, old)).toBe(0);
-    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 233_302);
+    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 245_345);
   });
 });

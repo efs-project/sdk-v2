@@ -51,17 +51,19 @@ const A = modelOf("prague/amsterdam");
 const T = A.total as GasConstants;
 const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const purposeOf = (row: string): Hex =>
-  /Head/.test(row)
-    ? PURPOSES.head
-    : /Folder/.test(row)
-      ? PURPOSES.folder
-      : /Tag/.test(row)
-        ? PURPOSES.tag
-        : /Property/.test(row)
-          ? PURPOSES.property
-          : /Same/.test(row)
-            ? PURPOSES.same
-            : PURPOSES.broader;
+  /Mark/.test(row)
+    ? PURPOSES.childMark
+    : /Head/.test(row)
+      ? PURPOSES.head
+      : /Folder/.test(row)
+        ? PURPOSES.folder
+        : /Tag/.test(row)
+          ? PURPOSES.tag
+          : /Property/.test(row)
+            ? PURPOSES.property
+            : /Same/.test(row)
+              ? PURPOSES.same
+              : PURPOSES.broader;
 const kindOf = (row: string) =>
   row.startsWith("unbind")
     ? ACTION.UNBIND
@@ -99,6 +101,15 @@ const FIRST_ROWS = new Set([
   "bindSameFreshWord",
   "bindSameFreshPath",
   "bindBroaderFresh",
+  // folder marks (efs-gas-model/4)
+  "bindMarkFreshRoot",
+  "bindMarkFreshTopic",
+  "bindMarkSecondAuthorRoot",
+  "bindMarkSecondAuthorTopic",
+  "unbindMarkLoneRoot",
+  "unbindMarkLoneTopic",
+  "unbindMarkLoneSecondAuthorRoot",
+  "unbindMarkLoneSecondAuthorTopic",
 ]);
 const NOT_BINDS = new Set([
   "fixed",
@@ -169,7 +180,8 @@ describe("the list release's later rows", () => {
         !FIRST_ROWS.has(k) &&
         !NOT_BINDS.has(k),
     );
-    expect(keys.length).toBe(79 - NOT_CARRIED.size);
+    // 79 until efs-gas-model/4, which adds the five later rows of folder marks and their 13 tiers
+    expect(keys.length).toBe(97 - NOT_CARRIED.size);
     expect(keys.filter((k) => !(k in GAS_LATER_ROWS))).toEqual([]);
     expect(
       Object.keys(GAS_LATER_ROWS).filter((k) => !keys.includes(k) && !NOT_CARRIED.has(k)),
@@ -243,7 +255,7 @@ describe("the list release's later rows", () => {
     const LATER = Object.keys(GAS_LATER_ROWS).filter(
       (k) => !/(NewPlace|LongSamePlace|AtHistoryWord)$/.test(k),
     ) as BindRow[];
-    expect(LATER.length).toBe(28);
+    expect(LATER.length).toBe(33); // 28, and the five later rows of folder marks (efs-gas-model/4)
     for (const row of LATER) {
       const told = later(row, 1, true, 2n);
       const { firstStatement: _, ...untold } = told[0] as PlannedAction;
@@ -260,7 +272,10 @@ describe("the list release's later rows", () => {
       ...(later("bindTagFresh", 1, true, 7n)[0] as PlannedAction),
       firstStatement: true,
     };
-    expect(modelGas([first], P)).toBe(P.fixed + firstUseGas([first], P) + P.bindTagFresh);
+    // its place's own and shared lists unread (no `lists`): the dearest start, one word opened in each
+    expect(modelGas([first], P)).toBe(
+      P.fixed + firstUseGas([first], P) + P.bindTagFresh + P.lists.ownOpen + P.lists.postingOpen,
+    );
     const mask = later("unbindTag", 1, true, 0n);
     expect(modelGas(mask, P)).toBe(P.fixed + firstUseGas(mask, P) + P.unbindTagLongNewPlace);
   });

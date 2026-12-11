@@ -329,7 +329,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": "0 already run 1 plan hash 2 store or reads-contract address 3 generation address 4 generation ledger"
+      "meaning": "0 already run 1 plan hash 2 store or reads-contract address 3 generation address 4 generation ledger 5 creation code hash"
     },
     "0x7106dafd": {
       "name": "E_DESIGNATOR",
@@ -343,6 +343,371 @@
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
       "meaning": null
+    },
+    "0x22f9a7c7": {
+      "name": "E_EFS_ENCRYPTED",
+      "signature": "E_EFS_ENCRYPTED(bytes32,uint256)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        },
+        {
+          "type": "uint256",
+          "name": "cipher"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The file's bytes are encrypted (`cipher` is the descriptor's cipher word): a range of them is not the document."
+    },
+    "0x2f43c209": {
+      "name": "E_EFS_HIDDEN",
+      "signature": "E_EFS_HIDDEN(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The first author of the list who has spoken about the name says \"not this\"."
+    },
+    "0x9bd993f9": {
+      "name": "E_EFS_NOT_AN_ADDRESS",
+      "signature": "E_EFS_NOT_AN_ADDRESS(bytes32,bytes32,uint8)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "bytes32",
+          "name": "value"
+        },
+        {
+          "type": "uint8",
+          "name": "kind"
+        }
+      ],
+      "source": "src/lib/EfsProperties.sol",
+      "retryClass": "none",
+      "meaning": "The value is not an address (target kind 3)."
+    },
+    "0x19c5d971": {
+      "name": "E_EFS_NOT_A_FILE",
+      "signature": "E_EFS_NOT_A_FILE(bytes32,bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "bytes32",
+          "name": "target"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The name is a folder (or anything that is not a file)."
+    },
+    "0xe66ce9f5": {
+      "name": "E_EFS_NOT_A_FOLDER",
+      "signature": "E_EFS_NOT_A_FOLDER(bytes32,bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "bytes32",
+          "name": "target"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "A name on the way down a path is a file (or anything that is not a folder): `position` is its entry."
+    },
+    "0x40e51f54": {
+      "name": "E_EFS_NOT_A_PLACE",
+      "signature": "E_EFS_NOT_A_PLACE(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "place"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The parent given to `children` or `isChildOf` is not a place that holds folder marks: neither the root, nor a `topic-word/1` record, nor a `topic/1` record (a home or a `files-directory/1` record is a place for named entries, not for marks)."
+    },
+    "0xfe6dd81c": {
+      "name": "E_EFS_NOT_A_SUBJECT",
+      "signature": "E_EFS_NOT_A_SUBJECT(bytes32,bytes32,uint8)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "bytes32",
+          "name": "value"
+        },
+        {
+          "type": "uint8",
+          "name": "kind"
+        }
+      ],
+      "source": "src/lib/EfsProperties.sol",
+      "retryClass": "none",
+      "meaning": "The value is not a created subject (target kind 2)."
+    },
+    "0xa0ead3b8": {
+      "name": "E_EFS_NOT_EXTERNAL",
+      "signature": "E_EFS_NOT_EXTERNAL(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The revision's bytes are not kept outside the chain: it names no `files-external/1` record (its bytes are in the record itself, or in a `files-content/1` descriptor)."
+    },
+    "0x68851efe": {
+      "name": "E_EFS_NOT_INLINE",
+      "signature": "E_EFS_NOT_INLINE(bytes32,uint256)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        },
+        {
+          "type": "uint256",
+          "name": "form"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The revision's bytes are not in the record itself: `form` 1 names a content descriptor (chunks, or a location outside the chain), read another way."
+    },
+    "0xdda932a6": {
+      "name": "E_EFS_NOT_TEXT",
+      "signature": "E_EFS_NOT_TEXT(bytes32,bytes32,bytes32,uint8,bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "bytes32",
+          "name": "author"
+        },
+        {
+          "type": "bytes32",
+          "name": "value"
+        },
+        {
+          "type": "uint8",
+          "name": "kind"
+        },
+        {
+          "type": "bytes32",
+          "name": "typeId"
+        }
+      ],
+      "source": "src/lib/EfsProperties.sol",
+      "retryClass": "none",
+      "meaning": "The value is not a `text/1` record: `kind` is its target kind (1 a record, 2 a created subject, 3 an address); `typeId` is the record's Type when it is a record of another Type, else 0. `author` is the author the list decided for (0 from `readText`, which asks no author): the value is theirs, and no later author's text is read in its place, so a caller that wants a fallback asks again with its own shorter list."
+    },
+    "0xe83f5a07": {
+      "name": "E_EFS_NOT_WHOLE",
+      "signature": "E_EFS_NOT_WHOLE(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "place"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The index does not vouch for the whole list (a generation still being built): a page of it is not the folder."
+    },
+    "0x8b3470d8": {
+      "name": "E_EFS_NO_ENTRY",
+      "signature": "E_EFS_NO_ENTRY(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "No author of the list has an entry of that name at the place."
+    },
+    "0xed5a2db3": {
+      "name": "E_EFS_NO_PROPERTY",
+      "signature": "E_EFS_NO_PROPERTY(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        }
+      ],
+      "source": "src/lib/EfsProperties.sol",
+      "retryClass": "none",
+      "meaning": "No author of the list has a value for the key at the subject (none has spoken, or each who did took it back). `position` is `Keys.position(Purpose.PROPERTY, subject, key)`."
+    },
+    "0xa8f168c3": {
+      "name": "E_EFS_NO_REVISION",
+      "signature": "E_EFS_NO_REVISION(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "file"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The name is a file, and no author of the list selects a revision of it."
+    },
+    "0x96c24e46": {
+      "name": "E_EFS_NO_TYPES",
+      "signature": "E_EFS_NO_TYPES()",
+      "args": [],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The Topics Type ids the caller passed are zero: no record could be told to be a place."
+    },
+    "0x00420e72": {
+      "name": "E_EFS_OFF_CHAIN",
+      "signature": "E_EFS_OFF_CHAIN(bytes32,bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        },
+        {
+          "type": "bytes32",
+          "name": "descriptor"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The file's bytes are not on the chain: its revision names a `files-external/1` location (only the length, the sha256 and the location are on chain; `content` and `location` read them) or a `files-content/1` descriptor of the remote carrier (1)."
+    },
+    "0x8dc71bad": {
+      "name": "E_EFS_PROPERTY_HIDDEN",
+      "signature": "E_EFS_PROPERTY_HIDDEN(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        }
+      ],
+      "source": "src/lib/EfsProperties.sol",
+      "retryClass": "none",
+      "meaning": "The first author of the list who has spoken about the key says \"not this\"."
+    },
+    "0xd885ee1a": {
+      "name": "E_EFS_RANGE",
+      "signature": "E_EFS_RANGE(bytes32,uint256,uint256,uint256)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        },
+        {
+          "type": "uint256",
+          "name": "offset"
+        },
+        {
+          "type": "uint256",
+          "name": "length"
+        },
+        {
+          "type": "uint256",
+          "name": "size"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The range asked for runs past the file's end (`size` bytes)."
+    },
+    "0xbbd5dc3f": {
+      "name": "E_EFS_READ",
+      "signature": "E_EFS_READ(uint8,Status)",
+      "args": [
+        {
+          "type": "uint8",
+          "name": "what"
+        },
+        {
+          "type": "Status",
+          "name": "status"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "A reader did not answer the question: it refused the call or could not vouch for its answer. `what`: 1 a name lookup, 2 a revision's header, 3 a revision's bytes, 4 a folder page, 5 a tag, 6 a list of marks, 7 a statement under any other word. `status` is the reader's own (UNKNOWN, INVALID for an empty list of authors or an entry that breaks a file law, LIMIT_EXCEEDED past 64 authors, UNSUPPORTED). Never an answer: nothing is returned in its place."
+    },
+    "0xdac1c5b0": {
+      "name": "E_EFS_TOO_DEEP",
+      "signature": "E_EFS_TOO_DEEP(uint256,uint256)",
+      "args": [
+        {
+          "type": "uint256",
+          "name": "names"
+        },
+        {
+          "type": "uint256",
+          "name": "max"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "A path has more names than the caller allowed."
+    },
+    "0x1a6a7236": {
+      "name": "E_EFS_TOO_LONG",
+      "signature": "E_EFS_TOO_LONG(bytes32,uint256,uint256)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        },
+        {
+          "type": "uint256",
+          "name": "length"
+        },
+        {
+          "type": "uint256",
+          "name": "max"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "The file is longer than the caller allowed."
+    },
+    "0x784c2796": {
+      "name": "E_EFS_TOO_MANY_NODES",
+      "signature": "E_EFS_TOO_MANY_NODES(bytes32,uint256)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "revision"
+        },
+        {
+          "type": "uint256",
+          "name": "maxNodes"
+        }
+      ],
+      "source": "src/lib/EfsRead.sol",
+      "retryClass": "none",
+      "meaning": "Reading the range needs more record reads in the file's span tree than the caller allowed."
     },
     "0xb7096410": {
       "name": "E_EXECUTION_DRIFT",
@@ -457,7 +822,7 @@
       ],
       "source": "src/profiles/FilesProfile.sol",
       "retryClass": "reprepare",
-      "meaning": "`FilesFinalValidator` refused the statement (a FOLDER, HEAD, TAG, SAME or BROADER bind or first mask) at publication leaf `leaf`; codes 1 to 16 on the validator."
+      "meaning": "`FilesFinalValidator` refused the statement (a FOLDER, HEAD, TAG, SAME, BROADER or CHILD_MARK bind or first mask) at publication leaf `leaf`; codes 1 to 19 on the validator."
     },
     "0x1bea8eb2": {
       "name": "E_FILES_INCONSISTENT",
@@ -539,6 +904,120 @@
       "source": "src/profiles/FilesProfile.sol",
       "retryClass": "none",
       "meaning": "`RefuseAllPolicy`: the explicit sunset policy refuses every record."
+    },
+    "0xdcd37371": {
+      "name": "E_FOLDERS_HAS_DATA",
+      "signature": "E_FOLDERS_HAS_DATA(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "place"
+        }
+      ],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "The folder's own mark was to be removed while the author still has data at the place (a file, a tag or a marked sub-folder, counting the publication's own actions). Remove what is inside first, or hide the folder. A count that could not be read is not this error: it is `E_FOLDERS_READ`."
+    },
+    "0x2c44bc3f": {
+      "name": "E_FOLDERS_NOT_A_PLACE",
+      "signature": "E_FOLDERS_NOT_A_PLACE(bytes32)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "place"
+        }
+      ],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "`place` is neither the root nor a registered shared place (a `topic-word/1` or `topic/1` record)."
+    },
+    "0x67bf080f": {
+      "name": "E_FOLDERS_NOT_STATED",
+      "signature": "E_FOLDERS_NOT_STATED(bytes32,uint8)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "uint8",
+          "name": "state"
+        }
+      ],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "Unpin, unhide: the author's own head at the position is not what the act takes back (1 a yes, 2 \"not this\")."
+    },
+    "0x7056bedd": {
+      "name": "E_FOLDERS_NO_PAGES",
+      "signature": "E_FOLDERS_NO_PAGES()",
+      "args": [],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "`releaseMine` was asked to read no pages (`maxPages` 0): it could return only the cursor it was given and \"there is more\", and a caller looping on that would never move."
+    },
+    "0x6e7caafc": {
+      "name": "E_FOLDERS_NO_WORDS",
+      "signature": "E_FOLDERS_NO_WORDS()",
+      "args": [],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "New folder was given no words."
+    },
+    "0x529f8589": {
+      "name": "E_FOLDERS_READ",
+      "signature": "E_FOLDERS_READ(Status)",
+      "args": [
+        {
+          "type": "Status",
+          "name": "status"
+        }
+      ],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "A reader refused a call the library needs (`status` its own): never turned into an answer."
+    },
+    "0xa313f7c7": {
+      "name": "E_FOLDERS_ROOT",
+      "signature": "E_FOLDERS_ROOT()",
+      "args": [],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "The root has no parent and no mark of its own."
+    },
+    "0xfd511dec": {
+      "name": "E_FOLDERS_TOO_DEEP",
+      "signature": "E_FOLDERS_TOO_DEEP(bytes32,uint256)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "place"
+        },
+        {
+          "type": "uint256",
+          "name": "maxLevels"
+        }
+      ],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "Reaching the answer needs more levels than the caller allowed: nothing is returned in its place."
+    },
+    "0x35a4df48": {
+      "name": "E_FOLDERS_UNKNOWN_STATE",
+      "signature": "E_FOLDERS_UNKNOWN_STATE(bytes32,uint8)",
+      "args": [
+        {
+          "type": "bytes32",
+          "name": "position"
+        },
+        {
+          "type": "uint8",
+          "name": "state"
+        }
+      ],
+      "source": "src/lib/EfsFolders.sol",
+      "retryClass": "none",
+      "meaning": "The author's head at a mark position is in a state this library does not know (above 3): it writes nothing."
     },
     "0xea3b2fde": {
       "name": "E_FREEZE_PRECHECK",

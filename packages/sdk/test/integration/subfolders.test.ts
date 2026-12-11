@@ -81,6 +81,21 @@ async function send(who: ReturnType<typeof acct>, actions: ActionData[], bodies?
   const r = await w.run(p.plan);
   if (r.reconcile?.outcome !== "COMMITTED") throw new Error(`run: ${toJson(r).slice(0, 300)}`);
 }
+/**
+ * The code of the chain's E_FILES_FINAL refusal (FilesFinalValidator, inside E_INDEX_CALL) for one publication of
+ * plain actions by `who`, found in the send's simulation; nothing is sent.
+ */
+async function filesFinalCode(who: ReturnType<typeof acct>, actions: ActionData[]) {
+  const w = await createWriter(efs, {
+    authorizer: { kind: "local", profile: "direct", account: who },
+    journal: memoryJournal(),
+  });
+  const p = await w.planActions({ actions, bodies: actions.map(() => "0x" as Hex), effects: [] });
+  if (p.status !== "PLANNED") throw new Error(`plan: ${p.status}`);
+  const r = await w.run(p.plan);
+  const m = /0xaf7811e9([0-9a-f]{64})/.exec(toJson(r));
+  return m ? Number.parseInt(m[1] as string, 16) : null;
+}
 
 const word32 = (n: number) => pad(toHex(n), { size: 32 });
 /** A mark: yes (strength n), or "not this" (UNBIND). Parent "" is the root. */
@@ -143,23 +158,17 @@ beforeAll(async () => {
   const text = textRecordAction(t, "sftext");
   await send(alice, [...actions, text.action], [...bodies, text.body]);
   // At the root: alice pins /sfa and marks /sfb by a walk; a mark whose role is a path, not a word page: no child.
+  // (A mark that names no child, and a yes whose target is not its role, are refused by the chain since contracts
+  // 06c8d97: FilesFinalValidator codes 18 and 19. The test "the chain refuses…" below checks it; none is written.)
   await send(alice, [
     mark("", id("sfa"), { n: 1 }),
     mark("", id("sfb")),
     // A number with another bit set and bit 0 clear: shown, not pinned.
     mark("", id("sfc"), { n: 2 }),
-    mark("", id("sfa/sfx")),
-    mark("", textRecordId(t, "sftext")),
   ]);
-  // In /sfa: alice marks x (pinned) and x/deep inside x; a mark naming /sfb (not a child) and one whose target is
-  // not its role. bob says "not this" to y and marks z. carol marks y (hidden by bob for a Lens with bob first).
-  await send(alice, [
-    mark("sfa", id("sfa/sfx"), { n: 1 }),
-    mark("sfa/sfx", id("sfa/sfx/sfdeep")),
-    mark("sfa", id("sfb")),
-    mark("sfa", id("sfb/sfq")),
-    mark("sfa", id("sfa/sfw"), { target: id("sfa/sfz") }),
-  ]);
+  // In /sfa: alice marks x (pinned) and x/deep inside x. bob says "not this" to y and marks z. carol marks y (hidden
+  // by bob for a Lens with bob first).
+  await send(alice, [mark("sfa", id("sfa/sfx"), { n: 1 }), mark("sfa/sfx", id("sfa/sfx/sfdeep"))]);
   await send(bob, [mark("sfa", id("sfa/sfy"), { no: true }), mark("sfa", id("sfa/sfz"))]);
   await send(carol, [mark("sfa", id("sfa/sfy"))]);
 }, 300_000);
@@ -177,8 +186,8 @@ describe("subFolders: the groups (fixture)", () => {
     // Part 1 first, then part 2; only the last page is finished.
     expect(pages.map((p) => p.status === "PRESENT" && p.part)).toEqual([1, 2]);
     const first = pages[0] as Extract<SubfoldersPage, { status: "PRESENT" }>;
-    // /sfb is no child of /sfa, and the mark of w names z: neither is a sub-folder; both are counted.
-    expect(first.skipped.notAChild).toBe(3); // and /sfb/sfq, a path under /sfb
+    // The chain admits no mark that names no child (contracts 06c8d97), so nothing is skipped here.
+    expect(first.skipped.notAChild).toBe(0);
     expect(first.coverage).toEqual({ state: "COMPLETE" });
     const x = rows.find((r) => r.word === "sfx") as SubfolderRow;
     expect(x).toMatchObject({
@@ -229,8 +238,8 @@ describe("subFolders: the groups (fixture)", () => {
       finished: true,
       part: 1,
       notListed: { groups: ["hidden", "unmarked"], why: "NO_CHILD_LIST_AT_ROOT" },
-      // A path record, and a text record whose body is a word: neither is a word page.
-      skipped: { notAChild: 2 },
+      // The chain admits only word pages as the root's children (contracts 06c8d97): nothing to skip.
+      skipped: { notAChild: 0 },
     });
     expect(brief(p.rows).sort()).toEqual(["marked:sfa@0", "marked:sfb@0", "marked:sfc@0"]);
     expect(p.rows.find((r) => r.word === "sfc")).toMatchObject({ number: 2, pinned: false });
@@ -462,8 +471,16 @@ describe("subFolders: the review of 4eb7f23 (fixture)", () => {
                   ? { ...s, status: 4 }
                   : to === "swap" && Number(s["status"]) === 2 && roles[i] === id("sfa/sfx")
                     ? { ...s, status: 3 }
-                    : to === "swap" && Number(s["status"]) === 2 && roles[i] === id("sfa/sfw")
-                      ? { ...s, target: roles[i] }
+                    : to === "swap" && Number(s["status"]) === 3 && roles[i] === id("sfa/sfw")
+                      ? {
+                          ...s,
+                          status: 2,
+                          target: roles[i],
+                          targetKind: 1,
+                          principalId: pr(alice),
+                          selectedIndex: 1,
+                          strength: 0,
+                        }
                       : s,
             ),
           ];
@@ -481,7 +498,7 @@ describe("subFolders: the review of 4eb7f23 (fixture)", () => {
         reason: { code: "NOT_YET_DECIDABLE" },
       },
     );
-    // The same count, another child: sfx's yes said absent, and sfw's yes (whose target is sfz) said to be sfw.
+    // The same count, another child: sfx's yes said absent, and w's no-yes said to be a yes for w.
     expect(await unknownCode(flip("swap"))).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "NOT_YET_DECIDABLE" },
@@ -502,13 +519,18 @@ describe("subFolders: the review of 4eb7f23 (fixture)", () => {
     });
     const p = present(await subFolders(e, ["sfa"], { lens, groups: ["marked"] }));
     expect(p.rows).toEqual([]);
-    expect(p.skipped.notAChild).toBe(5);
+    expect(p.skipped.notAChild).toBe(3); // every part-1 row: bob's z, alice's x, carol's y
   });
 
   it("a caller's fold never drops a child from part 2: the children are read by id", async () => {
     // A fold under which "sfw" is not its own fold: before the fix, part 2 left sfw out and counted it nowhere.
     const fold = (w: string) => ({ ok: true as const, word: w === "sfw" ? "sfw-folded" : w });
-    const { rows } = await all(efs, ["sfa"], { lens, groups: ["unmarked"], fold });
+    // (bob alone: w is unmarked for him; carol marks it in an earlier test)
+    const { rows } = await all(efs, ["sfa"], {
+      lens: { principals: [pr(bob)] },
+      groups: ["unmarked"],
+      fold,
+    });
     expect(rows.map((x) => x.word)).toContain("sfw");
   });
 
@@ -616,10 +638,12 @@ describe("subFolders: the reader's own head beside the Lens (`me`, fixture)", ()
       number: 0,
       revision: 0n,
     });
-    // alice pinned x; her yes at w names z, so it is no sub-folder mark ("other"), and w is unmarked.
+    // alice pinned x and says nothing at w or z (a yes whose target is not its role, "other", can no longer be
+    // written: contracts 06c8d97 code 19).
     const alices = await all(efs, ["sfa"], { lens, me: alice.address });
-    expect(mineOf(alices.rows)).toMatchObject({ sfx: "pinned", sfw: "other", sfz: "none" });
-    expect(alices.rows.find((r) => r.word === "sfw")?.group).toBe("unmarked");
+    expect(mineOf(alices.rows)).toMatchObject({ sfx: "pinned", sfw: "none", sfz: "none" });
+    // carol's mark of w (an earlier test) shows: alice says nothing there to come before it
+    expect(alices.rows.find((r) => r.word === "sfw")?.group).toBe("marked");
   });
 
   it("at the root: pinned, a walk mark, and a number with bit 0 clear is a walk mark", async () => {
@@ -733,8 +757,8 @@ describe("subFolders: a marked record never reads as absent (fixture)", () => {
     });
   });
 
-  it("honest: a marked record longer than 255 bytes is not a child, and no fault", async () => {
-    // (No Type here can publish a 64-byte body opening with a place id, so the path-Type check is a guard only.)
+  it("the chain refuses a mark that names no child (code 18) and a yes whose target is not its role (code 19)", async () => {
+    // (contracts 06c8d97, FilesFinalValidator: a mark can only say "this child shows in its own parent".)
     const bytesType = (deployment.typeIds as Record<string, Hex>)["files-bytes/1"] as Hex;
     const body = bytesToHex(encode.chunk(new Uint8Array(300).fill(7)));
     const long = recordId(bytesType, hexToBytes(body));
@@ -755,17 +779,19 @@ describe("subFolders: a marked record never reads as absent (fixture)", () => {
       ],
       [body],
     );
-    await send(alice, [mark("sfc", long)]);
-    for (const root of [false, true]) {
-      if (root) await send(alice, [mark("", long)]);
-      const p = present(
-        await subFolders(efs, root ? { kind: "root" } : ["sfc"], {
-          lens: { principals: [pr(alice)] },
-          groups: marked,
-        }),
-      );
-      expect(p.rows.map((r) => r.place)).not.toContain(long);
-      expect(p.skipped.notAChild).toBeGreaterThanOrEqual(1);
-    }
+    for (const m of [
+      mark("", id("sfa/sfx")), // a path record at the root
+      mark("", textRecordId(t, "sftext")), // a text record whose body is a word
+      mark("", long), // a record of another Type
+      mark("sfa", id("sfb")), // a place that is not the parent's child
+      mark("sfa", id("sfb/sfq")), // a path under another place
+      mark("sfc", long),
+      mark("sfa", id("sfb"), { no: true }), // a first "not this" is judged too
+    ])
+      expect(await filesFinalCode(carol, [m]), m.role).toBe(18);
+    expect(
+      // bob's first statement at w: the child is right, the target is not
+      await filesFinalCode(bob, [mark("sfa", id("sfa/sfw"), { target: id("sfa/sfz") })]),
+    ).toBe(19);
   });
 });

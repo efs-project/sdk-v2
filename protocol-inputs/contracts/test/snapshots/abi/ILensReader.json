@@ -179,6 +179,11 @@
         "internalType": "enum Coverage",
         "name": "listingCoverage",
         "type": "uint8"
+      },
+      {
+        "internalType": "bool",
+        "name": "scopesComplete",
+        "type": "bool"
       }
     ],
     "Qualified": [
@@ -673,6 +678,11 @@
               "name": "listingCoverage",
               "type": "uint8",
               "internalType": "enum Coverage"
+            },
+            {
+              "name": "scopesComplete",
+              "type": "bool",
+              "internalType": "bool"
             }
           ]
         }

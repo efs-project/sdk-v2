@@ -109,6 +109,11 @@
         "internalType": "bool",
         "name": "completeFromOrigin",
         "type": "bool"
+      },
+      {
+        "internalType": "bool",
+        "name": "scopesComplete",
+        "type": "bool"
       }
     ],
     "IFilesPageReader.Query": [
@@ -463,6 +468,11 @@
             },
             {
               "name": "completeFromOrigin",
+              "type": "bool",
+              "internalType": "bool"
+            },
+            {
+              "name": "scopesComplete",
               "type": "bool",
               "internalType": "bool"
             }

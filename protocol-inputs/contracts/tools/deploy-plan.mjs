@@ -270,6 +270,8 @@ export const DOM = {
 export const PURPOSE = {
   HEAD: h("efs/purpose/head/1"), FOLDER: h("efs/purpose/folder/1"), TAG: h("efs/purpose/tag/1"),
   PROPERTY: h("efs/purpose/property/1"), SAME: h("efs/purpose/same/1"), BROADER: h("efs/purpose/broader/1"),
+  // a folder mark (Purpose.CHILD_MARK; tools/folder-mark-vectors.mjs checks the same string)
+  CHILD_MARK: h("efs/purpose/child-mark/1"),
 };
 export const ACTION = { PUBLISH: 1, REUSE: 2, BIND: 3, UNBIND: 4, CREATE: 5, WITHDRAW: 6, RELEASE: 7 };
 export const familyId = (name) => h(`efs/family/${name}/1`);
@@ -348,6 +350,9 @@ export const UNITS = {
   TransparentUpgradeableProxy: "TransparentUpgradeableProxy", ProxyAdmin: "ProxyAdmin", LensReader: "LensReader", FilesPageReader: "FilesPageReader", TopicMineReader: "TopicMineReader", TopicEveryoneReader: "TopicEveryoneReader", TopicLookupReader: "TopicLookupReader",
   FilesSpanRule: "FilesSpanRule", KeysView: "KeysView", EfsWeb3Content: "EfsWeb3Content", EfsWeb3Gateway: "EfsWeb3Gateway",
   TopicWordRule: "TopicWordRule", TopicRule: "TopicRule", TextRule: "TextRule",
+  // not created at genesis: the one-shot deployer of a later index generation with a fresh store (efs-upgrade --swap
+  // index), so a network upgrade can take its code from the committed artifacts like every other contract
+  IndexDeployer: "IndexDeployer",
 };
 
 // ---- immutables: names → offsets ------------------------------------------------------------------------------------
@@ -454,7 +459,7 @@ const SPECS = [
   { description: "abi.encode(fileSubject, form) || rest; the first revision of a created file subject; form 0 rest is the file bytes, form 1 rest is one word naming a files-content/1 or files-external/1 record", dependencyClass: 2, refHeaderWords: 1, fields: [] },
   { description: "abi.encode(parentRecord, fileSubject, form) || rest; parent is files-root/1 or files-child/1 of the same file; form 0 rest is the file bytes, form 1 rest is one word naming a files-content/1 or files-external/1 record", dependencyClass: 2, refHeaderWords: 2, fields: [[FIELD_PARENT, SEMANTIC_REVISION, () => REF_ANY]] },
   { description: "abi.encode(bytes32 creatorPrincipal, bytes32 salt); a folder is this record, admitted only when the publishing principal is the creator word and the salt is nonzero", dependencyClass: 1, refHeaderWords: 1, fields: [] },
-  { description: "raw UTF-8 name, 1-255 bytes, well-formed, byte-exact, case-sensitive, none of # ? % < > \" | : * ;, not ending in ., ~efs reserved", dependencyClass: 1, refHeaderWords: 1, fields: [], flags: 1 },
+  { description: "raw UTF-8 name, 1-255 bytes, well-formed, byte-exact, case-sensitive; refused: / \\ # ? % < > \" | : * ; (URI syntax, and delimiters kept free for EFS URLs), control characters (no URI holds one), the line breaks U+2028 and U+2029 (a name is one line), noncharacters (never characters), the whole names . and .. (URL dot-segments), a ~efs prefix (reserved)", dependencyClass: 1, refHeaderWords: 1, fields: [], flags: 1 },
   { description: "sha256(payload) || payload; one chunk, bounded only by the Realm maxBody; the empty payload is the remote sentinel", dependencyClass: 1, refHeaderWords: 1, fields: [] },
   { description: "[bytesRef, version, carrier, hashAlg, length, sha256, cipher, nonce12, plaintextLength, plaintextSHA256OrZero] || media, the media type being the rest of the body after 320 bytes; carrier 0 one files-bytes/1 record, 1 the remote sentinel, 2 a files-span/1 root; lengths below 2^64; media empty (unknown) or a lowercase RFC 6838 type/subtype with optional ;parameters, at most 255 bytes", dependencyClass: 1, refHeaderWords: 3, fields: [[FIELD_BYTES, SEMANTIC_CARRIER, () => REF_ANY]] },
   { description: "[bytesRef (the empty sentinel), version 2, carrier 2, hashAlg 1, length, sha256, locatorLength] || locator || media; a URI of 1-2048 printable ASCII bytes with an RFC 3986 scheme, no scheme allowlist; media as files-content/1, the rest of the body", dependencyClass: 1, refHeaderWords: 1, fields: [[FIELD_BYTES, SEMANTIC_CARRIER, (ids) => ids[T.BYTES]]] },
@@ -465,7 +470,7 @@ const SPECS = [
     flags: 1 }, // TYPE_FLAG_EMITS_BODY
   { description: "abi.encode(parent, wordPage); a path of two or more words; parent is a topic/1 or topic-word/1 record, wordPage a topic-word/1 record", dependencyClass: 1, refHeaderWords: 1, fields: [[FIELD_TOPIC_PARENT, SEMANTIC_PARENT_TOPIC, () => REF_ANY], [FIELD_TOPIC_WORD, SEMANTIC_WORD_PAGE, (ids) => ids[T.TOPIC_WORD]]], namespace: TOPICS_NAMESPACE,
     flags: 1 }, // TYPE_FLAG_EMITS_BODY
-  { description: "a short display string: 1-255 bytes of well-formed UTF-8, no control character (C0, DEL, C1), no bidi control or invisible code point; /, spaces and uppercase allowed", dependencyClass: 1, refHeaderWords: 1, fields: [], namespace: TOPICS_NAMESPACE,
+  { description: "a short display string, one line: 1-255 bytes of well-formed UTF-8, every code point an RFC 9839 Unicode Assignable, less the four line breaks LF, CR, U+2028 and U+2029: no control but tab, no line break, no noncharacter; everything else is kept as written", dependencyClass: 1, refHeaderWords: 1, fields: [], namespace: TOPICS_NAMESPACE,
     flags: 1 }, // TYPE_FLAG_EMITS_BODY
 ];
 /** The rules' constructor arguments (sibling Type ids) and the dependency order they force (FilesTypes). */
@@ -477,8 +482,8 @@ const RULE_ARGS = {
 export const RULE_ORDER = [T.BYTES, T.SPAN, T.CONTENT, T.EXTERNAL, T.ROOT, T.CHILD, T.DIRECTORY, T.NAME, T.NOTICE, T.ALIAS, T.TOPIC_WORD, T.TOPIC, T.TEXT];
 /** FilesFinalValidator's constructor arguments, in order (also the order of its identity). */
 export const validatorArgs = (ids) => [ids[T.NAME], ids[T.DIRECTORY], ids[T.ROOT], ids[T.CHILD], ids[T.TOPIC], ids[T.TOPIC_WORD]];
-/** FilesFinalValidator.identity(): keccak(abi.encode(keccak("efs/unit/files-final/1"), ...validatorArgs)). */
-export const validatorIdentityOf = (ids) => keccak256(enc(["bytes32", "bytes32", "bytes32", "bytes32", "bytes32", "bytes32", "bytes32"], [h("efs/unit/files-final/1"), ...validatorArgs(ids)]));
+/** FilesFinalValidator.identity(): keccak(abi.encode(keccak("efs/unit/files-final/2"), ...validatorArgs)). */
+export const validatorIdentityOf = (ids) => keccak256(enc(["bytes32", "bytes32", "bytes32", "bytes32", "bytes32", "bytes32", "bytes32"], [h("efs/unit/files-final/2"), ...validatorArgs(ids)]));
 
 /** FilesTypes.encode (TopicTypes.encode for the Topics namespace): the codec-1 bytes of a NATIVE descriptor (design
  *  §9.2 offsets). */
@@ -551,6 +556,23 @@ export const MANIFEST_PROFILES = {
   callback: h("efs/index-callback/4:ordered-prefix:static-final:effect-24:refs"),
 };
 /** IndexReads' constructor `_declare` table: (name, kind, universe, shape, liveSemantics, store, fromAdmission). */
+/** What a generation files under a family of `kind` (IndexReads._recipe): the kind, then every word and constructor
+ *  value that decides which entries the fold appends there (the purposes of the first-statement lists, the topic
+ *  Types of the two roll-ups, the digest specs in order). A later generation carries a store only when the live one
+ *  declares the same recipe. `parts` is `{ specs, topicType, topicWordType }`. */
+/** The folder mark's purpose word (Purpose.CHILD_MARK), from PURPOSE: the seven words the gas planner prices. */
+const CHILD_MARK = PURPOSE.CHILD_MARK;
+const SPEC_TUPLE = { type: "tuple[]", components: [{ name: "typeId", type: "bytes32" }, { name: "wordIndex", type: "uint8" }, { name: "algorithm", type: "uint8" }] };
+export const familyRecipe = (kind, parts) => {
+  const r = keccak256(encodePacked(["string", "uint8"], ["efs/family-recipe/", kind]));
+  const words = (...w) => keccak256(enc(["bytes32", ...w.map(() => "bytes32")], [r, ...w]));
+  if (kind === 6 || kind === 20) return words(PURPOSE.TAG, PURPOSE.FOLDER, CHILD_MARK);
+  if (kind === 7 || kind === 19) return words(PURPOSE.TAG, parts.topicType, parts.topicWordType);
+  if (kind === 15) return keccak256(encodeAbiParameters([{ type: "bytes32" }, SPEC_TUPLE], [r, parts.specs]));
+  if (kind === 21) return words(PURPOSE.TAG);
+  if (kind === 22) return words(PURPOSE.HEAD);
+  return r;
+};
 const FAMILY_TABLE = [
   ["by-type", 1, 1, 1, 2, "posting", 1n], ["by-author", 4, 2, 1, 2, "posting", 1n], ["backlink", 5, 4, 1, 3, "posting", 1n],
   ["history", 8, 3, 1, 1, "posting", 1n], ["scope", 10, 3, 1, 1, "bitmap", 1n], ["reference-position", 11, 1, 1, 1, "posting", 1n],
@@ -583,6 +605,46 @@ let planQueue = Promise.resolve();
 /** `artifacts` selects the artifact source for this plan (default DEFAULT_ARTIFACTS); calls are serialized, because
  *  the source is module state. The result's `local` (excluded from planDocument) carries the ABIs and the other
  *  artifact facts a consumer needs after the plan, so nothing later depends on which source is current. */
+/** A store's family set as its immutables F0.. (zero beyond the set; PostingStore has 17 slots, BitmapStore 4). */
+export const familySlots = (names, capacity) => Object.fromEntries(Array.from({ length: capacity }, (_, i) => [`F${i}`, i < names.length ? familyId(names[i]) : ZERO]));
+
+/** What genesis and a later generation share of one index generation (docs/DESIGN.md §10.1): the unit list
+ *  (FilesFinalValidator, purposeFilter FOLDER), the two Files digest specs, the family table over the two stores, and
+ *  the constructor arguments and immutables of its two contracts. `posting`, `bitmap` and `validator` are
+ *  `{ address, runtimeCodehash }`. `liveCopy` is the live index's manifest preimage (IIndexReads.liveManifestCopy):
+ *  "0x" at genesis, where the reads contract holds no data contract; otherwise the reads contract creates one first
+ *  (its nonce 1) holding one STOP byte and the copy. BUILT_HOOKS is 0: no fold hook is built from history. */
+export function indexParts({ ledger, decoder, posting, bitmap, ids, validator, liveCopy = "0x" }) {
+  const units = [{ foldHook: zeroAddress, foldCodehash: ZERO, finalHook: validator.address, finalCodehash: validator.runtimeCodehash, familyIds: [], purposeFilter: PURPOSE.FOLDER, hotAbiId: HOT_ABI_ID, identity: validatorIdentityOf(ids) }];
+  const specs = [{ typeId: ids[T.CONTENT], wordIndex: 5, algorithm: 1 }, { typeId: ids[T.EXTERNAL], wordIndex: 5, algorithm: 1 }];
+  const recipeParts = { specs, topicType: ids[T.TOPIC], topicWordType: ids[T.TOPIC_WORD] };
+  const families = FAMILY_TABLE.map(([n, kind, universe, shape, live, s, from]) => ({
+    familyId: familyId(n), kind, universe, shape, mandatory: from === 1n, liveSemantics: live, recipe: familyRecipe(kind, recipeParts),
+    fromAdmission: from, store: s === "posting" ? posting.address : bitmap.address, storeCodehash: s === "posting" ? posting.runtimeCodehash : bitmap.runtimeCodehash,
+  }));
+  const F = Object.fromEntries(FAMILY_TABLE.map(([n]) => [`F_${n.toUpperCase().replace(/-/g, "_")}`, familyId(n)]));
+  const topicTypes = { TOPIC_TYPE: ids[T.TOPIC], TOPIC_WORD_TYPE: ids[T.TOPIC_WORD] };
+  const readsArgs = [ledger, HOT_ABI_ID, posting.address, bitmap.address, units, specs, WORK_MODEL, topicTypes.TOPIC_TYPE, topicTypes.TOPIC_WORD_TYPE, liveCopy];
+  const copy = size(liveCopy) === 0 ? null : keccak256(concat(["0x00", liveCopy]));
+  const readsImmutables = (self) => ({
+    LEDGER: ledger, HOT_ABI_ID, POSTING: posting.address, BITMAP: bitmap.address, F_BY_RECORD: F.F_BY_RECORD, F_DIGEST: F.F_DIGEST,
+    LIVE_COPY: copy === null ? zeroAddress : createAt(self, 1), LIVE_COPY_CODEHASH: copy ?? ZERO, ...topicTypes,
+  });
+  /** The generation over a reads contract `{ address, runtimeCodehash }`: its manifest hash, arguments and immutables. */
+  const generation = (reads) => {
+    const mHash = manifestHash(families, units, specs, WORK_MODEL, reads.address, reads.runtimeCodehash);
+    const imm = { LEDGER: ledger, DECODER: decoder, POSTING: posting.address, BITMAP: bitmap.address, READS: reads.address, READS_CODEHASH: reads.runtimeCodehash, MANIFEST_HASH: mHash, BUILT_HOOKS: ZERO, TOPIC_T: topicTypes.TOPIC_TYPE, WORD_T: topicTypes.TOPIC_WORD_TYPE, ...F };
+    const referenced = new Set(immutableLayout("RealmIndex").map((l) => l.name));
+    // the index creates the data contract that serves its work model (its WORK and WORK_CODEHASH immutables)
+    const immutables = (self) => {
+      const holder = workModelHolder(self, WORK_MODEL);
+      return Object.fromEntries(Object.entries({ ...imm, WORK: holder.address, WORK_CODEHASH: holder.codehash }).filter(([k]) => referenced.has(k)));
+    };
+    return { manifestHash: mHash, args: [ledger, decoder, reads.address], immutables };
+  };
+  return { units, specs, families, readsArgs, readsImmutables, generation };
+}
+
 export function buildPlan(opts = {}) {
   const run = planQueue.then(() => {
     useArtifacts(opts.artifacts ?? DEFAULT_ARTIFACTS);
@@ -694,7 +756,6 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   // G16–G17: the stores name the predicted ledger proxy, INITIAL_WRITER = 0
   // each store also holds its family set as immutables F0.. (zero padding beyond the set; PostingStore 16, BitmapStore 4)
-  const familySlots = (names, capacity) => Object.fromEntries(Array.from({ length: capacity }, (_, i) => [`F${i}`, i < names.length ? familyId(names[i]) : ZERO]));
   const posting = add("G16", "PostingStore", [ledgerProxy, zeroAddress, POSTING_FAMILIES.map(familyId)], { LEDGER: ledgerProxy, INITIAL_WRITER: zeroAddress, ...familySlots(POSTING_FAMILIES, 17) });
   const bitmap = add("G17", "BitmapStore", [ledgerProxy, zeroAddress, BITMAP_FAMILIES.map(familyId)], { LEDGER: ledgerProxy, INITIAL_WRITER: zeroAddress, FAMILY_LIVE_SCOPE: familyId("live-scope"), ...familySlots(BITMAP_FAMILIES, 4) });
 
@@ -716,29 +777,16 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
   steps.push({ id: "G18", kind: "CALL", contract: "RealmGenesis", to: G, function: "run(Limits,bytes,bytes)", args: [limits, keccak256(controllerInit), keccak256(proxyInit)], creates: created, postCheck: "genesis.controller/registryProxy/ledgerProxy == predicted; codehashes; ProxyAdmin.owner() == controller; a second run() reverts E_GENESIS(0)", data: runData });
 
   // G19: RealmIndex/1 with FilesFinalValidator pinned (purposeFilter FOLDER) and the two Files digest specs
-  const unitsList = [{ foldHook: zeroAddress, foldCodehash: ZERO, finalHook: validator.address, finalCodehash: validator.runtimeCodehash, familyIds: [], purposeFilter: PURPOSE.FOLDER, hotAbiId: HOT_ABI_ID, identity: validatorIdentity }];
-  const specs = [{ typeId: ids[T.CONTENT], wordIndex: 5, algorithm: 1 }, { typeId: ids[T.EXTERNAL], wordIndex: 5, algorithm: 1 }];
-  const families = FAMILY_TABLE.map(([n, kind, universe, shape, live, s, from]) => ({
-    familyId: familyId(n), kind, universe, shape, mandatory: from === 1n, liveSemantics: live, recipe: keccak256(encodePacked(["string", "uint8"], ["efs/family-recipe/", kind])),
-    fromAdmission: from, store: s === "posting" ? posting.address : bitmap.address, storeCodehash: s === "posting" ? posting.runtimeCodehash : bitmap.runtimeCodehash,
-  }));
-  const F = Object.fromEntries(FAMILY_TABLE.map(([n]) => [`F_${n.toUpperCase().replace(/-/g, "_")}`, familyId(n)]));
   // G19a: the generation's IndexReads (its manifest and read side), built over the stores before the generation; genesis
   // has no live index, so its copy of the live index's manifest is empty and it holds no data contract (both zero);
   // generation 1 builds no fold hook from history, so the index's BUILT_HOOKS (IndexReads.builtHooks()) is 0
   // the topic lists walk the release's Topics Types; the validator unit is built for the same two ids (IndexProfiles.requireTopicUnit)
-  const topicTypes = { TOPIC_TYPE: ids[T.TOPIC], TOPIC_WORD_TYPE: ids[T.TOPIC_WORD] };
-  const indexReads = add("G19a", "IndexReads", [ledgerProxy, HOT_ABI_ID, posting.address, bitmap.address, unitsList, specs, WORK_MODEL, topicTypes.TOPIC_TYPE, topicTypes.TOPIC_WORD_TYPE, "0x"], { LEDGER: ledgerProxy, HOT_ABI_ID, POSTING: posting.address, BITMAP: bitmap.address, F_BY_RECORD: F.F_BY_RECORD, F_DIGEST: F.F_DIGEST, LIVE_COPY: zeroAddress, LIVE_COPY_CODEHASH: ZERO, ...topicTypes });
-  const mHash = manifestHash(families, unitsList, specs, WORK_MODEL, indexReads.address, indexReads.runtimeCodehash);
-  const indexImm = { LEDGER: ledgerProxy, DECODER: decoder.address, POSTING: posting.address, BITMAP: bitmap.address, READS: indexReads.address, READS_CODEHASH: indexReads.runtimeCodehash, MANIFEST_HASH: mHash, BUILT_HOOKS: ZERO, TOPIC_T: topicTypes.TOPIC_TYPE, WORD_T: topicTypes.TOPIC_WORD_TYPE, ...F };
-  const referenced = new Set(immutableLayout("RealmIndex").map((l) => l.name));
-  // the index creates the data contract that serves its work model (its WORK and WORK_CODEHASH immutables)
-  const indexImmOf = (self) => {
-    const holder = workModelHolder(self, WORK_MODEL);
-    const all = { ...indexImm, WORK: holder.address, WORK_CODEHASH: holder.codehash };
-    return Object.fromEntries(Object.entries(all).filter(([k]) => referenced.has(k)));
-  };
-  const index = add("G19", "RealmIndex", [ledgerProxy, decoder.address, indexReads.address], indexImmOf, { manifestHash: mHash });
+  const parts = indexParts({ ledger: ledgerProxy, decoder: decoder.address, posting, bitmap, ids, validator });
+  const { units: unitsList, specs, families } = parts;
+  const indexReads = add("G19a", "IndexReads", parts.readsArgs, parts.readsImmutables);
+  const generation = parts.generation(indexReads);
+  const mHash = generation.manifestHash;
+  const index = add("G19", "RealmIndex", generation.args, generation.immutables, { manifestHash: mHash });
 
   // G20: the genesis activation through the controller
   const components = {

@@ -126,14 +126,16 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // efs-gas-model/1) was 0.9678 (9.31%). At e51cfe9 (the build-targets release, efs-gas-model/3, keyed by pair):
     // prague/prague 0.9154 (3.14%; needed 6.9%), prague/amsterdam 0.9177 (3.41% of execution gas; needed 7.2%),
     // shanghai/shanghai 0.9143 (3.02%; needed 6.8%). These are the model's stated bounds, over its validation
+    // composites. At 06c8d97 (the raw-text release, efs-gas-model/4: list terms and the word rule) prague/amsterdam
+    // is 0.9217 (3.88% of execution gas; needed 7.6%); the other two did not move. Their stated
     // composites; contracts tools/RELEASE.md "Known gaps" measures E about 20% low for 64 new names, a shape outside
     // them (planned safely there by V). The send is decided by eth_estimateGas, not these figures.
     expect(at("prague/prague")?.fraction).toBeCloseTo(0.9154, 4);
-    expect(at("prague/amsterdam")?.fraction).toBeCloseTo(0.9177, 4);
+    expect(at("prague/amsterdam")?.fraction).toBeCloseTo(0.9217, 4);
     expect(at("shanghai/shanghai")?.fraction).toBeCloseTo(0.9143, 4);
     expect(
       ["prague/prague", "prague/amsterdam", "shanghai/shanghai"].map((p) => at(p)?.neededPercent),
-    ).toEqual([6.9, 7.2, 6.8]);
+    ).toEqual([6.9, 7.6, 6.8]);
     for (const p of ["prague/prague", "prague/amsterdam", "shanghai/shanghai"])
       expect(at(p)?.fraction).toBeLessThan(0.98);
   });
@@ -165,12 +167,13 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // The first-use release (615b511, item 87) moved them again: amsterdam under 3.43 (execution) and 4.45 (all gas),
     // over 12.78 and 18.03; prague under 3.15, over 10.01. The build-targets release (e51cfe9, keyed by pair):
     // prague/amsterdam under 3.41 and 4.45, over 12.78 and 18.04; prague/prague under 3.14, over 10.01;
-    // shanghai/shanghai under 3.02, over 9.63.
+    // shanghai/shanghai under 3.02, over 9.63. The raw-text release (06c8d97, efs-gas-model/4): prague/amsterdam
+    // under 3.88 (execution) and 2.54 (all gas), over 12.78 and 18.03; the other pairs did not move.
     expect(vendored["prague/amsterdam"]).toMatchObject({
-      maxUnderExecutionErrorPercent: 3.41,
-      maxUnderErrorPercent: 4.45,
+      maxUnderExecutionErrorPercent: 3.88,
+      maxUnderErrorPercent: 2.54,
       maxAbsExecutionErrorPercent: 12.78, // an over-prediction: plans below the cap, never above it
-      maxAbsErrorPercent: 18.04,
+      maxAbsErrorPercent: 18.03,
     });
     expect(vendored["prague/prague"]).toMatchObject({
       maxUnderErrorPercent: 3.14,

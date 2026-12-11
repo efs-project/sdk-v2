@@ -46,7 +46,8 @@
     "EfsWeb3Gateway",
     "TopicWordRule",
     "TopicRule",
-    "TextRule"
+    "TextRule",
+    "IndexDeployer"
   ],
   "manifest": "release/release.json",
   "manifestTarget": "targets.shanghai",

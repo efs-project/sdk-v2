@@ -60,9 +60,9 @@ import { checkWord, childId, type TopicId, topicTypesOf, wordPageId } from "./to
 
 // ---- the statement (folder-marks.md §1–§3; test/vectors/folder-marks.json). Named here once.
 
-/** The sub-folder purpose's word: the working word, which James confirms. Its id is keccak256 of the word. */
-export const SUBFOLDER_WORD = "efs/purpose/subfolder/1";
-/** The purpose of a sub-folder mark: `BIND(SUBFOLDER, parent place, role = child place → child place)`. */
+/** The folder-mark purpose's word (Actions.sol CHILD_MARK; ruled 2026-12-10). Its id is keccak256 of the word. */
+export const SUBFOLDER_WORD = "efs/purpose/child-mark/1";
+/** The purpose of a folder mark: `BIND(CHILD_MARK, parent place, role = child place → child place)` (PURPOSES.childMark). */
 export const SUBFOLDER: Hex = keccak256(utf8Encode(SUBFOLDER_WORD));
 /** The root's name: `/`, the place above every one-word path. Its id is keccak256 of the name: no record leads to it. */
 export const ROOT_PLACE_WORD = "efs/place/root/1";

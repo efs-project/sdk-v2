@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
+  "contractsCommit": "06c8d97a8a29c2ad6f3089d5c7a956eccb90d79f",
   "case": "open-external",
   "note": "openFile on a files-external/1 file with a web3:// locator (remote.txt)",
   "result": {
@@ -8,7 +8,7 @@
     "status": "PRESENT",
     "file": {
       "file": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
-      "revision": "0xdf3a02b0d0afe41d36d29a1fc1930d2da1bb6d12e5d1f8d001897e69a84d04ad",
+      "revision": "0x34771f28e93af8251c94d35c2d53b2e1e05c440e54a1df9fcc56d1e5d2e78c30",
       "author": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
       "revisionPublisher": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
       "size": {
@@ -19,8 +19,8 @@
       "locations": [
         {
           "scheme": "web3",
-          "uri": "web3://0x4111e9ed8dc736625609dada1809044ec105fd43:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
-          "descriptor": "0x9487e6d501a19dccbba28e2ec2e2be8bac29ec16fb0a3977e6c73e62d14c2b58"
+          "uri": "web3://0xdfea9b056137f66d2f4909d5e3bd608b8803ff4a:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+          "descriptor": "0xfd516f2bd6c1e3685d4b574f572010987005ff3e10077ec1c99dbd3ddda7bbf3"
         }
       ],
       "mediaType": "text/plain; charset=utf-8"
@@ -30,11 +30,11 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0xc64f0b36aac1ea8bdc93edcac0710423f47dfbbee2cd540da21ad93472a557c7",
+      "blockHash": "0x2afe7cd2e90d2b1da3e760da2d02ea7964c0be8612a40277bbccfe9367c995ea",
       "timestamp": {
-        "$efs:bigint": "1796862770"
+        "$efs:bigint": "1796979696"
       },
-      "executionSet": "0x0475ba325b7d3c4416aac106785e16585fdb06fc812fb4c11088a56954bcada2",
+      "executionSet": "0xe94b72f1cf33ddc03c1bc9c335fbcb94458bb81c5053766bf3844dc927da4882",
       "admissions": {
         "$efs:bigint": "31"
       },
@@ -50,7 +50,7 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 2
+          "ms": 3
         }
       ],
       "requests": 6

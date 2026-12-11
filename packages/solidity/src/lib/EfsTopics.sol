@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 
-import {Action, ActionKind, Purpose} from "../interfaces/Actions.sol";
+import {Action, ActionKind, Place, Purpose} from "../interfaces/Actions.sol";
 
 /// @title EfsTopics — topics, tags and statements about topics as `Action[]`/`bytes[]` builders (design §5.14,
 ///        §12.5; docs/TAG-DESIGN.md §1, §2, §8)
@@ -25,6 +25,10 @@ import {Action, ActionKind, Purpose} from "../interfaces/Actions.sol";
 ///           `propertyKey("label:en")`, `propertyKey("definition")`, `propertyKey("moved-to")`; `label` publishes a
 ///           `text/1` record and names it.
 ///         - `SAME` at (topic, other topic) → the other topic; `BROADER` at (topic, parent topic) → the parent.
+///         - a folder mark is `BIND(CHILD_MARK, parent, role = child → child)` (`mark`): "show this sub-folder here",
+///           where `parent` is `ROOT` ("/") or a registered topic and `child` is its own child, both registered
+///           strictly before the statement (`FilesFinalValidator` codes 17 to 19; docs/design/folder-marks.md).
+///           `ROOT` is also a place for named entries and settings, like any topic; it takes no tag.
 ///         Type ids are the caller's (`Types`): `profiles/TopicTypes.sol` derives them from the release descriptors.
 /// @dev Consumer closure: internal functions only, no storage, imports only `src/interfaces/`. The record id repeats
 ///      `Keys.record` with the same domain tag and argument order (a one-way door, checked against `Keys` in
@@ -40,6 +44,10 @@ library EfsTopics {
     bytes32 internal constant DOM_RECORD = keccak256("efs/record/1");
     /// The domain of a `PROPERTY` key: `propertyKey(k) = keccak256(abi.encode(DOM_PROPERTY_KEY, keccak256(k)))`.
     bytes32 internal constant DOM_PROPERTY_KEY = keccak256("efs/property-key/1");
+    /// The root, "/": the parent of every top-level place (`Place.ROOT`). A constant, never registered.
+    bytes32 internal constant ROOT = Place.ROOT;
+    /// Bit 0 of a folder mark's number: the mark was made on purpose and stays when its folder is empty.
+    uint16 internal constant PINNED = 1;
 
     // =============================================================================================
     // Ids (no chain read)
@@ -77,6 +85,21 @@ library EfsTopics {
         id = wordPageId(t.word, words[0]);
         for (uint256 i = 1; i < n; ++i) {
             id = childId(t.topic, id, wordPageId(t.word, words[i]));
+        }
+    }
+
+    /// An id written as a word: "0x" and its 64 lowercase hex digits, 66 ASCII bytes. The word rule admits it (only
+    /// the 42-byte form, an address, is refused as a word), and lowercase is the one spelling it admits. Use it for
+    /// a path keyed on a thing: a file's comment thread is `pathId(t, ["talk", hexWord(file)])`.
+    function hexWord(bytes32 id) internal pure returns (bytes memory w) {
+        bytes16 digits = "0123456789abcdef";
+        w = new bytes(66);
+        w[0] = "0";
+        w[1] = "x";
+        for (uint256 i; i < 32; ++i) {
+            uint8 b = uint8(id[i]);
+            w[2 + 2 * i] = digits[b >> 4];
+            w[3 + 2 * i] = digits[b & 0x0f];
         }
     }
 
@@ -207,6 +230,43 @@ library EfsTopics {
         a[0] = _publish(t.text, text);
         textRecord = recordId(t.text, text);
         a[1] = property(subject, labelKey(language), textRecord, expected);
+    }
+
+    /// A folder mark: `BIND(CHILD_MARK, parent, role = child → child)`. `parent` is `ROOT` or a registered topic and
+    /// `child` its own child: a top-level place (`wordPageId`) under `ROOT`, else `childId(.., parent, ..)`.
+    /// `strength` is 0 for a mark a save adds on the way up and `PINNED` for one made on purpose; the other bits
+    /// are reserved and written zero. `expected` is the head's revision (0 for a first statement; changing the
+    /// number is this action again).
+    function mark(bytes32 parent, bytes32 child, uint64 expected, uint16 strength)
+        internal
+        pure
+        returns (Action memory a)
+    {
+        a = _bind(Purpose.CHILD_MARK, parent, child, child, expected);
+        a.saltOrStrength = bytes32(uint256(strength));
+    }
+
+    /// "Not this sub-folder": `UNBIND(CHILD_MARK, parent, role = child)`, stating the number `-1 - strength`. For a
+    /// lens it hides the child from every author after this one. With `expected` 0 it is a first statement.
+    function denyMark(bytes32 parent, bytes32 child, uint64 expected, uint16 strength)
+        internal
+        pure
+        returns (Action memory a)
+    {
+        a = _bind(Purpose.CHILD_MARK, parent, child, 0, expected);
+        a.kind = ActionKind.UNBIND;
+        a.saltOrStrength = bytes32(uint256(strength));
+    }
+
+    /// Takes the author's own mark or "not this" back: `RELEASE(CHILD_MARK, parent, role = child)`. The author then
+    /// says nothing about the child.
+    function releaseMark(bytes32 parent, bytes32 child, uint64 expected)
+        internal
+        pure
+        returns (Action memory a)
+    {
+        a = _bind(Purpose.CHILD_MARK, parent, child, 0, expected);
+        a.kind = ActionKind.RELEASE;
     }
 
     /// "Same as": `BIND(SAME, topic, role = other → other)`. Between two word pages it is the word-level synonym;

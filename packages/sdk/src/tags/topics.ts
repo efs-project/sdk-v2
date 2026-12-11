@@ -13,8 +13,8 @@ import { misuse } from "../core/errors.js";
 import { type Address, type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
-import { ACTION, MAX_STRENGTH, PURPOSES, TOPICS } from "../generated/constants.js";
-import { checkWord, type GrammarCheck, refusedClass, scalarAt } from "../names/word.js";
+import { ACTION, MAX_STRENGTH, PURPOSES, TEXT_REFUSED, TOPICS } from "../generated/constants.js";
+import { checkWord, type GrammarCheck, inRanges, scalarAt } from "../names/word.js";
 import { recordId } from "../protocol/keys.js";
 
 export type { GrammarCheck } from "../names/word.js";
@@ -44,8 +44,8 @@ export function topicTypesOf(d: Pick<DeploymentInfo, "typeIds">): TopicTypes {
 const TEXT_RULES: Readonly<Record<number, string>> = {
   20: "empty or longer than 255 bytes",
   21: "malformed UTF-8",
-  22: "a control character",
-  23: "a bidi control, an invisible character or a noncharacter",
+  22: "a control other than tab (C0 with LF and CR, DEL, C1)",
+  23: "a line separator (U+2028, U+2029) or a noncharacter",
 };
 
 const asBytes = (x: string | Uint8Array): Uint8Array => (typeof x === "string" ? utf8Encode(x) : x);
@@ -56,8 +56,13 @@ const fail = (code: number, rules: Readonly<Record<number, string>>): GrammarChe
 });
 
 /**
- * The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or
- * C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted.
+ * The chain's text grammar (text/1, for labels and text tags; TopicProfile.textRefusal; the raw-text release, contracts
+ * 06c8d97 item 101): 1–255 bytes of strict UTF-8, every scalar an RFC 9839 Unicode Assignable less the four line
+ * breaks. It returns the chain's first refusal: the length (20), then, scanning from the first byte, the first of
+ * malformed UTF-8 (21), a control other than tab (22: C0 with LF and CR, DEL, C1) or U+2028, U+2029 or a noncharacter
+ * (23). Everything else is admitted exactly as written: tab, direction controls, invisible and format characters, tag
+ * characters, U+FFF9..U+FFFD, private use, unassigned code points. The chain does not make a text safe to show: see
+ * "Showing a stored text" in docs/design/tags-0.1.md (escape it, isolate it, balance its direction controls).
  */
 export function checkText(text: string | Uint8Array): GrammarCheck {
   const b = asBytes(text);
@@ -65,17 +70,13 @@ export function checkText(text: string | Uint8Array): GrammarCheck {
   for (let i = 0; i < b.length; ) {
     const c = b[i] as number;
     if (c < 0x80) {
-      if (c < 0x20 || c === 0x7f) return fail(22, TEXT_RULES);
+      if ((c < 0x20 && c !== 0x09) || c === 0x7f) return fail(22, TEXT_RULES);
       i++;
       continue;
     }
     const s = scalarAt(b, i);
     if (!s) return fail(21, TEXT_RULES);
-    if (s.cp >= 0x80 && s.cp <= 0x9f) return fail(22, TEXT_RULES);
-    const cls = refusedClass(s.cp);
-    if (cls === TOPICS.refusedClasses.BIDI || cls === TOPICS.refusedClasses.INVISIBLE)
-      return fail(23, TEXT_RULES);
-    if (cls === TOPICS.refusedClasses.NONCHARACTER) return fail(23, TEXT_RULES);
+    if (inRanges(TEXT_REFUSED, s.cp)) return fail(s.cp <= 0x9f ? 22 : 23, TEXT_RULES);
     i += s.n;
   }
   return { ok: true, bytes: b };

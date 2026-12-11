@@ -1,12 +1,12 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "e51cfe9988cdf7d157e7f1a7ab6adc6eb3ef078f",
+  "contractsCommit": "06c8d97a8a29c2ad6f3089d5c7a956eccb90d79f",
   "case": "send-ambiguous",
   "note": "writer.send() whose wallet response was lost",
   "result": {
     "kind": "efs.send",
     "status": "AMBIGUOUS",
-    "planId": "0x5e5beffd8b0c8852046899089717b81340160f810ced9ffe892574273e78c10f",
+    "planId": "0xfba9ae662ca9937f196fe518632110634c3d0c25846b1dc25d06fc4335c288d8",
     "reason": {
       "code": "RESPONSE_LOST",
       "retry": "after-reconcile",

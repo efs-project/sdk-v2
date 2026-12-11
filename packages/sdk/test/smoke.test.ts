@@ -41,7 +41,15 @@ describe("root entry", () => {
     expect(lc(positionKey(i.purpose as Hex, o.subjectId as Hex, i.role as Hex))).toBe(
       lc(o.positionKey),
     );
-    expect(Object.keys(PURPOSES)).toEqual(["head", "folder", "tag", "property", "same", "broader"]);
+    expect(Object.keys(PURPOSES)).toEqual([
+      "head",
+      "folder",
+      "tag",
+      "property",
+      "same",
+      "broader",
+      "childMark",
+    ]);
   });
   it("refuses an invalid deployment document as misuse", () => {
     expect(() =>

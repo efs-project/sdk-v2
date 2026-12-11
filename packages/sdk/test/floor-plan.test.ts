@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error: a plain ES module from the contracts (no types), vendored with the vectors it wrote.
-import { planner, shapes } from "../../../protocol-inputs/contracts/tools/gas-plan.mjs";
+import * as gasPlan from "../../../protocol-inputs/contracts/tools/gas-plan.mjs";
 import { type GuardHead, guardBytes, guardGrid, guardOver } from "../src/actions/guard.ts";
 import {
   type BindRow,
@@ -30,6 +30,7 @@ import { type Hex, type PrincipalId, ZERO_WORD } from "../src/core/hex.ts";
 import { PURPOSES } from "../src/generated/constants.ts";
 import { GAS_LATER_LISTS, GAS_PLANNING, GAS_SCHEDULES } from "../src/generated/gas.ts";
 
+const { planner, shapes, withRecordLists } = gasPlan;
 const IN = join(import.meta.dirname, "../../../protocol-inputs/contracts");
 const model = JSON.parse(readFileSync(join(IN, "gas/model.json"), "utf8"));
 const vectors = JSON.parse(readFileSync(join(IN, "test/vectors/floor-plan.json"), "utf8")) as {
@@ -78,6 +79,7 @@ type RefAction =
       cost: BindRow;
       first: boolean;
       levels?: Record<string, number>;
+      lists?: Record<string, number>;
       firstAtPlace?: boolean;
       entries?: number;
     };
@@ -95,17 +97,20 @@ const blank: ActionData = {
 };
 /** The purpose a reference bind's constants key names (gas-plan.mjs `purposeOf`): the surcharge compares it. */
 const purposeOf = (cost: string): Hex =>
-  /Head/.test(cost)
-    ? PURPOSES.head
-    : /Folder/.test(cost)
-      ? PURPOSES.folder
-      : /Tag/.test(cost)
-        ? PURPOSES.tag
-        : /Property/.test(cost)
-          ? PURPOSES.property
-          : /Same/.test(cost)
-            ? PURPOSES.same
-            : PURPOSES.broader;
+  // "Mark" first: a mark row's name may also say where it is measured (bindMarkFreshTopic)
+  /Mark/.test(cost)
+    ? PURPOSES.childMark
+    : /Head/.test(cost)
+      ? PURPOSES.head
+      : /Folder/.test(cost)
+        ? PURPOSES.folder
+        : /Tag/.test(cost)
+          ? PURPOSES.tag
+          : /Property/.test(cost)
+            ? PURPOSES.property
+            : /Same/.test(cost)
+              ? PURPOSES.same
+              : PURPOSES.broader;
 const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 /** The reference planner's action, as the SDK's planners would plan it (`subject` places a later statement). */
 function toSdk(a: RefAction, group: number, subject: Hex = ZERO_WORD): PlannedAction {
@@ -136,6 +141,8 @@ function toSdk(a: RefAction, group: number, subject: Hex = ZERO_WORD): PlannedAc
         bindRow: a.cost,
         firstStatement: a.first,
         ...(a.levels ? { levels: a.levels } : {}),
+        // a statement's list terms as the reference gives them (none given: none added, as the reference adds none)
+        lists: a.lists ?? {},
         group,
       };
     }
@@ -237,6 +244,7 @@ const shortTier = (name: string, k: number) =>
 const SDK_SIZES: Record<string, Record<string, number>> = {
   "prague/prague": {
     tagYesesAfterLoneNoes: 45,
+    markYesesAfterLoneNoes: 45,
     createFilesAtRemovedNames: 11,
     createFilesAtRemovedNamesNoName: 13,
     movesIntoRemovedNames: 18,
@@ -258,7 +266,9 @@ const SDK_SIZES: Record<string, Record<string, number>> = {
   "shanghai/shanghai": {
     tagRestores: 47,
     folderRestores: 47,
+    markRestores: 47,
     tagYesesAfterLoneNoes: 44,
+    markYesesAfterLoneNoes: 44,
     createFilesAtRemovedNames: 10,
     createFilesAtRemovedNamesNoName: 12,
     movesIntoRemovedNames: 18,
@@ -272,7 +282,9 @@ const SDK_SIZES: Record<string, Record<string, number>> = {
   "shanghai/shanghai@16777216": {
     tagRestores: 47,
     folderRestores: 47,
+    markRestores: 47,
     tagYesesAfterLoneNoes: 44,
+    markYesesAfterLoneNoes: 44,
     createFilesAtRemovedNames: 10,
     createFilesAtRemovedNamesNoName: 12,
     movesIntoRemovedNames: 18,
@@ -486,7 +498,8 @@ describe("statements about topics are priced by their own rows, as the reference
         m,
         firstWrite,
       );
-      const want = ref.check(acts, { firstWrite });
+      // the record lists of its publishes, as the reference adds them to a whole publication (every count unread)
+      const want = ref.check(withRecordLists(model, null, acts), { firstWrite });
       expect({ E: at.E, K: at.K, V: at.V }).toEqual({ E: want.E, K: want.K, V: want.V });
     };
     it(`${schedule}: each of the thirteen rows, alone and as a first write`, () => {
@@ -522,6 +535,8 @@ describe("the deepest tag path one publication plans (floor-plan.json deepestPat
           bindRow: v.cost,
           firstStatement: true,
           levels: depth > 1 ? Object.fromEntries(v.levels.map((l) => [l, depth - 1])) : {},
+          // the reference prices these with no list term (gas-plan.mjs deepestPaths)
+          lists: {},
         });
         const pick = (r: { E: number; K: number; V: number }) => ({ E: r.E, K: r.K, V: r.V });
         expect(pick(ruleGas([at(v.depth)], m))).toEqual(pick(v));
