@@ -41,6 +41,8 @@ export type PathRead =
       kind: "efs.read";
       status: "VERIFIED";
       stage: "bytes";
+      /** The version came through the everyone token, by an author the Lens does not list (`file.author`). */
+      fromEveryone?: true;
       bytes: Uint8Array;
       file: OpenedFile;
       path: PathFound;
@@ -68,6 +70,8 @@ export type PathRead =
       /** readBytes' grade: the file opened, its bytes did not verify. */
       status: Exclude<ByteGrade, "VERIFIED">;
       stage: "bytes";
+      /** As on VERIFIED. */
+      fromEveryone?: true;
       path: PathFound;
       file: OpenedFile;
       read: ByteRangeResult;
@@ -118,6 +122,10 @@ function namesOf(path: PathInput): string[] {
  * ordered by the client's default Lens, as readBytes always orders them, not by `o.lens`.
  *
  * Names are split on "/" and taken as written: no percent-decoding, so a name is exactly the files-name/3 name.
+ *
+ * A Lens ending with the everyone token: the path as resolvePath walks it (folder steps among folders only), and the
+ * version the walk's last step chose (`fromEveryone`, and `open.fromEveryone` at the open stage: the newest save from
+ * anyone where the Lens's authors have none), opened at that block. `budget` and `cursor` are the walk's (an UNFINISHED path is stage "path").
  */
 export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}): Promise<PathRead> {
   const segments = namesOf(path);
@@ -139,11 +147,30 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
     };
   if (found.target.kind !== "file")
     return { kind: "efs.read", status: "NOT_A_FILE", stage: "path", path: found };
-  const open = await openFile(efs, found.target, {
-    ...(o.lens !== undefined ? { lens: o.lens } : {}),
-    ...(o.signal ? { signal: o.signal } : {}),
-    atLeast: { blockNumber: found.basis.blockNumber },
-  });
+  // A version the everyone token chose is opened as chosen, at the block the path was read at (the pick is not run
+  // twice); any other through openFile, under the same Lens.
+  const head = found.entry.selected.head;
+  const chosen = head?.fromEveryone ? head : undefined;
+  const opened = await openFile(
+    efs,
+    chosen
+      ? { kind: "revision", recordId: chosen.record, file: found.target.subject }
+      : found.target,
+    {
+      ...(o.lens !== undefined ? { lens: o.lens } : {}),
+      ...(o.budget !== undefined && !chosen ? { budget: o.budget } : {}),
+      ...(o.signal ? { signal: o.signal } : {}),
+      atLeast: { blockNumber: found.basis.blockNumber },
+    },
+  );
+  const open =
+    chosen && opened.status === "PRESENT"
+      ? {
+          ...opened,
+          fromEveryone: true as const,
+          file: { ...opened.file, author: chosen.author ?? null },
+        }
+      : opened;
   if (open.status !== "PRESENT")
     return {
       kind: "efs.read",
@@ -165,6 +192,7 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
       kind: "efs.read",
       status: read.grade === "VERIFIED" ? "UNKNOWN" : read.grade,
       stage: "bytes",
+      ...(chosen ? { fromEveryone: true as const } : {}),
       path: found,
       file: open.file,
       read,
@@ -174,6 +202,7 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
     kind: "efs.read",
     status: "VERIFIED",
     stage: "bytes",
+    ...(chosen ? { fromEveryone: true as const } : {}),
     bytes: read.bytes,
     file: open.file,
     path: found,
