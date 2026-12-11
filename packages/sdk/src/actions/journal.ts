@@ -217,6 +217,22 @@ export interface SequencePart {
    * a funds resend signs the same guard. Absent when it relies on none, and on records from SDKs before it.
    */
   priorGuard?: readonly PartGuardHead[];
+  /**
+   * Positions of this part's own decision heads its current attempt left out of its guard for room (the earlier parts'
+   * marks come first): per attempt, like `priorGuard`. Absent when none.
+   */
+  guardDropped?: readonly Hex[];
+  /**
+   * Positions of heads this part relies on that its current attempt's guard does not carry (earlier parts' marks with
+   * no room, or with the part over the cap with them; decision heads left out): read just before the send, not
+   * refused by the kernel after it. The save's notices name them (UNGUARDED_HEADS). Absent when none.
+   */
+  unguarded?: readonly Hex[];
+  /**
+   * The stand-in heads its planner priced into `gas` and `total` for earlier parts' marks (split.ts reservePriorHeads):
+   * the send prices what it adds against these. Absent: none.
+   */
+  priorHeads?: number;
 }
 
 /** One folder mark a save writes: the statement at `place` (the parent's path id) about `child` (the folder's). */

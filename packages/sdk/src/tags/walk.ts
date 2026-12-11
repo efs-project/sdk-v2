@@ -23,6 +23,7 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { GuardHead } from "../actions/guard.js";
 import {
   type PlannedAction,
+  reservePriorHeads,
   type SplitOptions,
   type SplitPart,
   splitPublications,
@@ -465,7 +466,12 @@ export function splitWalkFirst(
   // the data's parts are later publications: the first-write surcharge is the walk's
   const rest = splitPublications(dataActions, { ...o, firstWrite: false });
   if (!rest.ok) return { ok: false, reason: rest.reason };
-  return { ok: true, parts: [...w.parts, ...rest.parts], walkParts: w.parts.length };
+  // the data's parts rely on the walk's marks: price the heads they add at their send over the whole save
+  return {
+    ok: true,
+    parts: reservePriorHeads([...w.parts, ...rest.parts], o),
+    walkParts: w.parts.length,
+  };
 }
 
 /** A walk mark's effect: the folder shown, for the part that carries it (stage "folders"). */

@@ -45,6 +45,8 @@ export interface Reason {
    * (`part`, 0-based), the mark (`parent` shows `child`; `position`), the head that part wrote (`revision`) and the
    * head read now (`found`: its state and revision).
    */
+  /** Set on UNGUARDED_HEADS: the positions of the heads left out of the part's guard. */
+  unguarded?: readonly Hex[];
   prior?: {
     index: number;
     part: number;
@@ -171,6 +173,12 @@ export type ReasonCode =
    * marks the folders again. Say "A folder this save needs changed since it started. Review it again?".
    */
   | "PRIOR_PART_MOVED"
+  /**
+   * A notice (not a refusal): a part of a save was sent with heads it relies on read just before its send but left out
+   * of its guard (`unguarded`: their positions), for room in its read set, for another principal's grid, or because it
+   * alone was over the cap with them. A change there between that read and admission is not refused.
+   */
+  | "UNGUARDED_HEADS"
   /** The ledger refuses the plan as it stands (see `revert`); plan again from fresh state. */
   | "STALE"
   /** The wallet is on another chain or account than the plan (see `wallet`). Nothing was sent. */

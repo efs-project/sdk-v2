@@ -353,6 +353,7 @@ export interface Reason {
     | { maxParts: number; partsNeededAtLeast: number }; // a floor: a file's bytes alone are over, refused unsplit
   funds?: { gasLimit: bigint };   // on INSUFFICIENT_FUNDS for a single send: the limit the wallet must cover
   tip?: { suggested: bigint; ceiling: bigint; used: bigint }; // on TIP_OVER_CEILING: node's ask, ceiling, ceiling
+  unguarded?: readonly Hex[];     // on UNGUARDED_HEADS: positions read before the send but not in the part's guard
 }
 export interface RevertInfo {
   selector: Hex;                // always
@@ -385,6 +386,7 @@ export type ReasonCode =
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
+  | "UNGUARDED_HEADS"           // a notice, never a stop: a part sent with heads it relies on not in its guard (unguarded)
   | (string & Record<never, never>);    // open union
 ```
 
@@ -1678,7 +1680,10 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   the chain's base fee is not the one its deployment document states, above or below; the save went on at the chain's.
   Say "This network's fee changed. Writes still work; the app's network settings need updating."; wei figures only in
   `reason.detail`. TIP_OVER_CEILING: the node's tip was over the ceiling and the save offered the ceiling; show
-  `reason.detail`, figures in `reason.tip`), or `{ kind: "committed"; index }` as each part commits. Narrow on `kind`
+  `reason.detail`, figures in `reason.tip`; UNGUARDED_HEADS, told as the part is sent: heads it relies on, folder marks
+  an earlier part wrote or levels its planner read, were read just before the send but are not in its guard, for room,
+  for another principal's grid, or because the part alone is over the cap with them; positions in
+  `reason.unguarded`), or `{ kind: "committed"; index }` as each part commits. Narrow on `kind`
   for each: a handler written as "wallet-request, else a part index" must handle the new kind. It is advisory: not
   awaited, anything it throws is ignored, and a missed or extra event changes nothing. The returned
   `SequenceProgress`, the journal and reconcile stay the truth about what was sent.
