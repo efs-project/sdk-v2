@@ -284,16 +284,23 @@ describe("planFolderMark (fixture)", () => {
     });
   });
 
-  it("unmark: a pinned folder with data inside stays, as a mark of 0; then there is nothing to change", async () => {
+  it("unmark: a pinned folder with data inside stays, as a mark of 0; then it can't go while the data is there", async () => {
     // mkone/mktwo is pinned and holds kim's mark of mkthree.
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkone", "mktwo"], act: "unmark" }));
     expect(r).toMatchObject({ dataInside: true, unpin: "KEPT_DATA_INSIDE" });
     expect(r.cascade).toBeUndefined();
     expect(r.marks).toMatchObject([{ before: 1, after: 0 }]);
     expect((await shown(["mkone"])).get("mktwo")).toMatchObject({ number: 0, pinned: false });
+    // The mark of 0 is all that shows kim's data there (the contracts refuse E_FOLDERS_HAS_DATA): HAS_DATA, naming
+    // the place; Hide is the way to stop showing a full folder.
     expect(
       await planFolderMark(efs, wk, { path: ["mkone", "mktwo"], act: "unmark" }),
-    ).toMatchObject({ status: "REFUSED", code: "UNCHANGED" });
+    ).toMatchObject({
+      status: "REFUSED",
+      code: "HAS_DATA",
+      place: { words: ["mkone", "mktwo"], id: pathId(t, ["mkone", "mktwo"]).toLowerCase() },
+    });
+    expect((await shown(["mkone"])).get("mktwo")).toMatchObject({ number: 0, pinned: false });
   });
 
   it("unmark: a tag inside counts as data (the one switch): the mark stays as 0", async () => {

@@ -646,6 +646,23 @@ describe("the cascade on removal (fixture)", () => {
     expect(await pathShows(P)).toBe(true);
   }, 600_000);
 
+  it("unpin and unmark at a folder that holds the author's file: never released while the data is there", async () => {
+    // A walk-marked folder with a file in it: unmark is refused HAS_DATA, naming the place (Hide is for a full folder).
+    await file(wa, ["cud1", "cud2"], "d.txt");
+    expect(await planFolderMark(efs, wa, { path: ["cud1", "cud2"], act: "unmark" })).toMatchObject({
+      status: "REFUSED",
+      code: "HAS_DATA",
+      place: { words: ["cud1", "cud2"], id: id(["cud1", "cud2"]) },
+    });
+    // Pinned with a file in it: Unpin keeps it as a mark of 0 (a number change, no release, no cascade).
+    await run(wa, planNewFolder(efs, wa, { path: ["cud1", "cud2"] }));
+    const p = await run(wa, planFolderMark(efs, wa, { path: ["cud1", "cud2"], act: "unmark" }));
+    expect(p.review).toMatchObject({ dataInside: true, unpin: "KEPT_DATA_INSIDE" });
+    expect(p.review.cascade).toBeUndefined();
+    expect((await shown(A, ["cud1"])).get("cud2")).toBe(0);
+    expect(await pathShows(["cud1", "cud2"])).toBe(true);
+  });
+
   it("a pinned folder stays: the cascade stops there, and the pin is guarded as a head it decided on", async () => {
     // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked by its file's save.
     await run(wa, planNewFolder(efs, wa, { path: ["cp1", "cp2"] }));

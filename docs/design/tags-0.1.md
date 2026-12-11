@@ -696,7 +696,13 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
   change of number to s; else a RELEASE, and the cascade from the parent in the same publication (§5.11): the review's
-  `cascade`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number.
+  `cascade`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number and not 0, and
+  `HAS_DATA` (with `place`) when it is 0 and you have data inside: the mark of 0 is all that shows your data there,
+  and it can't go while the data is there (the contracts refuse a release of a folder's own mark with data there,
+  E_FOLDERS_HAS_DATA, counting the publication's own actions). Hide is the way to stop showing a full folder. No SDK
+  plan releases a folder's own mark with data at it: Unpin keeps a mark of 0 instead, remove-mine keeps a child's
+  mark while anything of yours is inside it (`INSIDE_KEPT`, `PLAN_AGAIN`), and the cascade and the repair release
+  only where data(X) = 0 counting the publication's own actions.
 - **notThis** (Hide, §7.6): UNBIND strength 0 (number −1), registering the path if needed; it may be said of a folder
   never marked. **unhide**: a RELEASE of your own "not this" (REFUSED `NOT_STATED` without one).
 - **Pricing**, from the head written (§8): a first statement of either sign `bindPropertyFresh` (first); a change of
@@ -831,17 +837,30 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    The same holds for remove-mine's marks inside X: a child's mark goes only in the publication that removes
    everything of the author's inside that child, else it waits (`PLAN_AGAIN`).
 
-   **Open: the split-save window.** Rule 1 lets a save's walk take parts of its own before the data's part (§7.2 step
-   6). The data part relies on those marks but does not write them, and a mark written by part 1 has no snapshot at
-   plan time (its admission is known only once it lands), so no guard names it: the same gap as the race below. A
-   repair (or any cascade) by the same author from another device, between the parts, sees empty walk-marked folders
-   and releases them; the data part then lands, COMPLETE, in a folder that does not show. Measured by
-   `test/integration/cascade.test.ts` ("the split-save window", an `it.fails` until it is closed). Riding the data
-   with the deepest mark does not close it: the marks above it still land first, and the cascade starts from the
-   deepest mark it finds. What would: the sequence guards, at each part's send, the heads earlier parts of the same
-   sequence wrote and this part relies on, from a read taken just before the send (expected: the revision each
-   earlier part wrote); a head moved since is refused, named, and the save is planned again (it walks again). That
-   narrows the window to one send's, as for the cascade. Not built: a sequence change, for the SDK dev.
+   **The split-save window, closed by the sequence** (PM 2026-12-10). Rule 1 lets a save's walk take parts of its
+   own before the data's part (§7.2 step 6). The data part relies on those marks but does not write them, and a mark
+   written by an earlier part has no snapshot at plan time (its admission is known only once it lands), so no planner
+   can name it in a guard. A repair (or any cascade) by the same author from another device, between the parts, sees
+   empty walk-marked folders and releases them. So at each part's send (and on resume) the sequence reads, at the
+   latest block, every folder mark its committed earlier parts wrote that the part relies on (`actions/prior.ts`;
+   none for a part of marks alone, so the walk's own parts and saves without earlier marks make no extra request;
+   one request otherwise, in `limits.maxReadIds` chunks). A mark that is not what its part wrote (BOUND at the revision
+   after that part's action, same target and number) refuses the part unsent: reason `PRIOR_PART_MOVED`, retry
+   `after-replan`, with `prior` naming the part, the earlier part, the mark (`parent` shows `child`) and the head
+   found; the save stops `PARTIAL` there (earlier parts stay saved) and is planned again, which walks again. Otherwise
+   the deepest mark of each chain joins the part's read-set guard with the snapshot just read (computed from the head
+   read, never a copied hash; recorded per attempt as `SequencePart.priorGuard`, so a funds resend signs the same
+   guard), and the kernel refuses a move between that read and admission (`E_READSET_STALE`: a node that lies the
+   head is unmoved is refused the same way; tested). One head per chain at any depth (tested at 101 levels): no
+   tidy-up releases a mark while the mark below it stands, since a mark below counts as data at the level above in
+   the cascade, Unpin, remove-mine and the repair alike, and the STATED stop and a pin above only release less. The
+   kernel guard covers tidy-ups; the read covers every move up to the send, including an explicit Unpin or Hide of a
+   middle level from another device, which only the read sees.
+
+   The contracts' design §7.5 offers the other closure: the data part states the marks again, expecting the revisions
+   the earlier part left, so a release in between fails `E_CAS`. Both close the window. The SDK takes the guard: it
+   writes nothing more (a re-statement is a write per level, and one per chain still writes), it works for marks the
+   data part does not write, and a refusal is named before the wallet is asked rather than found as a revert.
 
 - **The cascade** (§7.5) rides in the publication of every planner that makes one of the author's statements at a
   shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of

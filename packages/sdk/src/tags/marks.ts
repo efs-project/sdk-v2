@@ -190,8 +190,15 @@ export type FolderPlanResult =
   | {
       kind: "efs.folderMarkPlan";
       status: "REFUSED";
-      /** UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours. */
-      code: "UNCHANGED" | "NOT_STATED";
+      /**
+       * UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours.
+       * HAS_DATA: unmark of a folder your mark of 0 shows while you have data in it (`place`; a count that could not
+       * be read counts as data): the mark can't go while the data is there (the contracts refuse E_FOLDERS_HAS_DATA).
+       * To stop showing a full folder, Hide it ("notThis").
+       */
+      code: "UNCHANGED" | "NOT_STATED" | "HAS_DATA";
+      /** HAS_DATA: the folder that holds your data. */
+      place?: { words: readonly string[]; id: TopicId };
       /** newFolder: the levels above the author hides (§7.2 rule 4), so the caller can say why the folder doesn't show. */
       hiddenAbove?: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
@@ -433,11 +440,14 @@ async function plan(
   if (!r.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: r.reason, basis };
   const seen = r.value;
   const hiddenAbove: { words: readonly string[]; id: TopicId }[] = [];
-  const refused = (code: "UNCHANGED" | "NOT_STATED"): FolderPlanResult => ({
+  const refused = (code: "UNCHANGED" | "NOT_STATED" | "HAS_DATA"): FolderPlanResult => ({
     kind: "efs.folderMarkPlan",
     status: "REFUSED",
     code,
     ...(act === "newFolder" ? { hiddenAbove } : {}),
+    ...(code === "HAS_DATA"
+      ? { place: { words: levels[X]?.words ?? [], id: levels[X]?.child as TopicId } }
+      : {}),
     basis,
   });
   // A yes is the author's mark of this child only when it points at the child's record (§5.2: the reader hides any
@@ -507,7 +517,8 @@ async function plan(
           0n;
     const s = h.strength & ~PINNED_BIT;
     if (dataInside !== false || s !== 0) {
-      if (s === h.strength) return refused("UNCHANGED");
+      // A mark of 0 is all that shows the author's data there: it can't go while the data is there (Hide can).
+      if (s === h.strength) return refused(s === 0 ? "HAS_DATA" : "UNCHANGED");
       statements.push({
         k: X,
         action: markAction(levels[X]?.parent as Hex, levels[X]?.child as Hex, h.revision, s),
