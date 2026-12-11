@@ -20,13 +20,19 @@ const TX = `0x${"d".repeat(64)}` as Hex;
 const MINED = { status: "0x1", blockNumber: "0x11", gasUsed: "0xa000" };
 const FAILED = { status: "0x0", blockNumber: "0x12", gasUsed: "0xb000" };
 
-type Answer = object | null | "error";
+/** A receipt read's answer: a result, a JSON-RPC error, a fetch that throws (network), or one that never answers. */
+type Answer = object | null | "error" | "network" | "hang";
 
 /**
  * An Efs on chain 31337 whose one endpoint answers receipt reads from `receipts` in turn (the last one repeats).
- * `onRead` runs at each receipt read, before it is answered (the read's number, from 1).
+ * `onRead` runs at each receipt read, before it is answered (the read's number, from 1). `client` is passed on to
+ * createEfs (an onRequest observer, a read timeout).
  */
-function endpoint(receipts: Answer[] = [MINED], onRead?: (n: number) => void) {
+function endpoint(
+  receipts: Answer[] = [MINED],
+  onRead?: (n: number) => void,
+  client: { onRequest?: (e: { methods: string[] }) => void; timeoutMs?: number } = {},
+) {
   const deployment = {
     ...JSON.parse(
       readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -42,13 +48,15 @@ function endpoint(receipts: Answer[] = [MINED], onRead?: (n: number) => void) {
       reads.push(m.params);
       onRead?.(reads.length);
       const a = receipts[Math.min(reads.length - 1, receipts.length - 1)];
-      return a === "error" ? no : ok(a);
+      return a === "error" ? no : a === "network" || a === "hang" ? a : ok(a);
     }
     return no;
   };
   const fetch = async (_url: string, init: { body?: string }) => {
     const body = JSON.parse(init.body ?? "null");
     const out = Array.isArray(body) ? body.map(answer) : answer(body);
+    if (out === "network") throw new TypeError("fetch failed");
+    if (out === "hang") return new Promise<never>(() => {});
     return {
       ok: true,
       status: 200,
@@ -59,7 +67,12 @@ function endpoint(receipts: Answer[] = [MINED], onRead?: (n: number) => void) {
     };
   };
   return {
-    efs: createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch: fetch as never }),
+    efs: createEfs({
+      rpcs: ["http://127.0.0.1:9/"],
+      deployment,
+      fetch: fetch as never,
+      ...(client as object),
+    }),
     reads,
   };
 }
@@ -300,32 +313,79 @@ describe("sendPlainCall: an abort once the wallet has answered a hash is SUBMITT
   });
 });
 
-describe("sendPlainCall: a receipt without a status or a block number is AMBIGUOUS, never REVERTED or block 0", () => {
-  const ambiguous = (missing: string) => ({
-    status: "AMBIGUOUS",
-    reason: {
-      code: "RPC_ERROR",
-      retry: "after-reconcile",
-      detail: `the receipt for ${TX} has no ${missing}: check before sending again`,
-    },
-  });
+describe("sendPlainCall: a mined receipt without a valid status is AMBIGUOUS with the hash, never REVERTED", () => {
   it.each([
-    ["no status", { blockNumber: "0x11", gasUsed: "0xa000" }, "status"],
-    ["a null status", { status: null, blockNumber: "0x11", gasUsed: "0xa000" }, "status"],
-    ["a status neither 0x0 nor 0x1", { status: "0x2", blockNumber: "0x11" }, "status"],
-    ["a mined status and no block number", { status: "0x1", gasUsed: "0xa000" }, "block number"],
-    [
-      "a failed status and a null block number",
-      { status: "0x0", blockNumber: null },
-      "block number",
-    ],
-    ["neither", { gasUsed: "0xa000" }, "status or block number"],
-  ])("%s", async (_name, receipt, missing) => {
+    ["no status", { blockNumber: "0x11", gasUsed: "0xa000" }],
+    ["a null status", { status: null, blockNumber: "0x11", gasUsed: "0xa000" }],
+    ["a status neither 0x0 nor 0x1", { status: "0x2", blockNumber: "0x11" }],
+  ])("%s", async (_name, receipt) => {
     const { efs, reads } = endpoint([receipt]);
-    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1 })).toEqual(
-      ambiguous(missing),
-    );
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1 })).toEqual({
+      status: "AMBIGUOUS",
+      txHash: TX,
+      reason: {
+        code: "RPC_ERROR",
+        retry: "after-reconcile",
+        detail: `the receipt for ${TX} has no status: check before sending again`,
+      },
+    });
     expect(reads).toHaveLength(1);
+  });
+});
+
+describe("sendPlainCall: a receipt without a block number is not mined yet: the wait goes on, never block 0", () => {
+  it.each([
+    ["a null block number", { status: "0x1", blockNumber: null, gasUsed: "0xa000" }],
+    ["no block number", { status: "0x0" }],
+    ["a null block number and no status", { blockNumber: null }],
+  ])("%s, then the mined receipt: its outcome", async (_name, pending) => {
+    const { efs, reads } = endpoint([pending, pending, MINED]);
+    expect(
+      await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1, waitMs: 10_000 }),
+    ).toEqual({ status: "COMMITTED", txHash: TX, blockNumber: 0x11n, gasUsed: 0xa000n });
+    expect(reads).toHaveLength(3);
+  });
+
+  it("and never mined in the wait: SUBMITTED with the hash", async () => {
+    const { efs, reads } = endpoint([{ status: "0x0", blockNumber: null }]);
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 5, waitMs: 30 })).toEqual({
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+    expect(reads.length).toBeGreaterThan(1);
+  });
+});
+
+describe("sendPlainCall: once the wallet has answered a hash, any failure of the receipt reads keeps it", () => {
+  it("a network error on every read: the wait runs out, SUBMITTED with the hash", async () => {
+    const { efs, reads } = endpoint(["network"]);
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 5, waitMs: 30 })).toEqual({
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+    expect(reads.length).toBeGreaterThan(1);
+  });
+
+  it("a read that times out: SUBMITTED with the hash", async () => {
+    const { efs, reads } = endpoint(["hang"], undefined, { timeoutMs: 20 });
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1, waitMs: 30 })).toEqual({
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+    expect(reads.length).toBeGreaterThan(0);
+  });
+
+  it("a read that throws (here the app's request observer): SUBMITTED with the hash at once, no exception", async () => {
+    const onRequest = (e: { methods: string[] }) => {
+      if (e.methods.includes("eth_getTransactionReceipt")) throw new Error("observer broke");
+    };
+    const { efs, reads } = endpoint([MINED], undefined, { onRequest });
+    const started = Date.now();
+    expect(
+      await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 60_000, waitMs: 120_000 }),
+    ).toEqual({ status: "SUBMITTED", txHash: TX });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(reads).toEqual([]);
   });
 });
 
@@ -427,13 +487,30 @@ describe.each(callers)("$name: the shared send under its own kind", (c) => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
-  it("a receipt with no status, or no block number: AMBIGUOUS", async () => {
-    for (const receipt of [{ blockNumber: "0x11" }, { status: "0x0" }])
-      expect(await c.send(endpoint([receipt]).efs, wallet(), { pollMs: 1 })).toEqual({
-        kind: c.kind,
-        status: "AMBIGUOUS",
-        reason: expect.objectContaining({ code: "RPC_ERROR", retry: "after-reconcile" }),
-      });
+  it("a mined receipt with no status: AMBIGUOUS with the hash; one with no block number: the wait goes on", async () => {
+    expect(await c.send(endpoint([{ blockNumber: "0x11" }]).efs, wallet(), { pollMs: 1 })).toEqual({
+      kind: c.kind,
+      status: "AMBIGUOUS",
+      txHash: TX,
+      reason: expect.objectContaining({ code: "RPC_ERROR", retry: "after-reconcile" }),
+    });
+    expect(
+      await c.send(endpoint([{ status: "0x0", blockNumber: null }]).efs, wallet(), {
+        pollMs: 1,
+        waitMs: 5,
+      }),
+    ).toEqual({ kind: c.kind, status: "SUBMITTED", txHash: TX });
+  });
+
+  it("a receipt read that throws: SUBMITTED with the hash, no exception", async () => {
+    const onRequest = (e: { methods: string[] }) => {
+      if (e.methods.includes("eth_getTransactionReceipt")) throw new Error("observer broke");
+    };
+    expect(await c.send(endpoint([MINED], undefined, { onRequest }).efs, wallet())).toEqual({
+      kind: c.kind,
+      status: "SUBMITTED",
+      txHash: TX,
+    });
   });
 
   it("MISUSE for another plan, and for another chain without a reader, in its own words", async () => {

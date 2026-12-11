@@ -6,13 +6,15 @@
 // It asks the wallet its chain and account first (on another, NOT_SENT WALLET_MISMATCH, nothing sent), sends the
 // plan's call as planned, then reads the receipt through the endpoints of the plan's chain until `waitMs` runs out:
 // COMMITTED or REVERTED from the receipt, SUBMITTED with none in the wait. A send that failed without the wallet
-// saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first. So is a receipt
-// without a status or a block number: never read as REVERTED, never as block 0.
+// saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first. So is a mined
+// receipt (one with a block number) without a valid status, with its hash: never read as REVERTED. A receipt without
+// a block number is not mined yet on some nodes: the wait goes on, and is never read as block 0.
 //
-// The caller's signal (PM 2026-12-11) never reaches the wallet: an abort before the wallet answers changes nothing
-// there, and a wallet that refuses is NOT_SENT as ever. Once the wallet has answered a hash, an abort ends the
-// receipt wait, a read or the pause between reads, at once and returns SUBMITTED with that hash, never an exception:
-// the call may be in a block, and the hash is how to find out.
+// Once the wallet has answered a hash, every outcome carries it (PM 2026-12-11): the call may be in a block, and the
+// hash is how to find out. A read that fails is waited out; one that throws, and an abort (before a read, during one
+// or in the pause between reads, which ends at once), return SUBMITTED with the hash, never an exception. The
+// caller's signal never reaches the wallet: an abort before the wallet answers changes nothing there, and a wallet
+// that refuses is NOT_SENT as ever.
 import { classifyWalletError, walletMismatch } from "../../actions/send.js";
 import { onEndpoint, type PoolResult } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
@@ -49,7 +51,7 @@ export type PlainSendOutcome =
   | { status: "REVERTED"; txHash: Hex; blockNumber: bigint }
   | { status: "SUBMITTED"; txHash: Hex }
   | { status: "NOT_SENT"; reason: Reason }
-  | { status: "AMBIGUOUS"; reason: Reason };
+  | { status: "AMBIGUOUS"; reason: Reason; txHash?: Hex };
 
 /** Wait `ms`, or until `signal` aborts, whichever is first. */
 function pause(ms: number, signal: AbortSignalLike | undefined): Promise<void> {
@@ -68,24 +70,24 @@ function pause(ms: number, signal: AbortSignalLike | undefined): Promise<void> {
 /** The receipt fields read, as the node gave them (checked before use). */
 type Receipt = { status?: unknown; blockNumber?: unknown; gasUsed?: unknown };
 
-/** The receipt's outcome, or AMBIGUOUS for one without a status (0x0 or 0x1) or a block number. */
-function outcomeOf(txHash: Hex, receipt: Receipt): PlainSendOutcome {
-  const status = quantityOf(receipt.status);
+/**
+ * The receipt's outcome: null for one without a block number (not mined yet: wait on), AMBIGUOUS with the hash for a
+ * mined one without a status of 0x0 or 0x1.
+ */
+function outcomeOf(txHash: Hex, receipt: Receipt): PlainSendOutcome | null {
   const blockNumber = quantityOf(receipt.blockNumber);
-  const known = status === 0n || status === 1n;
-  if (!known || blockNumber === undefined) {
-    const missing = [known ? "" : "status", blockNumber === undefined ? "block number" : ""]
-      .filter(Boolean)
-      .join(" or ");
+  if (blockNumber === undefined) return null;
+  const status = quantityOf(receipt.status);
+  if (status !== 0n && status !== 1n)
     return {
       status: "AMBIGUOUS",
+      txHash,
       reason: reason(
         "RPC_ERROR",
         "after-reconcile",
-        `the receipt for ${txHash} has no ${missing}: check before sending again`,
+        `the receipt for ${txHash} has no status: check before sending again`,
       ),
     };
-  }
   return status === 1n
     ? { status: "COMMITTED", txHash, blockNumber, gasUsed: quantityOf(receipt.gasUsed) ?? 0n }
     : { status: "REVERTED", txHash, blockNumber };
@@ -169,11 +171,12 @@ export async function sendPlainCall(
         },
         o,
       );
-    } catch (e) {
-      if (o.signal?.aborted) return { status: "SUBMITTED", txHash };
-      throw e;
+    } catch {
+      // An abort, or a read that threw: the hash is the answer, never an exception.
+      return { status: "SUBMITTED", txHash };
     }
-    if (got.ok && got.value) return outcomeOf(txHash, got.value);
+    const outcome = got.ok && got.value ? outcomeOf(txHash, got.value) : null;
+    if (outcome) return outcome;
     if (Date.now() >= deadline) return { status: "SUBMITTED", txHash };
     await pause(o.pollMs ?? 1_000, o.signal);
   }

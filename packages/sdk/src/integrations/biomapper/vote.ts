@@ -144,7 +144,10 @@ export type VoteSendResult =
       blockNumber: bigint;
     }
   | {
-      /** Sent, and no receipt within the wait, or the caller aborted once the wallet answered: check again with the hash. */
+      /**
+       * Sent, and no mined receipt within the wait, or the caller aborted or a receipt read threw once the wallet
+       * answered: check again with the hash.
+       */
       kind: "biomapper.voteSend";
       status: "SUBMITTED";
       txHash: Hex;
@@ -157,12 +160,13 @@ export type VoteSendResult =
     }
   | {
       /**
-       * The wallet may have sent it, or a receipt came without a status or a block number (its hash is in the reason's
-       * detail): never send again without checking the account's vote first.
+       * The wallet may have sent it, or a mined receipt came without a valid status: never send again without
+       * checking the account's vote first. `txHash`: whenever the wallet answered one.
        */
       kind: "biomapper.voteSend";
       status: "AMBIGUOUS";
       reason: Reason;
+      txHash?: Hex;
     };
 
 export interface VoteOpts extends CallOpts {
@@ -427,7 +431,8 @@ async function planCall(
  * Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the
  * endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without
  * one). Checks the wallet's chain and account first: on another, NOT_SENT WALLET_MISMATCH. The signal never reaches
- * the wallet; once the wallet has answered a hash, an abort ends the wait at once: SUBMITTED with the hash.
+ * the wallet. Once the wallet has answered a hash, every result carries it: an abort or a read that throws ends the
+ * wait at once, SUBMITTED with the hash.
  */
 export async function sendVote(
   efs: Efs,
