@@ -15,6 +15,10 @@
  *   endpoints (each checked for that chain id). `openPoll(efs, file, { counts: [reader] })` reads the label there, at
  *   one block of that chain, and returns both bases; `pollResult`, `planVote`, `planRetract` and `sendVote` take it as
  *   `count`. With no reader for the poll's chain, openPoll says OTHER_CHAIN.
+ * - Writing a poll (PM 2026-12-11): `pollScopeFor(efs, gate)` gives the scope a new poll behind a gate takes (a
+ *   Biomapper gate's current generation; the test gate's default; a custom gate needs the caller's), and
+ *   `checkPollContracts(efs, count)` reads the codes at the gate and counter and the label the poll would get, at one
+ *   block, before it is published. `localTestPoll()` names where a local rehearsal chain's test gate and counter sit.
  */
 
 export { eligibilityAbi, gatedPollAbi } from "./abi.js";
@@ -22,9 +26,13 @@ export type { BiomapperChain, GateKind, KnownCounter, KnownGate } from "./chains
 export { BIOMAPPER_CHAINS, biomapperChain, KNOWN_COUNTERS, KNOWN_GATES } from "./chains.js";
 export type { BiomapperOpts, GenerationResult, UniqueHumanResult } from "./check.js";
 export { biomapperLogAbi, currentGeneration, isUniqueHuman } from "./check.js";
+export type { ContractCode, PollContractsOpts, PollContractsResult } from "./contracts.js";
+export { checkPollContracts } from "./contracts.js";
 export type { CountChain, CountReader, CountReaderConfig } from "./count.js";
 export { createCountReader } from "./count.js";
 export type { GateLabel } from "./label.js";
+export type { LocalTestPoll } from "./local.js";
+export { localTestPoll } from "./local.js";
 export type { OpenedPoll, OpenPollOpts, PollOpenResult } from "./open.js";
 export { openPoll } from "./open.js";
 export type {
@@ -50,5 +58,7 @@ export {
 } from "./poll.js";
 export type { Eligibility, PollResult, PollResultOpts } from "./result.js";
 export { pollResult } from "./result.js";
+export type { PollGateKind, PollScopeOpts, PollScopeResult } from "./scope.js";
+export { pollScopeFor } from "./scope.js";
 export type { VoteOpts, VotePlan, VotePlanResult, VoteReview, VoteSendResult } from "./vote.js";
 export { planRetract, planVote, sendVote } from "./vote.js";
