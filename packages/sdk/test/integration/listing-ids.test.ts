@@ -530,7 +530,12 @@ describe("listing ids round-trip (fixture)", () => {
     // lookupEntry: the same row selected (but its typeId: see the it.fails below), and each candidate's ids are its
     // own author's binding
     const look = present(await lookupEntry(efs, { folder, name: "a.txt" }, { lens: lensWV }));
-    expect(look.selected).toEqual(withoutTypeId(wRow));
+    // the selected entry names its binding: W's own revision there (the chain's head) and W's place in the Lens
+    expect(look.selected).toEqual({
+      ...withoutTypeId(wRow),
+      revision: (await oracle.head(pW, wRow.position)).revision,
+      lensIndex: 0,
+    });
     expect(look.conflict).toBe(true);
     expect(look.candidates.map((c) => [c.author, c.target])).toEqual([
       [pW, a.file],
@@ -639,7 +644,11 @@ describe("listing ids round-trip (fixture)", () => {
     expect(
       present(await lookupEntry(efs, { folder: wHome, name: "home.txt" }, { lens: lensW }))
         .selected,
-    ).toEqual(withoutTypeId(row));
+    ).toEqual({
+      ...withoutTypeId(row),
+      revision: (await oracle.head(pW, row.position)).revision,
+      lensIndex: 0,
+    });
     expect(
       await bytesOf(
         await openFile(efs, { kind: "revision", recordId: h.revision, file: h.file.subject }),

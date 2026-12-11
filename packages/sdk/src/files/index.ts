@@ -122,6 +122,7 @@ export type {
   PathResolution,
   PathStep,
   ResolvePathOpts,
+  SelectedEntry,
 } from "./folders.js";
 export {
   listFolder,

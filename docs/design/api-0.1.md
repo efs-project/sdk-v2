@@ -2046,8 +2046,13 @@ is never a filter that matches nothing, which a scan from the start would report
 - `lookupEntry(efs, { folder, name }, { lens? })` → `PRESENT { selected, candidates, conflict }` | `MASKED { by,
   candidates }` | `ABSENT_PROVEN` | `UNKNOWN` | `INVALID`. `candidates` is every author in the Lens with an entry at
   that name, in Lens order, each with `firstBound` (when it was first placed); `conflict` when there are several. An
-  app that shows same-named entries as a list orders them itself. The `selected` row (here and as resolvePath's
-  `entry`) carries no `typeId`: a lookup reads no record header. listFolder's rows carry it; for one entry, openFile
+  app that shows same-named entries as a list orders them itself. The `selected` row (a `SelectedEntry`, here and as
+  resolvePath's `entry`) also names which binding it is: `revision`, the entry's binding revision (as its candidate
+  carries it; a file's version is `head.revision`), and `lensIndex`, the selected author's place in the Lens the read
+  used (0 = first, each principal once at its first place), both from the heads read, no extra request. "Following
+  latest" looks the name up again; "citing this entry" keeps (author, revision, target): a later change by that author
+  has a higher revision, a change by an earlier Lens author a lower `lensIndex`. A head whose state and revision
+  disagree is the endpoint's fault (UNKNOWN after fail-over). The `selected` row carries no `typeId`: a lookup reads no record header. listFolder's rows carry it; for one entry, openFile
   (a file) or openObject reads it. Carrying it here is a follow-up (one more read per file).
 - `resolvePath(efs, { from, segments }, { lens?, maxSegments? })` → `PRESENT { target, entry, chain }` |
   `ABSENT_PROVEN` / `MASKED { segment, chain }` | `NOT_A_FOLDER { segment }` | `INVALID { segment?, rule? }` |

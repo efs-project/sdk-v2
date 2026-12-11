@@ -52,7 +52,7 @@ import type { HomeLink, PathLink } from "../names/links.js";
 import { checkName, decodeScalars, NAME_PROFILE, type NameRule } from "../names/name.js";
 import { checkWord } from "../names/word.js";
 import { contractPrincipal, keyPrincipal, positionKey } from "../protocol/keys.js";
-import { chainStatus, headState } from "../protocol/status.js";
+import { chainStatus, headConsistent, headState } from "../protocol/status.js";
 import { pathId, topicTypesOf } from "../tags/topics.js";
 import {
   type Ctx,
@@ -155,6 +155,25 @@ export interface FolderRow {
   head?: { record: RecordId; revision: bigint };
 }
 
+/**
+ * The entry a Lens selects at a name (lookupEntry's `selected`, resolvePath's `entry.selected`): its row, plus which
+ * binding it is. `revision` and `lensIndex` tell "following latest" (look the name up again) from "citing this entry"
+ * (keep the author, the revision and the target): a later change by the same author has a higher revision, and a change
+ * by an author earlier in the Lens a lower index.
+ */
+export interface SelectedEntry extends FolderRow {
+  /**
+   * The entry's binding revision (the author's statements at this name, counted; at least 1), as on its candidate. A
+   * file's version is `head.revision`, another binding.
+   */
+  revision: bigint;
+  /**
+   * The selected author's position in the Lens the read used (0 = first; each principal once, at its first place), as
+   * the chain's own selection names it.
+   */
+  lensIndex: number;
+}
+
 /** One author's live entry at a name. */
 export interface EntryCandidate {
   author: PrincipalId;
@@ -255,8 +274,8 @@ export type EntryLookup =
       kind: "efs.entry";
       status: "PRESENT";
       entry: EntryRef;
-      /** The Lens's choice: the first author in Lens order with a bound entry. */
-      selected: FolderRow;
+      /** The Lens's choice: the first author in Lens order with a bound entry, with its revision and Lens index. */
+      selected: SelectedEntry;
       /**
        * Every author in the Lens with a bound entry at this name, in Lens order. Each carries `firstBound`, so an app
        * that shows same-named entries as a list can order them by when each was first placed.
@@ -1281,7 +1300,7 @@ export type Looked =
   | { status: "NOT_A_FOLDER" }
   /** No record has the folder's id at this block (a record of another Type is NOT_A_FOLDER). */
   | { status: "NO_RECORD" }
-  | { status: "PRESENT"; selected: FolderRow; candidates: EntryCandidate[]; conflict: boolean }
+  | { status: "PRESENT"; selected: SelectedEntry; candidates: EntryCandidate[]; conflict: boolean }
   | { status: "MASKED"; by: PrincipalId; candidates: EntryCandidate[]; conflict: boolean }
   | { status: "ABSENT_PROVEN" }
   | { status: "UNKNOWN" | "INVALID"; reason: Reason };
@@ -1378,6 +1397,10 @@ export async function lookupAt(
     return refused.failOver
       ? failOver(refused.reason)
       : { ok: true, value: { status: refused.status, reason: refused.reason } };
+  // A head whose state and revision disagree (stated at revision 0, or UNSET above it) is the endpoint's: each
+  // candidate's revision, and the selected entry's, is served as the chain's.
+  if (all.some((x) => !headConsistent(x.state, x.revision)))
+    return badReply("headsAt (a state its revision contradicts)");
   const candidates: EntryCandidate[] = [];
   for (let i = 0; i < all.length; i++) {
     const x = all[i] as RawHead;
@@ -1415,7 +1438,8 @@ export async function lookupAt(
   if (st === "MASKED") return { ok: true, value: { status: "MASKED", by, candidates, conflict } };
   const sel = all[selectedIndex] as RawHead;
   if (st !== "PRESENT" || headState(sel.state) !== "BOUND") return badReply("headsAt (selection)");
-  let selected: FolderRow;
+  const which = { revision: BigInt(sel.revision), lensIndex: Number(selectedIndex) };
+  let selected: SelectedEntry;
   if (full) {
     if (!l?.ok) return failed(l);
     let q: { status: number };
@@ -1474,7 +1498,7 @@ export async function lookupAt(
       if (x.status === "PRESENT" && x.directory) r.target = { ...r.target, owner: x.owner };
       else r.kind = "invalid";
     }
-    selected = r;
+    selected = { ...r, ...which };
   } else {
     const target = targetRef(sel.targetKind, sel.target);
     selected = {
@@ -1484,6 +1508,7 @@ export async function lookupAt(
       target,
       author: by,
       admission: BigInt(sel.admission),
+      ...which,
     };
   }
   return { ok: true, value: { status: "PRESENT", selected, candidates, conflict } };
