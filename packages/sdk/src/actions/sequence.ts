@@ -1203,11 +1203,7 @@ export function sequenceOps(d: Deps) {
         },
       };
     const { ok: _ok, ...rest } = x;
-    return {
-      ok: true,
-      ...rest,
-      unguarded: bare && on.ok && on.on ? guarded.map((m) => m.position) : rest.unguarded,
-    };
+    return { ok: true, ...rest, unguarded: bare ? guarded.map((m) => m.position) : rest.unguarded };
   };
 
   /**

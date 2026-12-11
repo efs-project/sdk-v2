@@ -242,7 +242,7 @@ describe("priorDecision: what the part is sent with", () => {
       room: 128,
       on: false,
     });
-    expect(off).toMatchObject({ ok: true, guard: [], prior: [], unguarded: [] });
+    expect(off).toMatchObject({ ok: true, guard: [], prior: [], unguarded: two.map((m) => m.position) });
     const other = [head(1, "written", w(0xb2))];
     const theirs = priorDecision({
       me,

@@ -6,7 +6,11 @@ import { readFileSync } from "node:fs";
 import { decodeFunctionData, decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
+import { planGasLimit } from "../../src/actions/gaslimit.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import type { SequencePart } from "../../src/actions/journal.ts";
+import { type PriorHeadRead, priorGuard, priorMarks } from "../../src/actions/prior.ts";
+import { estimate } from "../../src/actions/send.ts";
 import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
@@ -167,18 +171,42 @@ const stops = (r: { stops: readonly { words: readonly string[]; why: string }[] 
  * ann's wallet over EIP-1193 (anvil sends as the impersonated account): `refuse` names the sends the person refuses
  * (4001: nothing sent), counted from 1.
  */
-function annWallet() {
+function annWallet(k: { atomic?: boolean } = {}) {
   const wallet = {
     sends: 0,
+    batches: [] as number[],
     refuse: (_send: number): boolean => false,
+    /** The sends the node refuses for funds (the account can't cover the gas limit): nothing lands. */
+    poor: (_send: number): boolean => false,
     async request({ method, params }: { method: string; params?: unknown }): Promise<unknown> {
       if (method === "eth_accounts" || method === "eth_requestAccounts") return [ann.address];
+      if (k.atomic && method === "wallet_getCapabilities") {
+        const chain = (params as [string, string[]])[1][0] as string;
+        return { [chain]: { atomic: { status: "supported" } } };
+      }
+      if (k.atomic && method === "wallet_sendCalls") {
+        const req = (params as [{ from: string; calls: { to: string; data: string }[] }])[0];
+        wallet.batches.push(req.calls.length);
+        for (const c of req.calls) {
+          const hash = await rpc("eth_sendTransaction", [
+            { from: req.from, to: c.to, data: c.data },
+          ]);
+          for (let t = 0; t < 200 && !(await rpc("eth_getTransactionReceipt", [hash])); t++)
+            await new Promise((ok) => setTimeout(ok, 20));
+        }
+        return { id: `batch-${wallet.batches.length}` };
+      }
+      if (k.atomic && method === "wallet_getCallsStatus") return { status: 200 };
       if (method.startsWith("wallet_"))
         throw Object.assign(new Error("method not found"), { code: -32601 });
       if (method === "eth_sendTransaction") {
         wallet.sends++;
         if (wallet.refuse(wallet.sends))
           throw Object.assign(new Error("User rejected"), { code: 4001 });
+        if (wallet.poor(wallet.sends))
+          throw Object.assign(new Error("insufficient funds for gas * price + value"), {
+            code: -32000,
+          });
       }
       return rpc(method, (params as unknown[] | undefined) ?? []);
     },
@@ -247,6 +275,57 @@ async function headsOf(keys: readonly string[]): Promise<readonly unknown[]> {
   }) as unknown as [readonly unknown[]];
   return hs;
 }
+
+/** The SUBFOLDER marks among a part's actions. */
+const marksIn = (part: unknown): ActionData[] =>
+  (part as { actions: ActionData[] }).actions.filter(
+    (a) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
+  );
+/** The binding keys (ann's) of the marks in these parts. */
+const markKeys = (parts: readonly unknown[]): string[] =>
+  parts
+    .flatMap(marksIn)
+    .map((a) => bindingKey(A, positionKey(a.purpose, a.subject, a.role)).toLowerCase());
+/**
+ * A writer over a node that serves the heads at `was` (key → head, as read earlier) as they were: the send-time read
+ * passes, and only the kernel compares the real head.
+ */
+async function liarFor(
+  was: ReadonlyMap<string, unknown>,
+  wallet: ReturnType<typeof annWallet>,
+  j: ReturnType<typeof memoryJournal>,
+) {
+  let asked: Hex = "0x";
+  const lying = lyingFetch(
+    ledgerViewsAbi,
+    "heads",
+    (o) => {
+      const [, ks] = decodeFunctionData({ abi: ledgerViewsAbi, data: asked }).args as [Hex, Hex[]];
+      return [
+        (o[0] as unknown[]).map((h, k) => was.get((ks[k] as Hex).toLowerCase()) ?? h),
+        ...o.slice(1),
+      ];
+    },
+    (data) => {
+      asked = data as Hex;
+      return true;
+    },
+  );
+  return createWriter(createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: lying }), {
+    authorizer: { kind: "eip1193", profile: "direct", provider: wallet, account: ann.address },
+    journal: j,
+  });
+}
+/** ann's writer over `wallet` and journal `j`, on `e` (a deployment document of the caller's, or the fixture's). */
+const annWriter = (
+  wallet: ReturnType<typeof annWallet>,
+  j: ReturnType<typeof memoryJournal>,
+  e: typeof efs = efs,
+) =>
+  createWriter(e, {
+    authorizer: { kind: "eip1193", profile: "direct", provider: wallet, account: ann.address },
+    journal: j,
+  });
 
 beforeAll(async () => {
   for (const a of [ann, ben]) await rpc("anvil_setBalance", [a.address, "0x56bc75e2d63100000"]);
@@ -531,7 +610,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
 
-  it("the split-save window, no repair between: the data part reads the earlier marks once and guards the deepest", async () => {
+  it("the split-save window, no repair between: every part after the first reads the earlier marks once and guards each earlier part's deepest", async () => {
     const P = Array.from({ length: 24 }, (_, k) => `csn${k}`);
     let reads = 0;
     const counting = lyingFetch(
@@ -563,11 +642,14 @@ describe("the cascade on removal (fixture)", () => {
     reads = 0;
     const done = await w.runSequence(p.parts);
     expect(done.state).toBe("COMPLETE");
-    // One heads read per part after the walk (the walk's own parts rely on none), and no other heads read.
-    expect(reads).toBe(p.parts.length - walkParts);
+    // One heads read per part after the first (a walk part relies on the walk's marks above it too), no other read.
+    expect(reads).toBe(p.parts.length - 1);
+    // Each part guards the deepest mark of each earlier walk part: one head per earlier part, never per level.
     const rec = await journal.getSequence(done.sequenceId);
     const added = rec?.parts.map((x) => x.priorGuard?.length ?? 0);
-    expect(added).toEqual(p.parts.map((_, k) => (k < walkParts ? 0 : 1)));
+    expect(added).toEqual(p.parts.map((_, k) => Math.min(k, walkParts)));
+    expect(rec?.parts.some((x) => x.unguarded?.length)).toBe(false);
+    expect(done.notices).toBeUndefined();
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
 
@@ -627,7 +709,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(await pathShows(P)).toBe(false);
   }, 300_000);
 
-  it("the split-save window at 101 levels: one guarded mark, refused after a repair, and lands when planned again", async () => {
+  it("the split-save window at 101 levels: one guarded mark per earlier part, refused after a repair, and lands when planned again", async () => {
     const P = Array.from({ length: 101 }, (_, k) => `csh${k}`);
     const s = await splitSave(P);
     await repairFrom2ndSession(P);
@@ -639,12 +721,274 @@ describe("the cascade on removal (fixture)", () => {
     expect(done.state).toBe("COMPLETE");
     const rec = await s.journal.getSequence(done.sequenceId);
     const walk = p.review.stages.filter((x) => x === "folders").length;
-    // one head per chain at any depth: every part after the walk guards exactly one earlier mark
-    expect(rec?.parts.slice(walk).map((x) => x.priorGuard?.length)).toEqual(
-      p.parts.slice(walk).map(() => 1),
+    // one head per earlier walk part at any depth (101 levels, never one per level)
+    expect(rec?.parts.map((x) => x.priorGuard?.length ?? 0)).toEqual(
+      p.parts.map((_, k) => Math.min(k, walk)),
     );
+    expect(walk).toBeLessThan(10);
     expect(await pathShows(P)).toBe(true);
   }, 600_000);
+
+  // Review of 3f17ecd (PM 2026-12-10), item 1: a part of marks alone is checked too. A New folder registers, then
+  // marks top down with the folder's own mark last; split, its last part is that mark alone.
+  it("a New folder split into parts: a repair between them refuses the folder's own mark at send (PRIOR_PART_MOVED); planned again, it lands and shows", async () => {
+    const P = Array.from({ length: 40 }, (_, k) => `cnf${k}`);
+    const wallet = annWallet();
+    const w = await annWriter(wallet, memoryJournal());
+    const make = () => planNewFolder(efs, w, { path: P }, { txGasCap: 3_000_000n });
+    const p = planned(await make());
+    const n = p.parts.length;
+    expect(n).toBeGreaterThan(1);
+    const last = marksIn(p.parts[n - 1]);
+    expect(last.length).toBe((p.parts[n - 1] as unknown as { actions: unknown[] }).actions.length);
+    expect(last.at(-1)?.role.toLowerCase()).toBe(id(P));
+    wallet.refuse = (k) => k === n;
+    const first = await w.runSequence(p.parts);
+    expect(first).toMatchObject({
+      state: "PARTIAL",
+      committed: n - 1,
+      reason: { code: "USER_REJECTED" },
+    });
+    // the other device's tidy-up: the walk-marked levels above are empty, and it releases them
+    await repairFrom2ndSession(P.slice(0, -1));
+    const again = await w.resume(first.sequenceId);
+    expect(again).toMatchObject({
+      state: "PARTIAL",
+      committed: n - 1,
+      reason: {
+        code: "PRIOR_PART_MOVED",
+        prior: { index: n - 1, child: id(P.slice(0, -1)), found: { state: 3 } },
+      },
+    });
+    expect(wallet.sends).toBe(n); // nothing sent for the refused part
+    expect(await pathShows(P)).toBe(false);
+    wallet.refuse = () => false;
+    expect((await w.runSequence(planned(await make()).parts)).state).toBe("COMPLETE");
+    expect(await pathShows(P)).toBe(true);
+    expect((await shown(A, P.slice(0, -1))).get(P.at(-1) as string)).toBe(1); // pinned
+  }, 300_000);
+
+  // Item 2: the stale-count race across two walk parts. A repair planned after walk part 1 sees part 1's deepest
+  // level empty and releases from there up; it lands after part 2, whose marks then stand below released levels. A
+  // guard on the last walk part's deepest alone misses it; the data part guards each earlier part's deepest.
+  it("the stale-count race across two walk parts: a release planned after the first lands after the second; the kernel guard on the first part's deepest refuses the data part", async () => {
+    const P = Array.from({ length: 40 }, (_, k) => `csr${k}`);
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "s.txt", content: text("s\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThanOrEqual(2);
+    // walk part 1 lands; the person refuses part 2
+    wallet.refuse = (k) => k === 2;
+    const first = await w.runSequence(p.parts);
+    expect(first).toMatchObject({ state: "PARTIAL", committed: 1 });
+    // what a tidy-up planned now releases: part 1's marks, deepest first (its count of part 1's deepest is 0)
+    const part1 = marksIn(p.parts[0]);
+    const release = [...part1]
+      .reverse()
+      .map((a) => unmarkAction(a.subject, a.role, a.expectedRevision + 1n));
+    // the rest of the walk lands; the person refuses the data part
+    wallet.refuse = (k) => k === walkParts + 1;
+    const mid = await w.resume(first.sequenceId);
+    expect(mid).toMatchObject({ state: "PARTIAL", committed: walkParts });
+    const keys = markKeys(p.parts.slice(0, walkParts));
+    const was = new Map((await headsOf(keys)).map((h, k) => [keys[k] as string, h] as const));
+    // the release lands (its count is stale: part 2's marks now stand below)
+    await state(wa, release);
+    expect(await pathShows(P)).toBe(false);
+    // a node that says every walk mark is as it was: the read passes, the kernel guard (part 1's deepest) refuses
+    const sends = wallet.sends;
+    const lied = await (await liarFor(was, wallet, j)).resume(first.sequenceId);
+    expect(lied).toMatchObject({
+      state: "PARTIAL",
+      committed: walkParts,
+      reason: { code: "STALE", revert: { error: "E_READSET_STALE" } },
+    });
+    expect(wallet.sends).toBe(sends);
+    // the honest node: refused at the read, naming part 1's deepest mark
+    expect((await w.resume(first.sequenceId)).reason).toMatchObject({
+      code: "PRIOR_PART_MOVED",
+      prior: { index: walkParts, part: 0, child: (part1.at(-1) as ActionData).role.toLowerCase() },
+    });
+  }, 300_000);
+
+  // Item 3: with no room in the read set, the earlier parts' marks come before the part's decision heads, and what
+  // still goes unguarded is named (UNGUARDED_HEADS, once, and on the part). A document that states a smaller read set.
+  it("no room in the read set: the data part keeps its writes and one earlier mark; the rest is named UNGUARDED_HEADS, and it lands", async () => {
+    const P = Array.from({ length: 40 }, (_, k) => `csq${k}`);
+    const s = await splitSave(P, 3_000_000n);
+    expect(s.walkParts).toBeGreaterThanOrEqual(2);
+    const data = s.p.parts[s.walkParts] as unknown as { guard?: { position: Hex; term: string }[] };
+    const writes = new Set(
+      (data.guard ?? [])
+        .filter((h) => h.term === "written" || h.term === "writtenUnread")
+        .map((h) => h.position.toLowerCase()),
+    ).size;
+    const small = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: {
+        ...deployment,
+        limits: { ...deployment.limits, maxReadSetPositions: writes + 1 },
+      },
+    });
+    const notices: {
+      parts: readonly number[];
+      reason: { code: string; unguarded?: readonly Hex[] };
+    }[] = [];
+    const done = await (await annWriter(s.wallet, s.journal, small)).resume(s.first.sequenceId, {
+      onProgress: (_p, e) => {
+        if (e.kind === "notice") notices.push(e as never);
+      },
+    });
+    expect(done.state).toBe("COMPLETE");
+    const rec = await s.journal.getSequence(done.sequenceId);
+    const part = rec?.parts[s.walkParts];
+    expect(part?.priorGuard).toHaveLength(1); // the latest walk part's deepest
+    const decisions = new Set(
+      (data.guard ?? [])
+        .filter((h) => !h.term.startsWith("written"))
+        .map((h) => h.position.toLowerCase()),
+    );
+    expect(new Set(part?.guardDropped ?? []).size).toBe(decisions.size);
+    expect(part?.unguarded?.length).toBe(s.walkParts - 1 + decisions.size);
+    expect(notices).toEqual([
+      {
+        kind: "notice",
+        parts: [s.walkParts],
+        reason: expect.objectContaining({ code: "UNGUARDED_HEADS", unguarded: part?.unguarded }),
+      },
+    ]);
+    expect(done.notices?.map((x) => x.code)).toEqual(["UNGUARDED_HEADS"]);
+    expect(await pathShows(P)).toBe(true);
+  }, 300_000);
+
+  // Item 5(d): a part of one unit over the cap only with the added heads is never refused for good: it is sent with
+  // the read as the only check there, named UNGUARDED_HEADS. A document whose cap sits between the two estimates.
+  it("a one-unit part over the cap only with the earlier parts' heads: sent with the read as the check (UNGUARDED_HEADS), never refused for good", async () => {
+    const P = Array.from({ length: 24 }, (_, k) => `csc${k}`);
+    const s = await splitSave(P, 3_000_000n);
+    const rec = await s.journal.getSequence(s.first.sequenceId);
+    const part = rec?.parts[s.walkParts] as SequencePart;
+    expect(part.units?.length ?? 1).toBe(1); // one unit: nothing to cut between
+    // the two estimates: the part as planned, and with the earlier parts' heads its send adds
+    const { guarded } = priorMarks(rec?.parts ?? [], s.walkParts);
+    const keys = guarded.map((m) => bindingKey(A, m.position));
+    const heads = (await headsOf(keys)) as unknown as PriorHeadRead[];
+    const added = priorGuard(
+      A,
+      guarded,
+      heads.map((h) => ({ ...h, state: Number(h.state), strength: Number(h.strength) })),
+    );
+    const input = { actions: part.actions, bodies: part.bodies, effects: part.effects };
+    const own = part.guard ?? [];
+    const plans = await Promise.all(
+      [own, [...own, ...added]].map(async (g) => {
+        const x = await s.w.planActions({ ...input, ...(g.length ? { guard: g } : {}) });
+        if (x.status !== "PLANNED") throw new Error(x.status);
+        const e = await estimate(efs, x.plan);
+        if (!("gas" in e)) throw new Error("no estimate");
+        return { plan: x.plan, gas: e.gas };
+      }),
+    );
+    const [bare, guarded2] = plans as [(typeof plans)[0], (typeof plans)[0]];
+    expect(guarded2.gas).toBeGreaterThan(bare.gas);
+    const capped = (cap: bigint) =>
+      ({
+        ...efs.deployment,
+        chain: { ...efs.deployment.chain, txGasCap: cap },
+      }) as typeof efs.deployment;
+    let lo = bare.gas;
+    let hi = bare.gas * 2n;
+    while (lo < hi) {
+      const mid = (lo + hi) / 2n;
+      if (planGasLimit(capped(mid), bare.plan, bare.gas).ok) hi = mid;
+      else lo = mid + 1n;
+    }
+    expect(planGasLimit(capped(lo), guarded2.plan, guarded2.gas).ok).toBe(false);
+    const tight = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: { ...deployment, chain: { ...deployment.chain, txGasCap: Number(lo) } },
+    });
+    const done = await (await annWriter(s.wallet, s.journal, tight)).resume(s.first.sequenceId);
+    expect(done.state).toBe("COMPLETE");
+    const after = (await s.journal.getSequence(done.sequenceId))?.parts[s.walkParts];
+    expect(after?.priorGuard).toBeUndefined();
+    expect(after?.unguarded).toEqual(guarded.map((m) => m.position));
+    expect(done.notices?.map((x) => x.code)).toEqual(["UNGUARDED_HEADS"]);
+    expect(await pathShows(P)).toBe(true);
+  }, 300_000);
+
+  // Item 6: a part refused for funds is sent again as the same plan; what it relies on is read again first.
+  it("a part refused for funds, a repair, then Continue: refused PRIOR_PART_MOVED before it is sent again", async () => {
+    const P = Array.from({ length: 24 }, (_, k) => `csf${k}`);
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "s.txt", content: text("s\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    wallet.poor = (k) => k === walkParts + 1;
+    const first = await w.runSequence(p.parts, { settleMs: 300 });
+    expect(first).toMatchObject({ committed: walkParts, reason: { code: "INSUFFICIENT_FUNDS" } });
+    await repairFrom2ndSession(P);
+    wallet.poor = () => false;
+    const sends = wallet.sends;
+    const again = await w.resume(first.sequenceId, { settleMs: 300 });
+    expect(again.reason).toMatchObject({
+      code: "PRIOR_PART_MOVED",
+      prior: { index: walkParts, child: id(P), found: { state: 3 } },
+    });
+    expect(wallet.sends).toBe(sends); // the stored plan was not sent again
+    expect(await pathShows(P)).toBe(false);
+  }, 300_000);
+
+  // The atomic-batch path: parts after one already committed go in one EIP-5792 request, each with the earlier
+  // committed part's marks in its guard (a part in the same request lands with it, and relies on none of them).
+  it("an atomic batch after a walk part landed: each part in it guards the committed part's deepest mark, and it lands", async () => {
+    const P = Array.from({ length: 40 }, (_, k) => `csb${k}`);
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "s.txt", content: text("s\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThanOrEqual(2);
+    wallet.refuse = (k) => k === 2;
+    const first = await w.runSequence(p.parts);
+    expect(first).toMatchObject({ state: "PARTIAL", committed: 1 });
+    const atomic = annWallet({ atomic: true });
+    const done = await (await annWriter(atomic, j)).resume(first.sequenceId);
+    expect(done.state).toBe("COMPLETE");
+    expect(atomic.batches[0]).toBeGreaterThan(1);
+    expect(atomic.sends).toBe(0);
+    const rec = await j.getSequence(done.sequenceId);
+    const inFirst = atomic.batches[0] as number;
+    // the parts of the first request: part 1 committed before it, so one head each
+    expect(rec?.parts.slice(1, 1 + inFirst).map((x) => x.priorGuard?.length)).toEqual(
+      Array.from({ length: inFirst }, () => 1),
+    );
+    expect(await pathShows(P)).toBe(true);
+  }, 300_000);
 
   it("unpin and unmark at a folder that holds the author's file: never released while the data is there", async () => {
     // A walk-marked folder with a file in it: unmark is refused HAS_DATA, naming the place (Hide is for a full folder).

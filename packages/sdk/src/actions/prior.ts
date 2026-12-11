@@ -184,9 +184,8 @@ export function priorDecision(x: {
     };
   const own = [...x.own];
   const none = { ok: true as const, guard: own, prior: [], dropped: [] };
-  if (!x.on) return { ...none, unguarded: [] };
   const mine = own.every((h) => lower(h.principal) === lower(x.me));
-  if (!mine || x.guarded.length === 0)
+  if (!x.on || !mine || x.guarded.length === 0)
     return { ...none, unguarded: x.guarded.map((m) => m.position) };
   const pos = (h: PartGuardHead) => lower(h.position);
   const writes = new Set(own.filter(written).map(pos));
