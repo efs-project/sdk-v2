@@ -53,6 +53,10 @@
         "default": "./dist/node/index.js"
       }
     },
+    "./records": {
+      "types": "./dist/records/index.d.ts",
+      "default": "./dist/records/index.js"
+    },
     "./swarm": {
       "types": "./dist/swarm/index.d.ts",
       "default": "./dist/swarm/index.js"

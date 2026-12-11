@@ -30,6 +30,7 @@
 | `@efs/sdk/files` | the Files reader (`resolve`, `list`, `lookup`, `open`, `read`, `stream`, `history`, `folderNames`, …) | yes |
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
+| `@efs/sdk/records` | the data layer, records of any Type: `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author), `recordsOfType` (every record of a Type, once); see "Record lists" below | yes |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
@@ -38,6 +39,44 @@
 | `@efs/sdk/testing` | `guestProbe`, RPC transcript replay, `mockBee` (an in-memory Bee with failure modes), `planLoneHide` (a lone hide, for Unhide tests), `planOtherEntry` (a junk row, for blocking tests), `planHeadNo` / `planHeadRelease` (a "not this" or a take-back on a file's HEAD, for fileVersions tests) | dev only |
 | `@efs/sdk/fixtures/*.json` | recorded result fixtures (§9) | dev only |
 | `@efs/sdk/protocol-inputs.json` | the contracts commit (later, the release digest) this build targets | — |
+
+### Record lists (`@efs/sdk/records`, 0.1)
+
+The data layer, below files and tags: the index's generic, all-authors lists of records, for any Type, kept from
+genesis for Types registered at any later time (contracts `RealmIndex._foldRecord`, read with
+`IndexReads.postingHeadOf` and `postingSliceOf`).
+
+```ts
+recordsReferencing(efs, { type, slot, target }, { limit?, order?, cursor? }): Promise<RecordListPage>
+recordsOfType(efs, type, { limit?, order?, cursor? }): Promise<RecordListPage>
+```
+
+- `recordsReferencing`: the records of `type` whose typed reference in `slot` (0 is the first; a reference is a body's
+  leading word) is the record `target`, by every author: family `reference-position`. "Every review of Type R whose
+  slot 0 is the Topic `/games/doom`." `topicChildren` is this list for `topic/1`, slot 0, read through the chain's
+  `TopicLookupReader`; the two are tested to agree row for row.
+- `recordsOfType`: every record of `type`, once, at its first admission: family `unique-by-type`. (Not `by-type`, which
+  holds every publication, so a record published twice shows twice.)
+- A row is `{ record, admission, occurrences }`: the record id, its first admission (the list entry; lists are in
+  admission order) and its publications not withdrawn (0: all withdrawn; the record stays listed).
+- Pages: `limit` rows (1 to 65,535, the index's uint16; default 50), newest first by default or `order: "oldest"`.
+  The listing is fixed at its first page: later records are not mixed in, `changed` says the list grew. `next` is a
+  plain-data cursor, checked (another listing, another order or an edit is MISUSE).
+- Coverage, from the index at the first page: `complete` (the list holds every record admitted by then) or `partial`
+  (the index said it was behind: the rows are real, others may be missing). An empty list is ABSENT_PROVEN only when
+  complete; an index that keeps no such list, or an empty list it can't vouch for, is UNKNOWN, never "none".
+- Every entry is checked before it is a row (the slice's length, order and coverage against the head; a PUBLISH
+  admission; the record's Type and first admission; for a reference list, its reference word). A failed check is the
+  endpoint's fault: the read fails over.
+
+What these lists are not (contracts review 2026-12-10, section 7):
+
+- The caller must know the Type. Nothing lists records of every Type at a record; a tag at a place does that.
+- A reference points at a record: a Topic is one, a file's subject is not, nor an address.
+- The list holds records, and a record is shared: two authors who publish the same bytes of the same Type publish one
+  record, listed once. Who stands behind it is a second read these readers do not do.
+- On chain: a contract can read the same lists today (`IIndexReads.postingSliceOf` at the index, then
+  `ILedgerReads.admission` for each entry's record); there is no library helper for it yet.
 
 ## 2. Creating a client and pinning the deployment
 
@@ -3008,6 +3047,22 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `serveMockBee` | function | Serve a fresh mock Bee (see mockBee) on 127.0.0.1 only, for tests: `port` 0, the default, picks a free one. |
 | `FileJournalOptions` | interface |  |
 | `ServedMockBee` | interface |  |
+
+#### `@efs/sdk/records`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `RECORD_LIST_PAGE_MAX` | const | The most rows a page takes: the index's slice count is a uint16. |
+| `recordsOfType` | function | Every record of a Type, once each, by every author: a page of the index's unique-by-type list, newest first by default, each record checked to be of the Type and first admitted at its entry. |
+| `recordsReferencing` | function | Records of a Type whose typed reference in one slot is one record, by every author: "every record of Type R whose slot 0 is the Topic T". |
+| `RecordListCoverage` | type | Whether the index vouched, at the listing's origin, that the list holds every record admitted by then. |
+| `RecordListCursor` | interface | Continues a listing. |
+| `RecordListOf` | type | Which list a page is from: a reference list (Type, slot, record) or a Type's unique-by-type list. |
+| `RecordListOpts` | interface |  |
+| `RecordListOrder` | type | Which way a listing goes: newest first (the default, as topicChildren and fileVersions) or oldest first. |
+| `RecordListPage` | type |  |
+| `RecordListRow` | interface | One record of the list. |
+| `ReferenceQuery` | interface | "Records of `type` whose typed reference in slot `slot` is `target`." |
 
 #### `@efs/sdk/swarm`
 
