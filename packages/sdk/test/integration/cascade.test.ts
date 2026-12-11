@@ -1324,6 +1324,34 @@ describe("the cascade on removal (fixture)", () => {
     // with room, the same head rides the guard: the kernel refuses it after the send (E_READSET_STALE), never lands
     const roomy = await (await annWriter(wallet, j)).resume(first.sequenceId);
     expect(roomy.reason).toMatchObject({ code: "STALE" });
+    // The same shape with nothing moved: the left-out chain is read as planned, and the save lands.
+    const Q = Array.from({ length: 30 }, (_, k) => `crbq${k}`);
+    const q = planned(
+      await planLinkEntries(
+        efs,
+        w,
+        {
+          entries: [
+            { folder: path(...old), name: "crb-c.txt", target },
+            { folder: path(...Q), name: "crb-d.txt", target },
+          ],
+          lens: { principals: [A] },
+        },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const qj = memoryJournal();
+    const at = wallet.sends;
+    wallet.refuse = (k) => k === at + q.parts.length;
+    const qFirst = await (await annWriter(wallet, qj)).runSequence(q.parts);
+    expect(qFirst).toMatchObject({ state: "PARTIAL", committed: q.parts.length - 1 });
+    wallet.refuse = () => false;
+    const fine = await (await annWriter(wallet, qj, small)).resume(qFirst.sequenceId);
+    expect(fine.reason).toBeUndefined();
+    expect(fine.state).toBe("COMPLETE");
+    const qrec = await qj.getSequence(fine.sequenceId);
+    expect(qrec?.parts.at(-1)?.guardDropped).toEqual(expect.arrayContaining(oldPos));
+    expect(await pathShows(Q)).toBe(true);
   }, 300_000);
 
   // Item D: each part (and attempt) that leaves heads out is told, not only the first. Item E4: a writer that adds no
