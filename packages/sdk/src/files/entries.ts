@@ -53,6 +53,14 @@ import { checkName, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, recordId, subjectId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, neverBoundHead } from "../protocol/status.js";
 import {
+  type CascadePlan,
+  type CascadeReview,
+  cascadePlan,
+  placesAtOrAbove,
+  readCascade,
+  withCascade,
+} from "../tags/cascade.js";
+import {
   pathIds,
   pathRecordAction,
   topicTypesOf,
@@ -1519,6 +1527,68 @@ function refuseCycles(
   }
 }
 
+// ---- the cascade (folder-marks.md §7.5) in a removal or a move
+
+/**
+ * The cascade for a plan whose units remove the writer's own entries at `from` (every one a live yes, so one fewer live
+ * named entry there) and put them at `to`: read at the plan's basis on its endpoint, decided counting all of them, and
+ * attached to the last unit in one group (the group the last unit already has, else a new one), so the releases ride
+ * in the same publication as the last removal and a re-split never cuts them from it. Earlier units' removals land in
+ * earlier or the same publications (a sequence runs in order). Null when no entry leaves a shared path.
+ */
+async function cascadeOf(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  me: PrincipalId,
+  guardOn: boolean,
+  units: readonly Unit[],
+  from: readonly Place[],
+  to: readonly Place[],
+): Promise<Step<{ plan: CascadePlan; units: Unit[] } | null>> {
+  const left = from.filter((p) => p.parent.kind === "path");
+  if (left.length === 0 || units.length === 0) return { ok: true, value: null };
+  const removed = new Map<Hex, { entries: number }>();
+  for (const p of left) {
+    const k = lower(p.folder);
+    removed.set(k, { entries: (removed.get(k)?.entries ?? 0) + 1 });
+  }
+  const placed = placesAtOrAbove(
+    ctx.efs,
+    to.flatMap((p) => (p.parent.kind === "path" ? [p.parent.words] : [])),
+  );
+  const r = await readCascade(
+    ctx,
+    s,
+    basis,
+    me,
+    guardOn,
+    left.map((p) => (p.parent as PathRef).words),
+  );
+  if (!r.ok) return r;
+  const plan = cascadePlan(r.value, { starts: [...removed.keys()], removed, placed }, me);
+  const out = [...units];
+  if (plan.actions.length || plan.decisions.length) {
+    const last = out[out.length - 1] as Unit;
+    out[out.length - 1] = {
+      ...last,
+      // The last unit's own group (a move's), else a new one (a removal's units carry none).
+      actions: withCascade(
+        last.actions,
+        plan,
+        last.actions[last.actions.length - 1]?.group ?? out.length + 1,
+      ),
+    };
+  }
+  return { ok: true, value: { plan, units: out } };
+}
+/** The written heads' guard map, with the cascade's released marks beside the plan's own heads. */
+const withCascadeHeads = (
+  heads: ReadonlyMap<Hex, GuardedHead>,
+  plan: CascadePlan | undefined,
+): ReadonlyMap<Hex, GuardedHead> =>
+  plan ? new Map([...heads, ...(plan.snapshots as ReadonlyMap<Hex, GuardedHead>)]) : heads;
+
 // ---- move and rename
 
 export interface MoveInput {
@@ -1551,6 +1621,11 @@ export interface MoveReviewItem extends LensView {
 export interface MoveReview extends FolderReviewBase, WalkReview {
   kind: "efs.moveReview";
   moves: readonly MoveReviewItem[];
+  /**
+   * When an entry leaves a shared path: the cascade this publication carries (folder-marks.md §7.5), as for a removal.
+   * A destination at a shared path, and every level above it, counts as data, so the cascade stops there.
+   */
+  cascade?: CascadeReview;
 }
 
 /**
@@ -1714,18 +1789,36 @@ export async function planMoveEntries(
     if (!w.ok) return w;
     if (refused.length)
       return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
+    const c = await cascadeOf(
+      ctx,
+      s,
+      basis,
+      me,
+      guard.on,
+      units,
+      moves.map((m) => m.from),
+      moves.map((m) => m.to),
+    );
+    if (!c.ok) return c;
+    const cascade = c.value;
     return {
       ok: true,
       value: () =>
         toParts(
           efs,
           o,
-          units,
-          (base, walk) => ({ kind: "efs.moveReview", ...base, ...walk, moves: items }),
+          cascade ? cascade.units : units,
+          (base, walk) => ({
+            kind: "efs.moveReview",
+            ...base,
+            ...walk,
+            moves: items,
+            ...(cascade ? { cascade: cascade.plan.review } : {}),
+          }),
           me,
           basis,
           records,
-          guard.on ? seen.snapshots : null,
+          guard.on ? withCascadeHeads(seen.snapshots, cascade?.plan) : null,
           { ...w.value, registration: reg.made },
         ),
     };
@@ -1843,6 +1936,11 @@ export interface RemoveReview extends FolderReviewBase {
   kind: "efs.removeReview";
   hide: boolean;
   entries: readonly RemoveReviewItem[];
+  /**
+   * When an entry is at a shared path: the cascade this publication carries (folder-marks.md §7.5), the author's walk
+   * marks of folders it leaves empty, released level by level in the same publication as the last removal.
+   */
+  cascade?: CascadeReview;
 }
 
 /**
@@ -1909,18 +2007,28 @@ export async function planRemoveEntries(
       });
     }
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // The cascade (§7.5) from each shared path an entry leaves, counting every removal of this plan, read at its basis.
+    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, []);
+    if (!c.ok) return c;
+    const cascade = c.value;
     return {
       ok: true,
       value: () =>
         toParts(
           efs,
           o,
-          units,
-          (base) => ({ kind: "efs.removeReview", ...base, hide, entries: items }),
+          cascade ? cascade.units : units,
+          (base) => ({
+            kind: "efs.removeReview",
+            ...base,
+            hide,
+            entries: items,
+            ...(cascade ? { cascade: cascade.plan.review } : {}),
+          }),
           me,
           basis,
           0,
-          guard.on ? seen.snapshots : null,
+          guard.on ? withCascadeHeads(seen.snapshots, cascade?.plan) : null,
         ),
     };
   });

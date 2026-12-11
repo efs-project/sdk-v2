@@ -264,7 +264,14 @@ export async function readCascade(
     for (let k = 0, n = snapshotChunk(d, 1); k < levels.length; k += n) {
       const chunk = levels.slice(k, k + n);
       snapIdx.push({
-        at: calls.push(headSnapshotsCall(d, [me], chunk.map((l) => l.position))) - 1,
+        at:
+          calls.push(
+            headSnapshotsCall(
+              d,
+              [me],
+              chunk.map((l) => l.position),
+            ),
+          ) - 1,
         from: k,
         count: chunk.length,
       });
@@ -486,7 +493,16 @@ export function withCascade(
   c: CascadePlan,
   group: number,
 ): PlannedAction[] {
-  const out: PlannedAction[] = [...last, ...c.actions].map((a) => ({ ...a, group }));
+  // The group starts at the unit's first action already in it (a move's registrations before it stay free to take
+  // earlier parts), or covers the whole unit when none is.
+  const from = Math.max(
+    0,
+    last.findIndex((a) => a.group === group),
+  );
+  const out: PlannedAction[] = [
+    ...last.slice(0, from),
+    ...[...last.slice(from), ...c.actions].map((a) => ({ ...a, group })),
+  ];
   if (c.decisions.length) {
     const end = out[out.length - 1] as PlannedAction;
     out[out.length - 1] = { ...end, guard: [...(end.guard ?? []), ...c.decisions] };

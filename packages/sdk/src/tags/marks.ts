@@ -6,8 +6,8 @@
 //     reported. Marks go top down, the folder's own last (§7.2 step 6). It is also "show this folder here".
 //   planFolderMark, act:
 //     "unmark" (§7.4 Unpin): s = the strength with bit 0 cleared; if the author has data inside or s is not 0, a
-//       change of number to s; else a RELEASE. (The cascade from the parent that follows a RELEASE is the next slice:
-//       the review says `cascade: "not run"`.)
+//       change of number to s; else a RELEASE, and the cascade from the parent in the same publication (§7.5,
+//       cascade.ts): the author's walk marks of the levels above, left empty, are released too.
 //     "notThis" (§7.6 Hide): UNBIND strength 0, number −1. It may be said of a folder the author never marked.
 //     "unhide": a RELEASE of the author's own "not this".
 // Every head is the author's own, read raw at the latest block (LedgerViews.headsAt, with its revision): never through
@@ -51,6 +51,7 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
+import { type CascadeReview, cascadeAt, withCascade } from "./cascade.js";
 import { isMarkOf } from "./markOf.js";
 import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
@@ -144,12 +145,13 @@ export interface FolderReview {
    * a top-level folder (no level above it).
    */
   walk: WalkState;
-  /**
-   * unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). A
-   * RELEASE also says `cascade: "not run"`: the walk's marks of the levels above, now perhaps empty, stay.
-   */
+  /** unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). */
   dataInside?: boolean | null;
-  cascade?: "not run";
+  /**
+   * unmark that RELEASEs: the cascade from the parent in the same publication (folder-marks.md §7.4, §7.5): the
+   * author's walk marks of the levels above that the release leaves empty, released too, and where it stopped.
+   */
+  cascade?: CascadeReview;
   /**
    * newFolder: what the save does to the folder's own place in its parent, for the reader. NEW_FOLDER: its path is
    * registered by this save (public and permanent, owned by nobody) and pinned. PINNED: registered, not marked by the
@@ -601,6 +603,25 @@ async function plan(
     ? levels.flatMap((_, k) => (off.has(positions[k] as string) ? [refAt(k)] : []))
     : [...walk.unguarded, ...relied.map(refAt)];
 
+  // ---- unpin's cascade (§7.4): a RELEASE of the folder's mark is one fewer live mark at its parent; the cascade from
+  // there rides in the same publication, read at this plan's basis.
+  let cascade: CascadeReview | undefined;
+  if (act === "unmark" && statements[0]?.after === null) {
+    const up = levels[X]?.parent as Hex;
+    const c = await cascadeAt(
+      efs,
+      basis,
+      me,
+      guard.on,
+      X > 0 ? [words.slice(0, X)] : [],
+      { starts: [up], removed: new Map([[up, { marks: 1 }]]) },
+      o,
+    );
+    if (!c.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: c.reason, basis };
+    cascade = c.value.review;
+    planned.splice(0, planned.length, ...withCascade(planned, c.value, 1));
+  }
+
   // ---- parts: registration first, then the marks top down (the folder's own last)
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
@@ -714,7 +735,7 @@ async function plan(
     unguarded,
     walk: walkState,
     ...(dataInside !== undefined ? { dataInside } : {}),
-    ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
+    ...(cascade ? { cascade } : {}),
     ...(outcome ? { outcome } : {}),
     ...(unpin ? { unpin } : {}),
     parts: total,

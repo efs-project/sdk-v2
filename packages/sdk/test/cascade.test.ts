@@ -18,9 +18,24 @@ const level = (x: L): CascadeLevel => ({
   ...x,
 });
 // /a/b/c, every level a walk mark (0); /a/b also holds /a/b/d's mark.
-const a = level({ id: A, parent: ROOT_PLACE, words: ["a"], live: { entries: 0n, tags: 0n, marks: 1n } });
-const b = level({ id: B, parent: A, words: ["a", "b"], live: { entries: 0n, tags: 0n, marks: 1n } });
-const c = level({ id: C, parent: B, words: ["a", "b", "c"], live: { entries: 1n, tags: 0n, marks: 0n } });
+const a = level({
+  id: A,
+  parent: ROOT_PLACE,
+  words: ["a"],
+  live: { entries: 0n, tags: 0n, marks: 1n },
+});
+const b = level({
+  id: B,
+  parent: A,
+  words: ["a", "b"],
+  live: { entries: 0n, tags: 0n, marks: 1n },
+});
+const c = level({
+  id: C,
+  parent: B,
+  words: ["a", "b", "c"],
+  live: { entries: 1n, tags: 0n, marks: 0n },
+});
 
 describe("cascadeSteps", () => {
   it("removing the last entry releases every empty walk-marked level up to the root", () => {
@@ -31,7 +46,9 @@ describe("cascadeSteps", () => {
 
   it("stops at the first level with data, counting this publication's own removals", () => {
     const b2 = { ...b, live: { entries: 1n, tags: 0n, marks: 1n } };
-    expect(cascadeSteps([a, b2, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) })).toEqual({
+    expect(
+      cascadeSteps([a, b2, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
+    ).toEqual({
       releases: [C],
       stops: [{ id: B, why: "DATA" }],
     });
@@ -74,7 +91,10 @@ describe("cascadeSteps", () => {
 
   it("stops at a pin, another number, a hide, a release, a never-set head, a yes for another target", () => {
     const at = (head: CascadeLevel["head"]) =>
-      cascadeSteps([a, { ...b, head }, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) });
+      cascadeSteps([a, { ...b, head }, c], {
+        starts: [C],
+        removed: new Map([[C, { entries: 1 }]]),
+      });
     expect(at({ ...yes0(B), strength: 1 }).stops).toEqual([{ id: B, why: "PINNED" }]);
     expect(at({ ...yes0(B), strength: 3 }).stops).toEqual([{ id: B, why: "PINNED" }]);
     expect(at({ ...yes0(B), strength: 2 }).stops).toEqual([{ id: B, why: "OTHER_NUMBER" }]);
@@ -101,7 +121,12 @@ describe("cascadeSteps", () => {
   it("sibling chains are decided once at a shared parent, whatever the input order", () => {
     // /a/b/c and /a/b/d both emptied: /a/b holds both marks.
     const b2 = { ...b, live: { entries: 0n, tags: 0n, marks: 2n } };
-    const d = level({ id: D, parent: B, words: ["a", "b", "d"], live: { entries: 1n, tags: 0n, marks: 0n } });
+    const d = level({
+      id: D,
+      parent: B,
+      words: ["a", "b", "d"],
+      live: { entries: 1n, tags: 0n, marks: 0n },
+    });
     const own = {
       starts: [C, D],
       removed: new Map([
@@ -136,6 +161,8 @@ describe("cascadeSteps", () => {
 
   it("markStop: only a yes of number 0 for the place itself is the walk's to release", () => {
     expect(markStop({ id: C, head: yes0(C) })).toBeNull();
-    expect(markStop({ id: C, head: { ...yes0(C), target: C.toUpperCase().replace("0X", "0x") as Hex } })).toBeNull();
+    expect(
+      markStop({ id: C, head: { ...yes0(C), target: C.toUpperCase().replace("0X", "0x") as Hex } }),
+    ).toBeNull();
   });
 });

@@ -218,7 +218,7 @@ export type GuardedHeadOf<H extends HeadRead = HeadRead> = Snapshot & { head: H 
 
 /**
  * A bind-kind action with the guard of the head it writes (from `guarded`, by position), or the action itself for any
- * other kind. A guarded plan guards every head it writes: a written head that was not read for its guard is the
+ * other kind. Guards it already carries at other positions (the heads it was decided from) are kept. A guarded plan guards every head it writes: a written head that was not read for its guard is the
  * planner's error (INVARIANT), never sent bare.
  */
 export function withGuard(
@@ -234,5 +234,7 @@ export function withGuard(
     throw new EfsFault("INVARIANT", "a head this plan writes was not read for its guard", {
       details: { position },
     });
-  return { ...a, guard: [guardHead(me, position, g, writtenTerm(k, g.head))] };
+  // Heads the action already carries at other positions (heads it was decided from, such as the cascade's stops) stay.
+  const others = (a.guard ?? []).filter((h) => lower(h.position) !== position);
+  return { ...a, guard: [...others, guardHead(me, position, g, writtenTerm(k, g.head))] };
 }

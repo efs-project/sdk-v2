@@ -49,7 +49,15 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
-import { TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
+import {
+  type CascadePlan,
+  type CascadeRead,
+  type CascadeReview,
+  cascadePlan,
+  readCascade,
+  withCascade,
+} from "./cascade.js";
+import { SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
   checkWord,
   denyAction,
@@ -144,6 +152,11 @@ export interface TagStatementReview {
 
 export interface TagReview extends WalkReview {
   kind: "efs.tagReview";
+  /**
+   * planUntag and planDeny at a topic, when a yes of yours stops standing (a tag is data inside: TAGS_ARE_DATA_INSIDE):
+   * the cascade this publication carries (folder-marks.md §7.5), your walk marks of folders it leaves empty.
+   */
+  cascade?: CascadeReview;
   author: PrincipalId;
   /** The place: a topic (its words and id) or a home (its address and id). */
   place:
@@ -397,6 +410,8 @@ async function plan(
     heads: RawHead[];
     /** With a guard: each statement's expected snapshot of your head (guardheads.ts), by statement. */
     snapshots: Snapshot[];
+    /** untag and deny at a topic: the cascade's reads at the same basis (folder-marks.md §7.5). */
+    cascade: CascadeRead | null;
     statements: bigint[];
     mineBelow: bigint[];
     sharedBelow: bigint[];
@@ -562,6 +577,13 @@ async function plan(
         if (!w.ok) return w;
         walk = w.value;
       }
+      // untag and deny take a yes back: the cascade's heads and counts, on this endpoint at this basis.
+      let cascade: CascadeRead | null = null;
+      if (mode !== "tag" && place.kind === "topic" && TAGS_ARE_DATA_INSIDE) {
+        const c = await readCascade(ctx, s, basis, me, guard.on, [words]);
+        if (!c.ok) return c;
+        cascade = c.value;
+      }
       return {
         ok: true,
         value: {
@@ -570,6 +592,7 @@ async function plan(
           created,
           heads,
           snapshots,
+          cascade,
           statements: authorIdx.map((k) => counted(k, "authorCount")),
           mineBelow: mineIdx.map((k) => counted(k, "entryCount")),
           sharedBelow: sharedIdx.map((k) => counted(k, "placeCount")),
@@ -710,6 +733,26 @@ async function plan(
       basis,
     };
 
+  // ---- the cascade (§7.5): each yes of yours this plan takes back is one fewer live tag at the topic. It rides in the
+  // same group as the last statement, so a split never sends it apart from it.
+  const yesTaken = things.filter(
+    (_, i) => headState((seen.heads[i] as RawHead).state) === "BOUND",
+  ).length;
+  let cascade: CascadePlan | null = null;
+  if (seen.cascade && yesTaken > 0) {
+    cascade = cascadePlan(
+      seen.cascade,
+      { starts: [placeId], removed: new Map([[placeId, { tags: yesTaken }]]) },
+      me,
+    );
+    if (cascade.actions.length || cascade.decisions.length) {
+      const last = statements.pop() as PlannedAction;
+      statements.push(...withCascade([last], cascade, 1));
+    }
+  }
+  const fromCascade = new Set(statements.filter((a) => a.action.purpose === SUBFOLDER));
+
+
   // ---- parts: registration, then the walk's marks top down, then the statements (§7.7); the marks first in their own
   // parts when the save does not fit one publication (§7.2 step 6). The levels the walk relied on ride on the first
   // statement.
@@ -761,7 +804,10 @@ async function plan(
   const childWords = wordsByChild(walk);
   const parts = split.parts.map((part, k): SequencePartInput => {
     const marks = part.actions.filter(isWalkMark);
-    const stmts = part.actions.filter((a) => !regSet.has(a) && !isWalkMark(a));
+    const released = part.actions.filter((a) => fromCascade.has(a));
+    const stmts = part.actions.filter(
+      (a) => !regSet.has(a) && !isWalkMark(a) && !fromCascade.has(a),
+    );
     const markEffects = marks.map((a) => walkMarkEffect(a, childWords, k + 1, total));
     const stmtEffects: EffectView[] = stmts.map((a) => ({
       code,
@@ -775,6 +821,18 @@ async function plan(
       },
       text: `${mode === "untag" ? "Untag" : mode === "deny" ? "Not this" : "Tag"} in ${place.kind === "topic" ? `/${words.join("/")}` : place.address}`,
     }));
+    // The cascade's releases (untag, deny): each named, so the save's effect lists the marks it releases.
+    const releasedEffects: EffectView[] = released.map((a) => ({
+      code: "folders.mark",
+      args: {
+        parent: a.action.subject,
+        child: a.action.role,
+        kind: String(a.action.kind),
+        part: String(k + 1),
+        parts: String(total),
+      },
+      text: `Stop showing an empty folder above /${words.join("/")}`,
+    }));
     // A registration-only part: the walk's own (stage "folders") when the save walks, else the tag's.
     const regEffect: EffectView = walking
       ? walkRegisterEffect(placeId, words, k + 1, total)
@@ -784,13 +842,18 @@ async function plan(
           text: `Register /${words.join("/")}`,
         };
     const effects: EffectView[] =
-      markEffects.length + stmtEffects.length ? [...markEffects, ...stmtEffects] : [regEffect];
-    // Units: the registration this part carries is one run, and each mark and each statement is one. A re-split never
-    // cuts a statement from the registration before it, and keeps the order.
+      markEffects.length + stmtEffects.length
+        ? [...markEffects, ...stmtEffects, ...releasedEffects]
+        : [regEffect];
+    // Units: the registration this part carries is one run, and each mark and each statement is one; the cascade's
+    // releases join the unit of the statement they follow. A re-split never cuts a statement from the registration
+    // before it, and keeps the order.
     const units: PartUnit[] = [];
     const regCount = part.actions.filter((a) => regSet.has(a)).length;
     if (regCount) units.push({ actions: regCount, effect: regEffect });
     for (const e of [...markEffects, ...stmtEffects]) units.push({ actions: 1, effect: e });
+    const lastUnit = units[units.length - 1];
+    if (released.length && lastUnit) lastUnit.actions += released.length;
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
@@ -820,6 +883,7 @@ async function plan(
         ...unguardedAt(walk, new Set(capped.dropped.map((g) => lower(g.position)))),
       ],
     }),
+    ...(cascade ? { cascade: cascade.review } : {}),
     parts: total,
     stages: parts.map(partStage),
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
