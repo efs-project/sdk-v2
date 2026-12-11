@@ -661,6 +661,8 @@ describe("the cascade on removal (fixture)", () => {
     const added = rec?.parts.map((x) => x.priorGuard?.length ?? 0);
     expect(added).toEqual(perPart(p.parts, walkParts));
     expect(added?.at(-1)).toBeGreaterThan(1);
+    // the planner priced as many stand-in heads per part (its review's gas, fees and batches count them)
+    expect(p.parts.map((x) => (x as { priorHeads?: number }).priorHeads ?? 0)).toEqual(added);
     expect(rec?.parts.some((x) => x.unguarded?.length)).toBe(false);
     expect(done.notices).toBeUndefined();
     expect(await pathShows(P)).toBe(true);
@@ -753,6 +755,10 @@ describe("the cascade on removal (fixture)", () => {
     const last = marksIn(p.parts[n - 1]);
     expect(last.length).toBe((p.parts[n - 1] as unknown as { actions: unknown[] }).actions.length);
     expect(last.at(-1)?.role.toLowerCase()).toBe(id(P));
+    // priced with a stand-in head per earlier marking part, the last part too
+    expect(p.parts.map((x) => (x as { priorHeads?: number }).priorHeads ?? 0)).toEqual(
+      perPart(p.parts, n),
+    );
     wallet.refuse = (k) => k === n;
     const first = await w.runSequence(p.parts);
     expect(first).toMatchObject({
