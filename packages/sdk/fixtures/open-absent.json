@@ -11,9 +11,9 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0xa59cfd3d8151cc43e08d49cdd3080b8c8518c009656cf67a8bae44da7cb9f8d5",
+      "blockHash": "0xd6ac3329a54e2934daae7dd9c6c15079cde6a831378856e2de7258cd071fc54c",
       "timestamp": {
-        "$efs:bigint": "1796993570"
+        "$efs:bigint": "1796994126"
       },
       "executionSet": "0x6b4f5f097a41898a9ce98a666110bdf570c245df7789536b8ca091d4bce6a7bf",
       "admissions": {
@@ -26,12 +26,12 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 1
+          "ms": 0
         },
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 0
+          "ms": 1
         }
       ],
       "requests": 2
