@@ -247,10 +247,14 @@ describe("planNewFolder (fixture)", () => {
 });
 
 describe("planFolderMark (fixture)", () => {
-  it("unmark: an empty pinned folder is released; the cascade is not run", async () => {
+  it("unmark: an empty pinned folder is released; the cascade from the root has nowhere to go", async () => {
     await run(wk, planNewFolder(efs, wk, { path: ["mkempty"] }));
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkempty"], act: "unmark" }));
-    expect(r).toMatchObject({ dataInside: false, cascade: "not run", unpin: "RELEASED" });
+    expect(r).toMatchObject({
+      dataInside: false,
+      unpin: "RELEASED",
+      cascade: { releases: [], stops: [{ words: [], why: "ROOT" }] },
+    });
     expect(r.marks).toMatchObject([{ before: 1, after: null, first: false }]);
     expect((await shown([])).has("mkempty")).toBe(false);
     // Nothing of yours left to unmark.
