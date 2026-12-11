@@ -946,15 +946,20 @@ string that an app places in its route, for example after `#/files/`:
   makes a rename a type error: `length`, `malformed-utf8`, `slash`, `control`, `forbidden-ascii` (code 3: `~` and every
   other ASCII symbol; letters of other scripts and emoji are not ASCII, and the word rules judge them), `unfolded` (a
   caller's fold left a capital or a space), `trailing-dot`, `leading-dash`, `address-shaped`, `refused-character`,
-  `not-nfc` (code 14, new at contracts 06c8d97), and `fold-refused` when the caller's own fold refused the segment (its rule in `foldRule`, no `code`; `foldWord` never
-  refuses).
+  `not-nfc` (code 14, new at contracts 06c8d97), `out-of-context` (code 15, new at contracts cc2411b: a joiner or a
+  flag's tag character out of context in what the fold produced; the default fold removes a joiner out of context, so
+  it reaches 15 only through a caller's own fold), and `fold-refused` when the fold refused the segment (its rule in
+  `foldRule`, no `code`; `foldWord` refuses only a bidi control, an invisible or a stray tag character, at
+  contracts cc2411b).
   - **A link names only words the chain can hold:** what the fold produced must pass `checkWord`, the chain's whole
-    word grammar. So a bidi override, a zero-width joiner, a no-break space, a soft hyphen, a variation selector, a
-    C1 control, a noncharacter or a backslash makes the link INVALID, never a page for a word that can't exist.
+    word grammar, so a link never opens a page for a word that can't exist. With the default fold a no-break space
+    becomes `_`, a variation selector and a joiner out of context are removed (the word is named without them), a
+    joiner in context is kept, and a bidi override or soft hyphen makes the link INVALID (`fold-refused`); a C1
+    control, a noncharacter or a backslash survives the fold and makes it INVALID (codes 7, 7, 3).
   - **Grammar only (`fold: null`) applies only the fold-independent rules** (length; a slash, an ASCII control or
     any other ASCII but a–z, A–Z, 0–9, a space, `-`, `_` and `.`; a trailing `.`; a leading `-`; the address
-    shape). What the chain refuses in typed text depends on the fold: NFKC_Casefold removes joiners and variation
-    selectors, so a typed segment refused by the grammar alone may name a real word once folded. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
+    shape). What the chain refuses in typed text depends on the fold: the fold removes variation selectors and
+    joiners out of context, so a typed segment refused by the grammar alone may name a real word once folded. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
     becomes an id: a read by words refuses a word `checkWord` refuses with MISUSE, before any request.
   - **Kinds:** a first segment `~efs` starts a system link (a `~` segment in front of it is an app, above); a first segment that
     is an address (`0x` or `0X` and exactly 40 hex digits) is a home; anything else is a topic (tag model spec §5), a
