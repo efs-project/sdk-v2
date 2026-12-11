@@ -132,3 +132,33 @@ export function checkWord(word: string | Uint8Array): GrammarCheck {
     return fail(6);
   return { ok: true, bytes: b };
 }
+
+/**
+ * The character a word refusal names, where it stands: its place among the word's code points and the code point,
+ * for the refusals that are about one character (2 malformed UTF-8: the first unpaired surrogate; 3 an ASCII
+ * character; 7 a refused character; 4 the trailing '.'; 9 the leading '-'). Null for the others (1 the length, 6 the
+ * address shape, 14 NFC: about the word as a whole) and for a word checkWord admits.
+ */
+export function wordRefusalAt(word: string): { index: number; codePoint: number } | null {
+  const c = checkWord(word);
+  if (c.ok) return null;
+  const cps = [...word].map((ch) => ch.codePointAt(0) as number);
+  const at = (index: number) =>
+    index >= 0 && index < cps.length ? { index, codePoint: cps[index] as number } : null;
+  switch (c.code) {
+    case 2:
+      return at(cps.findIndex((cp) => cp >= 0xd800 && cp <= 0xdfff));
+    case 3:
+      return at(cps.findIndex((cp) => cp < 0x80 && !WORD_ASCII[cp]));
+    case 7:
+      return at(
+        cps.findIndex((cp) => cp >= 0x80 && !(cp >= 0xd800 && cp <= 0xdfff) && wordRefuses(cp)),
+      );
+    case 4:
+      return at(cps.length - 1);
+    case 9:
+      return at(0);
+    default:
+      return null;
+  }
+}

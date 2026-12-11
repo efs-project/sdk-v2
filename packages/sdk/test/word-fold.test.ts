@@ -156,8 +156,21 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
       ["te\u2060sla", "invisible"],
       ["\uFEFFtesla", "invisible"],
       ["🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}", "tag-character"],
-    ])("%j is refused (%s), never stripped", (typed, rule) => {
-      expect(ruled.foldWord(typed)).toEqual({ ok: false, rule });
+    ])("%j is refused (%s), never stripped, naming the character", (typed, rule) => {
+      // The character, where it stands among the typed code points (PM ruling A, 2026-12-11).
+      const cps = [...typed].map((ch) => ch.codePointAt(0) as number);
+      const index = cps.findIndex(
+        (c) =>
+          c === 0x202e ||
+          c === 0x200f ||
+          c === 0x061c ||
+          c === 0x200b ||
+          c === 0x00ad ||
+          c === 0x2060 ||
+          c === 0xfeff ||
+          (c >= 0xe0000 && c <= 0xe007f),
+      );
+      expect(ruled.foldWord(typed)).toEqual({ ok: false, rule, index, codePoint: cps[index] });
     });
 
     it("refuses exactly the rule 3 lists, and not their neighbours", () => {
@@ -174,7 +187,12 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
       ];
       for (const [rule, cps] of lists)
         for (const c of cps)
-          expect(ruled.foldWord(`a${String.fromCodePoint(c)}b`)).toEqual({ ok: false, rule });
+          expect(ruled.foldWord(`a${String.fromCodePoint(c)}b`)).toEqual({
+            ok: false,
+            rule,
+            index: 1,
+            codePoint: c,
+          });
       for (const c of [
         0x061b, 0x061d, 0x200a, 0x200c, 0x200d, 0x2029, 0x202f, 0x2065, 0x206a, 0x00ac, 0x180d,
         0x180f,
@@ -281,7 +299,8 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
     it.each(vectors)("$label", ({ label, input, B }) => {
       const f = ruled.foldWord(input);
       if (label in FOLD_REFUSES) {
-        expect(f).toEqual({ ok: false, rule: FOLD_REFUSES[label] });
+        expect(f).toMatchObject({ ok: false, rule: FOLD_REFUSES[label] });
+        if (!f.ok) expect([...input][f.index as number]?.codePointAt(0)).toBe(f.codePoint);
         return;
       }
       if (!f.ok) throw new Error(`refused ${f.rule}`);

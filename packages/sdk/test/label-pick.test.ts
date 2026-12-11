@@ -32,6 +32,7 @@ describe("pickLabel: one subject's label from its winner per language", () => {
     expect(pickLabel(["en", "de"], [address(B), text(A, "Autos")])).toEqual({
       label: { text: "Autos", lang: "de", author: A, record: REC },
       unusable: [{ lang: "en", author: B, reason: "NOT_TEXT", value: address(B).value }],
+      hidden: [],
     });
   });
 
@@ -43,6 +44,7 @@ describe("pickLabel: one subject's label from its winner per language", () => {
         { lang: "de", author: A, reason: "NOT_TEXT", value: file(A).value },
         { lang: "fr", author: A, reason: "NOT_TEXT", value: address(A).value },
       ],
+      hidden: [],
     });
   });
 
@@ -50,20 +52,36 @@ describe("pickLabel: one subject's label from its winner per language", () => {
     expect(pickLabel(["en", "de"], [null, text(A, "Autos")])).toEqual({
       label: { text: "Autos", lang: "de", author: A, record: REC },
       unusable: [],
+      hidden: [],
     });
     expect(
       pickLabel(["en", "de", "fr", "it"], [null, file(B), undefined, text(A, "Auto")]),
     ).toEqual({
       label: { text: "Auto", lang: "it", author: A, record: REC },
       unusable: [{ lang: "de", author: B, reason: "NOT_TEXT", value: file(B).value }],
+      hidden: [],
     });
-    expect(pickLabel(["en"], [null])).toEqual({ label: null, unusable: [] });
+    expect(pickLabel(["en"], [null])).toEqual({ label: null, unusable: [], hidden: [] });
   });
 
   it("the first language with a text decides: a later language's label is never read", () => {
     expect(pickLabel(["en", "de"], [text(B, "Cars"), address(A)])).toEqual({
       label: { text: "Cars", lang: "en", author: B, record: REC },
       unusable: [],
+      hidden: [],
+    });
+  });
+
+  it('a language its first speaker hides ("not this") is reported in `hidden` and ends that language only', () => {
+    expect(pickLabel(["en", "de"], [null, text(A, "Autos")], [B, null])).toEqual({
+      label: { text: "Autos", lang: "de", author: A, record: REC },
+      unusable: [],
+      hidden: [{ lang: "en", author: B }],
+    });
+    expect(pickLabel(["en"], [null], [B])).toEqual({
+      label: null,
+      unusable: [],
+      hidden: [{ lang: "en", author: B }],
     });
   });
 });

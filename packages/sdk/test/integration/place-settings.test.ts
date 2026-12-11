@@ -257,7 +257,7 @@ describe("planSetting: publish, release and block a setting at a place", () => {
     ).toMatchObject({ status: "REFUSED", code: "TARGET_ABSENT" });
   });
 
-  it("MISUSE: not one verb, a value of the wrong kind for a known key, a word that is not folded", async () => {
+  it("MISUSE: not one verb, a value of the wrong kind for a known key, text that cannot be a word", async () => {
     const bad = async (input: unknown, re: RegExp) =>
       expect(planSetting(efs, wi, input as never)).rejects.toThrow(re);
     await bad({ place: TOP, key: VIEW_KEY }, /one of value, release or block/);
@@ -271,7 +271,13 @@ describe("planSetting: publish, release and block a setting at a place", () => {
       /efs\/lenslist.*a file/,
     );
     await bad({ place: TOP, key: COMMUNITY_KEY, value: file(fileI) }, /efs\/community.*an address/);
-    await bad({ place: path("NmSet"), key: VIEW_KEY, value: file(fileI) }, /folded/);
+    // A typed word is folded and said so (PM ruling A: test/integration/typed-names.test.ts); only text that cannot be
+    // a word is refused, naming the rule and the character.
+    await bad(
+      { place: path("a\u202eb"), key: VIEW_KEY, value: file(fileI) },
+      /bidi-control.*U\+202E/,
+    );
+    await bad({ place: path("c++"), key: VIEW_KEY, value: file(fileI) }, /code 3.*U\+002B/);
     await bad({ place: TOP, key: "", value: file(fileI) }, /non-empty/);
     await bad({ place: TOP, key: "", block: true }, /non-empty/);
     // A label's key is planLabel's: a setting never writes over a label (or masks one).

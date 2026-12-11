@@ -922,7 +922,12 @@ string that an app places in its route, for example after `#/files/`:
   themselves, and a failed load is `FOLD_UNAVAILABLE` (transient; UNKNOWN where the result can say so).
   `checkStableWord(word)` is the write guard: a word is stable when it is its own fold (check `not-folded`
   otherwise; only a caller's own fold can make one). A write that adds a statement refuses an unstable word as MISUSE
-  with `details: { rule: "unstable-until-ruled", check }` (the rule's name is from the interim fold). It is the
+  with `details: { rule: "not-own-fold", code: "NOT_OWN_FOLD", check, folded }` (named `unstable-until-ruled`,
+  code `UNSTABLE`, until 2026-12-11). With the ruled fold no word reaches it: the chain refuses every character the
+  fold changes (code 7), so a word it admits is its own fold. Planners and reads fold what was typed and say so
+  (`review.place.typed` beside `review.place.words`, and each typed form kept as the word page's `und` label:
+  docs/design/tags-0.1.md section 4, "Typed words"); text that cannot be a word is MISUSE with `TypedWordRefusal`
+  details (`index`, `rule`, `code`, `typed`, `word`, and `char: { in, index, codePoint }`). It is the
   default fold of the tag planners, the topic reads and `parseLink`, so a typed `Cars/Tesla` opens `cars/tesla` and
   its `canonical` is the folded link. Pass your own `fold` to override it, or `fold: null` to `parseLink` for the
   grammar alone.
@@ -3002,7 +3007,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FetchLike` | type | Structural fetch, so the portable core needs no DOM or Node types. |
 | `FloorBlock` | interface | A block a floor holds: its number and hash. |
 | `FoldRule` | type | The fold's name: the ruled fold (the vendored bundle carries its data), or the interim ASCII fold without it. |
-| `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
+| `FoldStep` | type | One fold step (foldWord, or a caller's own): a word, or the rule the segment breaks. |
 | `GatewayConfig` | interface |  |
 | `Hex` | type | A lowercase-or-mixed 0x-prefixed hex string. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
@@ -3076,7 +3081,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `suggestLens` | function | A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
 | `FoldRule` | type | The fold's name: the ruled fold (the vendored bundle carries its data), or the interim ASCII fold without it. |
-| `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
+| `FoldStep` | type | One fold step (foldWord, or a caller's own): a word, or the rule the segment breaks. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
 | `LinkParam` | interface |  |
 | `LinkParse` | type |  |
@@ -3397,13 +3402,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
 | `DEFAULT_TAG_BUDGET` | const | The default budget of a tag read under the token: the most reads (eth_calls) one call makes when `budget` is left out. |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
+| `displayName` | function | The name to show for a subject under a Lens, the twin of EfsProperties.displayName (contracts 06c8d97, docs/design/display-name.md): a label in the reader's languages, else the typed form ("und") of the subject, else for a path the typed form of its last word, else the word; a subject that is no topic and has neither label has no name (ABSENT_PROVEN, source "none"). |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
 | `fitText` | function | The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
 | `labelKey` | const | The label helper: a label's key in one language, the property key of "label:" ‖ labelLang(lang) (EfsTopics.labelKey's twin, so `pt-BR` and `pt-br` are one key). |
-| `labelOf` | function | What a topic or home is called under a Lens: its label in the reader's first language that has one. |
+| `labelOf` | function | What a topic or home is called under a Lens, by the label law (EfsProperties.label, per language): its label in the reader's first language whose first speaker gave a text. |
 | `langTag` | function | A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). |
 | `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
 | `lensAt` | function | The effective Lens at a place (the PM's working default, 2026-12-08): the base, with the place's own entry spliced in right after the reader, the same splice an address page gets. |
@@ -3413,6 +3419,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
 | `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`; efs-gas-model/4, a mark's own rows). |
+| `NAME_SOURCE` | const | displayName's `source`, as the chain numbers it (EfsProperties.NAME_NONE … NAME_WORD). |
 | `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
@@ -3465,10 +3472,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
 | `topicItemsMerged` | function | A topic's items with its Lens's synonyms, merged newest first: see the header. |
-| `topicName` | function | Every segment's display name for a topic under a Lens (spec §3.5): a path-level label of that place, else the word-level label (the word's page) in the reader's languages, else the word itself. |
+| `topicName` | function | Every segment's display name for a topic under a Lens: segment k is displayName of the place of the first k + 1 words (the root segment is its word's page; any other is a path, whose fallback is the typed form on its own last word's page, then the word). |
 | `topicPath` | function | A topic's words, root first, read from its path records, at any depth (the chain has no cap). |
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
+| `TYPED_EFFECT` | const | The effect code of a typed form a save keeps (args: `subject` the word's page, `word`, `record` the text). |
+| `TYPED_LANG` | const | The language a typed form is stored under (BCP 47 "undetermined"). |
 | `unmarkAction` | const | The author says nothing about `child` in `parent` any more (RELEASE). |
 | `untagAction` | function | Back to "said nothing": a TAG RELEASE of your own statement. |
 | `VIEW_KEY` | const | A place's view (efs-view/1): data, read through a Lens by loadView. |
@@ -3484,6 +3493,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ConfigSource` | interface | Where a setting was found: the place and its id, the author who stated it, and what it points at. |
 | `CountResult` | type |  |
 | `Decider` | type | Who decided a row: a Lens author (with their index and number), or the public tier (someone says yes). |
+| `DisplayNameOpts` | interface |  |
+| `DisplayNameResult` | type |  |
 | `FiledRow` | interface | One place a thing is filed at (tagsOf): the row of `everyone` with no Lens, rows nobody says yes to included. |
 | `FileName` | interface |  |
 | `FileNameInput` | interface |  |
@@ -3497,6 +3508,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FolderPlanResult` | type |  |
 | `FolderReview` | interface |  |
 | `GrammarCheck` | type |  |
+| `HiddenLabel` | interface | "This language is hidden": the first Lens author who has spoken at `lang` said "not this" (a MASKED head). |
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |
 | `Label` | interface | A label the Lens chose: its text, its language, who said it, and the text record. |
 | `LabelInput` | interface |  |
@@ -3516,6 +3528,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NamedKeyForm` | type |  |
 | `NamedKeyRefusal` | type | Why a named key has no canonical form. |
 | `NameOpts` | interface |  |
+| `NameSource` | type |  |
+| `PassedOver` | interface | An author displayName passed over in a key it read before its answer: "not this", or a value that is no text. |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
 | `PositionRow` | interface |  |
@@ -3547,10 +3561,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ResolvedPropertyKey` | type | A key resolved to its role id, with what the lane knows of it. |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
-| `SegmentName` | interface |  |
+| `SegmentName` | interface | One segment's name: displayName of the place of the first k + 1 words. |
 | `SettingInput` | interface | What to publish at a place (planSetting): exactly one of `value`, `release` or `block`. |
 | `SettingPlanResult` | type |  |
 | `SettingReview` | interface | What a setting plan does, for the person to read before they sign. |
+| `ShownName` | interface | The name to show, and which step gave it: EfsProperties.displayName's (text, source, language, author), with the record it was read from. |
 | `Spliced` | type | What lensAt put after the reader: the place's community (with where it was set), or an address place's address. |
 | `SubfolderGroup` | type |  |
 | `SubfolderMine` | interface | The reader's own mark of a child, read raw (LedgerViews.headsAt, never through a Lens: folder-marks.md §7.1), so a client can offer Pin, Unpin, Hide or Show again beside what the Lens decides. |
@@ -3587,6 +3602,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ThingKind` | type | What a row's thing is, at the page's block. |
 | `ThingTagRow` | interface | One place the thing is in, as the Lens decided it. |
 | `ThingTagsPage` | type |  |
+| `TooLongName` | interface | A name longer than the caller's `maxBytes` (the chain's E_EFS_TOO_LONG(record, length, maxBytes)). |
 | `TopicCursor` | interface | Continues a listing: the chain's resume point, and the things already returned (for de-duplication). |
 | `TopicId` | type | A topic's id: the record id of its word page (one word) or of its path record (two or more). |
 | `TopicItemsOpts` | interface |  |
@@ -3599,6 +3615,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type | The one view left (S2, PM 2026-12-11): "raw", every row, no Lens, no rule. |
+| `TypedLabelReview` | interface | What a plan does about a typed form, for the person to read: the word, what was typed, the word's page and the text record. |
+| `TypedWordRefusal` | interface | What a typed-word refusal carries in `details` (MISUSE): `index`, the word's place in the path; `rule`, the fold's refusal (`bidi-control`, `invisible`, `tag-character`, …), the chain's word rule (`code` 1–14, as checkWord), or `not-own-fold` (`code` "NOT_OWN_FOLD": a caller's own fold made a word the active fold changes); `char`, the character the rule is about when it is about one (its place among the code points of `typed` for a fold refusal, of `word` for a grammar refusal, and the code point). |
 | `UnreadableText` | type | Why a listed text could not be shown. |
 | `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
