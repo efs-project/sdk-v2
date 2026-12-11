@@ -35,6 +35,10 @@
       "types": "./dist/tags/index.d.ts",
       "default": "./dist/tags/index.js"
     },
+    "./records": {
+      "types": "./dist/records/index.d.ts",
+      "default": "./dist/records/index.js"
+    },
     "./web": {
       "types": "./dist/web/index.d.ts",
       "default": "./dist/web/index.js"
@@ -52,10 +56,6 @@
         "types": "./dist/node/index.d.ts",
         "default": "./dist/node/index.js"
       }
-    },
-    "./records": {
-      "types": "./dist/records/index.d.ts",
-      "default": "./dist/records/index.js"
     },
     "./swarm": {
       "types": "./dist/swarm/index.d.ts",

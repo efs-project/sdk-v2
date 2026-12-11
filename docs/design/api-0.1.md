@@ -30,7 +30,7 @@
 | `@efs/sdk/files` | the Files reader (`resolve`, `list`, `lookup`, `open`, `read`, `stream`, `history`, `folderNames`, …) | yes |
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
-| `@efs/sdk/records` | the data layer, records of any Type: `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author), `recordsOfType` (every record of a Type, once); see "Record lists" below | yes |
+| `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
@@ -2297,6 +2297,51 @@ Biomapper (`test/integrations-boundary.test.ts`).
   wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
   flight.
 
+### Records of any Type (`@efs/sdk/records`, 0.1)
+
+Layer 1, the DATA layer: a record is a Type and a body, its id `recordId(typeId, body)`. Nothing here knows Files,
+folders or tags; another app's Types are first-class. A record has no author: two authors who publish the same bytes
+of the same Type publish one record (the second PUBLISH adds an admission and stores nothing), so neither the read nor
+the review names one. Who stated something about a record is a statement read (tags, folders), never a record read.
+
+- **`readRecords(efs, ids, o?)`** reads records by id at one block: `{ kind: "efs.records", status: "PRESENT", records,
+  basis, evidence }` with one row per id asked, in that order, or `status: "UNKNOWN"` with a reason. A row is
+  `{ id, status: "PRESENT", typeId, body, refs, data, firstAdmission, length, occurrences, carrierKind }` or
+  `{ id, status: "ABSENT_PROVEN" }`. `refs` are the body's first words, as many as the Type declares (the registry's
+  `refTypes`, read at the same block), `data` the rest. Every body is checked against its id, so an endpoint can't
+  change a record's Type or bytes (DIGEST_MISMATCH fails over); a header that contradicts its body, a status that is
+  neither present nor absent (NOT_YET_DECIDABLE) or a present record of an unregistered Type fails over too. A Type's
+  facts must derive its id (`typeId(shape, refTypes, ruleId)`, as TypeRegistry registers it), so an endpoint can't add,
+  drop or retype a reference. Absent is
+  proven absence, never a failed read. Reads go in the endpoint's batches: one `record` call per distinct id with the
+  ledger's `registry`, then `typeInfo` and `refTypes` per distinct Type. No cache: the header (`occurrences`) moves.
+  MISUSE (thrown): no ids, or an id that is not 32 bytes of hex.
+- **`planPublishRecords(efs, writer, { records }, o?)`** plans publishing records of any Type. Each `RecordInput` is
+  `{ typeId, refs?, data? }`; the body is the references, one word each, then `data`. At one block it reads the ledger's
+  registry, every record and reference (exists? which Type?) with `records` (at most 64 ids a call) and each Type's
+  `typeInfo` and `refTypes`, and refuses by record what the chain would refuse: TYPE_UNKNOWN, REF_COUNT (`refCount`),
+  REF_ABSENT (`ref`; a record earlier in the same save counts), REF_TYPE (`ref`, `wantType`, `haveType`; SELF in
+  `refTypes` is the record's own Type, 0 any Type), REF_REFUSED (a word below 2^16, or a reserved declared Type),
+  BODY_TOO_LARGE (`limit`, the Realm's `maxBodyBytes`). Then, unless `simulate: false`, each part is simulated from the
+  writer's account (planPublication, then eth_estimateGas): a body the Type's own rule refuses is REFUSED RULE_REFUSED
+  with the decoded revert (E_REJECTED, or E_POLICY_REJECTED for the Realm's policy), the kernel's E_REF, E_BODY and
+  E_UNKNOWN_TYPE map to their codes, and any other revert (gas, nonce) is UNKNOWN with the revert in its reason. A
+  part that references a record an earlier part of the same save publishes can't be simulated first and is not
+  (`review.gas.simulated` is null for it). PLANNED carries `parts` for `writer.runSequence` (one unit per record, effect
+  code `records.publish`) and a `review` (`kind: "efs.publishRecordsReview"`): each record's index, Type, id, length,
+  refs and `exists` (already published: priced as an existing record), the parts, prompts, and gas (`perPart` from the
+  model, `modelled: false` when a Type is not in the gas model, so its records are priced at the dearest shape and its
+  rule's gas is not counted, and `simulated` per part). REFUSED lists every refusal the block's reads find; a refusal the
+  simulation finds is the first refused record of the first part that fails (later parts are not simulated).
+  TOO_LARGE past `maxParts` (default 64, LIMIT_EXCEEDED), or when a simulated part needs a gas limit over the
+  per-transaction cap (OVER_TX_GAS_CAP with `reason.gas`, and `part`, its 0-based index): refused before any part is
+  sent, never a half-published save. UNKNOWN when the chain could not be read. MISUSE (thrown): no records, a Type or reference that is not 32 bytes of hex, `refs` that is not
+  a list, `data` that is neither bytes nor hex, or the same record twice.
+
+On chain: a contract can do both today. EfsNative publishes a record (`publishAction`); the ledger's `recordHeader`
+and the reads facet's `record`, `bodySlice` and `bodyWords` read one back, and TypeRegistry's `refTypes` names its
+references' Types. The SDK's pre-checks only repeat the kernel's own (`LedgerIngress`), so they decide no meaning.
+
 ## 8. Errors that do throw
 
 ```ts
@@ -3022,6 +3067,34 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
 | `WordSynonyms` | interface |  |
 
+#### `@efs/sdk/records`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `planPublishRecords` | function | Plan publishing records of any Type: each record's Type registered, its references as many as the Type declares and each an existing record of the declared Type (or one earlier in this save), its body within the Realm's limit, and (by default) its body accepted by the Type's own rule, asked by simulating each part. |
+| `readRecords` | function | Read records of any Type by id, at one block: each one PRESENT (its Type, body, typed references and the ledger's header) or ABSENT_PROVEN, in the order asked. |
+| `RECORD_LIST_PAGE_MAX` | const | The most rows a page takes: the index's slice count is a uint16. |
+| `recordsOfType` | function | Every record of a Type, once each, by every author: a page of the index's unique-by-type list, newest first by default, each record checked to be of the Type and first admitted at its entry. |
+| `recordsReferencing` | function | Records of a Type whose typed reference in one slot is one record, by every author: "every record of Type R whose slot 0 is the Topic T". |
+| `PublishRecordReview` | interface |  |
+| `PublishRecordsInput` | interface |  |
+| `PublishRecordsOpts` | interface |  |
+| `PublishRecordsResult` | type |  |
+| `PublishRecordsReview` | interface |  |
+| `RecordInput` | interface | One record to publish: its Type, its typed references (the body's leading words) and the rest of its body. |
+| `RecordListCoverage` | type | Whether the index vouched, at the listing's origin, that the list holds every record admitted by then. |
+| `RecordListCursor` | interface | Continues a listing. |
+| `RecordListOf` | type | Which list a page is from: a reference list (Type, slot, record) or a Type's unique-by-type list. |
+| `RecordListOpts` | interface |  |
+| `RecordListOrder` | type | Which way a listing goes: newest first (the default, as topicChildren and fileVersions) or oldest first. |
+| `RecordListPage` | type |  |
+| `RecordListRow` | interface | One record of the list. |
+| `RecordRefusal` | interface |  |
+| `RecordRefusalCode` | type |  |
+| `RecordRow` | type | One record as readRecords read it: present, with its Type, bytes and references, or proven absent at the block. |
+| `RecordsRead` | type |  |
+| `ReferenceQuery` | interface | "Records of `type` whose typed reference in slot `slot` is `target`." |
+
 #### `@efs/sdk/web`
 
 | Export | Kind | Summary |
@@ -3053,22 +3126,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `serveMockBee` | function | Serve a fresh mock Bee (see mockBee) on 127.0.0.1 only, for tests: `port` 0, the default, picks a free one. |
 | `FileJournalOptions` | interface |  |
 | `ServedMockBee` | interface |  |
-
-#### `@efs/sdk/records`
-
-| Export | Kind | Summary |
-| --- | --- | --- |
-| `RECORD_LIST_PAGE_MAX` | const | The most rows a page takes: the index's slice count is a uint16. |
-| `recordsOfType` | function | Every record of a Type, once each, by every author: a page of the index's unique-by-type list, newest first by default, each record checked to be of the Type and first admitted at its entry. |
-| `recordsReferencing` | function | Records of a Type whose typed reference in one slot is one record, by every author: "every record of Type R whose slot 0 is the Topic T". |
-| `RecordListCoverage` | type | Whether the index vouched, at the listing's origin, that the list holds every record admitted by then. |
-| `RecordListCursor` | interface | Continues a listing. |
-| `RecordListOf` | type | Which list a page is from: a reference list (Type, slot, record) or a Type's unique-by-type list. |
-| `RecordListOpts` | interface |  |
-| `RecordListOrder` | type | Which way a listing goes: newest first (the default, as topicChildren and fileVersions) or oldest first. |
-| `RecordListPage` | type |  |
-| `RecordListRow` | interface | One record of the list. |
-| `ReferenceQuery` | interface | "Records of `type` whose typed reference in slot `slot` is `target`." |
 
 #### `@efs/sdk/swarm`
 
