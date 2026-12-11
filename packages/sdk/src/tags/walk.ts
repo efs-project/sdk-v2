@@ -462,7 +462,9 @@ export const walkRegisterEffect = (
   parts: number,
 ): EffectView => ({
   code: "folders.register",
-  args: { folder: lower(folder), part: String(part), parts: String(parts), stage: "folders" },
+  // stage "register": a re-split drops it from a piece that says more (sequence.ts resplit); partStage still reads a
+  // part of folders.* effects alone as "folders".
+  args: { folder: lower(folder), part: String(part), parts: String(parts), stage: "register" },
   text: `Register /${words.join("/")}`,
 });
 

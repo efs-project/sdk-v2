@@ -799,7 +799,7 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
           ? {
               code: "folders.register",
               args: { folder: subject["topic"] as string },
-              stage: "folders",
+              stage: "register",
             }
           : {
               code: "tags.register",
@@ -1377,10 +1377,11 @@ describe("where a part is planned again just in time", () => {
   });
 
   it("a part re-split for the cap: the pieces signed are the reviewed part's actions and effects, in order", async () => {
-    // Twelve fresh words and 30 fresh addresses, merged into one part with its units kept (resplit.test): the chain
-    // prices it over 2^24, so the save cuts it between units before anything is sent.
+    // Twelve fresh words (their registration and the walk's folder marks) and 18 fresh addresses, merged into one part
+    // with its units kept (resplit.test): the chain prices it over 2^24, so the save cuts it between units before
+    // anything is sent. (18, not 30: with the marks, 30 would pass the 64 actions a publication may hold.)
     const words = [tag, ...Array.from({ length: 11 }, (_, i) => `s${i}`)];
-    const targets = Array.from({ length: 30 }, (_, i) => ({
+    const targets = Array.from({ length: 18 }, (_, i) => ({
       kind: "address" as const,
       address: `0x${(0xc0de00 + i).toString(16).padStart(40, "0")}` as Address,
     }));
