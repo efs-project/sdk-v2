@@ -103,7 +103,10 @@ const keyOf = (h: GuardHead): string => `${lower(h.principal)}:${lower(h.positio
 
 /**
  * @internal `a` then the heads of `b` not already in it, each (principal, position) once: the first one kept. Two
- * reads of one head with different snapshots can't both stand, so a list never needs both (the first one decides).
+ * reads of one head with different snapshots can't both stand, so a list never needs both. At the send (sendPlan) `a`
+ * is the given plan's reads and `b` the stored plan's: when both name a head with different snapshots, the given
+ * plan's read wins, because the caller planned again and got the same plan under the new snapshot, so the new
+ * snapshot is the one the plan now relies on.
  */
 export function mergeReads(
   a: readonly GuardHead[] | undefined,
