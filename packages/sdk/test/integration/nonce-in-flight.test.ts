@@ -50,11 +50,12 @@ const pending = async (i: number) =>
  * A wallet that signs each eth_sendTransaction with the account's key and holds it: the hash comes back at once, and
  * the transaction reaches the chain only when the test calls `land()`.
  */
-function holdingWallet(index: number) {
+function holdingWallet(index: number, o: { disconnectFirst?: boolean } = {}) {
   const a = account(index);
   const held: Hex[] = [];
   let sends = 0;
   let nonce: number | undefined;
+  let drop = o.disconnectFirst === true;
   return {
     address: a.address,
     sends: () => sends,
@@ -67,6 +68,11 @@ function holdingWallet(index: number) {
         if (method === "eth_accounts" || method === "eth_requestAccounts") return [a.address];
         if (method !== "eth_sendTransaction") return rpc(method, params ?? []);
         sends++;
+        if (drop) {
+          // The wallet was asked and its answer never came back (a hidden prompt, a reload mid-prompt): no hash.
+          drop = false;
+          throw Object.assign(new Error("disconnected"), { code: 4900 });
+        }
         const tx = params?.[0] as { to: Hex; data: Hex; gas?: Hex };
         nonce ??= Number(await rpc("eth_getTransactionCount", [a.address, "pending"]));
         const fee = BigInt((await rpc("eth_gasPrice", [])) as string);
@@ -156,6 +162,11 @@ describe("a second save while the first one's transaction waits to be mined (fix
       reason: { code: "NONCE_IN_FLIGHT", nonceHolder: { planId: one.current?.planId } },
     });
     expect(await journal.get(planned.plan.id)).toBeUndefined(); // no write-ahead: nothing could have gone out
+    // Naming the holder doesn't pass it: it has a hash and no receipt (pending), never passable.
+    expect(await w.send(planned.plan, { passHold: one.current?.planId as Hex })).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "NONCE_IN_FLIGHT", nonceHolder: { why: "pending" } },
+    });
     // Nothing was asked of the wallet, broadcast or paid.
     expect(wallet.sends()).toBe(1);
     expect({
@@ -295,8 +306,8 @@ describe("a second save while the first one's transaction waits to be mined (fix
         status: "NOT_SENT",
         reason: {
           code: "NONCE_IN_FLIGHT",
-          retry: "after-reconcile",
-          nonceHolder: { planId: plan.id, nonce, why: "unchecked" },
+          retry: "after-review",
+          nonceHolder: { planId: plan.id, nonce, why: "unchecked", unanswered: true },
         },
       });
       await journal.put({
@@ -319,7 +330,7 @@ describe("the earlier transaction's receipt decides the hold, and a save reports
     // A short deadline, so the first reverts (E_EXPIRED) when it is mined after the clock moves past it.
     const [a] = await tagParts(w, "reverted-one");
     if (!a) throw new Error("no part");
-    const one = await w.runSequence([{ ...a, deadlineSeconds: 30 }], fast);
+    const one = await w.runSequence([{ ...a, deadlineSeconds: 20 }], fast);
     expect(one.state).toBe("IN_FLIGHT");
     expect(one.current).toMatchObject({ stage: "SUBMITTED", receipt: { status: "none" } });
     expect(one.current?.txHash).toMatch(/^0x[0-9a-f]{64}$/);
@@ -329,7 +340,8 @@ describe("the earlier transaction's receipt decides the hold, and a save reports
       code: "NONCE_IN_FLIGHT",
       nonceHolder: { planId: one.current?.planId, why: "pending" },
     });
-    await rpc("evm_increaseTime", [120]);
+    // Small: the suite shares one chain, and planning refuses a chain clock 900 s ahead of the device's (CLOCK_SKEW_SECONDS).
+    await rpc("evm_increaseTime", [30]);
     await wallet.land();
     const mined = (await rpc("eth_getTransactionReceipt", [one.current?.txHash])) as {
       status: Hex;
@@ -407,6 +419,10 @@ describe("the earlier transaction's receipt decides the hold, and a save reports
       },
     });
     expect(two.reason?.detail).toMatch(/could not be checked/);
+    // A failed read is never passed, even naming the holder.
+    expect(
+      (await w.resume(two.sequenceId, { ...fast, passHold: one.current?.planId as Hex })).reason,
+    ).toMatchObject({ code: "NONCE_IN_FLIGHT", nonceHolder: { why: "unchecked" } });
     expect(wallet.sends()).toBe(1);
     // A reload on a working endpoint: the attempt has a hash and no receipt kept, so reconcile reads it (none yet).
     failReceipts = false;
@@ -452,5 +468,129 @@ describe("the earlier transaction's receipt decides the hold, and a save reports
     const found = receiptReads().slice(from);
     // Reads until the first that finds it (the wait), and none after: the reconcile sees the receipt kept.
     expect(found.indexOf(true)).toBe(found.length - 1);
+  });
+});
+
+describe("a holder that can't take the nonce, and one the person may pass (fixture)", () => {
+  it("a wallet asked and never answered (no hash): held by default; passed only by naming that attempt, which the new attempt records", async () => {
+    const wallet = holdingWallet(937, { disconnectFirst: true });
+    const journal = memoryJournal();
+    const w = await walletWriter(wallet, journal);
+    const one = await w.runSequence(await tagParts(w, "pass-one"), fast);
+    expect(one.state).toBe("IN_FLIGHT"); // AMBIGUOUS: the request may be open in the wallet
+    const holder = one.current?.planId as Hex;
+    expect(await journal.get(holder)).toMatchObject({ stage: "SUBMISSION_POSSIBLE" });
+    expect((await journal.get(holder))?.txHash).toBeUndefined();
+    const two = await w.runSequence(await tagParts(w, "pass-two"), fast);
+    expect(two).toMatchObject({
+      state: "NOT_STARTED",
+      reason: {
+        code: "NONCE_IN_FLIGHT",
+        retry: "after-review",
+        nonceHolder: { planId: holder, why: "unchecked", unanswered: true },
+      },
+    });
+    expect(two.reason?.detail).toMatch(/reject/i);
+    expect(wallet.sends()).toBe(1);
+    // Naming another attempt passes nothing.
+    const wrong = await w.resume(two.sequenceId, { ...fast, passHold: `0x${"9".repeat(64)}` });
+    expect(wrong).toMatchObject({ state: "NOT_STARTED", reason: { code: "NONCE_IN_FLIGHT" } });
+    expect(wallet.sends()).toBe(1);
+    // Naming that attempt: it goes, and its attempt says which hold it passed.
+    const passed = await w.resume(two.sequenceId, { ...fast, passHold: holder });
+    expect(passed.state).toBe("IN_FLIGHT");
+    expect(wallet.sends()).toBe(2);
+    expect((await journal.get(passed.current?.planId as Hex))?.passedHold).toMatchObject({
+      planId: holder,
+    });
+    await wallet.land();
+    expect((await w.reconcileSequence(two.sequenceId, fast)).state).toBe("COMPLETE");
+  });
+
+  it("a holder past its deadline on the chain's clock, never mined and never reconciled, holds nothing: the second goes", async () => {
+    const wallet = holdingWallet(931);
+    const journal = memoryJournal();
+    const w = await walletWriter(wallet, journal);
+    const [a] = await tagParts(w, "late-one");
+    if (!a) throw new Error("no part");
+    const one = await w.runSequence([{ ...a, deadlineSeconds: 20 }], fast);
+    expect(one.state).toBe("IN_FLIGHT");
+    // The chain moves past its deadline (the device's clock doesn't: the chain is ahead of it); nothing reconciles it.
+    // Small: the suite shares one chain, and planning refuses a chain clock 900 s ahead of the device's (CLOCK_SKEW_SECONDS).
+    await rpc("evm_increaseTime", [30]);
+    await rpc("evm_mine", []);
+    expect((await journal.get(one.current?.planId as Hex))?.stage).toBe("SUBMITTED");
+    const two = await w.runSequence(await tagParts(w, "late-two"), fast);
+    expect(two.state).toBe("IN_FLIGHT");
+    expect(wallet.sends()).toBe(2);
+    const second = await journal.get(two.current?.planId as Hex);
+    expect(second?.plan.nonce).toBe((await journal.get(one.current?.planId as Hex))?.plan.nonce);
+    await wallet.land(); // the first reverts (past its deadline), the second is admitted at that nonce
+    expect((await w.reconcileSequence(two.sequenceId, fast)).state).toBe("COMPLETE");
+  });
+
+  it("a batch reads its candidates' receipts once, in one request, whatever the number of parts", async () => {
+    const rec = recordingFetch(fetch as never);
+    const on = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: rec.fetch });
+    const provider = {
+      async request({ method, params }: { method: string; params?: unknown[] }) {
+        if (method.startsWith("wallet_") || method === "eth_sendTransaction")
+          throw new Error(`the wallet was asked: ${method}`);
+        return rpc(method, params ?? []);
+      },
+    };
+    const journal = memoryJournal();
+    const w = await createWriter(on, {
+      authorizer: { kind: "eip1193", profile: "direct", provider, account: account(935).address },
+      journal,
+    });
+    const input = (p: Awaited<ReturnType<typeof tagParts>>[number] | undefined) => {
+      if (!p) throw new Error("no part");
+      return { actions: p.actions, bodies: p.bodies, effects: p.effects };
+    };
+    const [a] = await tagParts(w, "count-a");
+    const [b] = await tagParts(w, "count-b");
+    const [c] = await tagParts(w, "count-c");
+    const batch = await w.planSequence([input(a), input(b)]);
+    if (batch.status !== "PLANNED") throw new Error(batch.status);
+    // A mined transaction on the chain, for the first part's candidate: its receipt ends that hold, so the second
+    // part's candidate (a hash with no receipt) is read too.
+    let mined: Hex | undefined;
+    for (let n = Number(await rpc("eth_blockNumber")); n > 0 && !mined; n--) {
+      const block = (await rpc("eth_getBlockByNumber", [`0x${n.toString(16)}`, false])) as {
+        transactions: Hex[];
+      };
+      mined = block.transactions[0];
+    }
+    const other = await w.planActions(input(c));
+    if (other.status !== "PLANNED") throw new Error(other.status);
+    const holders = batch.plans.map((p, k) => ({
+      ...other.plan,
+      id: `0x${String(k + 1).repeat(64)}` as Hex,
+      nonce: p.nonce,
+    }));
+    const hashes = [mined as Hex, `0x${"5e".repeat(32)}` as Hex];
+    for (const [k, plan] of holders.entries())
+      await journal.put({
+        schema: "efs-sdk-attempt/1",
+        planId: plan.id,
+        plan,
+        stage: "SUBMITTED",
+        txHash: hashes[k] as Hex,
+        history: [],
+      });
+    const receiptRequests = () =>
+      rec.calls.filter((c) =>
+        (Array.isArray(c.request) ? c.request : [c.request]).some(
+          (r: { method?: string }) => r.method === "eth_getTransactionReceipt",
+        ),
+      ).length;
+    const before = receiptRequests();
+    const sent = await sendPlansAsBatch(on, journal, provider, batch.plans);
+    expect(sent).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "NONCE_IN_FLIGHT", nonceHolder: { planId: holders[1]?.id, why: "pending" } },
+    });
+    expect(receiptRequests() - before).toBe(1);
   });
 });

@@ -114,3 +114,45 @@ export async function noteReceipt(
   if (r.stage !== "SUBMISSION_POSSIBLE" && r.stage !== "SUBMITTED") return;
   await journal.put({ ...r, receipt: { ...seen, txHash: r.txHash } });
 }
+
+/**
+ * @internal The nonce rule's one read: the receipts of `hashes`, in order, and the latest block's timestamp (the
+ * chain's clock), from one endpoint in one batched request (failing over as any read). With no hashes, the block
+ * alone.
+ */
+export function readReceiptsAt(
+  efs: Efs,
+  hashes: readonly Hex[],
+  o: CallOpts = {},
+): Promise<PoolResult<{ receipts: ReceiptSeen[]; headTimestamp: bigint }>> {
+  return onEndpoint(
+    efs._internal.pool,
+    async (s) => {
+      const outs = await s.send([
+        ...hashes.map((h) => ({ method: "eth_getTransactionReceipt", params: [h] })),
+        { method: "eth_getBlockByNumber", params: ["latest", false] },
+      ]);
+      const now = Date.now();
+      const bad = (detail: string) => ({
+        ok: false as const,
+        retryElsewhere: true,
+        reason: reason("RPC_ERROR", "transient", detail),
+      });
+      if (outs.length !== hashes.length + 1) return bad("the receipts read: answers missing");
+      const receipts: ReceiptSeen[] = [];
+      for (const out of outs.slice(0, hashes.length)) {
+        if (!out?.ok) return { ok: false, retryElsewhere: true, reason: out.reason };
+        const r = receiptOf(out.result, now);
+        if (!r) return bad("eth_getTransactionReceipt answered no receipt");
+        receipts.push(r);
+      }
+      const head = outs[hashes.length];
+      if (!head) return bad("eth_getBlockByNumber: no answer");
+      if (!head.ok) return { ok: false, retryElsewhere: true, reason: head.reason };
+      const headTimestamp = quantityOf((head.result as { timestamp?: unknown } | null)?.timestamp);
+      if (headTimestamp === undefined) return bad("eth_getBlockByNumber answered no timestamp");
+      return { ok: true, value: { receipts, headTimestamp } };
+    },
+    o,
+  );
+}

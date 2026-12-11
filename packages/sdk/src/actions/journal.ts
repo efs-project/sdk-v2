@@ -79,6 +79,11 @@ export interface AttemptRecord {
    */
   receipt?: ReceiptSeen & { txHash: Hex };
   /**
+   * Set when this attempt was sent past the nonce rule's hold of another attempt with no transaction hash (a wallet
+   * asked and never answered), because the caller named it (SendOpts.passHold): that attempt's planId, and when.
+   */
+  passedHold?: { planId: Hex; at: number };
+  /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).
    */

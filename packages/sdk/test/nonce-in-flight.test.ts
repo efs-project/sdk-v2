@@ -30,7 +30,7 @@ const planOf = (
   id: string,
   text: string,
   nonce: bigint,
-  more: { account?: Hex; principal?: Hex } = {},
+  more: { account?: Hex; principal?: Hex; deadline?: bigint } = {},
 ): Plan => {
   const { action, body } = textRecordAction(T, text);
   return {
@@ -40,6 +40,7 @@ const planOf = (
     account: more.account ?? account,
     principal: more.principal ?? principal,
     nonce,
+    deadline: more.deadline ?? 1_000n,
     id: `0x${id.repeat(64)}`,
     actions: [action],
     bodies: [body],
@@ -147,10 +148,20 @@ describe("nonceInFlight", () => {
       why: "unchecked",
     });
     expect(unchecked.detail).toMatch(/could not be checked/);
-    // No hash to read a receipt by (a wallet answer that was lost): settle it first.
-    expect(
-      nonceReason({ record: attempt(first, "SUBMISSION_POSSIBLE"), why: "unchecked" }).retry,
-    ).toBe("after-reconcile");
+    // No hash to read a receipt by (the wallet was asked and never answered): reject that request in the wallet
+    // first, or send anyway by naming the attempt (passHold): the person's choice, so "after-review".
+    const unanswered = nonceReason({
+      record: attempt(first, "SUBMISSION_POSSIBLE"),
+      why: "unchecked",
+      unanswered: true,
+    });
+    expect(unanswered).toMatchObject({
+      retry: "after-review",
+      nonceHolder: { planId: first.id, why: "unchecked", unanswered: true },
+    });
+    expect(unanswered.detail).toMatch(/reject/i);
+    expect(unanswered.detail).toMatch(/passHold/);
+    expect(pending.nonceHolder).not.toHaveProperty("unanswered");
   });
 });
 
@@ -159,34 +170,115 @@ describe("nonceHoldOf: the receipt read at the send decides", () => {
   const other = { record: attempt(planOf("3", "a third save", 7n), "SUBMITTED") };
   const at = { blockNumber: 9n, blockHash: `0x${"ab".repeat(32)}` as Hex };
   it("no receipt yet: held, pending", () => {
-    expect(nonceHoldOf([{ candidate, seen: { status: "none", readAt: 1 } }])).toMatchObject({
+    expect(nonceHoldOf([{ candidate, seen: { status: "none", readAt: 1 } }]).hold).toMatchObject({
       record: { planId: candidate.record.planId },
       why: "pending",
     });
   });
   it("mined, success or reverted: not held", () => {
-    expect(nonceHoldOf([{ candidate, seen: { status: "success", at } }])).toBeUndefined();
-    expect(nonceHoldOf([{ candidate, seen: { status: "reverted", at } }])).toBeUndefined();
+    expect(nonceHoldOf([{ candidate, seen: { status: "success", at } }])).toEqual({});
+    expect(nonceHoldOf([{ candidate, seen: { status: "reverted", at } }])).toEqual({});
   });
   it("a receipt that could not be read: held, unchecked, saying why", () => {
-    expect(nonceHoldOf([{ candidate, seen: { unread: "no endpoint answered" } }])).toMatchObject({
-      why: "unchecked",
-      detail: "no endpoint answered",
-    });
+    expect(
+      nonceHoldOf([{ candidate, seen: { unread: "no endpoint answered" } }]).hold,
+    ).toMatchObject({ why: "unchecked", detail: "no endpoint answered" });
   });
   it("every candidate counts: one reverted and one still pending holds, naming the pending one", () => {
     expect(
       nonceHoldOf([
         { candidate, seen: { status: "reverted", at } },
         { candidate: other, seen: { status: "none", readAt: 1 } },
-      ])?.record.planId,
+      ]).hold?.record.planId,
     ).toBe(other.record.planId);
     expect(
       nonceHoldOf([
         { candidate, seen: { unread: "x" } },
         { candidate: other, seen: { status: "none", readAt: 1 } },
-      ])?.why,
+      ]).hold?.why,
     ).toBe("pending");
+  });
+});
+
+// A candidate with no transaction hash: the wallet was asked and never answered (a hidden prompt, a reload
+// mid-prompt). Held by default (unchecked, unanswered); the caller may send anyway by naming that exact attempt
+// (passHold), and only that one: never a holder with a hash, never one whose receipt could not be read.
+describe("nonceHoldOf: passing a hold by naming the attempt", () => {
+  const noHash = { record: attempt(planOf("1", "the first save", 7n), "SUBMISSION_POSSIBLE") };
+  const hashed = { record: attempt(planOf("3", "a third save", 7n), "SUBMITTED") };
+  const id = noHash.record.planId;
+  it("no hash and no override: held, unchecked and unanswered", () => {
+    expect(nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }])).toMatchObject({
+      hold: { record: { planId: id }, why: "unchecked", unanswered: true },
+    });
+  });
+  it("an override naming that attempt: not held, and the pass is reported", () => {
+    expect(nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], { passHold: id })).toEqual({
+      passed: id,
+    });
+    // Case does not matter: a plan id is a word.
+    expect(
+      nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], {
+        passHold: id.toUpperCase().replace("0X", "0x") as Hex,
+      }),
+    ).toEqual({ passed: id });
+  });
+  it("an override naming another attempt: still held", () => {
+    expect(
+      nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], {
+        passHold: `0x${"9".repeat(64)}` as Hex,
+      }).hold?.record.planId,
+    ).toBe(id);
+  });
+  it("an override naming a holder with a hash: still held (pending, or a failed read)", () => {
+    const named = { passHold: hashed.record.planId };
+    expect(
+      nonceHoldOf([{ candidate: hashed, seen: { status: "none", readAt: 1 } }], named).hold?.why,
+    ).toBe("pending");
+    expect(nonceHoldOf([{ candidate: hashed, seen: { unread: "x" } }], named).hold?.why).toBe(
+      "unchecked",
+    );
+  });
+  it("a pass covers only the attempt it names: another holder still holds", () => {
+    expect(
+      nonceHoldOf(
+        [
+          { candidate: noHash, seen: { noHash: true } },
+          { candidate: hashed, seen: { status: "none", readAt: 1 } },
+        ],
+        { passHold: id },
+      ).hold?.record.planId,
+    ).toBe(hashed.record.planId);
+  });
+});
+
+// A candidate whose deadline is behind the chain's latest block can never be admitted (the ledger refuses it in any
+// later block), mined or not: no holder, whatever its receipt or hash. Judged by the chain's clock, read at the send.
+describe("nonceHoldOf: a candidate past its deadline on the chain's clock", () => {
+  const late = {
+    record: attempt(planOf("1", "the first save", 7n, { deadline: 100n }), "SUBMITTED"),
+  };
+  const noHash = {
+    record: attempt(planOf("3", "a third save", 7n, { deadline: 100n }), "SUBMISSION_POSSIBLE"),
+  };
+  it("behind the head's timestamp: no holder (no receipt, or no hash)", () => {
+    expect(
+      nonceHoldOf([{ candidate: late, seen: { status: "none", readAt: 1 } }], {
+        headTimestamp: 101n,
+      }),
+    ).toEqual({});
+    expect(
+      nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], { headTimestamp: 101n }),
+    ).toEqual({});
+  });
+  it("at or before the head's timestamp, or with no head read: still held", () => {
+    for (const headTimestamp of [100n, 50n, undefined])
+      expect(
+        nonceHoldOf(
+          [{ candidate: late, seen: { status: "none", readAt: 1 } }],
+          headTimestamp === undefined ? {} : { headTimestamp },
+        ).hold?.why,
+      ).toBe("pending");
   });
 });
 
