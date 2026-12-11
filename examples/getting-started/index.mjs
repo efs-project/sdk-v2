@@ -147,6 +147,7 @@ try {
   assert.equal(twice.state, "NOT_STARTED");
   assert.equal(twice.reason.code, "ALREADY_ATTEMPTED");
   assert.equal(twice.reason.twin.sequenceId, lost.sequenceId);
+  assert.equal(twice.reason.twin.relation, "same-save"); // the same parts: the same save, not one sharing a part
   await writer.abandon(twice.sequenceId); // nothing of it was sent: stop offering it
   await rpc("evm_setAutomine", [true]);
   await rpc("anvil_mine", ["0x50"]); // anvil finalizes 64 blocks behind the head

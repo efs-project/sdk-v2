@@ -14,7 +14,7 @@ const NOTHING_SENT = new Set([
   "STALE",
   "BUSY",
   "JOURNAL_UNAVAILABLE",
-  "ALREADY_ATTEMPTED", // with `reason.twin`: the same save is already open, and this call sent nothing
+  "ALREADY_ATTEMPTED", // with `reason.twin`: an earlier save holds a part of this one, and this call sent nothing
 ]);
 
 /** efs.pin() (or efs.at()): may this page show chain data as EFS data? */
@@ -70,11 +70,16 @@ export function describeSave(p) {
   const nothing = p.state === "NOT_STARTED" && NOTHING_SENT.has(code) ? " Nothing was sent." : "";
   if (code === "USER_REJECTED")
     return `${where}: you declined in your wallet.${nothing} — Try again`;
-  // The same save is already open (on its way, or saved and confirming): this call sent nothing.
-  if (code === "ALREADY_ATTEMPTED" && p.reason.twin)
-    return p.reason.twin.stage === "COMMITTED"
+  // An earlier save holds a part of this one (on its way, or saved and confirming): this call sent nothing. Only
+  // `relation` says whether it is the same save; another save may share the part (the same bytes elsewhere).
+  if (code === "ALREADY_ATTEMPTED" && p.reason.twin) {
+    const { relation, stage } = p.reason.twin;
+    if (relation === "shared-part")
+      return "Another save is publishing some of the same data. Nothing more was sent — Continue once it is in.";
+    return stage === "COMMITTED"
       ? "Already saved · confirming. Nothing more was sent."
       : "Already on its way — see its progress. Nothing more was sent.";
+  }
   const retry = p.reason?.retry;
   if (retry === "transient" || retry === "after-reconcile") return `${where}.${nothing} — Continue`;
   return `${where}.${nothing} (${code ?? "no reason"})`;

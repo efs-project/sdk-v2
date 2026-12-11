@@ -103,3 +103,13 @@ No code yet; each is written here so it is not lost.
 - **The gas model has no read bound for `LensReader.list`.** `positionsAt` budgets each call from its own
   measurement (`listCallEntries`, the Reads table). The bound belongs in `reads.recommended` beside the topic readers',
   per Lens size, measured on every pair; asked of the contracts dev with the folder-marks rows.
+
+## Owed after the content twin (2026-12-11)
+
+- **A repeat PUBLISH of a large body is under the model.** A content part now goes past a COMMITTED twin, so an
+  edit republishes chunks already on chain more often. On prague (the fixture), one republished 8,192-byte
+  `files-bytes/1` chunk adds 296,672 gas to its part (receipt gasUsed, the two-chunk part less the one-chunk one:
+  132,984 calldata, 163,688 the rest), against the model's publishExisting + perByte × 8,192 = 176,725 + 11.8 × 8,192
+  = 273,391: 8.5% over. A model row to refit: `publishExisting` is one constant whatever the body's size, while the
+  repeat still carries and hashes the whole body. Not measured on shanghai or amsterdam. Until the refit,
+  `test/integration/content-twin.test.ts` keeps its 15% tolerance.
