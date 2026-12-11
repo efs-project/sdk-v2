@@ -189,3 +189,4 @@ export {
   untagAction,
   wordPageId,
 } from "./topics.js";
+export type { WalkLevelRef, WalkReview, WalkState } from "./walk.js";

@@ -2982,6 +2982,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type |  |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
+| `WalkLevelRef` | interface | A level the walk names to the caller: the child's words and id. |
+| `WalkReview` | interface | The walk's part of a write planner's review (the same shape as planNewFolder's `marks` and `hiddenAbove`). |
+| `WalkState` | type | What a write planner's walk did, in its review. |
 | `WordSynonyms` | interface |  |
 
 #### `@efs/sdk/web`
