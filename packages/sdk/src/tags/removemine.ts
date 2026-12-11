@@ -25,6 +25,7 @@ import {
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  type SplitOptions,
   splitPublications,
 } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -55,6 +56,7 @@ import {
   type CascadeRead,
   type CascadeReview,
   cascadePlan,
+  cascadeRoom,
   readCascade,
   withCascade,
 } from "./cascade.js";
@@ -69,7 +71,6 @@ import {
   TAGS_ARE_DATA_INSIDE,
 } from "./subfolders.js";
 import { releaseAction, type TopicId, topicTypesOf } from "./topics.js";
-import { readSetRoom } from "./walk.js";
 
 export interface RemoveMineInput {
   /** The folder: a shared path, one word or more. */
@@ -469,6 +470,18 @@ export async function planRemoveMine(
   const own = chain.levels.find((l) => lower(l.id) === xId);
   if (!own) throw new Error("remove-mine: the folder's own level was not read");
   const ownYes = headState(own.head.state) === "BOUND";
+  const g = await checkedGasSetup(efs, o);
+  if (!g.ok) return unknown(g.reason, basis);
+  const gas = g.gas;
+  const splitOpts: SplitOptions = {
+    model: gas.model,
+    limits: d.limits,
+    txGasCap: gas.txGasCap,
+    headroom: gas.headroom,
+    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+    typeNames: gas.typeNames,
+    firstWrite: true,
+  };
   let ownMark: FolderMarkReview | null = null;
   let cascadeReview: CascadeReview | null = null;
   let tail: PlannedAction[] = [];
@@ -497,7 +510,7 @@ export async function planRemoveMine(
       { starts: [xParent], removed: new Map([[xParent, { marks: 1 }]]) },
       me,
     );
-    const withC = withCascade([ownRelease], c, 1, readSetRoom(d.limits));
+    const withC = withCascade([ownRelease], c, 1, cascadeRoom(splitOpts));
     cascadeReview = withC.review;
     tail = withC.actions;
   }
@@ -505,18 +518,7 @@ export async function planRemoveMine(
     return { kind: "efs.removeMinePlan", status: "REFUSED", code: "NOT_STATED", basis };
 
   // ---- parts
-  const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return unknown(g.reason, basis);
-  const gas = g.gas;
-  const split = splitPublications([...actions, ...tail], {
-    model: gas.model,
-    limits: d.limits,
-    txGasCap: gas.txGasCap,
-    headroom: gas.headroom,
-    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-    typeNames: gas.typeNames,
-    firstWrite: true,
-  });
+  const split = splitPublications([...actions, ...tail], splitOpts);
   if (!split.ok) return { kind: "efs.removeMinePlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   const more = split.parts.length > maxParts;

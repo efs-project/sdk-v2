@@ -56,6 +56,7 @@ import {
   type CascadePlan,
   type CascadeReview,
   cascadePlan,
+  cascadeRoom,
   placesAtOrAbove,
   readCascade,
   withCascade,
@@ -121,6 +122,8 @@ import {
   type ExternalContent,
   type FilesTypes,
   type GasOpts,
+  type GasSetup,
+  gasSetup,
   plain,
   publish,
   randomSalt,
@@ -856,6 +859,17 @@ async function walkPlaces(
   return { ok: true, value: { state: "WALKED", walk: w.value } };
 }
 
+/** The options a folder plan splits its parts with (the cascade's room is measured with the same). */
+const splitOptsOf = (d: Efs["deployment"], gas: GasSetup): SplitOptions => ({
+  model: gas.model,
+  limits: d.limits,
+  txGasCap: gas.txGasCap,
+  headroom: gas.headroom,
+  ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+  typeNames: gas.typeNames,
+  firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
+});
+
 async function toParts<R extends FolderReviewBase>(
   efs: Efs,
   o: FolderPlanOpts,
@@ -914,15 +928,7 @@ async function toParts<R extends FolderReviewBase>(
   all.forEach((u, i) => {
     for (const a of u.actions) owner.set(a, i);
   });
-  const splitOpts: SplitOptions = {
-    model: gas.model,
-    limits: d.limits,
-    txGasCap: gas.txGasCap,
-    headroom: gas.headroom,
-    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-    typeNames: gas.typeNames,
-    firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
-  };
+  const splitOpts = splitOptsOf(d, gas);
   const first = splitWalkFirst(
     walkUnits.flatMap((u) => u.actions),
     units.flatMap((u) => u.actions),
@@ -1572,6 +1578,7 @@ async function cascadeOf(
   units: readonly Unit[],
   from: readonly Place[],
   to: readonly Place[],
+  o: GasOpts,
 ): Promise<Step<{ plan: CascadePlan; units: Unit[] } | null>> {
   const left = from.filter((p) => p.parent.kind === "path");
   if (left.length === 0 || units.length === 0) return { ok: true, value: null };
@@ -1597,16 +1604,19 @@ async function cascadeOf(
   const out = [...units];
   if (plan.actions.length || plan.decisions.length) {
     const last = out[out.length - 1] as Unit;
-    // The last unit's own group (a move's), else a new one (a removal's units carry none). Its decision heads share
-    // the read set's room with the heads the group writes (the walk's rule: never a refusal for depth).
+    // The last unit's own group (a move's), else a new one (a removal's units carry none). Its releases and decision
+    // heads take the room one publication has beside what the group already holds (never a refusal for depth),
+    // measured with the split options the plan's parts are cut with (without a gas setup, toParts refuses anyway).
+    const d = ctx.efs.deployment;
+    const g = gasSetup(d, o);
     const c = withCascade(
       last.actions,
       plan,
       last.actions[last.actions.length - 1]?.group ?? out.length + 1,
-      readSetRoom(ctx.efs.deployment.limits),
+      g.ok ? cascadeRoom(splitOptsOf(d, g.gas)) : { positions: readSetRoom(d.limits) },
     );
     out[out.length - 1] = { ...last, actions: c.actions };
-    plan = { ...plan, review: c.review };
+    plan = c.plan;
   }
   return { ok: true, value: { plan, units: out } };
 }
@@ -1826,6 +1836,7 @@ export async function planMoveEntries(
       units,
       moves.map((m) => m.from),
       moves.map((m) => m.to),
+      o,
     );
     if (!c.ok) return c;
     const cascade = c.value;
@@ -2036,7 +2047,7 @@ export async function planRemoveEntries(
     }
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     // The cascade (§7.5) from each shared path an entry leaves, counting every removal of this plan, read at its basis.
-    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, []);
+    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, [], o);
     if (!c.ok) return c;
     const cascade = c.value;
     return {

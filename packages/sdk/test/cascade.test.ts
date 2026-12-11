@@ -213,7 +213,7 @@ describe("withCascade: the decision heads share the publication's read-set room"
   };
 
   it("all fit: every decision head rides on the group's final action, none unguarded", () => {
-    const r = withCascade([act(W("c0"))], plan, 1, 128);
+    const r = withCascade([act(W("c0"))], plan, 1, { positions: 128 });
     expect(r.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([
       at(W("c1")),
       W("e1"),
@@ -225,12 +225,121 @@ describe("withCascade: the decision heads share the publication's read-set room"
   it("no room for both: the deepest (nearest the data) is kept, the other named unguarded; never a refusal", () => {
     // room 3: the group writes two heads (c0's, c1's), so one decision head fits. A head written but not yet guarded
     // (the planner guards it later) counts the same.
-    const r = withCascade([act(W("c0"), false)], plan, 1, 3);
+    const r = withCascade([act(W("c0"), false)], plan, 1, { positions: 3 });
     expect(r.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([at(W("c1")), W("e3")]);
     expect(r.review.unguarded).toEqual([{ words: ["a"], id: W("f1"), position: W("e1") }]);
     // No room at all: both unguarded, the actions unchanged.
-    const none = withCascade([act(W("c0"))], plan, 1, 2);
+    const none = withCascade([act(W("c0"))], plan, 1, { positions: 2 });
     expect(none.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([at(W("c1"))]);
     expect(none.review.unguarded.map((u) => u.position)).toEqual([W("e1"), W("e3")]);
+  });
+});
+
+describe("the cascade's releases in one publication: the deepest ride, never a refusal for depth", () => {
+  // /a/b/c/d, every level a walk mark (0) and nothing else: removing d's last entry releases d, c, b, a.
+  const chain = [
+    level({ id: A, parent: ROOT_PLACE, words: ["a"], live: { entries: 0n, tags: 0n, marks: 1n } }),
+    level({ id: B, parent: A, words: ["a", "b"], live: { entries: 0n, tags: 0n, marks: 1n } }),
+    level({ id: C, parent: B, words: ["a", "b", "c"], live: { entries: 0n, tags: 0n, marks: 1n } }),
+    level({
+      id: D,
+      parent: C,
+      words: ["a", "b", "c", "d"],
+      live: { entries: 1n, tags: 0n, marks: 0n },
+    }),
+  ];
+  const own = { starts: [D], removed: new Map([[D, { entries: 1 }]]) };
+  const live1 = { ...own, removed: new Map() };
+
+  it("cascadeSteps with maxReleases: the first n releases, the next level TRUNCATED, nothing above it visited", () => {
+    expect(cascadeSteps(chain, own).releases).toEqual([D, C, B, A]);
+    expect(cascadeSteps(chain, own, true, 2)).toEqual({
+      releases: [D, C],
+      stops: [{ id: B, why: "TRUNCATED" }],
+    });
+    expect(cascadeSteps(chain, own, true, 0)).toEqual({
+      releases: [],
+      stops: [{ id: D, why: "TRUNCATED" }],
+    });
+    // A stop before the cut is still its own stop, never TRUNCATED.
+    expect(cascadeSteps(chain, live1, true, 0).stops).toEqual([{ id: D, why: "DATA" }]);
+  });
+
+  it("two chains under one parent, cut between them: the parent still counts the kept-back mark (DATA), never released over it", () => {
+    // /a/b and /a/c, both emptied: deepest first is b then c (input order within a depth).
+    const a2 = level({
+      id: A,
+      parent: ROOT_PLACE,
+      words: ["a"],
+      live: { entries: 0n, tags: 0n, marks: 2n },
+    });
+    const b2 = level({ id: B, parent: A, words: ["a", "b"] });
+    const c2 = level({ id: C, parent: A, words: ["a", "c"] });
+    const both = {
+      starts: [B, C],
+      removed: new Map([
+        [B, { entries: 1 }],
+        [C, { entries: 1 }],
+      ]),
+    };
+    const lv = [
+      a2,
+      { ...b2, live: { entries: 1n, tags: 0n, marks: 0n } },
+      { ...c2, live: { entries: 1n, tags: 0n, marks: 0n } },
+    ];
+    expect(cascadeSteps(lv, both).releases).toEqual([B, C, A]);
+    expect(cascadeSteps(lv, both, true, 1)).toEqual({
+      releases: [B],
+      stops: [
+        { id: C, why: "TRUNCATED" },
+        { id: A, why: "DATA" },
+      ],
+    });
+  });
+
+  it("withCascade: cuts the releases to what the group fits (fewer), the cut plan's review and written heads with them", () => {
+    const W = (b: string) => `0x${b.repeat(32)}` as Hex;
+    const rel = (role: Hex): PlannedAction =>
+      ({
+        action: { kind: 3, purpose: W("aa"), subject: W("bb"), role, expectedRevision: 1n },
+        body: "0x",
+      }) as never;
+    const planOf = (n: number): CascadePlan => {
+      const s = cascadeSteps(chain, own, true, n);
+      return {
+        actions: s.releases.map(rel),
+        decisions: [],
+        decided: [],
+        review: {
+          releases: s.releases.map((x) => ({ child: { words: [], id: x } }) as never),
+          stops: s.stops.map((x) => ({ words: [], ...x })),
+          unguarded: [],
+        },
+        snapshots: new Map(),
+        fewer: planOf,
+      };
+    };
+    // A group of at most 3 actions: the removal and the two deepest releases.
+    const fits = (g: readonly PlannedAction[]) => g.length <= 3;
+    const r = withCascade([rel(W("c0"))], planOf(Number.POSITIVE_INFINITY), 1, {
+      positions: 128,
+      fits,
+    });
+    expect(r.actions).toHaveLength(3);
+    expect(r.actions.map((a) => a.action.role)).toEqual([W("c0"), D, C]);
+    expect(r.actions.every((a) => a.group === 1)).toBe(true);
+    expect(r.review.stops).toEqual([{ words: [], id: B, why: "TRUNCATED" }]);
+    expect(r.plan.actions).toHaveLength(2);
+    expect(r.plan.review).toBe(r.review);
+    // The read set's positions cut the same way (each release writes one head): room 2 = the removal and one release.
+    const p = withCascade([rel(W("c0"))], planOf(Number.POSITIVE_INFINITY), 1, { positions: 2 });
+    expect(p.actions.map((a) => a.action.role)).toEqual([W("c0"), D]);
+    // Nothing fits beside the removal: no release, the start TRUNCATED; the removal itself is never dropped.
+    const none = withCascade([rel(W("c0"))], planOf(Number.POSITIVE_INFINITY), 1, {
+      positions: 128,
+      fits: (g) => g.length <= 1,
+    });
+    expect(none.actions.map((a) => a.action.role)).toEqual([W("c0")]);
+    expect(none.review.stops).toEqual([{ words: [], id: D, why: "TRUNCATED" }]);
   });
 });

@@ -770,7 +770,7 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   the author has data at X counting this publication's own actions (named entries, tags, marks; the
   `TopicLookupReader.entryCount` `live` counts); release the author's mark (parent(X), X) when it is a yes of number
   exactly 0 whose target is X; stop at anything else (`PINNED`, `OTHER_NUMBER`, `HIDDEN`, `RELEASED`,
-  `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`). A count that is not PRESENT and
+  `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`; and `TRUNCATED`, below). A count that is not PRESENT and
   COMPLETE, or below what the plan itself removes, stops it (`COUNT_UNKNOWN`): never release on unknown. A move's
   destination, and every level above it, counts as data (`DATA_PLACED`), so a rename in place changes nothing.
 - **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
@@ -778,6 +778,18 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last
   removal in one group, so they ride in that publication and a re-split never parts them; earlier removals land in
   earlier publications of the same sequence or the same one.
+- **Room for the releases.** A group never splits, and each release is one more bind, action and read-set position,
+  so a deep enough path has more releases than one publication holds (64 binds, 64 actions). Never a refusal for
+  depth: the deepest releases that fit the group ride (its binds, actions, read set and gas, measured with the
+  plan's own split options), and the level where they stop is a stop `TRUNCATED`. Releases are decided deepest
+  first, so any prefix of them is consistent: a kept release's released children are kept, a cut one's parent is
+  cut, and no level above the cut is visited. The cut level and every level above it stay marked (an empty folder
+  that still shows, never a folder with data that doesn't); a later removal there, or `planRemoveMine` at the
+  truncated level, takes them back with the same rule. Not put in following parts: §7.5 sends a cascade only in the
+  publication of its removal, never on its own later; a release relies on the release below it having landed, and
+  parts can land without the ones before them (a wallet batch that is not atomic), while a later part's read set
+  cannot require that release (a guard expects the head read at the plan's basis, the very head the earlier part
+  changes). The decision heads then take what room is left (below).
 - **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
   guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
   counts are index reads, not heads: no guard covers them. These read guards join any the planner already carries

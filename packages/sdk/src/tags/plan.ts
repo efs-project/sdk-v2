@@ -15,7 +15,13 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
-import { atomicApprovals, batchGasOf, type PlannedAction, priceAsNew } from "../actions/split.js";
+import {
+  atomicApprovals,
+  batchGasOf,
+  type PlannedAction,
+  priceAsNew,
+  type SplitOptions,
+} from "../actions/split.js";
 import { type PartStage, partStage } from "../actions/stage.js";
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
@@ -54,6 +60,7 @@ import {
   type CascadeRead,
   type CascadeReview,
   cascadePlan,
+  cascadeRoom,
   readCascade,
   withCascade,
 } from "./cascade.js";
@@ -738,6 +745,18 @@ async function plan(
   const yesTaken = things.filter(
     (_, i) => headState((seen.heads[i] as RawHead).state) === "BOUND",
   ).length;
+  const g = await checkedGasSetup(efs, o);
+  if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
+  const gas = g.gas;
+  const splitOpts: SplitOptions = {
+    model: gas.model,
+    limits: d.limits,
+    txGasCap: gas.txGasCap,
+    headroom: gas.headroom,
+    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+    typeNames: gas.typeNames,
+    firstWrite: true,
+  };
   let cascade: CascadePlan | null = null;
   if (seen.cascade && yesTaken > 0) {
     cascade = cascadePlan(
@@ -747,9 +766,9 @@ async function plan(
     );
     if (cascade.actions.length || cascade.decisions.length) {
       const last = statements.pop() as PlannedAction;
-      const c = withCascade([last], cascade, 1, readSetRoom(d.limits));
+      const c = withCascade([last], cascade, 1, cascadeRoom(splitOpts));
       statements.push(...c.actions);
-      cascade = { ...cascade, review: c.review };
+      cascade = c.plan;
     }
   }
   const fromCascade = new Set(statements.filter((a) => a.action.purpose === SUBFOLDER));
@@ -758,9 +777,6 @@ async function plan(
   // parts when the save does not fit one publication (§7.2 step 6). The levels the walk relied on ride on the first
   // statement.
   const walk = seen.walk;
-  const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
-  const gas = g.gas;
   // The levels relied on ride on the first statement, as many as its read set has room for beside the statement's own
   // head (never a refusal for depth): the nearest the topic first; the rest are named unguarded.
   const capped = capDecisions(
@@ -774,15 +790,7 @@ async function plan(
   const split = splitWalkFirst(
     walking ? [...registration, ...walk.actions] : [],
     walking ? data : [...registration, ...data],
-    {
-      model: gas.model,
-      limits: d.limits,
-      txGasCap: gas.txGasCap,
-      headroom: gas.headroom,
-      ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-      typeNames: gas.typeNames,
-      firstWrite: true,
-    },
+    splitOpts,
   );
   if (!split.ok) return { kind: "efs.tagPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;

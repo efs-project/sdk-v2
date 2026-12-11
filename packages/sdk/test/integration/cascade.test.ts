@@ -159,6 +159,37 @@ describe("the cascade on removal (fixture)", () => {
     expect((await shown(A, [])).has("cr1")).toBe(false);
   });
 
+  it("a path deeper than one publication's room: the deepest releases ride, the rest is TRUNCATED and named; never a refusal", async () => {
+    // 72 levels: more releases than one publication's binds (maxBindsPerPublication 64), and its group never splits.
+    const deep = Array.from({ length: 72 }, (_, k) => `ctd${k}`);
+    await file(wa, deep, "deep.txt");
+    const p = await run(
+      wa,
+      planRemoveEntries(efs, wa, { entries: [{ folder: path(...deep), name: "deep.txt" }] }),
+    );
+    const c = p.review.cascade as NonNullable<typeof p.review.cascade>;
+    const n = c.releases.length;
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThan(deep.length);
+    // Released: the deepest n levels, deepest first. Not released: the next level up (TRUNCATED), and every level
+    // above it (the cascade never reached them).
+    expect(released(c)).toEqual(
+      Array.from({ length: n }, (_, k) => deep.slice(0, deep.length - k).join("/")),
+    );
+    const top = deep.slice(0, deep.length - n);
+    expect(stops(c)).toEqual([[top.join("/"), "TRUNCATED"]]);
+    // One publication: the removal and its releases.
+    expect(p.parts).toHaveLength(1);
+    // Read back: the deepest released level no longer shows; the truncated level still does (an empty folder that
+    // shows, never a folder with data that doesn't).
+    expect((await shown(A, deep.slice(0, -1))).has(deep.at(-1) as string)).toBe(false);
+    expect((await shown(A, top.slice(0, -1))).get(top.at(-1) as string)).toBe(0);
+    // What was left is taken back by remove-mine there (its own cascade, with the same rule).
+    const rest = await run(wa, planRemoveMine(efs, wa, { path: top }));
+    expect(rest.review.ownMark).toMatchObject({ child: { words: top } });
+    expect((await shown(A, top.slice(0, -1))).has(top.at(-1) as string)).toBe(false);
+  }, 300_000);
+
   it("a pinned folder stays: the cascade stops there, and the pin is guarded as a head it decided on", async () => {
     // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked by its file's save.
     await run(wa, planNewFolder(efs, wa, { path: ["cp1", "cp2"] }));

@@ -20,6 +20,7 @@ import {
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  type SplitOptions,
   splitPublications,
 } from "../actions/split.js";
 import { ACTION, type ActionData, type EffectView } from "../actions/types.js";
@@ -51,7 +52,7 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
-import { type CascadeReview, cascadeAt, withCascade } from "./cascade.js";
+import { type CascadeReview, cascadeAt, cascadeRoom, withCascade } from "./cascade.js";
 import { isMarkOf } from "./markOf.js";
 import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
@@ -605,6 +606,18 @@ async function plan(
 
   // ---- unpin's cascade (§7.4): a RELEASE of the folder's mark is one fewer live mark at its parent; the cascade from
   // there rides in the same publication, read at this plan's basis.
+  const g = await checkedGasSetup(efs, o);
+  if (!g.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: g.reason, basis };
+  const gas = g.gas;
+  const splitOpts: SplitOptions = {
+    model: gas.model,
+    limits: d.limits,
+    txGasCap: gas.txGasCap,
+    headroom: gas.headroom,
+    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+    typeNames: gas.typeNames,
+    firstWrite: true,
+  };
   let cascade: CascadeReview | undefined;
   if (act === "unmark" && statements[0]?.after === null) {
     const up = levels[X]?.parent as Hex;
@@ -618,24 +631,13 @@ async function plan(
       o,
     );
     if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };
-    const withC = withCascade(planned, c.value, 1, readSetRoom(d.limits));
+    const withC = withCascade(planned, c.value, 1, cascadeRoom(splitOpts));
     cascade = withC.review;
     planned.splice(0, planned.length, ...withC.actions);
   }
 
   // ---- parts: registration first, then the marks top down (the folder's own last)
-  const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: g.reason, basis };
-  const gas = g.gas;
-  const split = splitPublications([...registration, ...planned], {
-    model: gas.model,
-    limits: d.limits,
-    txGasCap: gas.txGasCap,
-    headroom: gas.headroom,
-    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-    typeNames: gas.typeNames,
-    firstWrite: true,
-  });
+  const split = splitPublications([...registration, ...planned], splitOpts);
   if (!split.ok) return { kind: "efs.folderMarkPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
