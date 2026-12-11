@@ -210,7 +210,10 @@ async function headsBefore(data: Hex): Promise<Map<Hex, Head>> {
   return out;
 }
 
-/** The node's snapshot (LedgerViews.headSnapshots) of the writer's head at each bind-kind action's position, now. */
+/**
+ * The node's snapshot (LedgerViews.headSnapshots) of the writer's head at each bind-kind action's position, and at each
+ * other position the request's guard names (a head it was decided from), now.
+ */
 async function snapshotsBefore(data: Hex): Promise<Map<Hex, Hex>> {
   const { actions, guard } = execute(data);
   const positions = [
@@ -376,6 +379,11 @@ interface Known {
    * else, each expected value the node's own snapshot just before; "none", no guard (a planner not guarded yet).
    */
   guard?: "written" | "none";
+  /**
+   * Heads a plan decided on without writing them (the cascade's stops, folder-marks.md §7.5): guarded as read heads
+   * beside the written ones, by position.
+   */
+  read?: readonly Hex[];
 }
 
 interface Tx {
@@ -824,6 +832,8 @@ const levelsOf = (k: Known): Set<Hex> => {
       out.add(lower(positionKey(SUBFOLDER, i === 0 ? ROOT_PLACE : (ids[i - 1] as Hex), child)));
     });
   }
+  // and the heads the plan names as decided on (the cascade's stops), each a level of one of these chains
+  for (const r of k.read ?? []) out.add(lower(r));
   return out;
 };
 
@@ -981,6 +991,23 @@ const named = (n: string): string => {
 };
 const home: ParentRef = { kind: "home", address: W };
 const lensWO = { principals: [ME, OTHER] };
+/** The mark positions a review's cascade stopped on (the read heads its publication guards). */
+const cascadeReads = (r: {
+  cascade?: { stops: readonly { words: readonly string[]; id: Hex; why: string }[] };
+}): Hex[] =>
+  (r.cascade?.stops ?? [])
+    .filter((x) => x.words.length > 0 && !["DATA", "DATA_PLACED", "COUNT_UNKNOWN"].includes(x.why))
+    .map((x) =>
+      lower(
+        positionKey(
+          SUBFOLDER,
+          x.words.length > 1
+            ? (pathIds(topicTypesOf(d), x.words.slice(0, -1)).at(-1) as Hex)
+            : ROOT_PLACE,
+          x.id,
+        ),
+      ),
+    );
 const known = (extra: Partial<Known> = {}): Known => ({
   names,
   words: [],
@@ -1302,7 +1329,8 @@ describe("topics and homes: every planner, signed as reviewed", () => {
       ),
     );
     out = await run(n.parts);
-    signedIsReviewed(n.parts, out.asked, known({ words: [deep] }));
+    // A "not this" over a yes takes data away: the cascade decides on the folder's mark (never set here) and guards it.
+    signedIsReviewed(n.parts, out.asked, known({ words: [deep], read: cascadeReads(n.review) }));
     expect(out.progress.state).toBe("COMPLETE");
     const u = planned(
       await planUntag(
@@ -1312,7 +1340,7 @@ describe("topics and homes: every planner, signed as reviewed", () => {
       ),
     );
     out = await run(u.parts);
-    signedIsReviewed(u.parts, out.asked, known({ words: [deep] }));
+    signedIsReviewed(u.parts, out.asked, known({ words: [deep], read: cascadeReads(u.review) }));
     expect(out.progress.state).toBe("COMPLETE");
     // A home is a place too.
     const h = planned(
