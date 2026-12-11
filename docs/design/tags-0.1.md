@@ -180,16 +180,25 @@
     - `fold.ts` switches: `FOLD_RULE` is `efs/fold/1`, `foldWord` is the ruled fold, and `checkStableWord` is "the word
       is its own fold" (one check, `not-folded`); the `nfc`, `lowercase`, `nfkc-casefold`, `unassigned-or-private`
       and `leading-mark` checks, the only use of the engine's Unicode, become unreachable (deleted at the re-vendor);
-    - the engine and the data are their own lazy chunk, never in the main entry's static graph (the
-      `@efs/sdk/links` startup bundle is unchanged): about 14 KB for the engine and 175 KB raw, 59 KB gzipped, for the
-      data. An all-ASCII word never needs them (the ruled fold is the interim fold there), so an app that never folds
+    - the engine and the data are their own lazy chunk, never in the main entry's static graph: about 14 KB for the
+      engine and 175 KB raw, 59 KB gzipped, for the data. The `@efs/sdk/links` startup bundle now statically includes
+      `generated/inputs.js` (fold.ts reads `WORD_FOLD_DATA` from it): today only its provenance constant, and once the
+      data is vendored the loader's few lines too, but never the engine or the data (`examples/smoke-browser` lists
+      the startup graph and the lazy chunks). An all-ASCII word never needs them (the ruled fold is the interim fold there), so an app that never folds
       anything else never loads them;
     - `foldWord` stays synchronous. A word with a non-ASCII character before the data is loaded is MISUSE
       `FOLD_NOT_LOADED` (never the interim fold). Every async read and planner that folds with the default fold loads
-      it first, only when a word needs it; a synchronous caller (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
+      it first, only when a word needs it: the words typed, the words a caller's own fold makes for a write that adds
+      a statement (their stability check is the default fold's), and words read from the chain (`topicChildren`'s
+      `fold` filter); a synchronous caller (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
       `namedKeyForm`, `resolvePropertyKey`) awaits `loadWordFold()` first. `namedKeyForm` refuses `FOLD_NOT_LOADED`
       rather than throwing, and the named key lane's international profile opens (`INTERNATIONAL_PROFILE_NOT_IN_RELEASE`
       is no longer given);
+    - a load that fails (a chunk that didn't arrive) is `EfsFault("FOLD_UNAVAILABLE")` from `loadWordFold`, with the
+      loader's error as `cause` and `details.retry: "transient"`, and the next call loads again. A read or planner
+      whose result can say "nothing decided" returns UNKNOWN with reason `FOLD_UNAVAILABLE` (transient); one whose
+      result names the id of a place given as words (`topicItems`, `topicItemsMerged`, `subFolders`, `propertyOf`,
+      `propertiesAt`, `propertyAuthors`) can't, and throws the fault;
     - what the ruled fold changes for words typed today: capitals and compatibility forms fold (`École` → `école`,
       `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a joiner or variation selector is removed, a no-break or
       ideographic space is white space; a bidi control, invisible or tag character is refused.
