@@ -2,7 +2,7 @@
   "schema": "efs-sdk-protocol-inputs/1",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "06c8d97a8a29c2ad6f3089d5c7a956eccb90d79f",
+    "commit": "3e4408ceb62343549b91caf28210227408ad9b02",
     "releaseDigest": null,
     "files": {
       "LICENSE": "82f25cdadb39662a85a5e7d7cdc51b19eceb52407155f1f771e3061525b7b52f",
