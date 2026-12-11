@@ -59,7 +59,13 @@ export type { Evidence, LiveDeployment, PinMismatch, PinResult } from "./deploym
 export { PURPOSES } from "./generated/constants.js";
 export { PROTOCOL_INPUTS } from "./generated/inputs.js";
 export type { StableWordCheck, UnstableCheck } from "./names/fold.js";
-export { checkStableWord, FOLD_RULE, foldWord } from "./names/fold.js";
+export {
+  checkStableWord,
+  FOLD_RULE,
+  type FoldRule,
+  foldWord,
+  loadWordFold,
+} from "./names/fold.js";
 export type {
   FoldStep,
   HomeLink,

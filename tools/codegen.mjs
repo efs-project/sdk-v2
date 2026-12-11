@@ -4,7 +4,7 @@
 //   node tools/codegen.mjs           write
 //   node tools/codegen.mjs --check   fail if a regenerated file differs from the checked-in one
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { keccak256, stringToHex } from "viem";
 import { fail, ok, ROOT } from "./lib/util.mjs";
@@ -16,6 +16,15 @@ const lock = JSON.parse(readFileSync(join(ROOT, "protocol-inputs/lock.json"), "u
 const read = (p) => readFileSync(join(IN, p), "utf8");
 const json = (p) => JSON.parse(read(p));
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+/**
+ * The ruled word fold's data in the vendored bundle: a release document under the digest (contracts af45da8,
+ * tools/release-unicode.mjs FOLD_DATA: tools/unicode/out/fold.json byte for byte), vendored with test/vectors. ONE
+ * constant: if a release moves it, change it here. Absent from a bundle (contracts cb35766 has none), codegen writes
+ * nothing for it and the SDK keeps the interim fold (packages/sdk/src/names/fold.ts, THE SWITCH).
+ */
+const FOLD_DATA_PATH = "test/vectors/fold.json";
+/** The Unicode version the fold data must carry (names/word-fold.ts WORD_FOLD_UNICODE). */
+const FOLD_DATA_UNICODE = "18.0.0";
 /** The target the SDK's ABIs and sample deployment are read from (contracts tools/targets.mjs DEFAULT_TARGET). */
 const DEFAULT_TARGET = "prague";
 
@@ -723,17 +732,59 @@ const files = {};
   files["gas.ts"] = src;
 }
 
+// ---- The ruled word fold's data (only when the bundle carries it; see FOLD_DATA_PATH)
+// Its own module, fold-data.ts: the JSON text (minified; parsed and validated by loadFoldData on first use), reached only
+// through WORD_FOLD_DATA.load's dynamic import in inputs.ts, so it is its own chunk and never in the main entry's static
+// graph. inputs.ts is the one generated module names/fold.ts can reach without naming a file that may be absent.
+const foldSha = lock.contracts.files[FOLD_DATA_PATH];
+if (foldSha !== undefined) {
+  const data = json(FOLD_DATA_PATH);
+  if (data?.unicode !== FOLD_DATA_UNICODE)
+    throw new Error(
+      `codegen: ${FOLD_DATA_PATH} is Unicode ${data?.unicode}, not ${FOLD_DATA_UNICODE} (names/word-fold.ts)`,
+    );
+  let src = header([FOLD_DATA_PATH]);
+  src += `/** The ruled word fold's data (Unicode ${FOLD_DATA_UNICODE}), as JSON text: names/word-fold.ts loadFoldData parses and checks it on first use. */\n`;
+  src += `export const FOLD_DATA_JSON = ${JSON.stringify(JSON.stringify(data))};\n`;
+  files["fold-data.ts"] = src;
+}
+
 // ---- Protocol inputs provenance (what this SDK build was generated from)
 {
-  let src = header([]);
+  let src = header(foldSha === undefined ? [] : [FOLD_DATA_PATH]);
+  if (foldSha !== undefined) src += 'import type { WordFold } from "../names/word-fold.js";\n\n';
   src +=
     "/** The contracts commit (and, once release pinning starts, the release digest) this SDK build was generated from. */\n";
   src += `export const PROTOCOL_INPUTS = ${literal({ contractsCommit: lock.contracts.commit, releaseDigest: lock.contracts.releaseDigest })} as const;\n`;
+  if (foldSha !== undefined) {
+    src += "\n/**\n";
+    src += ` * The ruled word fold (efs/fold/1): its data (${FOLD_DATA_PATH}) is in this build, so names/fold.ts switches to it.\n`;
+    src +=
+      " * `load` brings in the engine (names/word-fold.ts) and the data (fold-data.ts) by dynamic import, their own chunk.\n */\n";
+    src += "export const WORD_FOLD_DATA = {\n";
+    src += `  path: ${JSON.stringify(FOLD_DATA_PATH)},\n`;
+    src += `  sha256: ${JSON.stringify(foldSha)},\n`;
+    src += "  load: async (): Promise<WordFold> => {\n";
+    src +=
+      "    const [{ createWordFold, loadFoldData }, { FOLD_DATA_JSON }] = await Promise.all([\n";
+    src += '      import("../names/word-fold.js"),\n';
+    src += '      import("./fold-data.js"),\n';
+    src += "    ]);\n";
+    src += "    return createWordFold(loadFoldData(JSON.parse(FOLD_DATA_JSON)));\n";
+    src += "  },\n} as const;\n";
+  }
   files["inputs.ts"] = src;
 }
 
 mkdirSync(OUT, { recursive: true });
 let drift = 0;
+// A generated file this bundle doesn't make (fold-data.ts once the fold data is gone): stale, or removed on write.
+for (const name of ["fold-data.ts"].filter((n) => !(n in files) && existsSync(join(OUT, n)))) {
+  if (check) {
+    fail(`generated/${name} is stale: this bundle has no ${FOLD_DATA_PATH} (run pnpm generate)`);
+    drift++;
+  } else rmSync(join(OUT, name));
+}
 for (const [name, content] of Object.entries(files)) {
   const path = join(OUT, name);
   if (check) {

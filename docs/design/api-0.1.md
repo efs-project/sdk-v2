@@ -2478,20 +2478,21 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkGatewayUrl` | function | Check one gateway entry (for gateways.ipfs, arweave or swarm) as createEfs will, for a settings screen: the normalized URL, or why it is refused (never repeating the entry). |
 | `checkLocator` | function | Whether a writer may publish a files-external/1 locator, by its shape alone: pure, for checking one as it is typed (as checkName is for names), and exactly what the planners refuse. |
 | `checkName` | function | Check a name against files-name/3. |
-| `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
+| `checkStableWord` | function | Whether a word may be written now. |
 | `checksumAddress` | function | EIP-55 checksum form of an address (for display). |
 | `createEfs` | function | Create a client for one EFS deployment. |
 | `DEFAULT_ALLOW_SCHEMES` | const | The schemes read by default: content-addressed carriers, data: and web3:// (a publisher's https is left out). |
 | `displaySegment` | function | Human-friendly display segment for name text. |
 | `EfsFault` | class | The only thing the SDK throws: caller misuse, the caller's own abort, a bad caller-supplied limit, an attempt journal that cannot be read or written, a byte stream that cannot continue (STREAM_FAILED: a stream has no other way to report), or an internal invariant failure. |
-| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
-| `foldWord` | const | Fold one typed word (see the header). |
+| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"): see FoldRule. |
+| `foldWord` | const | Fold one typed word (see the header): the interim fold, or the ruled fold once its data is vendored. |
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `fromJson` | function | Parse JSON text produced by `toJson`. |
 | `isPrivateHost` | function | Whether a hostname is one a record's location may not reach unless allowPrivateHosts: pass `new URL(x).hostname`, the canonical form the WHATWG parser (and so fetch) serializes, never raw text (`127.1`, `0x7f.0.0.1` and `[::ffff:7f00:1]` are loopback only once parsed). |
 | `keyPrincipal` | function | Key principal: the account's address left-padded to 32 bytes (lowercase), the author id results carry for an EOA or an exact 23-byte EIP-7702 delegation designator. efs.lens.principalOf is the same; addressOf turns one back. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 61 KB gzipped), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `MAX_NAME_BYTES` | const | The longest name files-name/3 admits, in UTF-8 bytes. |
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
@@ -2530,6 +2531,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FaultCode` | type |  |
 | `FetchLike` | type | Structural fetch, so the portable core needs no DOM or Node types. |
 | `FloorBlock` | interface | A block a floor holds: its number and hash. |
+| `FoldRule` | type | The fold's name: the interim ASCII fold, or the ruled fold once its data is vendored. |
 | `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
 | `GatewayConfig` | interface |  |
 | `Hex` | type | A lowercase-or-mixed 0x-prefixed hex string. |
@@ -2578,7 +2580,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SuggestedLens` | interface | A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
 | `TopicLink` | interface | A topic: a path of words. |
 | `TypeId` | type |  |
-| `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
+| `UnstableCheck` | type | Why a word is not stable (checkStableWord). |
 | `ViewKind` | type |  |
 | `ViewLens` | interface | A Lens with a view's sources applied (applyViewSources; James 2026-12-08, PM D2): the explicit Lens, then the sources after every explicit author, each marked with who added it and where. |
 | `ViewSource` | interface | One principal a view added to a Lens: who the view's author is (`addedBy`, in the explicit Lens) and where it is. |
@@ -2590,17 +2592,19 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | Export | Kind | Summary |
 | --- | --- | --- |
 | `acceptSuggestedLens` | function | The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's `{ lens }`. |
-| `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
-| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
-| `foldWord` | const | Fold one typed word (see the header). |
+| `checkStableWord` | function | Whether a word may be written now. |
+| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"): see FoldRule. |
+| `foldWord` | const | Fold one typed word (see the header): the interim fold, or the ruled fold once its data is vendored. |
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 61 KB gzipped), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `splitRealm` | function | Split the realm off the front of a route path (what follows `#/r/`). |
 | `suggestLens` | function | A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
+| `FoldRule` | type | The fold's name: the interim ASCII fold, or the ruled fold once its data is vendored. |
 | `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
 | `LinkParam` | interface |  |
@@ -2621,7 +2625,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `StableWordCheck` | type |  |
 | `SuggestedLens` | interface | A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
 | `TopicLink` | interface | A topic: a path of words. |
-| `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
+| `UnstableCheck` | type | Why a word is not stable (checkStableWord). |
 | `WordDetail` | type | Why a topic segment is refused (LinkParse `detail` for `bad-word`): the chain's word rules (each with its `code`) and the link grammar's own fold-independent ones, or "fold-refused" when the caller's fold refused the segment. |
 
 #### `@efs/sdk/files`

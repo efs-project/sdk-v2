@@ -16,6 +16,7 @@
       "!protocol-inputs",
       "!packages/sdk/src/generated",
       "!conformance/vectors",
+      "!packages/sdk/test/vectors/contracts-*",
       "!packages/sdk/fixtures",
       "!packages/sdk/test/integration/biomapper/poll-artifacts.json"
     ]

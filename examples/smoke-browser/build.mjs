@@ -36,7 +36,9 @@ try {
 }
 assert.equal(resolved, false, "@efs/sdk/node resolved under browser conditions");
 
-// The startup grammar: @efs/sdk/links must bundle from SDK files alone (no viem, ox, abitype or @noble).
+// The startup grammar: @efs/sdk/links must bundle from SDK files alone (no viem, ox, abitype or @noble). Built with
+// splitting, so a dynamic import is its own chunk: the list is the entry chunk's static graph. The ruled word fold's
+// engine and data (names/word-fold.js, generated/fold-data.js, once the fold data is vendored) must never be in it.
 const startup = await build({
   stdin: {
     contents:
@@ -45,23 +47,38 @@ const startup = await build({
     loader: "js",
   },
   bundle: true,
+  splitting: true,
+  outdir: "startup-out",
   platform: "browser",
   format: "esm",
   metafile: true,
   write: false,
   logLevel: "silent",
 });
-const startupInputs = Object.keys(startup.metafile.inputs)
+const outputs = startup.metafile.outputs;
+const entry = Object.keys(outputs).find((o) => outputs[o].entryPoint === "<stdin>");
+assert.ok(entry, "the startup build has no entry chunk");
+const staticChunks = new Set();
+const reach = (o) => {
+  if (staticChunks.has(o)) return;
+  staticChunks.add(o);
+  for (const i of outputs[o].imports) if (i.kind === "import-statement") reach(i.path);
+};
+reach(entry);
+const startupInputs = [...staticChunks]
+  .flatMap((o) => Object.keys(outputs[o].inputs))
   .filter((p) => p !== "<stdin>")
   .map((p) => p.replace(/^.*\/@efs\/sdk\//, "@efs/sdk/"));
+const lazyChunks = Object.keys(outputs).filter((o) => !staticChunks.has(o) && o.endsWith(".js"));
 assert.deepEqual(
   startupInputs.sort(),
   [
     "@efs/sdk/dist/core/errors.js",
     "@efs/sdk/dist/core/platform.js",
     "@efs/sdk/dist/generated/constants.js", // the word limits and the refused-scalar table (data only)
+    "@efs/sdk/dist/generated/inputs.js", // provenance; the fold data's loader once vendored (a dynamic import)
     "@efs/sdk/dist/links/index.js",
-    "@efs/sdk/dist/names/fold.js", // the interim word fold (string code only)
+    "@efs/sdk/dist/names/fold.js", // the word fold's switch and the interim fold (string code only)
     "@efs/sdk/dist/names/links.js",
     "@efs/sdk/dist/names/name.js", // checkName, for home path names
     "@efs/sdk/dist/names/segment.js", // the wire segment codec
@@ -70,8 +87,12 @@ assert.deepEqual(
   ],
   `@efs/sdk/links pulled in more than the grammar: ${startupInputs.join(", ")}`,
 );
-const startupBytes = startup.outputFiles.reduce((n, f) => n + f.contents.length, 0);
-console.log(`smoke-browser: @efs/sdk/links bundles alone (${startupBytes} bytes)`);
+const startupBytes = startup.outputFiles
+  .filter((f) => [...staticChunks].some((o) => f.path.endsWith(o)))
+  .reduce((n, f) => n + f.contents.length, 0);
+console.log(
+  `smoke-browser: @efs/sdk/links bundles alone (${startupBytes} bytes; ${lazyChunks.length} lazy chunk(s): ${lazyChunks.map((o) => `${o} ${outputs[o].bytes} bytes`).join(", ") || "none"})`,
+);
 
 const bytes = guest.outputFiles.reduce((n, f) => n + f.contents.length, 0);
 console.log(`smoke-browser: ok (${inputs.length} input modules, ${bytes} bytes; trend only)`);

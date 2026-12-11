@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT
+// The word fold's switch (names/fold.ts, THE SWITCH; docs/design/tags-0.1.md §2): with no fold data vendored, the
+// interim fold exactly as before; with it, the ruled fold (efs/fold/1), its data loaded on first non-ASCII use and
+// never replaced by the interim fold. The ruled side runs on the next release's fold data (test/fold-data.ts: contracts
+// af45da8 test/vectors/fold.json, injected; no network, no contracts checkout).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { EfsFault } from "../src/core/errors.ts";
+import {
+  checkStableWord,
+  createFoldSwitch,
+  FOLD_RULE,
+  foldReady,
+  foldWord,
+  loadWordFold,
+} from "../src/names/fold.ts";
+import { createWordFold, type FoldData, loadFoldData } from "../src/names/word-fold.ts";
+import { checkWord } from "../src/tags/topics.ts";
+import { foldData, nfcVectors, ruledSource } from "./fold-data.ts";
+
+const here = import.meta.dirname;
+const lock = JSON.parse(readFileSync(join(here, "../../../protocol-inputs/lock.json"), "utf8")) as {
+  contracts: { files: Record<string, string> };
+};
+const VENDORED = "test/vectors/fold.json" in lock.contracts.files;
+const evaluation = JSON.parse(
+  readFileSync(join(here, "../../../docs/design/fold-evaluation/vectors.json"), "utf8"),
+) as { vectors: { label: string; input: string }[] };
+
+/** A fresh ruled switch on the release's data, loaded. */
+async function ruled() {
+  const source = ruledSource();
+  const sw = createFoldSwitch(source);
+  await sw.load();
+  return { sw, source };
+}
+const fromHex = (h: string): string => Buffer.from(h.slice(2), "hex").toString("utf8");
+const misuseCode = (f: () => unknown): unknown => {
+  try {
+    f();
+  } catch (e) {
+    return e instanceof EfsFault ? { code: e.code, details: e.details } : e;
+  }
+  return "no throw";
+};
+
+describe("the build's switch follows the vendored bundle", () => {
+  it(`FOLD_RULE is efs/fold/1 exactly when lock.json lists test/vectors/fold.json (here: ${VENDORED ? "vendored" : "absent"})`, () => {
+    expect(FOLD_RULE).toBe(VENDORED ? "efs/fold/1" : "efs-sdk/fold/interim-ascii-1");
+  });
+
+  it.skipIf(VENDORED)(
+    "absent: the module's exports are the interim fold, loading nothing",
+    async () => {
+      const interim = createFoldSwitch(null);
+      expect(interim.rule).toBe(FOLD_RULE);
+      for (const w of ["École", "Straße", "ﬁle", "Ⅻ", "a‮b", "My Notes", "日本語"]) {
+        expect(foldWord(w)).toEqual(interim.foldWord(w));
+        expect(checkStableWord(w)).toEqual(interim.checkStableWord(w));
+      }
+      expect(foldWord("École")).toEqual({ ok: true, word: "École" }); // as typed
+      expect(foldReady(undefined, ["École"])).toBeUndefined();
+      await expect(loadWordFold()).resolves.toBeUndefined();
+    },
+  );
+
+  it.skipIf(!VENDORED)("vendored: the generated data loads and folds", async () => {
+    await loadWordFold();
+    expect(foldWord("École")).toEqual({ ok: true, word: "école" });
+  });
+});
+
+describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
+  it("is named efs/fold/1, and folds an all-ASCII word without loading the data", () => {
+    const source = ruledSource();
+    const sw = createFoldSwitch(source);
+    expect(sw.rule).toBe("efs/fold/1");
+    expect(sw.foldWord("My Notes")).toEqual({ ok: true, word: "my_notes" });
+    expect(sw.checkStableWord("notes")).toEqual({ ok: true });
+    expect(sw.ready(undefined, ["My Notes", "tesla"])).toBeUndefined();
+    expect(sw.loaded()).toBe(false);
+    expect(source.calls).toBe(0);
+  });
+
+  it("before the data is loaded, a non-ASCII word is MISUSE FOLD_NOT_LOADED: never the interim fold", () => {
+    const sw = createFoldSwitch(ruledSource());
+    for (const f of [() => sw.foldWord("École"), () => sw.checkStableWord("école")])
+      expect(misuseCode(f)).toEqual({ code: "MISUSE", details: { code: "FOLD_NOT_LOADED" } });
+  });
+
+  it("ready: loads once for a non-ASCII text under the default fold, and nothing otherwise", async () => {
+    const source = ruledSource();
+    const sw = createFoldSwitch(source);
+    const own = (w: string) => ({ ok: true as const, word: w });
+    expect(sw.ready(own, ["École"])).toBeUndefined(); // a caller's own fold
+    expect(sw.ready(undefined, { kind: "topic" }, 5, null)).toBeUndefined(); // no text
+    const a = sw.ready(undefined, "a", ["b", "École"]);
+    const b = sw.ready(sw.foldWord, "Straße");
+    expect(a).toBeInstanceOf(Promise);
+    await Promise.all([a, b]);
+    expect(source.calls).toBe(1);
+    expect(sw.loaded()).toBe(true);
+    expect(sw.ready(undefined, "École")).toBeUndefined();
+    await sw.load();
+    expect(source.calls).toBe(1);
+  });
+
+  it("a failed load rejects and can be retried; a fold of another rule is INVARIANT", async () => {
+    let fail = true;
+    const sw = createFoldSwitch(async () => {
+      if (fail) throw new Error("chunk did not arrive");
+      return createWordFold(loadFoldData(foldData()));
+    });
+    await expect(sw.load()).rejects.toThrow(/chunk did not arrive/);
+    fail = false;
+    await sw.load();
+    expect(sw.foldWord("École")).toEqual({ ok: true, word: "école" });
+
+    const wrong = createFoldSwitch(async () => ({
+      ...createWordFold(loadFoldData(foldData())),
+      rule: "efs/fold/2" as never,
+    }));
+    await expect(wrong.load()).rejects.toMatchObject({ code: "INVARIANT" });
+  });
+
+  it.each([
+    ["École", "école"],
+    ["Straße", "strasse"],
+    ["ﬁle", "file"],
+    ["Ⅻ", "xii"],
+    ["Ｔｅｓｌａ", "tesla"],
+    ["東京　都", "東京_都"],
+    ["❤️", "❤"],
+  ])("%j folds to %j", async (typed, word) => {
+    const { sw } = await ruled();
+    expect(sw.foldWord(typed)).toEqual({ ok: true, word });
+  });
+
+  it("a bidi control, an invisible or a tag character is refused, never stripped", async () => {
+    const { sw } = await ruled();
+    expect(sw.foldWord("a‮b")).toEqual({ ok: false, rule: "bidi-control" });
+    expect(sw.foldWord("École‎")).toEqual({ ok: false, rule: "bidi-control" });
+    expect(sw.foldWord("a⁠b")).toEqual({ ok: false, rule: "invisible" });
+    expect(sw.foldWord("a\u{E0041}")).toEqual({ ok: false, rule: "tag-character" });
+  });
+
+  it("an all-ASCII word folds exactly as the interim fold (and as the engine), on the vectors and 5,000 random strings", async () => {
+    const { sw } = await ruled();
+    const interim = createFoldSwitch(null);
+    const engine = createWordFold(loadFoldData(foldData()));
+    let seed = 0x5eed;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) >>> 0;
+      return seed;
+    };
+    const alphabet = "aZ09 _-.\t\n\r\u000b\u000c:~/";
+    const words = evaluation.vectors
+      .map((v) => v.input)
+      .filter((w) => [...w].every((c) => c.charCodeAt(0) < 0x80));
+    for (let i = 0; i < 5000; i++) {
+      let w = "";
+      for (let n = rand() % 12; n > 0; n--) w += alphabet[rand() % alphabet.length];
+      words.push(w);
+    }
+    for (const w of words) {
+      expect(sw.foldWord(w)).toEqual(interim.foldWord(w));
+      expect(sw.foldWord(w)).toEqual(engine.foldWord(w));
+    }
+  });
+
+  it("checkStableWord is true exactly when the word is its own fold (check not-folded otherwise)", async () => {
+    const { sw } = await ruled();
+    const words = [
+      ...evaluation.vectors.map((v) => v.input),
+      ...["école", "École", "strasse", "straße", "日本語", "a‮b", "notes", "Notes", "café", "café"],
+    ];
+    let stable = 0;
+    for (const w of words) {
+      const f = sw.foldWord(w);
+      const own = f.ok && f.word === w;
+      expect(sw.checkStableWord(w)).toEqual(
+        own ? { ok: true } : { ok: false, check: "not-folded" },
+      );
+      if (own) stable++;
+    }
+    expect(stable).toBeGreaterThan(5);
+    expect(stable).toBeLessThan(words.length);
+  });
+});
+
+describe("the release's fold data", () => {
+  it("is the SDK's earlier copy (6adebf5) on every table: only the notes differ", () => {
+    const old = JSON.parse(
+      readFileSync(join(here, "vectors/fold-data-contracts-6adebf5.json"), "utf8"),
+    ) as FoldData;
+    const now = foldData();
+    expect(Object.keys(now).sort()).toEqual(Object.keys(old).sort());
+    for (const k of Object.keys(now) as (keyof FoldData)[])
+      if (k !== "notes") expect(JSON.stringify(now[k]), k).toBe(JSON.stringify(old[k]));
+    expect(now.notes).not.toBe(old.notes);
+  });
+
+  it("NFC agrees with Unicode on the release's 33,791 words (test/vectors/nfc.json)", () => {
+    const engine = createWordFold(loadFoldData(foldData()));
+    const { nfc, notNfc } = nfcVectors();
+    expect(nfc.length + notNfc.length).toBe(33791);
+    const wrongNfc = nfc.map(fromHex).filter((w) => engine.toNfc(w) !== w);
+    const wrongNot = notNfc.map(fromHex).filter((w) => engine.toNfc(w) === w);
+    expect(wrongNfc).toEqual([]);
+    expect(wrongNot).toEqual([]);
+    // Every word passes the chain's word rule (the file's premise); NFC is idempotent on all of them.
+    for (const w of [...nfc, ...notNfc].map(fromHex)) {
+      if (!checkWord(w).ok) throw new Error(`not a word: ${w}`);
+      const once = engine.toNfc(w);
+      if (engine.toNfc(once) !== once) throw new Error(`NFC not idempotent: ${w}`);
+    }
+  });
+});
