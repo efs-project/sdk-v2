@@ -2,11 +2,12 @@
 // The poll file and its on-chain key (agreed by the SDK and contracts devs, 2026-12-08; PM: "a reader recomputes the
 // on-chain tally key from the file's own fields plus its author, so nobody can hijack a tally").
 //
-// A poll is an ordinary EFS file holding JSON (efs-poll/1). Its choices are revisions (immutable: a file's HEAD could
-// move after people vote, so "Dawn" could quietly become another image), in the order of their index. Its `count`
-// says where the votes are counted: a GatedPoll counter (`counter`), or tags its readers count (`tags`). Either way the
-// gate decides who may vote (`eligible(account, scope)`, or a BiomapperLog itself), in one scope (for Biomapper, a
-// generation).
+// A poll is an ordinary EFS file holding JSON (efs-poll/1). Its choices are labels, in the order of their index; a
+// choice may also name a revision, its `target` (immutable: a file's HEAD could move after people vote, so "Dawn"
+// could quietly become another image). A poll's effect is its winner's target; a winner with no target has none. Its
+// `count` says where the votes are counted: a GatedPoll counter (`counter`), or tags its readers count (`tags`). Either
+// way the gate decides who may vote (`eligible(account, scope)`, or a BiomapperLog itself), in one scope (for
+// Biomapper, a generation).
 //
 // The key is never written in the file. pollId = keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, choices,
 // subject)): author is the 32-byte principal that PUBLISHED the poll's revision (never the file's contents, never the
@@ -30,9 +31,13 @@ const MAX_QUESTION = 1024; // UTF-8 bytes
 const MAX_LABEL = 256;
 
 export interface PollChoice {
+  /** The choice's text. Refused only when empty; two choices may have the same label (a vote counts a number). */
   label: string;
-  /** The revision this choice stands for (a record id). */
-  target: RecordId;
+  /**
+   * The revision this choice stands for (a record id): the poll's effect when this choice wins. Absent: the choice
+   * is its label and nothing else, and a poll it wins has no effect (pollResult's `winner.target` is absent too).
+   */
+  target?: RecordId;
 }
 export type PollCount =
   | { kind: "counter"; chainId: number; counter: Address; gate: Address; scope: Hex }
@@ -44,6 +49,20 @@ export interface PollFile {
   count: PollCount;
 }
 
+/**
+ * Why a value is not a poll. `field` is where: a path such as "question", "choices[3].label", "choices[3].target",
+ * "count.gate" or "format" (an unknown field is named by its own path, "count.note"), and "" for the whole document
+ * (not JSON, not UTF-8, not an object, too large).
+ */
+export interface PollRefusal {
+  ok: false;
+  why: string;
+  field: string;
+}
+
+/** A value checked as a poll file (checkPollFile): the poll, or why not and where. */
+export type PollFileCheck = { ok: true; poll: PollFile } | PollRefusal;
+
 export type ParsedPoll =
   | {
       ok: true;
@@ -51,7 +70,7 @@ export type ParsedPoll =
       /** keccak256 of the exact bytes parsed: the key's subject. */
       subject: Hex;
     }
-  | { ok: false; why: string };
+  | PollRefusal;
 
 /** A Biomapper generation as a poll's scope: the 32-byte big-endian number. */
 export function scopeOfGeneration(generation: bigint): Hex {
@@ -66,86 +85,78 @@ export function generationOfScope(scope: Hex): bigint {
 }
 
 const utf8Length = (s: string): number => utf8Encode(s).length;
-const own = (o: object, keys: readonly string[]) => Object.keys(o).every((k) => keys.includes(k));
+/** The first key of `o` that is not one of `keys`, if any. */
+const unknownKey = (o: object, keys: readonly string[]): string | undefined =>
+  Object.keys(o).find((k) => !keys.includes(k));
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** A poll's fields checked, or why not. Unknown fields are refused: a later format is a new `format`. */
-function checkPoll(v: unknown): { ok: true; poll: PollFile } | { ok: false; why: string } {
-  const no = (why: string) => ({ ok: false as const, why });
-  if (!isObject(v)) return no("not a JSON object");
-  if (!own(v, ["format", "question", "choices", "count"])) return no("unknown field");
-  if (v["format"] !== POLL_FORMAT) return no(`format is not ${POLL_FORMAT}`);
+/**
+ * A poll's fields checked, or why not and where. Unknown fields are refused: a later format is a new `format`. A text
+ * is refused only when empty (spaces are text) or over its limit.
+ */
+function checkPoll(v: unknown): PollFileCheck {
+  const no = (field: string, why: string): PollRefusal => ({ ok: false, why, field });
+  if (!isObject(v)) return no("", "not a JSON object");
+  const extra = unknownKey(v, ["format", "question", "choices", "count"]);
+  if (extra !== undefined) return no(extra, `unknown field ${JSON.stringify(extra)}`);
+  if (v["format"] !== POLL_FORMAT) return no("format", `format is not ${POLL_FORMAT}`);
   const q = v["question"];
-  if (typeof q !== "string" || q.trim() === "" || utf8Length(q) > MAX_QUESTION)
-    return no(`question must be 1 to ${MAX_QUESTION} bytes of text`);
+  if (typeof q !== "string" || q === "" || utf8Length(q) > MAX_QUESTION)
+    return no("question", `question must be 1 to ${MAX_QUESTION} bytes of text`);
   const cs = v["choices"];
   if (!Array.isArray(cs) || cs.length < 2 || cs.length > MAX_CHOICES)
-    return no(`choices must be 2 to ${MAX_CHOICES}`);
+    return no("choices", `choices must be a list of 2 to ${MAX_CHOICES}`);
   const choices: PollChoice[] = [];
-  const seen = new Set<string>();
   for (const [i, c] of cs.entries()) {
-    if (!isObject(c) || !own(c, ["label", "target"]))
-      return no(`choice ${i}: label and target only`);
+    const at = `choices[${i}]`;
+    if (!isObject(c)) return no(at, `choice ${i} must be an object`);
+    const other = unknownKey(c, ["label", "target"]);
+    if (other !== undefined)
+      return no(`${at}.${other}`, `choice ${i}: unknown field ${JSON.stringify(other)}`);
     const label = c["label"];
-    if (typeof label !== "string" || label.trim() === "" || utf8Length(label) > MAX_LABEL)
-      return no(`choice ${i}: label must be 1 to ${MAX_LABEL} bytes of text`);
+    if (typeof label !== "string" || label === "" || utf8Length(label) > MAX_LABEL)
+      return no(`${at}.label`, `choice ${i}: label must be 1 to ${MAX_LABEL} bytes of text`);
     const target = c["target"];
-    if (!isWord(target)) return no(`choice ${i}: target must be a revision id (32 bytes)`);
-    const t = lower(target);
-    if (seen.has(t)) return no(`choice ${i}: target repeats an earlier choice`);
-    seen.add(t);
-    choices.push({ label, target: t as RecordId });
+    // No target (or undefined, which JSON never writes): a text-only choice.
+    if (target === undefined) {
+      choices.push({ label });
+      continue;
+    }
+    if (!isWord(target))
+      return no(`${at}.target`, `choice ${i}: target must be a revision id (32 bytes)`);
+    choices.push({ label, target: lower(target) as RecordId });
   }
   const c = v["count"];
-  if (!isObject(c)) return no("count must be an object");
+  if (!isObject(c)) return no("count", "count must be an object");
   const kind = c["kind"];
   const chainId = c["chainId"];
-  if (kind !== "counter" && kind !== "tags") return no("count.kind must be counter or tags");
-  if (
-    !own(
-      c,
-      kind === "counter"
-        ? ["kind", "chainId", "counter", "gate", "scope"]
-        : ["kind", "chainId", "gate", "scope"],
-    )
-  )
-    return no(`count: unknown field for kind ${kind}`);
+  if (kind !== "counter" && kind !== "tags")
+    return no("count.kind", "count.kind must be counter or tags");
+  const countExtra = unknownKey(
+    c,
+    kind === "counter"
+      ? ["kind", "chainId", "counter", "gate", "scope"]
+      : ["kind", "chainId", "gate", "scope"],
+  );
+  if (countExtra !== undefined)
+    return no(`count.${countExtra}`, `count: unknown field ${countExtra} for kind ${kind}`);
   if (typeof chainId !== "number" || !Number.isSafeInteger(chainId) || chainId <= 0)
-    return no("count.chainId must be a positive integer");
-  if (!isAddress(c["gate"])) return no("count.gate must be an address");
-  if (!isWord(c["scope"])) return no("count.scope must be a 32-byte word");
+    return no("count.chainId", "count.chainId must be a positive integer");
+  if (!isAddress(c["gate"])) return no("count.gate", "count.gate must be an address");
+  if (!isWord(c["scope"])) return no("count.scope", "count.scope must be a 32-byte word");
   const gate = lower(c["gate"]);
   const scope = lower(c["scope"]);
   let count: PollCount;
   if (kind === "counter") {
-    if (!isAddress(c["counter"])) return no("count.counter must be an address");
+    if (!isAddress(c["counter"])) return no("count.counter", "count.counter must be an address");
     count = { kind, chainId, counter: lower(c["counter"]), gate, scope };
   } else count = { kind, chainId, gate, scope };
   return { ok: true, poll: { format: POLL_FORMAT, question: q, choices, count } };
 }
 
-/** A poll file's bytes, read: the poll and its subject, or why it is not a poll. Never throws. */
-export function parsePoll(bytes: Uint8Array): ParsedPoll {
-  if (bytes.length > MAX_POLL_BYTES)
-    return { ok: false, why: `larger than ${MAX_POLL_BYTES} bytes` };
-  let v: unknown;
-  try {
-    const text = utf8DecodeStrict(bytes);
-    if (text === undefined) return { ok: false, why: "not UTF-8 JSON" };
-    v = JSON.parse(text);
-  } catch {
-    return { ok: false, why: "not UTF-8 JSON" };
-  }
-  const r = checkPoll(v);
-  return r.ok ? { ok: true, poll: r.poll, subject: keccak256(bytes) } : r;
-}
-
-/** The bytes of a poll file to publish (compact JSON, fields in the format's order). Misuse if it isn't a poll. */
-export function encodePoll(poll: PollFile): Uint8Array {
-  const r = checkPoll(poll);
-  if (!r.ok) throw misuse(`not an ${POLL_FORMAT} poll: ${r.why}`);
-  const p = r.poll;
+/** A checked poll's bytes: compact JSON, fields in the format's order, no `target` key on a text-only choice. */
+function bytesOf(p: PollFile): Uint8Array {
   const count =
     p.count.kind === "counter"
       ? {
@@ -160,10 +171,61 @@ export function encodePoll(poll: PollFile): Uint8Array {
     JSON.stringify({
       format: p.format,
       question: p.question,
-      choices: p.choices.map((c) => ({ label: c.label, target: c.target })),
+      choices: p.choices.map((c) =>
+        c.target === undefined ? { label: c.label } : { label: c.label, target: c.target },
+      ),
       count,
     }),
   );
+}
+
+/** The check and the bytes encodePoll would write: refused as too large where parsePoll would refuse them. */
+function checked(v: unknown): { ok: true; poll: PollFile; bytes: Uint8Array } | PollRefusal {
+  const r = checkPoll(v);
+  if (!r.ok) return r;
+  const bytes = bytesOf(r.poll);
+  if (bytes.length > MAX_POLL_BYTES)
+    return {
+      ok: false,
+      why: `encodes to ${bytes.length} bytes, larger than ${MAX_POLL_BYTES}`,
+      field: "",
+    };
+  return { ok: true, poll: r.poll, bytes };
+}
+
+/**
+ * Is `value` a poll file encodePoll would write, and if not, why and which field: for a form, before encoding. The
+ * poll comes back with its ids lower-cased, as encodePoll writes them. Never throws.
+ */
+export function checkPollFile(value: unknown): PollFileCheck {
+  const r = checked(value);
+  return r.ok ? { ok: true, poll: r.poll } : r;
+}
+
+/** A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. Never throws. */
+export function parsePoll(bytes: Uint8Array): ParsedPoll {
+  const whole = (why: string): PollRefusal => ({ ok: false, why, field: "" });
+  if (bytes.length > MAX_POLL_BYTES) return whole(`larger than ${MAX_POLL_BYTES} bytes`);
+  let v: unknown;
+  try {
+    const text = utf8DecodeStrict(bytes);
+    if (text === undefined) return whole("not UTF-8 JSON");
+    v = JSON.parse(text);
+  } catch {
+    return whole("not UTF-8 JSON");
+  }
+  const r = checkPoll(v);
+  return r.ok ? { ok: true, poll: r.poll, subject: keccak256(bytes) } : r;
+}
+
+/**
+ * The bytes of a poll file to publish (compact JSON, fields in the format's order; a text-only choice has no `target`
+ * key). MISUSE if it isn't a poll, with the failing `field` in its details (see PollRefusal).
+ */
+export function encodePoll(poll: PollFile): Uint8Array {
+  const r = checked(poll);
+  if (!r.ok) throw misuse(`not an ${POLL_FORMAT} poll: ${r.why}`, { field: r.field });
+  return r.bytes;
 }
 
 /** The fields of a poll's on-chain key. */

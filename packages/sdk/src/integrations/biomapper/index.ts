@@ -27,8 +27,17 @@ export { createCountReader } from "./count.js";
 export type { GateLabel } from "./label.js";
 export type { OpenedPoll, OpenPollOpts, PollOpenResult } from "./open.js";
 export { openPoll } from "./open.js";
-export type { ParsedPoll, PollChoice, PollCount, PollFile, PollKeyFields } from "./poll.js";
+export type {
+  ParsedPoll,
+  PollChoice,
+  PollCount,
+  PollFile,
+  PollFileCheck,
+  PollKeyFields,
+  PollRefusal,
+} from "./poll.js";
 export {
+  checkPollFile,
   encodePoll,
   generationOfScope,
   MAX_CHOICES,
