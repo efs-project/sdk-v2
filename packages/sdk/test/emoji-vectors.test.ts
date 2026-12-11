@@ -95,15 +95,23 @@ describe("the release's emoji vectors (contracts cc2411b)", () => {
       expect(wrong).toEqual([]);
     });
 
-    it("foldRefuses: each typed form is refused before anything is mapped (a never group's rule)", () => {
+    // foldRefuses means "the fold gives no word", whatever the rule (the contracts dev, 2026-12-11): the SDK's fold
+    // refuses it, or what it gives is a word checkWord refuses (the SDK leaves what it can't cure to the chain's
+    // grammar: word-fold.ts header). At cc2411b every row is a fold refusal, by a never group's rule.
+    it("foldRefuses: the fold gives no word (foldWord refuses, or checkWord refuses what it gives)", () => {
+      const how = { fold: 0, chain: 0 };
       const rules = new Set<string>();
       const wrong: [string, string][] = [];
       for (const typed of V.foldRefuses) {
         const f = fold.foldWord(text(typed));
-        if (f.ok) wrong.push([typed, utf8Hex(f.word)]);
-        else rules.add(f.rule);
+        if (!f.ok) {
+          how.fold++;
+          rules.add(f.rule);
+        } else if (!checkWord(f.word).ok) how.chain++;
+        else wrong.push([typed, utf8Hex(f.word)]);
       }
       expect(wrong).toEqual([]);
+      expect(how).toEqual({ fold: 107, chain: 0 });
       for (const r of rules) expect(["bidi-control", "invisible", "tag-character"]).toContain(r);
     });
 

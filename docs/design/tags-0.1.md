@@ -141,11 +141,16 @@
   2. a flag in the word is kept whole: U+1F3F4, 3 to 7 tag digits or small tag letters, U+E007F (the emoji release,
      contracts cc2411b; contracts `docs/design/emoji-ids.md` §3);
   3. a character of rule 3 (`never`: controls, private use, surrogates, bidi controls, invisibles, tag characters)
-     outside a kept flag that the fold would change refuses the word, never stripped: at 18.0.0 every bidi control,
-     invisible and stray tag character (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). What a group
-     does (refuse, or remove) is read from the data, one place in the loader (`neverRule`, "NEVER GROUPS" in
-     `word-fold.ts`): the next contracts pin may say "remove" for a group and costs a lock bump and vectors. The rest
-     of rule 3, and every other character the chain refuses, the fold leaves in place for `checkWord`;
+     outside a kept flag takes its group's action, which is the data's: fold.json `neverAction`, a sibling of
+     `never` (`{ <group>: "refuse" | "remove" }`, the next contracts pin's shape as the contracts dev sent it on
+     2026-12-11), read in one place (`neverActionOf`, "NEVER GROUPS" in `word-fold.ts`); absent (contracts cc2411b),
+     every group refuses. A character of a removed group is dropped. One of a refusing group that the fold would
+     change refuses the word, never stripped: at 18.0.0 every bidi control, invisible and stray tag character
+     (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). The flags were found in the word as typed, so
+     a character typed inside a flag takes it apart. The rest of rule 3, and every other character the chain refuses,
+     the fold leaves in place for `checkWord`, so a link or a plan reports the chain's own code (7; an empty result,
+     1): the contracts' reference refuses those in the fold itself (`refused-character`, and at the next pin
+     `empty`), and the same words are refused either way;
   4. toNFKC_Casefold with the emoji release's exceptions: the per-code-point NFKC_CF mapping of the text as typed,
      except that an emoji of `emojiKept` (31 at 18.0.0: `™` stays `™`, never `tm`), a joiner and a kept flag's tag
      characters map to themselves; then NFC (canonical decomposition, ordering by combining class, composition; Hangul

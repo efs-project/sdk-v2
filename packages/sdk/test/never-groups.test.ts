@@ -1,67 +1,123 @@
 // SPDX-License-Identifier: MIT
-// What a `never` group does is the data's (coordinator, 2026-12-11: the next contracts pin adds a per-group action,
-// "remove" or "refuse", and members that stay refused inside a removed group). The fold reads it in one place
-// (word-fold.ts NEVER GROUPS, neverRule): a group given as plain ranges refuses (contracts cc2411b, every group); a
-// group given as { action, ranges, refuse? } removes or refuses as it says. So that pin costs a lock bump and vectors.
+// What a `never` group does is the data's: `neverAction`, a sibling of `never` (the next contracts pin, its shape as
+// the contracts dev sent it on 2026-12-11): { <group>: "refuse" | "remove" } for all six groups. Absent (contracts
+// cc2411b): every group refuses. The fold reads it in one place (word-fold.ts NEVER GROUPS, neverActionOf), so that pin
+// costs a lock bump and vectors. The step order is the pin's: flags are found in the word as typed; a never character
+// outside a flag takes its group's action; then the mapping and NFC, and the joiners. What the chain refuses and the
+// fold can't cure (nothing left, a scalar of the word table, a refusing group's character the mapping keeps) is left
+// for checkWord, which gives the chain's own code.
 import { describe, expect, it } from "vitest";
+import { checkWord } from "../src/names/word.ts";
 import { createWordFold, type FoldData, loadFoldData } from "../src/names/word-fold.ts";
 import { foldData } from "./fold-data.ts";
 
-const INVISIBLES: [number, number][] = [
-  [0xad, 0xad],
-  [0x180e, 0x180e],
-  [0x200b, 0x200b],
-  [0x2060, 0x2064],
-  [0xfeff, 0xfeff],
-];
-const withInvisibles = (g: unknown): FoldData => {
-  const d = foldData();
-  expect(d.never.invisibles).toEqual(INVISIBLES); // the pinned data, as this test assumes it
-  return { ...d, never: { ...d.never, invisibles: g } } as FoldData;
+const NEXT_PIN = {
+  controls: "refuse",
+  privateUse: "refuse",
+  surrogates: "refuse",
+  bidiControls: "remove",
+  invisibles: "remove",
+  tagCharacters: "remove",
 };
+const withAction = (a: unknown): FoldData => ({ ...foldData(), neverAction: a }) as FoldData;
 const fold = (d: FoldData) => createWordFold(loadFoldData(d)).foldWord;
+const code = (w: string) => {
+  const c = checkWord(w);
+  return c.ok ? 0 : c.code;
+};
+const ENGLAND_TAGS = "\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
 
 describe("the never groups' action is read from the data", () => {
-  it("plain ranges (the pinned data): the group refuses", () => {
+  it("absent (the pinned data, contracts cc2411b): every group refuses", () => {
+    expect("neverAction" in foldData()).toBe(false);
     const f = fold(foldData());
     expect(f("a\u00ADb")).toEqual({ ok: false, rule: "invisible" });
     expect(f("a\u200Bb")).toEqual({ ok: false, rule: "invisible" });
     expect(f("a\u202Eb")).toEqual({ ok: false, rule: "bidi-control" });
+    expect(f("a\u{E0067}b")).toEqual({ ok: false, rule: "tag-character" });
+    expect(f(`\u{1F3F4}\u200B${ENGLAND_TAGS}`)).toEqual({ ok: false, rule: "invisible" });
+    // a refusing group's character the mapping keeps is left for the chain's grammar
+    expect(f("a\u0080b")).toEqual({ ok: true, word: "a\u0080b" });
+    expect(code("a\u0080b")).toBe(7);
   });
 
-  it('{ action: "refuse" } is the same as plain ranges', () => {
-    const f = fold(withInvisibles({ action: "refuse", ranges: INVISIBLES }));
-    expect(f("a\u00ADb")).toEqual({ ok: false, rule: "invisible" });
-    expect(f("a\u2060b")).toEqual({ ok: false, rule: "invisible" });
+  it('every group "refuse" is the same as absent', () => {
+    const all = Object.fromEntries(Object.keys(NEXT_PIN).map((g) => [g, "refuse"]));
+    const f = fold(withAction(all));
+    const g = fold(foldData());
+    for (const w of [
+      "a\u00ADb",
+      "a\u202Eb",
+      "a\u{E0067}b",
+      "a\u0080b",
+      `\u{1F3F4}\u200B${ENGLAND_TAGS}`,
+    ])
+      expect(f(w)).toEqual(g(w));
   });
 
-  it('{ action: "remove" }: the group\'s characters are removed; the members of refuse stay refused', () => {
-    const f = fold(
-      withInvisibles({ action: "remove", ranges: INVISIBLES, refuse: [[0x200b, 0x200b]] }),
-    );
+  it("the next pin's actions: bidi controls, invisibles and stray tag characters are dropped", () => {
+    const f = fold(withAction(NEXT_PIN));
     expect(f("a\u00ADb")).toEqual({ ok: true, word: "ab" });
-    expect(f("a\u2060\u2064b\uFEFF")).toEqual({ ok: true, word: "ab" });
-    expect(f("a\u200Bb")).toEqual({ ok: false, rule: "invisible" });
-    // the other groups keep refusing
-    expect(f("a\u202Eb")).toEqual({ ok: false, rule: "bidi-control" });
-    // a removed character's removal is judged with the rest: a joiner it leaves out of context goes too
+    expect(f("a\u200Bb\uFEFF")).toEqual({ ok: true, word: "ab" });
+    expect(f("ab\u202Ec")).toEqual({ ok: true, word: "abc" });
+    expect(f("a\u{E0067}b")).toEqual({ ok: true, word: "ab" });
+    expect(f("a\u0080b")).toEqual({ ok: true, word: "a\u0080b" }); // refusing, kept by the mapping: checkWord's
+    // a flag stays whole; a character typed inside it takes it apart (flags are found in the word as typed)
+    expect(f(`\u{1F3F4}${ENGLAND_TAGS}`)).toEqual({ ok: true, word: `\u{1F3F4}${ENGLAND_TAGS}` });
+    expect(f(`\u{1F3F4}\u200B${ENGLAND_TAGS}`)).toEqual({ ok: true, word: "\u{1F3F4}" });
+    // a dropped character is judged with the rest: the joiner beside it is still between two pictographs
     expect(f("\u{1F469}\u00AD\u200D\u{1F4BB}")).toEqual({
       ok: true,
       word: "\u{1F469}\u200D\u{1F4BB}",
     });
+    // nothing left: the empty word, which checkWord refuses (code 1)
+    expect(f("\u200B\u200B")).toEqual({ ok: true, word: "" });
+    expect(code("")).toBe(1);
   });
 
-  it("a group of another shape is INVARIANT", () => {
-    for (const g of [
-      { action: "drop", ranges: INVISIBLES },
-      { action: "remove" },
-      { action: "remove", ranges: INVISIBLES, refuse: [[0x41, 0x41]] }, // a refused member outside the group
-      { action: "remove", ranges: INVISIBLES, why: "x" },
+  it("another shape is INVARIANT", () => {
+    for (const a of [
+      { ...NEXT_PIN, controls: "drop" },
+      { ...NEXT_PIN, emoji: "refuse" },
+      { bidiControls: "remove" }, // every group must be named
+      ["remove"],
       "remove",
       null,
     ])
-      expect(() => loadFoldData(withInvisibles(g)), JSON.stringify(g)).toThrow(
+      expect(() => loadFoldData(withAction(a)), JSON.stringify(a)).toThrow(
         expect.objectContaining({ code: "INVARIANT" }),
       );
+  });
+
+  it("a never group is ranges only", () => {
+    const d = foldData();
+    const bad = {
+      ...d,
+      never: { ...d.never, invisibles: { action: "remove", ranges: d.never.invisibles } },
+    };
+    expect(() => loadFoldData(bad)).toThrow(expect.objectContaining({ code: "INVARIANT" }));
+  });
+
+  it("emojiPresentation (the next pin) is admitted, as ranges", () => {
+    const d = foldData();
+    expect(() => loadFoldData({ ...d, emojiPresentation: [[0x231a, 0x231b]] })).not.toThrow();
+    expect(() => loadFoldData({ ...d, emojiPresentation: [[0x231b, 0x231a]] })).toThrow(
+      expect.objectContaining({ code: "INVARIANT" }),
+    );
+  });
+});
+
+describe("what the fold can't cure is left for checkWord (the chain's code)", () => {
+  const f = fold(foldData());
+  it("a scalar of the word table left after the mapping: code 7", () => {
+    expect(f("a\u20ACb")).toEqual({ ok: true, word: "a\u20ACb" }); // a euro sign
+    expect(code("a\u20ACb")).toBe(7);
+    expect(f("a\uE000b")).toEqual({ ok: true, word: "a\uE000b" }); // private use
+    expect(code("a\uE000b")).toBe(7);
+  });
+  it("nothing left: code 1", () => {
+    expect(f("\u3000")).toEqual({ ok: true, word: "" }); // white space only
+    expect(f("\u2065")).toEqual({ ok: true, word: "" }); // an unassigned Default_Ignorable
+    expect(code("")).toBe(1);
   });
 });
