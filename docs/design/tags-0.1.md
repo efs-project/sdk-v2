@@ -207,9 +207,14 @@
       or the data (`examples/smoke-browser` lists the startup graph and the lazy chunks). An all-ASCII word never
       needs them (the ruled fold is the interim fold there), so an app that never folds anything else never loads
       them;
-    - `foldWord` stays synchronous. A word with a non-ASCII character before the data is loaded is MISUSE
-      `FOLD_NOT_LOADED` (never the interim fold). Every async read and planner that folds with the default fold loads
-      it first, only when a word needs it: the words typed, the words a caller's own fold makes for a write that adds
+    - `foldWord` stays synchronous. Cold (before the data is loaded), a word the chain's grammar admits as it is
+      (`checkWord` ok: `école`, a joined emoji, a flag, a Persian word with U+200C, any word read from the chain or a
+      link the SDK wrote) folds to itself, the warm answer (the fold is the identity on admitted words; PM
+      2026-12-11, `fold-cold.test.ts` holds it cold on every admitted vector word and 5,000 random ones). Any other
+      word with a non-ASCII character (`École`, `Straße`, a heart with U+FE0F, a joiner out of context) before the
+      data is loaded is MISUSE `FOLD_NOT_LOADED` (never the interim fold), and so are `checkStableWord`, `parseLink`
+      and the other sync callers on it. Every async read and planner that folds with the default fold loads
+      it first, only when a word needs it (a non-ASCII word `checkWord` refuses as it is): the words typed, the words a caller's own fold makes for a write that adds
       a statement (their stability check is the default fold's), and words read from the chain (`topicChildren`'s
       `fold` filter); a synchronous caller (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
       `namedKeyForm`, `resolvePropertyKey`) awaits `loadWordFold()` first. `namedKeyForm` refuses `FOLD_NOT_LOADED`

@@ -15,9 +15,13 @@
 //
 // The ruled fold's engine and data (2.5 KB and 41 KB gzipped at 06c8d97; the NFC tables stay in the startup graph,
 // generated/nfc.js) are their own chunk, reached by a dynamic import on first use, never from the main entry's static
-// graph. An all-ASCII word never needs them, so an app that never folds anything else never loads them. foldWord
-// stays synchronous: before the data is loaded, a word with any other character is MISUSE `FOLD_NOT_LOADED` (never
-// the interim fold). The SDK's async reads and planners load it themselves when they meet such a word (foldReady); a
+// graph. An all-ASCII word never needs them, and neither does a word the chain's grammar admits as it is (checkWord, in
+// the startup graph: the fold is the identity on every admitted word, "école", a woman technologist emoji, a flag, a
+// Persian word with U+200C), so an app that only reads stored words and links the SDK wrote never loads them (PM
+// 2026-12-11, the cold fold of admitted words). foldWord stays synchronous: before the data is loaded, any other word
+// with a non-ASCII character ("École", "Straße", a heart with U+FE0F, a joiner out of context) is MISUSE
+// `FOLD_NOT_LOADED` (never the interim fold). The SDK's async reads and planners load it themselves when they meet such
+// a word (foldReady); a
 // sync caller (parseLink, placeId, namedKeyForm, …) awaits loadWordFold() first.
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 // A namespace, read through a plain object (vendoredSource): WORD_FOLD_DATA exists only when the fold data is
@@ -25,6 +29,7 @@ import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import * as generatedInputs from "../generated/inputs.js";
 import type { FoldStep } from "./links.js";
 import { isNfc } from "./nfc.js";
+import { checkWord } from "./word.js";
 import type { WordFold } from "./word-fold.js";
 
 const INTERIM_RULE = "efs-sdk/fold/interim-ascii-1";
@@ -138,16 +143,19 @@ export interface FoldSwitch {
   loaded(): boolean;
   /**
    * What a caller must await before folding these texts with the default fold, or undefined when nothing: the interim
-   * fold, a caller's own fold, no text with a non-ASCII character, or the data already loaded. Each text is a string or
-   * a list (its strings are read; anything else is skipped).
+   * fold, a caller's own fold, no text that needs the data (every non-ASCII text a word the chain's grammar admits as it
+   * is, which the fold leaves as it is), or the data already loaded. Each text is a string or a list (its strings are
+   * read; anything else is skipped).
    */
   ready(fold: FoldStep | null | undefined, ...texts: unknown[]): Promise<void> | undefined;
 }
 
-const hasNonAscii = (v: unknown): boolean =>
+/** A text the ruled fold needs its data for: a non-ASCII word the chain's grammar does not admit as it is. */
+const needsWord = (w: string): boolean => !asciiOnly(w) && !checkWord(w).ok;
+const needsData = (v: unknown): boolean =>
   typeof v === "string"
-    ? !asciiOnly(v)
-    : Array.isArray(v) && v.some((x) => typeof x === "string" && !asciiOnly(x));
+    ? needsWord(v)
+    : Array.isArray(v) && v.some((x) => typeof x === "string" && needsWord(x));
 
 /** @internal The switch over a source of the ruled fold; `null`: the interim fold (no fold data vendored). */
 export function createFoldSwitch(source: WordFoldSource | null): FoldSwitch {
@@ -187,14 +195,17 @@ export function createFoldSwitch(source: WordFoldSource | null): FoldSwitch {
     return loading;
   };
   // An all-ASCII word: the ruled fold is the interim fold there (word-fold.ts header; tested on every vector and on
-  // random strings), so it never needs the data.
+  // random strings), so it never needs the data. A word the chain's grammar admits (checkWord, startup graph): the
+  // ruled fold is the identity there (word-identity.test.ts, fold-cold.test.ts), so it needs no data either.
   const foldWord: FoldStep = (typed) => {
     if (asciiOnly(typed)) return interimFold(typed);
-    if (ruled === null)
+    if (ruled === null) {
+      if (checkWord(typed).ok) return { ok: true, word: typed };
       throw misuse(
         "the word fold (efs/fold/1) is not loaded yet: await loadWordFold() before folding a word with a non-ASCII character",
         { code: "FOLD_NOT_LOADED" },
       );
+    }
     return ruled.foldWord(typed);
   };
   return {
@@ -209,7 +220,7 @@ export function createFoldSwitch(source: WordFoldSource | null): FoldSwitch {
     ready: (fold, ...texts) =>
       (fold === undefined || fold === null || fold === foldWord) &&
       ruled === null &&
-      texts.some(hasNonAscii)
+      texts.some(needsData)
         ? load()
         : undefined,
   };
@@ -228,7 +239,9 @@ export const FOLD_RULE: FoldRule = ACTIVE.rule;
 
 /**
  * Fold one typed word (see the header): the ruled fold, efs/fold/1 ("École" → "école", "Straße" → "strasse"). A word
- * with a non-ASCII character needs the data loaded (loadWordFold): before that it is MISUSE `FOLD_NOT_LOADED`. Its
+ * the chain's grammar admits as it is ("école", a joined emoji, any word read from the chain) folds to itself at any time; any
+ * other word with a non-ASCII character needs the data loaded (loadWordFold): before that it is MISUSE
+ * `FOLD_NOT_LOADED`. Its
  * refusals are the FoldStep rules (a bidi control, invisible or tag character). (Without the fold data in the bundle:
  * the interim fold, which never fails.)
  */

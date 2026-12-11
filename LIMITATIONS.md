@@ -38,8 +38,11 @@ depend on anything in this repository yet.
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97; joined emoji,
   flags and Persian and Indic joiners since the emoji release (contracts cc2411b). Its data is a lazy chunk (about 41
-  KB gzipped, plus the 2.6 KB engine): an app that folds a word with a non-ASCII character synchronously must
-  `await loadWordFold()` first (else MISUSE `FOLD_NOT_LOADED`). `checkWord` never needs it.
+  KB gzipped, plus the 2.6 KB engine). `checkWord` never needs it, and a word it admits as it is folds to itself
+  cold (`école`, a joined emoji, a flag: every word read from the chain). Only a non-ASCII word the grammar refuses
+  as typed (`École`, `Straße`, a heart with U+FE0F, a joiner out of context) needs the data: a synchronous caller
+  (`foldWord`, `checkStableWord`, `parseLink`, `placeId`, `namedKeyForm`) must `await loadWordFold()` first for it
+  (else MISUSE `FOLD_NOT_LOADED`); the async reads and planners load it themselves.
 - **No display helper for emoji yet.** A word never holds U+FE0F, so a heart shows as text-style where a font draws
   it so. The helper that puts U+FE0F back for display (after an emoji without Emoji_Presentation; contracts
   emoji-ids.md §2.4; display only, never an id) waits for the next contracts pin's `emojiPresentation` data; until

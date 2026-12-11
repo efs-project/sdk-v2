@@ -85,10 +85,15 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
     expect(source.calls).toBe(0);
   });
 
-  it("before the data is loaded, a non-ASCII word is MISUSE FOLD_NOT_LOADED: never the interim fold", () => {
+  it("before the data is loaded, a non-ASCII word the grammar refuses is MISUSE FOLD_NOT_LOADED: never the interim fold", () => {
     const sw = createFoldSwitch(ruledSource());
-    for (const f of [() => sw.foldWord("École"), () => sw.checkStableWord("école")])
+    for (const f of [() => sw.foldWord("École"), () => sw.checkStableWord("École")])
       expect(misuseCode(f)).toEqual({ code: "MISUSE", details: { code: "FOLD_NOT_LOADED" } });
+    // A word the grammar admits as it is folds to itself cold (the fold is the identity there: fold-cold.test.ts).
+    expect(sw.foldWord("école")).toEqual({ ok: true, word: "école" });
+    expect(sw.checkStableWord("école")).toEqual({ ok: true });
+    expect(sw.ready(undefined, "école", ["caf\u00E9"])).toBeUndefined();
+    expect(sw.loaded()).toBe(false);
   });
 
   it("ready: loads once for a non-ASCII text under the default fold, and nothing otherwise", async () => {
