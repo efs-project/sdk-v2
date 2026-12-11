@@ -330,7 +330,7 @@ export async function planSetting(
     const want = KEY_VALUE[input.key];
     if (input.value === null || typeof input.value !== "object")
       throw misuse(
-        "planSetting: a value is a TagTarget (a file, revision, folder, topic or address)",
+        "planSetting: a value is a TagTarget (a file, revision, folder, topic, record or address)",
       );
     const kind = (input.value as { kind?: unknown }).kind;
     if (want === "file" && kind !== "file")

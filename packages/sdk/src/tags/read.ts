@@ -75,11 +75,20 @@ export type Decider =
 
 /**
  * What a row's thing is, at the page's block. A record is a "folder" (files-directory/1), a "revision" (files-root/1 or
- * files-child/1), a "topic" (topic/1 or topic-word/1) or "other" (any other Type, named in `typeId`). A padded address
- * is an "address". A created subject is a "subject": a file, or another app's subject. The exact tier (`kindsExact`)
- * tells those apart: "file" when its creator's HEAD names a Files revision, else "other". Anything else is "other".
+ * files-child/1), a "topic" (topic/1 or topic-word/1) or a "record" (a record of any other Type, named in `typeId`:
+ * another app's record). A padded address is an "address". A created subject is a "subject": a file, or another app's
+ * subject. The exact tier (`kindsExact`) tells those apart: "file" when its creator's HEAD names a Files revision, else
+ * "other". Anything else (no record and no subject has the id) is "other".
  */
-export type ThingKind = "file" | "subject" | "folder" | "revision" | "topic" | "address" | "other";
+export type ThingKind =
+  | "file"
+  | "subject"
+  | "folder"
+  | "revision"
+  | "topic"
+  | "record"
+  | "address"
+  | "other";
 /** @internal */
 export const THING_KINDS: readonly ThingKind[] = [
   "file",
@@ -87,6 +96,7 @@ export const THING_KINDS: readonly ThingKind[] = [
   "folder",
   "revision",
   "topic",
+  "record",
   "address",
   "other",
 ];
@@ -96,7 +106,7 @@ export interface TopicRow {
   thing: Hex;
   /** What the thing is (ThingKind). Without the exact tier a created subject is "subject", never "file". */
   kind: ThingKind;
-  /** The thing's record Type, when it is a record (a folder, a revision, a topic or another record). */
+  /** The thing's record Type, when it is a record (a folder, a revision, a topic or a "record" of another Type). */
   typeId?: Hex;
   /** The topic it was filed under (the place itself, or a topic below it in a roll-up). */
   topic: Hex;
@@ -1023,7 +1033,7 @@ export async function kindsOf(
             ? "revision"
             : topic.has(t)
               ? "topic"
-              : "other";
+              : "record";
       out.set(id, { kind, typeId: t as Hex });
       continue;
     }

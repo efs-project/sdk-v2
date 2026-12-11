@@ -79,7 +79,7 @@ type RawHead = { state: number; strength: number; target: Hex };
  *
  * The thing: 32 bytes of hex (an id, or a padded address), or a target as planTag takes it, which becomes the same
  * word planTag files it under: a FileRef its subject, a RevisionRef its record id, a FolderRef its directory, a topic
- * its id, an address its padded address. So `tagAt(efs, topic, { kind: "file", subject })` reads what planTag with
+ * or a record its id, an address its padded address. So `tagAt(efs, topic, { kind: "file", subject })` reads what planTag with
  * that target wrote.
  *
  * MISUSE (thrown, never a status): a thing that is neither, an empty Lens, or a Lens of more than 64 authors, as in
@@ -96,7 +96,7 @@ export async function tagAt(
   else if (typeof thing === "string" && /^0x[0-9a-fA-F]{64}$/.test(thing)) asked = lower(thing);
   else
     throw misuse(
-      "a thing is 32 bytes of hex (an id, or a padded address), or a target as planTag takes it: a FileRef, RevisionRef, FolderRef, { kind: 'topic', id } or { kind: 'address', address }",
+      "a thing is 32 bytes of hex (an id, or a padded address), or a target as planTag takes it: a FileRef, RevisionRef, FolderRef, { kind: 'topic', id }, { kind: 'record', id } or { kind: 'address', address }",
     );
   const { id, at } = placeId(efs, place, o.fold);
   checkViewLensAt(o.lens, at, "tagAt");

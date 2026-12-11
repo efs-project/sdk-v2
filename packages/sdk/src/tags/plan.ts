@@ -73,12 +73,17 @@ import {
 
 /** Where a statement is made: a topic by its words (registered as needed), or a home (an address; no record). */
 export type TagPlace = readonly string[] | { kind: "home"; address: Address };
-/** What a statement is about: any existing record or subject, or an address. */
+/**
+ * What a statement is about: any existing record or subject, or an address. `record` is any record by its id, of any
+ * Type (another app's record, say), checked to exist like a revision, folder or topic; it reads back as kind "record"
+ * with its Type id (or as "folder", "revision" or "topic" when it is one of those).
+ */
 export type TagTarget =
   | FileRef
   | RevisionRef
   | FolderRef
   | { kind: "topic"; id: Hex }
+  | { kind: "record"; id: Hex }
   | { kind: "address"; address: Address };
 
 export interface TagInput {
@@ -198,10 +203,12 @@ export function thingOf(
       return { thing: word(t.directory, "a folder's record id"), proof: "record" };
     case "topic":
       return { thing: word(t.id, "a topic id"), proof: "record" };
+    case "record":
+      return { thing: word(t.id, "a record id"), proof: "record" };
     case "address":
       return { thing: homeId(t.address), proof: "address" };
     default:
-      throw misuse(`${at} is not a file, revision, folder, topic or address`, details);
+      throw misuse(`${at} is not a file, revision, folder, topic, record or address`, details);
   }
 }
 

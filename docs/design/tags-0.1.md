@@ -17,8 +17,9 @@
 >   limits per page (rows wanted, entries read); repeats removed by thing across calls and pages (`dedup`); per-call
 >   bounds from the gas model's `reads` section;
 > - row kinds: every `topicItems` row says what its thing is at the page's block (`kind`, and `typeId` for a record).
->   A record is a `folder`, a `revision`, a `topic` (a word page or a path record) or `other` (its Type in `typeId`);
->   a padded address is an `address` (free); a created subject is a `subject`. That costs one batched round trip a
+>   A record is a `folder`, a `revision`, a `topic` (a word page or a path record) or a `record` (a record of any
+>   other Type, another app's: its Type in `typeId`; it was `other` before 2026-12-10); a padded address is an
+>   `address` (free); a created subject is a `subject`; an id no record or subject has is `other`. That costs one batched round trip a
 >   page (`records` and `subjectInfo`). A subject is a file or another app's subject, so it is never called `file`
 >   without the exact tier (`kindsExact`): its creator's HEAD and the record that HEAD names, two more round trips,
 >   give `file` for a Files revision and `other` for anything else. A `kinds` filter is applied by the SDK per call:
@@ -83,7 +84,7 @@
 >   deciding yes checked to name the thing. `tagsOf` stays the unfiltered list;
 > - `tagAt(place, thing, { lens })`: one (place, thing) under a Lens ("is this nsfw under my Lens?"): every Lens
 >   author's head at the TAG position in one call at one block, by the same law. The thing is 32 bytes of hex or a
->   target as `planTag` takes it (a FileRef, RevisionRef, FolderRef, topic or address), mapped to the same word
+>   target as `planTag` takes it (a FileRef, RevisionRef, FolderRef, topic, record or address), mapped to the same word
 >   `planTag` files it under, so a file tagged by its FileRef is read by the same FileRef. `applies` with the deciding author's
 >   `decider: { author, number }`, and every Lens author's `number` (null with no stance) in Lens order (each `author`
 >   a PrincipalId: `addressOf(author)` gives a key principal's address, `efs.lens.principalOf(address)` makes one). `applies:
@@ -208,7 +209,10 @@ Resolving a topic path is folding and hashing, never a Lens walk. Folder and hom
 planTag(efs, w, { topic: TopicRef | readonly string[]; targets: readonly TagTarget[]; number?: number }, opts)
 planUntag(efs, w, { topic; targets }, opts)  // back to "said nothing" (RELEASE)
 planDeny(efs, w, { topic; targets; number?: number }, opts) // a negative number (default -1)
-type TagTarget = FileRef | RevisionRef | FolderRef | TopicRef | { kind: "address"; address: Address };
+type TagTarget =
+  | FileRef | RevisionRef | FolderRef | TopicRef
+  | { kind: "record"; id: Hex } // any record, of any Type
+  | { kind: "address"; address: Address };
 ```
 
 - **The number on the wire** *(pending contracts)*. The number is 16 bits: -65,536 to 65,535. BIND carries `n` in
@@ -220,7 +224,11 @@ type TagTarget = FileRef | RevisionRef | FolderRef | TopicRef | { kind: "address
   another positive is a rebind, and a negative to another negative is another UNBIND. A first statement may be
   negative (a denial on its own).
 - **Targets.** Any existing record or subject, of any Type, other apps' Types included. In particular: a file, or one
-  revision of it (for claims about content that an edit could change), a folder, a topic, or an address. An address
+  revision of it (for claims about content that an edit could change), a folder, a topic, or an address. Another
+  app's record is `{ kind: "record", id }`: any record by its id, checked to exist like a revision, folder or topic
+  (one `records` read in the planner's batch; none is TARGET_ABSENT), filed under its id, and read back by its kind at
+  the block read (`record` with its `typeId`, or `folder`, `revision` or `topic` when it is one of those). Before it,
+  an app tagged its record through the `folder` kind, which checks only that the record exists. An address
   needs no record, including one that has never transacted. An address target is refused only for a file's current
   version (HEAD) and for a folder entry (FOLDER), where the Files readers can't serve it: the chain refuses it there
   with a named error, and the planners refuse it first (MISUSE). TAG allows it, and other apps' purposes are not
