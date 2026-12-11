@@ -62,6 +62,26 @@ against stubbed reads) and runs on a fixture chain in the SDK's integration suit
 builds: `node tools/release-dry-run.mjs --compare <other-.packs-dir>`. The CI workflow
 `release-dry-run.yml` does both on separate runners. Nothing is published.
 
+## Live send check (owner only)
+
+`tools/send-check.mjs` checks, by hand, that a chain's node accepts a transaction signed the way the SDK signs a local
+account's send (type 2; max fee = the latest base fee, doubled unless `--fixed-base-fee` says the chain's fee is fixed,
+plus the node's `eth_maxPriorityFeePerGas`), and records what the node reports back for a type 2 contract call: one
+zero-value call of Multicall3's `getBlockNumber()`, about 22,400 gas. It reuses the SDK's endpoint pool, estimate, gas
+limit rule, fee step, receipt wait and finalized-block read from `packages/sdk/dist` (build it first).
+
+**Pointed at a live network, it spends real funds. Only the project owner runs it, with his own key file; no agent,
+CI job or other tool does.** Without `--send --i-understand-this-is-a-live-network` it is a dry run: every read, the
+fees and the estimate, printed, and nothing signed. No chain id is built in (`--chain-id` must match the node's), the
+key is read only from `--key-file` (yours, mode 600) and never printed or recorded, and a send asks for the chain id to
+be typed (or `--yes`). It waits for the receipt and then for the finalized block, and writes a JSON record (`--out`).
+Exit codes: 0 sent, mined with status 1 and final; 1 failure or refusal; 2 usage; 3 sent but not final in time.
+
+```sh
+node tools/send-check.mjs --rpc <url> --chain-id <n> --key-file ~/.config/efs/<name>.key [--fixed-base-fee <wei>]
+node --test tools/send-check.test.mjs   # its tests: local anvil only (ports 18931, 18932), never a live network
+```
+
 ## Changesets
 
 Changesets is configured, but changesets are **not required** on pull requests until
