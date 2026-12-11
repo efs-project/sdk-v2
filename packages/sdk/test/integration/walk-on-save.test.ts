@@ -26,7 +26,7 @@ import type { PathRef } from "../../src/files/folders.ts";
 import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
-import { planFolderMark } from "../../src/tags/marks.ts";
+import { planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
 import { planDeny, planTag } from "../../src/tags/plan.ts";
 import { ROOT_PLACE, SUBFOLDER, type SubfolderRow, subFolders } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
@@ -348,6 +348,58 @@ describe("the walk in planCreateFile (fixture)", () => {
     );
     expect(p.review).toMatchObject({ walk: "NONE", marks: [] });
     expect(marksIn(p)).toEqual([]);
+  });
+});
+
+describe("the walk at depth: never a new limit (fixture)", () => {
+  it("a second save 130 levels deep plans: the levels nearest the data are guarded as the read set allows, the rest listed unguarded", async () => {
+    const words = Array.from({ length: 130 }, (_, i) => `wsd${i}`);
+    await run(
+      wa,
+      planCreateFile(efs, wa, { folder: path(...words), name: "a.txt", content: text("a\n") }),
+    );
+    const cap = efs.deployment.limits.maxReadSetPositions ?? 128;
+    const levels = words.map((_, k) => words.slice(0, k + 1));
+    const at = (w: readonly string[]) =>
+      positionKey(SUBFOLDER, id(w.slice(0, -1)), id(w)).toLowerCase();
+    const check = (p: {
+      parts: readonly { guard?: readonly { position: Hex }[] }[];
+      review: { unguarded: readonly { words: readonly string[] }[] };
+    }) => {
+      const guarded = new Set<string>();
+      for (const x of p.parts) {
+        const named = new Set((x.guard ?? []).map((g) => g.position.toLowerCase()));
+        expect(named.size).toBeLessThanOrEqual(cap);
+        for (const n of named) guarded.add(n);
+      }
+      const off = p.review.unguarded.map((u) => u.words.join("/"));
+      expect(off.length).toBeGreaterThan(0);
+      // the unguarded are the levels farthest from the data (the top), and every level is one or the other
+      expect(off).toEqual(levels.slice(0, off.length).map((w) => w.join("/")));
+      for (const w of levels.slice(off.length)) expect(guarded.has(at(w)), w.join("/")).toBe(true);
+    };
+    const f = planned(
+      await planCreateFile(efs, wa, {
+        folder: path(...words),
+        name: "b.txt",
+        content: text("b\n"),
+      }),
+    );
+    expect(f.review).toMatchObject({ walk: "WALKED", marks: [] });
+    check(f);
+    expect((await wa.runSequence(f.parts)).state).toBe("COMPLETE");
+    const g = planned(
+      await planTag(efs, wa, {
+        topic: words,
+        targets: [{ kind: "address", address: ben.address }],
+      }),
+    );
+    check(g);
+    expect((await wa.runSequence(g.parts)).state).toBe("COMPLETE");
+    // A new folder one level below relies on all 130 too (the levels above, beside its own pin).
+    const n = planned(await planNewFolder(efs, wa, { path: [...words, "wsdx"] }));
+    check(n);
+    expect((await wa.runSequence(n.parts)).state).toBe("COMPLETE");
   });
 });
 

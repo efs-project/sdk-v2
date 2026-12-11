@@ -67,15 +67,19 @@ import {
   wordPageId,
 } from "./topics.js";
 import {
+  capDecisions,
   carryDecisions,
   isWalkMark,
   NO_WALK,
+  readSetRoom,
   splitWalkFirst,
+  unguardedAt,
   type Walk,
   type WalkLevelRef,
   type WalkReview,
   type WalkState,
   walkAt,
+  walkLevelAt,
   walkMarkEffect,
   walkRegisterEffect,
   walkReview,
@@ -713,7 +717,15 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const data = carryDecisions(statements, 0, walk);
+  // The levels relied on ride on the first statement, as many as its read set has room for beside the statement's own
+  // head (never a refusal for depth): the nearest the topic first; the rest are named unguarded.
+  const capped = capDecisions(
+    walk.decisions,
+    (g) => walkLevelAt(walk, g.position)?.words.length ?? 0,
+    readSetRoom(d.limits) -
+      new Set((statements[0]?.guard ?? []).map((g) => lower(g.position))).size,
+  );
+  const data = carryDecisions(statements, 0, { decisions: capped.kept });
   const walking = walk.actions.length > 0;
   const split = splitWalkFirst(
     walking ? [...registration, ...walk.actions] : [],
@@ -801,7 +813,13 @@ async function plan(
     newTopics,
     records: registration.length,
     statements: reviews,
-    ...walkReview(walkState, walk),
+    ...walkReview(walkState, {
+      ...walk,
+      unguarded: [
+        ...walk.unguarded,
+        ...unguardedAt(walk, new Set(capped.dropped.map((g) => lower(g.position)))),
+      ],
+    }),
     parts: total,
     stages: parts.map(partStage),
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },

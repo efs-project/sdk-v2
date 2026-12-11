@@ -60,13 +60,17 @@ import {
   wordPageId,
 } from "../tags/topics.js";
 import {
+  capDecisions,
   NO_WALK,
+  readSetRoom,
   splitWalkFirst,
+  unguardedAt,
   type Walk,
   type WalkLevelRef,
   type WalkReview,
   type WalkState,
   walkAt,
+  walkLevelAt,
   walkMarkEffect,
   walkRegisterEffect,
   walkReview,
@@ -965,7 +969,10 @@ async function toParts<R extends FolderReviewBase>(
         gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
         records: recordsCount,
       },
-      walkReview(walked?.state ?? "NONE", walk),
+      walkReview(walked?.state ?? "NONE", {
+        ...walk,
+        unguarded: [...walk.unguarded, ...split.unguarded],
+      }),
     ),
     basis,
   };
@@ -985,8 +992,11 @@ function withOwnDecisions(
   walk: Walk,
   swap: (old: PlannedAction, next: PlannedAction) => void,
   o: SplitOptions,
-): { ok: true; parts: SplitPart[] } | { ok: false; reason: Reason } {
-  if (walk.decisions.length === 0) return { ok: true, parts: [...parts] };
+): { ok: true; parts: SplitPart[]; unguarded: WalkLevelRef[] } | { ok: false; reason: Reason } {
+  if (walk.decisions.length === 0) return { ok: true, parts: [...parts], unguarded: [] };
+  const room = readSetRoom(o.limits);
+  const depth = (g: GuardHead) => walkLevelAt(walk, g.position)?.words.length ?? 0;
+  const dropped = new Set<string>();
   const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
   const levelOf = new Map(walk.levels.map((l) => [lower(l.child), l]));
   /** The decision heads of the levels above (and at) a folder, top level down. */
@@ -1013,8 +1023,13 @@ function withOwnDecisions(
         if (decisionAt.has(lower(g.position))) carried.add(lower(g.position));
     if (need.size === 0) return null;
     for (const k of need.keys()) carried.add(k);
+    // Never refused for depth: as many as the read set has room for beside what the part guards already, nearest the
+    // data first; the rest go unguarded (named in the review).
+    const { kept, dropped: off } = capDecisions([...need.values()], depth, room - have.size);
+    for (const g of off) dropped.add(lower(g.position));
+    if (kept.length === 0) return null;
     const carrier = list[at] as PlannedAction;
-    const next: PlannedAction = { ...carrier, guard: [...(carrier.guard ?? []), ...need.values()] };
+    const next: PlannedAction = { ...carrier, guard: [...(carrier.guard ?? []), ...kept] };
     swap(carrier, next);
     return list.map((a, i) => (i === at ? next : a));
   };
@@ -1038,7 +1053,7 @@ function withOwnDecisions(
   }
   if (carried.size !== decisionAt.size)
     throw new EfsFault("INVARIANT", "a walk's decision heads with no entry to ride on");
-  return { ok: true, parts: out };
+  return { ok: true, parts: out, unguarded: unguardedAt(walk, dropped) };
 }
 
 /** Pin, read and plan on one endpoint, at one basis. */

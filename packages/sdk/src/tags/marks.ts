@@ -62,7 +62,15 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
-import { NO_WALK, planWalk, type Walk, type WalkLevel, type WalkState } from "./walk.js";
+import {
+  capDecisions,
+  NO_WALK,
+  planWalk,
+  readSetRoom,
+  type Walk,
+  type WalkLevel,
+  type WalkState,
+} from "./walk.js";
 
 const word32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const mark = (
@@ -569,21 +577,29 @@ async function plan(
     : [];
   // The walk's marks first, top down; the levels it relied on join the folder's on the last statement.
   const all: PlannedAction[] = [...walk.actions, ...plannedStatements];
-  const lastGuard = [...walk.decisions, ...reliedGuard];
+  // As many as the last statement's read set has room for beside its own head, nearest the folder first: never a
+  // refusal for depth (no artificial limits); the rest are named in `unguarded`.
+  const depthAt = new Map(levels.map((l, k) => [positions[k] as string, l.words.length]));
+  const last = all[all.length - 1];
+  const capped = capDecisions(
+    [...walk.decisions, ...reliedGuard],
+    (h) => depthAt.get(lower(h.position)) ?? 0,
+    readSetRoom(d.limits) - new Set((last?.guard ?? []).map((h) => lower(h.position))).size,
+  );
+  const lastGuard = capped.kept;
   const planned: PlannedAction[] = all.map((p, i) =>
     i === all.length - 1 && lastGuard.length
       ? { ...p, guard: [...(p.guard ?? []), ...lastGuard] }
       : p,
   );
+  const off = new Set<string>(capped.dropped.map((h) => lower(h.position)));
+  const refAt = (k: number) => ({
+    words: levels[k]?.words as string[],
+    id: levels[k]?.child as TopicId,
+  });
   const unguarded = guard.on
-    ? []
-    : [
-        ...walk.unguarded,
-        ...relied.map((k) => ({
-          words: levels[k]?.words as string[],
-          id: levels[k]?.child as TopicId,
-        })),
-      ];
+    ? levels.flatMap((_, k) => (off.has(positions[k] as string) ? [refAt(k)] : []))
+    : [...walk.unguarded, ...relied.map(refAt)];
 
   // ---- parts: registration first, then the marks top down (the folder's own last)
   const g = await checkedGasSetup(efs, o);

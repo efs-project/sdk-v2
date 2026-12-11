@@ -44,6 +44,7 @@ import {
   writtenTerm,
 } from "../files/guardheads.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
+import { GAS_PLANNING } from "../generated/gas.js";
 import { bindingKey, positionKey } from "../protocol/keys.js";
 import { headConsistent, headState } from "../protocol/status.js";
 import { isMarkOf } from "./markOf.js";
@@ -406,6 +407,44 @@ export function carryDecisions(
   out[carrier] = { ...a, guard: [...(a.guard ?? []), ...w.decisions] };
   return out;
 }
+
+/**
+ * How many positions one publication's read set may name for one principal (every walk guard is the author's): the
+ * deployment's maxReadSetPositions, and maxReadCount over one principal, else the vendored release's.
+ */
+export function readSetRoom(l: { maxReadSetPositions?: number; maxReadCount?: number }): number {
+  return Math.min(
+    l.maxReadSetPositions ?? GAS_PLANNING.limits.maxReadSetPositions,
+    l.maxReadCount ?? GAS_PLANNING.limits.maxReadCount,
+  );
+}
+
+/**
+ * The decision heads one publication can carry beside the positions it already guards (`room`): never a refusal for
+ * depth (no artificial limits). The levels nearest the data (the deepest) are kept; the rest are dropped, for the
+ * review's `unguarded`. Order is kept within each list.
+ */
+export function capDecisions<T extends { position: Hex }>(
+  heads: readonly T[],
+  depthOf: (h: T) => number,
+  room: number,
+): { kept: T[]; dropped: T[] } {
+  if (heads.length <= room) return { kept: [...heads], dropped: [] };
+  const keep = new Set(
+    [...heads].sort((a, b) => depthOf(b) - depthOf(a)).slice(0, Math.max(0, room)),
+  );
+  return { kept: heads.filter((h) => keep.has(h)), dropped: heads.filter((h) => !keep.has(h)) };
+}
+
+/** A walk level by its mark position (a decision head's), for depth and the review. */
+export const walkLevelAt = (w: Pick<Walk, "levels">, position: Hex): WalkLevel | undefined =>
+  w.levels.find((l) => lower(l.position) === lower(position));
+
+/** The walk's levels whose decision heads at `positions` went unguarded, top level down, each once. */
+export const unguardedAt = (
+  w: Pick<Walk, "levels">,
+  positions: ReadonlySet<string>,
+): WalkLevelRef[] => w.levels.filter((l) => positions.has(lower(l.position))).map(refOf);
 
 /**
  * §7.2 step 6: the walk's actions (the path's registration, then the marks) and the data's, in publications. All in
