@@ -691,14 +691,21 @@ a client never composes it:
   `LedgerViews.heads(ledger, keys)` and `key = Keys.binding(author, position)`, in calls of at most the deployment's
   `limits.maxReadIds` keys (read from the document, never assumed). Never through a Lens reader: it gives no revision
   for a released head. A head state above 3 stops the plan (`UNKNOWN`, `NOT_YET_DECIDABLE`), writing nothing.
+  `planNewFolder` walks the heads it already reads for every level of the folder's chain (one `headsAt` batch at its
+  block, with their snapshots), through the same pure step (`planWalk`). The walk is read before any refusal, so a
+  REFUSED file, folder or tag save that walks still carries `hiddenAbove` (absent when the save does not walk; a pure
+  input MISUSE is thrown before any read and carries none).
 - **Each level.** Never set or released: a folder mark of number 0 (BIND, strength 0) expecting the head's revision.
   A yes for the child (target kind record, target the child): nothing, whatever its number. A yes for anything else
-  is no folder mark of the child: re-bound with 0 at its own revision. The author's own "not this": nothing, listed in
+  is no folder mark of the child: re-bound with 0 at its own revision. That test is one rule for every folder-mark
+  writer, the walk and the cascade (`isMarkOf`, `src/tags/markOf.ts`). The author's own "not this": nothing, listed in
   `review.hiddenAbove` (only the person may unhide). The walk never stops at the first level already shown.
 - **Guards.** A guarded plan guards each head it writes (written term) and each level it relied on without writing
-  (a yes, a "not this") as a decision head (read term), carried on the action that places the data (the first entry
-  bind, or the first tag statement), so the data lands only while those levels still show it. An unguarded plan lists
-  those levels in `review.unguarded`.
+  (a yes, a "not this") as a decision head (read term), so the data lands only while those levels still show it. A
+  tag carries them on its first statement; a folder save on each part that places data, on that part's first entry
+  bind: the levels above that part's own entries, so a later part of a multi-part move is guarded as the first is (a
+  part its new guard no longer fits is cut again). `planNewFolder` carries them with its own relied-on heads on its
+  last statement. An unguarded plan lists those levels in `review.unguarded`.
 - **Order (§7.7, §7.2 steps 5 and 6).** The path's registration first, then the folder marks top level down, then the
   data, in one publication when it fits one. When it does not, the walk goes first in parts of its own (the
   registration moves with it) and the data last, so a save that stops halfway leaves shown folders with nothing in
