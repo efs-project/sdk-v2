@@ -22,8 +22,11 @@ const FAILED = { status: "0x0", blockNumber: "0x12", gasUsed: "0xb000" };
 
 type Answer = object | null | "error";
 
-/** An Efs on chain 31337 whose one endpoint answers receipt reads from `receipts` in turn (the last one repeats). */
-function endpoint(receipts: Answer[] = [MINED]) {
+/**
+ * An Efs on chain 31337 whose one endpoint answers receipt reads from `receipts` in turn (the last one repeats).
+ * `onRead` runs at each receipt read, before it is answered (the read's number, from 1).
+ */
+function endpoint(receipts: Answer[] = [MINED], onRead?: (n: number) => void) {
   const deployment = {
     ...JSON.parse(
       readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -37,6 +40,7 @@ function endpoint(receipts: Answer[] = [MINED]) {
     if (m.method === "eth_chainId") return ok("0x7a69");
     if (m.method === "eth_getTransactionReceipt") {
       reads.push(m.params);
+      onRead?.(reads.length);
       const a = receipts[Math.min(reads.length - 1, receipts.length - 1)];
       return a === "error" ? no : ok(a);
     }
@@ -138,7 +142,7 @@ describe("sendPlainCall: the one send both biomapper calls share", () => {
     expect(reads).toEqual([[TX]]);
   });
 
-  it("REVERTED: a receipt whose status is not 0x1, with its block and no gas", async () => {
+  it("REVERTED: a receipt whose status is 0x0, with its block and no gas", async () => {
     const { efs } = endpoint([FAILED]);
     expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1 })).toEqual({
       status: "REVERTED",
@@ -230,6 +234,101 @@ describe("sendPlainCall: the one send both biomapper calls share", () => {
   });
 });
 
+describe("sendPlainCall: an abort once the wallet has answered a hash is SUBMITTED with that hash", () => {
+  it("aborted while the wallet sends: SUBMITTED with the hash, no exception, no receipt read", async () => {
+    const { efs, reads } = endpoint([MINED]);
+    const ac = new AbortController();
+    const w = wallet({
+      send: () => {
+        ac.abort();
+        return TX;
+      },
+    });
+    expect(await sendPlainCall(efs, w, fields, "sendX", { signal: ac.signal, pollMs: 1 })).toEqual({
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+    expect(w.sent).toHaveLength(1);
+    expect(reads).toEqual([]);
+  });
+
+  it("aborted during a receipt read: SUBMITTED with the hash, no exception", async () => {
+    const ac = new AbortController();
+    const { efs, reads } = endpoint([null], () => ac.abort());
+    expect(
+      await sendPlainCall(efs, wallet(), fields, "sendX", { signal: ac.signal, pollMs: 1 }),
+    ).toEqual({ status: "SUBMITTED", txHash: TX });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("aborted during the wait between reads: ends the wait at once, SUBMITTED with the hash", async () => {
+    const ac = new AbortController();
+    const { efs, reads } = endpoint([null], () => setTimeout(() => ac.abort(), 20));
+    const started = Date.now();
+    expect(
+      await sendPlainCall(efs, wallet(), fields, "sendX", {
+        signal: ac.signal,
+        pollMs: 60_000,
+        waitMs: 120_000,
+      }),
+    ).toEqual({ status: "SUBMITTED", txHash: TX });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(reads).toHaveLength(1);
+  });
+
+  it("aborted before the wallet is asked: the wallet is still asked and sends (as before), then SUBMITTED with the hash", async () => {
+    const { efs, reads } = endpoint([MINED]);
+    const ac = new AbortController();
+    ac.abort();
+    const w = wallet();
+    expect(await sendPlainCall(efs, w, fields, "sendX", { signal: ac.signal, pollMs: 1 })).toEqual({
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+    expect(w.asked).toEqual(["eth_chainId", "eth_accounts", "eth_sendTransaction"]);
+    expect(reads).toEqual([]);
+  });
+
+  it("aborted, then the wallet refuses: NOT_SENT as before", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    expect(
+      await sendPlainCall(endpoint().efs, wallet({ send: rejected }), fields, "sendX", {
+        signal: ac.signal,
+      }),
+    ).toEqual({ status: "NOT_SENT", reason: expect.objectContaining({ code: "USER_REJECTED" }) });
+  });
+});
+
+describe("sendPlainCall: a receipt without a status or a block number is AMBIGUOUS, never REVERTED or block 0", () => {
+  const ambiguous = (missing: string) => ({
+    status: "AMBIGUOUS",
+    reason: {
+      code: "RPC_ERROR",
+      retry: "after-reconcile",
+      detail: `the receipt for ${TX} has no ${missing}: check before sending again`,
+    },
+  });
+  it.each([
+    ["no status", { blockNumber: "0x11", gasUsed: "0xa000" }, "status"],
+    ["a null status", { status: null, blockNumber: "0x11", gasUsed: "0xa000" }, "status"],
+    ["a status neither 0x0 nor 0x1", { status: "0x2", blockNumber: "0x11" }, "status"],
+    ["a mined status and no block number", { status: "0x1", gasUsed: "0xa000" }, "block number"],
+    [
+      "a failed status and a null block number",
+      { status: "0x0", blockNumber: null },
+      "block number",
+    ],
+    ["neither", { gasUsed: "0xa000" }, "status or block number"],
+  ])("%s", async (_name, receipt, missing) => {
+    const { efs, reads } = endpoint([receipt]);
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1 })).toEqual(
+      ambiguous(missing),
+    );
+    expect(reads).toHaveLength(1);
+  });
+});
+
 // The two public sends, pinned result by result: the same outcomes under their own kind, nothing added or dropped.
 const callers = [
   {
@@ -300,6 +399,41 @@ describe.each(callers)("$name: the shared send under its own kind", (c) => {
       status: "NOT_SENT",
       reason: expect.objectContaining({ code: "WALLET_MISMATCH" }),
     });
+  });
+
+  it("an abort once the wallet answered: SUBMITTED with the hash, no exception, after the send or in the wait", async () => {
+    const ac = new AbortController();
+    expect(
+      await c.send(
+        endpoint().efs,
+        wallet({
+          send: () => {
+            ac.abort();
+            return TX;
+          },
+        }),
+        { signal: ac.signal },
+      ),
+    ).toEqual({ kind: c.kind, status: "SUBMITTED", txHash: TX });
+    const later = new AbortController();
+    const started = Date.now();
+    expect(
+      await c.send(endpoint([null], () => setTimeout(() => later.abort(), 20)).efs, wallet(), {
+        signal: later.signal,
+        pollMs: 60_000,
+        waitMs: 120_000,
+      }),
+    ).toEqual({ kind: c.kind, status: "SUBMITTED", txHash: TX });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  it("a receipt with no status, or no block number: AMBIGUOUS", async () => {
+    for (const receipt of [{ blockNumber: "0x11" }, { status: "0x0" }])
+      expect(await c.send(endpoint([receipt]).efs, wallet(), { pollMs: 1 })).toEqual({
+        kind: c.kind,
+        status: "AMBIGUOUS",
+        reason: expect.objectContaining({ code: "RPC_ERROR", retry: "after-reconcile" }),
+      });
   });
 
   it("MISUSE for another plan, and for another chain without a reader, in its own words", async () => {

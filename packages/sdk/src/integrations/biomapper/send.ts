@@ -6,14 +6,20 @@
 // It asks the wallet its chain and account first (on another, NOT_SENT WALLET_MISMATCH, nothing sent), sends the
 // plan's call as planned, then reads the receipt through the endpoints of the plan's chain until `waitMs` runs out:
 // COMMITTED or REVERTED from the receipt, SUBMITTED with none in the wait. A send that failed without the wallet
-// saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first.
+// saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first. So is a receipt
+// without a status or a block number: never read as REVERTED, never as block 0.
+//
+// The caller's signal (PM 2026-12-11) never reaches the wallet: an abort before the wallet answers changes nothing
+// there, and a wallet that refuses is NOT_SENT as ever. Once the wallet has answered a hash, an abort ends the
+// receipt wait, a read or the pause between reads, at once and returns SUBMITTED with that hash, never an exception:
+// the call may be in a block, and the hash is how to find out.
 import { classifyWalletError, walletMismatch } from "../../actions/send.js";
-import { onEndpoint } from "../../chain/pool.js";
+import { onEndpoint, type PoolResult } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
-import { type CallOpts, type Reason, reason } from "../../core/errors.js";
+import { type AbortSignalLike, type CallOpts, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, quantityOf } from "../../core/hex.js";
-import { setTimer } from "../../core/platform.js";
+import { clearTimer, setTimer } from "../../core/platform.js";
 import { type CountReader, sideOf } from "./count.js";
 
 /** @internal The fields of a planned plain call the send uses (a VotePlan or a TestAllowPlan). */
@@ -45,7 +51,45 @@ export type PlainSendOutcome =
   | { status: "NOT_SENT"; reason: Reason }
   | { status: "AMBIGUOUS"; reason: Reason };
 
-const wait = (ms: number) => new Promise<void>((res) => setTimer(res, ms));
+/** Wait `ms`, or until `signal` aborts, whichever is first. */
+function pause(ms: number, signal: AbortSignalLike | undefined): Promise<void> {
+  return new Promise<void>((res) => {
+    if (signal?.aborted) return res();
+    const done = () => {
+      clearTimer(timer);
+      signal?.removeEventListener("abort", done);
+      res();
+    };
+    const timer = setTimer(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** The receipt fields read, as the node gave them (checked before use). */
+type Receipt = { status?: unknown; blockNumber?: unknown; gasUsed?: unknown };
+
+/** The receipt's outcome, or AMBIGUOUS for one without a status (0x0 or 0x1) or a block number. */
+function outcomeOf(txHash: Hex, receipt: Receipt): PlainSendOutcome {
+  const status = quantityOf(receipt.status);
+  const blockNumber = quantityOf(receipt.blockNumber);
+  const known = status === 0n || status === 1n;
+  if (!known || blockNumber === undefined) {
+    const missing = [known ? "" : "status", blockNumber === undefined ? "block number" : ""]
+      .filter(Boolean)
+      .join(" or ");
+    return {
+      status: "AMBIGUOUS",
+      reason: reason(
+        "RPC_ERROR",
+        "after-reconcile",
+        `the receipt for ${txHash} has no ${missing}: check before sending again`,
+      ),
+    };
+  }
+  return status === 1n
+    ? { status: "COMMITTED", txHash, blockNumber, gasUsed: quantityOf(receipt.gasUsed) ?? 0n }
+    : { status: "REVERTED", txHash, blockNumber };
+}
 
 /**
  * @internal Send `plan` through `wallet` and wait for its receipt on the plan's chain: the client's own endpoints, or
@@ -109,35 +153,28 @@ export async function sendPlainCall(
     };
   const deadline = Date.now() + (o.waitMs ?? 120_000);
   for (;;) {
-    const got = await onEndpoint(
-      side.pool,
-      async (s) => {
-        const out = await s.request("eth_getTransactionReceipt", [txHash]);
-        return out.ok
-          ? {
-              ok: true as const,
-              value: out.result as {
-                status?: string;
-                blockNumber?: string;
-                gasUsed?: string;
-              } | null,
-            }
-          : { ok: false as const, retryElsewhere: true, reason: out.reason };
-      },
-      o,
-    );
-    if (got.ok && got.value) {
-      const blockNumber = quantityOf(got.value.blockNumber) ?? 0n;
-      return got.value.status === "0x1"
-        ? {
-            status: "COMMITTED",
-            txHash,
-            blockNumber,
-            gasUsed: quantityOf(got.value.gasUsed) ?? 0n,
-          }
-        : { status: "REVERTED", txHash, blockNumber };
+    if (o.signal?.aborted) return { status: "SUBMITTED", txHash };
+    let got: PoolResult<Receipt | null>;
+    try {
+      got = await onEndpoint(
+        side.pool,
+        async (s) => {
+          const out = await s.request("eth_getTransactionReceipt", [txHash]);
+          return out.ok
+            ? {
+                ok: true as const,
+                value: out.result as Receipt | null,
+              }
+            : { ok: false as const, retryElsewhere: true, reason: out.reason };
+        },
+        o,
+      );
+    } catch (e) {
+      if (o.signal?.aborted) return { status: "SUBMITTED", txHash };
+      throw e;
     }
+    if (got.ok && got.value) return outcomeOf(txHash, got.value);
     if (Date.now() >= deadline) return { status: "SUBMITTED", txHash };
-    await wait(o.pollMs ?? 1_000);
+    await pause(o.pollMs ?? 1_000, o.signal);
   }
 }
