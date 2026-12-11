@@ -697,8 +697,10 @@ const noticesField = (n: readonly Reason[]): { notices?: readonly Reason[] } =>
  * ceiling instead, never less, and says so (TIP_OVER_CEILING); a tip up to it is used as asked. Fees whose
  * maxFeePerGas would not fit one word (over 2^256 - 1) are a fault, whatever the ceiling. A fault tries the next
  * endpoint.
+ *
+ * @internal Exported only for tools/send-check.mjs, which signs with these exact fees; no entry point re-exports it.
  */
-function feesFrom(
+export function feesFrom(
   efs: Efs,
   block: RpcOutcome | undefined,
   tip: RpcOutcome | undefined,
