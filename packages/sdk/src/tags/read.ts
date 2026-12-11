@@ -25,6 +25,7 @@ import {
   type LensInput,
   lensArg,
   lensKey,
+  NO_AUTHORS,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -105,8 +106,8 @@ export const THING_KINDS: readonly ThingKind[] = [
 
 export interface TopicRow {
   /**
-   * The row came from everyone, not a Lens author: today the public tier of the Everyone view (decider "public");
-   * from S2, every row that came through the EVERYONE token.
+   * By an author who is not one of the Lens's listed authors, token or no token: the public tier of the Everyone view
+   * (decider "public").
    */
   fromEveryone?: true;
   /** The thing (the position's role): a file's subject, a record id, or a padded address. */
@@ -518,9 +519,10 @@ export async function listing<R>(
   // Resolved in every view, so a wrong shape is MISUSE in Raw too; Raw reads no Lens.
   const split = splitLens(lensArg(efs, o.lens));
   if (view !== "raw") checkLensSize(efs, split.authors.length);
-  // The everyone token: S2 makes the token decide what `view` decides today. Until then, every view answers not-yet
-  // rather than read the Lens's authors alone as if they were everyone.
-  if (split.everyone)
+  // The everyone token: S2 makes the token decide what `view` decides today. Until then, Everyone and Mine answer
+  // not-yet rather than read the Lens's authors alone as if they were everyone. Raw reads no Lens: the token changes
+  // nothing there.
+  if (split.everyone && view !== "raw")
     return {
       kind: "efs.topicPage",
       status: "UNKNOWN",
@@ -530,7 +532,7 @@ export async function listing<R>(
       evidence: { attempts: [], requests: 0 },
     };
   const lensList = view === "raw" ? [] : split.authors;
-  if (view !== "raw" && lensList.length === 0) throw misuse("a Lens names at least one principal");
+  if (view !== "raw" && lensList.length === 0) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const query = keccak256(
     utf8Encode(

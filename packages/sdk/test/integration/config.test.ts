@@ -738,7 +738,9 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
             target: lower(r.found.target),
           },
         };
-      if (r.status === "ABSENT_PROVEN")
+      if (r.status === "ABSENT_PROVEN") {
+        // loadConfig reads at a block (only loadView's token-alone answer has no basis).
+        if (!r.basis) throw new Error("ABSENT_PROVEN with no basis");
         return {
           block: r.basis.blockNumber,
           got:
@@ -746,6 +748,7 @@ describe("the three rules of 2026-11-25 (planning Ideas.md, 'Settings inherit do
               ? { status: "BLOCKED", place: r.blocked.place, author: lower(r.blocked.author) }
               : { status: "ABSENT_PROVEN" },
         };
+      }
       throw new Error(r.status === "UNKNOWN" ? `UNKNOWN: ${r.reason.code}` : "a device value");
     };
     const orders: PrincipalId[][] = [
@@ -1103,12 +1106,13 @@ describe("D2 (PM 2026-12-08): view sources are applied by an explicit call, neve
     expect(vl.notAdded).toEqual(many.slice(max - 2).map((a) => keyPrincipal(a)));
   });
 
-  it("everyone (S1): sources go before the token; a source is never the token; a view is never read through it", async () => {
+  it("everyone: sources go before the token; the token's own count is not an author", async () => {
     const v = await viewAt();
     const vl = applyViewSources(efs, { principals: [E, F, EVERYONE] }, v, [G, hal.address]);
     expect(vl.principals).toEqual([E, F, G, H, EVERYONE]);
     expect(vl.explicit).toEqual([E, F, EVERYONE]);
     expect(vl.added.map((a) => a.principal)).toEqual([G, H]);
+    expect(vl.refused).toBeUndefined();
     // The size counts authors: a full set of sources still leaves the token last.
     const max = efs.deployment.limits.maxLensPrincipals;
     const many = Array.from(
@@ -1118,28 +1122,60 @@ describe("D2 (PM 2026-12-08): view sources are applied by an explicit call, neve
     const full = applyViewSources(efs, [E, F, EVERYONE], v, many);
     expect(full.principals).toHaveLength(max + 1);
     expect(full.principals.at(-1)).toBe(EVERYONE);
-    expect(() => applyViewSources(efs, lens(E, F), v, [G, EVERYONE as never])).toThrow(
-      /never everyone/,
-    );
-    // No sources is no sources, never everyone.
+    // No sources is no sources.
     expect(applyViewSources(efs, lens(E, F), v, []).principals).toEqual([E, F]);
-    // A view is config-like: never read through everyone, and a [] that would mean everyone is refused too.
-    for (const l of [[E, EVERYONE], [EVERYONE], []] as const)
-      await expect(loadView(efs, BAR, { lens: l as never })).rejects.toThrow(
-        /never reads through everyone/,
-      );
   });
 
-  it("everyone (S1): lensAt keeps a base's token last; an empty base is refused, never everyone", async () => {
+  it("everyone: a stored view naming the token is refused as a view, never thrown; the page reads on under the explicit Lens", async () => {
+    // Eve's stored view at foo, as loadView read it; its sources as the client parsed them name the token.
+    const v = await viewAt();
+    for (const explicit of [lens(E, F), { principals: [E, F, EVERYONE] }]) {
+      const vl = applyViewSources(efs, explicit, v, [G, EVERYONE as never]);
+      expect(vl).toMatchObject({
+        kind: "efs.viewLens",
+        principals: explicit.principals,
+        explicit: explicit.principals,
+        added: [],
+        refused: { code: "VIEW_NAMES_EVERYONE", retry: "never" },
+        place: { kind: "path", words: ["nmcfg", "foo"] },
+      });
+      expect(vl.refused?.detail).toMatch(/names everyone as a source/);
+    }
+  });
+
+  it("everyone: a view is read from the Lens's listed authors only; the token alone reads nothing", async () => {
+    const plain = await loadView(efs, BAR, { lens: lens(E, F) });
+    const withToken = await loadView(efs, BAR, { lens: [E, F, EVERYONE] });
+    const { evidence: _a, ...p } = plain;
+    const { evidence: _b, ...w } = withToken;
+    expect(w).toEqual(p); // the same answer at the same block; only the attempts' timings differ
+    expect(withToken.evidence.requests).toBe(plain.evidence.requests);
+    const alone = await loadView(efs, BAR, { lens: [EVERYONE] });
+    expect(alone).toEqual({
+      kind: "efs.config",
+      status: "ABSENT_PROVEN",
+      key: VIEW_KEY,
+      reason: expect.objectContaining({ code: "NO_LISTED_AUTHORS", retry: "never" }),
+      evidence: { attempts: [], requests: 0 },
+    });
+    // An empty list is no one, never everyone (ruling 2).
+    await expect(loadView(efs, BAR, { lens: [] })).rejects.toThrow(
+      /pass \[EVERYONE\] to read everyone/,
+    );
+  });
+
+  it("everyone: lensAt keeps a base's token last; an empty base is no base authors, as on main", async () => {
     const r = await lensAt(efs, BAR, { reader: F, base: [E, EVERYONE], authorities: auth(E) });
     expect(r.status).toBe("PRESENT");
     const ps = r.status === "PRESENT" ? r.lens.principals : [];
     expect(ps[0]).toBe(F);
     expect(ps.at(-1)).toBe(EVERYONE);
     expect(ps.indexOf(E)).toBe(ps.length - 2);
-    await expect(lensAt(efs, BAR, { reader: F, base: [], authorities: auth(E) })).rejects.toThrow(
-      /an empty base/,
-    );
+    const bare = await lensAt(efs, BAR, { reader: F, base: [], authorities: auth(E) });
+    const withE = await lensAt(efs, BAR, { reader: F, base: [E], authorities: auth(E) });
+    if (bare.status !== "PRESENT" || withE.status !== "PRESENT") throw new Error("not read");
+    expect(bare.lens.principals).toEqual(withE.lens.principals.filter((p) => p !== E));
+    expect(bare.lens.principals).not.toContain(EVERYONE);
   });
 
   it("a ViewLens is refused by loadView, loadConfig and lensAt: a source's own view is never read", async () => {

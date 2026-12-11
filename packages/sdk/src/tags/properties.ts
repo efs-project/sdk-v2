@@ -21,7 +21,15 @@
 // bytes (hashed as given) and an exact role id (used as given); every function here takes all three, so a binding
 // written under any spelling can be read, released, replaced and checked.
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  type LensInput,
+  lensArg,
+  NO_AUTHORS,
+  noListedAuthors,
+  splitLens,
+} from "../client.js";
 import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, bytesToHex, type Hex, lower, type PrincipalId } from "../core/hex.js";
@@ -119,12 +127,15 @@ export function subjectIdOf(efs: Efs, s: PropertySubject, fold?: FoldStep): Hex 
   return lower(thingOf(s as TagTarget, "the subject").thing);
 }
 
+/**
+ * The Lens's listed authors: properties are never read from everyone (PM 2026-12-11; the chain keeps no all-authors
+ * list of them either), so the token is skipped (PM ruling 1). An empty array: the token alone, nothing to read.
+ */
 const lensOf = (efs: Efs, lens: LensInput | undefined, what: string): PrincipalId[] => {
-  // Properties are never read through everyone (PM 2026-12-11): the chain keeps no all-authors list of them either.
-  const ps = refuseEveryone(lensArg(efs, lens), what);
-  if (ps.length === 0) throw misuse(`${what}: a Lens names at least one principal`);
-  checkLensSize(efs, ps.length, what);
-  return ps;
+  const s = splitLens(lensArg(efs, lens));
+  if (s.authors.length === 0 && !s.everyone) throw misuse(`${what}: ${NO_AUTHORS}`);
+  checkLensSize(efs, s.authors.length, what);
+  return s.authors;
 };
 
 // ---- the shared read (labelsAt reads through it)
@@ -296,7 +307,8 @@ export type PropertyResult =
     }
   /**
    * No Lens author states a value (proven at the basis). `blockedBy`: the Lens author whose "no value here" (MASKED)
-   * decided it, ahead of any author's value.
+   * decided it, ahead of any author's value. A Lens that is the everyone token alone lists no author: nothing is read
+   * (no `basis`), and `reason` (NO_LISTED_AUTHORS) says why.
    */
   | {
       kind: "efs.property";
@@ -304,7 +316,8 @@ export type PropertyResult =
       subject: Hex;
       keyId: Hex;
       blockedBy?: PrincipalId;
-      basis: Basis;
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -331,6 +344,15 @@ export async function propertyOf(
   const keyId = form.id;
   const principals = lensOf(efs, o.lens, "propertyOf");
   const id = subjectIdOf(efs, subject, o.fold);
+  if (principals.length === 0)
+    return {
+      kind: "efs.property",
+      status: "ABSENT_PROVEN",
+      subject: id,
+      keyId,
+      reason: noListedAuthors("propertyOf"),
+      evidence: { attempts: [], requests: 0 },
+    };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -434,7 +456,9 @@ export type PropertiesPage =
       finished: boolean;
       next?: PositionsCursor;
       coverage: PositionsCoverage;
-      basis: Basis;
+      /** Set when the Lens is the everyone token alone (NO_LISTED_AUTHORS): nothing was read, no `basis`. */
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -479,6 +503,18 @@ export async function propertiesAt(
     const key = `label:${lang}`;
     names.set(labelKey(lang), { key, keyBytes: bytesToHex(utf8Encode(key)), lang });
   }
+  // The token alone: no listed author, so no property; the listing is whole and nothing was read.
+  if (principals.length === 0)
+    return {
+      kind: "efs.propertiesPage",
+      status: "PRESENT",
+      subject: id,
+      rows: [],
+      finished: true,
+      coverage: { state: "COMPLETE" },
+      reason: noListedAuthors("propertiesAt"),
+      evidence: { attempts: [], requests: 0 },
+    };
   const page = await positionsAt(
     efs,
     { purpose: PURPOSES.property, subject: id },

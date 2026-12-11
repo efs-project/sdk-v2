@@ -180,7 +180,7 @@ describe("fileVersions (fixture)", () => {
     if (v.status !== "PRESENT" || v.public.status !== "PRESENT") throw new Error(v.status);
     expect(v.decision).toEqual({ kind: "version", author: p(A), revision: rev(A), lensIndex: 0 });
     expect(v.lens).toEqual([{ ...present(A), lensIndex: 0 }]);
-    expect(v.creator).toEqual(present(C, true));
+    expect(v.creator).toEqual({ ...present(C, true), fromEveryone: true }); // not one of the Lens's listed authors
     expect(v.public.rows).toEqual([pub(B)]);
     expect(v.public.total).toBe(1); // 3 standing, less A (the Lens) and C (shown apart)
   });
@@ -320,7 +320,7 @@ describe("fileVersions (fixture)", () => {
     if (v.status !== "PRESENT") throw new Error(v.status);
     expect(v.decision).toEqual({ kind: "version", author: p(A), revision: rev(A), lensIndex: 0 });
     expect(v.lens).toEqual([{ ...present(A), lensIndex: 0 }]);
-    expect(v.creator).toEqual(present(C, true));
+    expect(v.creator).toEqual({ ...present(C, true), fromEveryone: true }); // not one of the Lens's listed authors
     expect(v.public).toMatchObject({ status: "UNKNOWN", reason: { code: "NOT_YET_DECIDABLE" } });
     expect("rows" in v.public || "count" in v.public || "live" in v.public).toBe(false);
   });

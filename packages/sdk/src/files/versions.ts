@@ -24,6 +24,7 @@ import {
   type LensSplit,
   lensArg,
   lensKey,
+  NO_AUTHORS,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -113,7 +114,10 @@ export interface FileVersionsOpts extends CallOpts {
  */
 export type FileVersion =
   | {
-      /** A public-tier row: the version is from everyone, not a Lens author or the creator. */
+      /**
+       * By an author who is not one of the Lens's listed authors, token or no token: every public-tier row, and the
+       * creator's row when the creator is not in the Lens.
+       */
       fromEveryone?: true;
       author: PrincipalId;
       state: "PRESENT";
@@ -126,7 +130,10 @@ export type FileVersion =
       creator: boolean;
     }
   | {
-      /** A public-tier row: the version is from everyone, not a Lens author or the creator. */
+      /**
+       * By an author who is not one of the Lens's listed authors, token or no token: every public-tier row, and the
+       * creator's row when the creator is not in the Lens.
+       */
       fromEveryone?: true;
       author: PrincipalId;
       state: "MASKED" | "RELEASED";
@@ -273,8 +280,7 @@ export async function fileVersions(
   const subject = fileRefOf(file, "file");
   const split = splitLens(lensArg(efs, o.lens));
   checkLensSize(efs, split.authors.length);
-  if (!split.everyone && split.authors.length === 0)
-    throw misuse("a Lens names at least one principal");
+  if (!split.everyone && split.authors.length === 0) throw misuse(NO_AUTHORS);
   if (split.everyone)
     return {
       kind: "efs.fileVersions",
@@ -411,7 +417,9 @@ export async function fileVersions(
           return badReply(`headsAt (the creator's head reads ${chainStatus(ch.value[0])})`);
         const head = ch.value[3][0];
         if (!head || ch.value[3].length !== 1) return badReply("headsAt (the creator's head)");
-        creatorRow = versionOf(creator, head, creator, includeRemoved) ?? undefined;
+        // The creator is not one of the Lens's listed authors: from everyone, as the definition reads.
+        const row = versionOf(creator, head, creator, includeRemoved);
+        creatorRow = row ? { ...row, fromEveryone: true } : undefined;
         creatorBound = headState(head.state) === "BOUND";
       }
 

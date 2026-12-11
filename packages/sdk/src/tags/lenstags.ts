@@ -17,6 +17,7 @@ import {
   type LensInput,
   lensArg,
   lensKey,
+  NO_AUTHORS,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -72,8 +73,8 @@ export interface LensTagsOpts extends CallOpts {
 /** One place the thing is in, as the Lens decided it. */
 export interface ThingTagRow {
   /**
-   * The row came from everyone, not a Lens author: today the public tier of the Everyone view (decider "public"); from
-   * S2, every row that came through the EVERYONE token.
+   * By an author who is not one of the Lens's listed authors, token or no token: the public tier of the Everyone view
+   * (decider "public").
    */
   fromEveryone?: true;
   topic: Hex;
@@ -170,7 +171,7 @@ export async function lensTagsOf(
       evidence: { attempts: [], requests: 0 },
     };
   const lensList = split.authors;
-  if (lensList.length === 0) throw misuse("a Lens names at least one principal");
+  if (lensList.length === 0) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const sample = o.sample ?? 0;
   const query = keccak256(

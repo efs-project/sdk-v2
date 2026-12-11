@@ -16,7 +16,7 @@ import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs, type Efs } from "../../src/client.ts";
+import { createEfs, type Efs, EVERYONE } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
 import { type Address, type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { type OpenedFile, openFile } from "../../src/files/bytes.ts";
@@ -181,6 +181,13 @@ describe("otherLocations", () => {
       ["https://alice.example/located.txt", A, false],
       [CID, B, true],
     ]);
+    expect(outside.locations.map((l) => l.fromEveryone ?? false)).toEqual([false, true]);
+    // The token changes nothing here: the digest list is everyone's already, its strangers listed after the Lens.
+    const withToken = await otherLocations(efs, file, {
+      lens: { principals: [A, EVERYONE] },
+      atLeast: at,
+    });
+    expect(withToken.status === "PRESENT" && withToken.locations).toEqual(outside.locations);
     const inside = await otherLocations(efs, file, { lens: { principals: [A, B] }, atLeast: at });
     if (inside.status !== "PRESENT") throw new Error(inside.status);
     expect(inside.locations.map((l) => [l.location.uri, l.publisher, l.stranger ?? false])).toEqual(
@@ -237,6 +244,7 @@ describe("otherLocations", () => {
       location: expect.objectContaining({ scheme: "ledger" }),
       publisher: B,
       onLedger: { layout: "chunk", root: expect.stringMatching(/^0x[0-9a-f]{64}$/) },
+      fromEveryone: true, // by B, not one of the Lens's listed authors: not a stranger's (no gateway), but not the Lens's
     });
     expect(r.locations[1]?.location.uri).toBe("https://alice.example/first.txt");
   }, 60_000);

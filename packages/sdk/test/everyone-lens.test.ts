@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 // The everyone token in a Lens (James 2026-12-03; PM working rulings 2026-12-11, S1): `everyone` is one more Lens
-// entry, at most once and only last; a literal [] a caller passes means [everyone]. A Lens's size counts its authors
-// only (LensReader takes 64). splitLens is the one place the token is split from the authors, and every read key or
+// entry, at most once and only last. An empty list never means everyone (PM ruling 2, 2026-12-11): only the token
+// does. A Lens's size counts its authors only (LensReader takes 64). splitLens is the one place the token is split from the authors, and every read key or
 // cursor hash built from a Lens carries the token, so [A] and [A, everyone] never share one.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  chainAuthors,
   createEfs,
   EVERYONE,
   type Lens,
@@ -44,8 +45,8 @@ describe("the token", () => {
 });
 
 describe("resolveLens and the token", () => {
-  it("a literal [] means [everyone]", () => {
-    expect(resolveLens([], def)).toEqual({ principals: [EVERYONE] });
+  it("an empty list is no one, never everyone (ruling 2): [] stays []", () => {
+    expect(resolveLens([], def)).toEqual({ principals: [] });
   });
 
   it("an array may end with the token: the authors first, then everyone", () => {
@@ -67,6 +68,13 @@ describe("resolveLens and the token", () => {
     expect(misuseOf(() => resolveLens({ principals: [EVERYONE, pid(1)] }, def))).toMatch(
       /^lens\.principals\[0\]: everyone is only ever the last entry/,
     );
+    // Twice in a Lens object: the first is not last.
+    expect(misuseOf(() => resolveLens({ principals: [pid(1), EVERYONE, EVERYONE] }, def))).toMatch(
+      /^lens\.principals\[1\]: everyone is only ever the last entry/,
+    );
+    expect(misuseOf(() => resolveLens({ principals: [EVERYONE, EVERYONE] }, def))).toMatch(
+      /^lens\.principals\[0\]: everyone/,
+    );
     expect(misuseOf(() => resolveLens(["Everyone"], def))).toMatch(
       /^lens\[0\] is not an address or principal id/,
     );
@@ -77,14 +85,14 @@ describe("resolveLens and the token", () => {
     expect(resolveLens(l, def)).toBe(l);
   });
 
-  it("a Lens object with no entries is not everyone: only a literal [] is", () => {
+  it("a Lens object with no entries is not everyone either", () => {
     expect(resolveLens({ principals: [] }, def)).toEqual({ principals: [] });
   });
 });
 
 describe("efs.lens and the token", () => {
-  it("from([]) is [everyone]; from keeps the token last", () => {
-    expect(efs.lens.from([])).toEqual({ principals: [EVERYONE] });
+  it("from([]) is no one, never everyone; from keeps the token last", () => {
+    expect(efs.lens.from([])).toEqual({ principals: [] });
     expect(efs.lens.from([pid(1), EVERYONE]).principals).toEqual([pid(1), EVERYONE]);
     expect(() => efs.lens.from([EVERYONE, pid(1)])).toThrow(/everyone is only ever the last/);
   });
@@ -95,7 +103,12 @@ describe("efs.lens and the token", () => {
       pid(2),
       EVERYONE,
     ]);
-    expect(efs.lens.mineFirst(pid(1), []).principals).toEqual([pid(1), EVERYONE]);
+    // An empty base is no base authors, as on main (ruling 2): never everyone.
+    expect(efs.lens.mineFirst(pid(1), []).principals).toEqual([pid(1)]);
+    expect(efs.lens.place({ reader: pid(1), owner: pid(3), base: [] }).principals).toEqual([
+      pid(1),
+      pid(3),
+    ]);
     expect(
       efs.lens.place({ reader: pid(1), owner: pid(3), base: [pid(2), EVERYONE] }).principals,
     ).toEqual([pid(1), pid(3), pid(2), EVERYONE]);
@@ -105,6 +118,16 @@ describe("efs.lens and the token", () => {
     const authors = Array.from({ length: 64 }, (_, i) => pid(i + 1));
     expect(efs.lens.from([...authors, EVERYONE]).principals).toHaveLength(65);
     expect(() => efs.lens.from([...authors, pid(65), EVERYONE])).toThrow(/at most 64/);
+  });
+
+  it("a Lens object's principals count once whatever their case (d)", () => {
+    const upper = (p: PrincipalId) => p.toUpperCase().replace("0X", "0x") as PrincipalId;
+    const authors = Array.from({ length: 64 }, (_, i) => pid(i + 1));
+    const l = efs.lens.from({ principals: [...authors, ...authors.map(upper)] } as never);
+    expect(l.principals).toEqual(authors);
+    expect(
+      efs.lens.mineFirst(upper(pid(1)), { principals: [pid(1), EVERYONE] }).principals,
+    ).toEqual([pid(1), EVERYONE]);
   });
 });
 
@@ -117,6 +140,22 @@ describe("splitLens: the one place the token leaves the list", () => {
     });
     expect(splitLens({ principals: [pid(1)] })).toEqual({ authors: [pid(1)], everyone: false });
     expect(splitLens({ principals: [EVERYONE] })).toEqual({ authors: [], everyone: true });
+  });
+});
+
+describe("chainAuthors: a token that reaches a Lens reader's address slot is the SDK's own bug", () => {
+  it("INVARIANT with the token, the authors without it", () => {
+    expect(chainAuthors({ principals: [pid(1), pid(2)] }, "headsAt")).toEqual([pid(1), pid(2)]);
+    for (const l of [{ principals: [pid(1), EVERYONE] }, { principals: [EVERYONE] }] as Lens[]) {
+      let e: unknown;
+      try {
+        chainAuthors(l, "headsAt");
+      } catch (x) {
+        e = x;
+      }
+      expect(e instanceof EfsFault && e.code === "INVARIANT").toBe(true);
+      expect((e as Error).message).toMatch(/^headsAt: the everyone token reached/);
+    }
   });
 });
 

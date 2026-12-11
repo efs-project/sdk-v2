@@ -244,6 +244,17 @@ export type ReasonCode =
    * The reason carries `next` (EveryoneUnfinished): read on from it. Never "nothing more".
    */
   | "UNFINISHED"
+  /**
+   * Retry "never": the Lens is the everyone token alone, and this read never reads everyone (settings, names and
+   * labels, properties, hides, joins, a poll). It answers as if no listed author said anything, with no request; a
+   * client can tell the person to add someone to their view.
+   */
+  | "NO_LISTED_AUTHORS"
+  /**
+   * Retry "never", on a refused view (ViewLens.refused): its sources name the everyone token. A view names authors;
+   * everyone is the reader's own choice, last in their Lens. The page reads on under the explicit Lens.
+   */
+  | "VIEW_NAMES_EVERYONE"
   | (string & Record<never, never>);
 
 export function reason(code: ReasonCode, retry: Reason["retry"], detail?: string): Reason {

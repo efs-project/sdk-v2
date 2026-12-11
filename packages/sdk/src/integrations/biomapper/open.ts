@@ -7,7 +7,7 @@
 import { keccak256 } from "viem";
 import type { Basis } from "../../chain/pool.js";
 import { onEndpoint, type Step } from "../../chain/pool.js";
-import { type Efs, lensArg, refuseEveryone } from "../../client.js";
+import { type Efs, lensArg, noListedAuthors, splitLens } from "../../client.js";
 import type { Reason } from "../../core/errors.js";
 import { misuse, reason } from "../../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../../core/hex.js";
@@ -130,10 +130,20 @@ export async function openPoll(
   o: OpenPollOpts = {},
 ): Promise<PollOpenResult> {
   const kind = "biomapper.poll" as const;
-  const { counts, ...read } = o;
-  // A poll has effects (a vote, a front page): never opened through everyone (PM 2026-12-11).
-  if (read.lens !== undefined) refuseEveryone(lensArg(efs, read.lens), "openPoll");
+  const { counts, ...given } = o;
   const readers = countReaders(efs, counts);
+  // A poll has effects (a vote, a front page): its version is never picked from everyone. The token is skipped and the
+  // listed authors pick it (PM ruling 1, 2026-12-11); a revision is that poll exactly, whatever the Lens.
+  const split = given.lens === undefined ? null : splitLens(lensArg(efs, given.lens));
+  const isRevision = (target as { kind?: unknown })?.kind === "revision";
+  if (split?.everyone && split.authors.length === 0 && !isRevision)
+    return {
+      kind,
+      status: "ABSENT_PROVEN",
+      reason: noListedAuthors("openPoll"),
+      evidence: none,
+    };
+  const read = split?.everyone ? { ...given, lens: { principals: split.authors } } : given;
   const opened = await openFile(efs, target, read);
   let evidence = opened.evidence;
   if (opened.status === "INVALID")
