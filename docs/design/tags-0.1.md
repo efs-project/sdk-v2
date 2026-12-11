@@ -125,9 +125,48 @@
 
 - **`fold(text)`** gives the word a typed string stands for, or the rule it breaks. The rule (`efs/fold/1`) pins one
   Unicode version and refuses characters not assigned in it, so a later Unicode can never change an existing id.
-- **Which fold, NFKC_Casefold or NFC plus lowercase, is not decided.** The SDK dev evaluates both with vectors, and the
-  owner confirms before any lasting deployment (it refines D-B).
-- **The interim fold, until it is decided** (`foldWord`, `FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`; PM default D15,
+- **The ruled fold (James, 2026-11-26, Q53): NFKC_Casefold plus the white-space step**, `efs/fold/1`, pinned to
+  Unicode 18.0.0. Built (`src/names/word-fold.ts`, `test/word-fold.test.ts`), **not active yet**: the interim fold
+  below stays the default until the contracts' fold data file is vendored. For a typed word:
+  1. the white-space step (Unicode `White_Space`): trimmed at both ends, and a run of white space with the underscores
+     touching it becomes one underscore (`a_ b`, `a _b`, `a__ b`, `a b` and `a　b` all give `a_b`; `model__y`,
+     `__init__` and `_tesla` keep theirs);
+  2. a character of rule 3 (`never`: controls, private use, surrogates, bidi controls, invisibles, tag characters)
+     that the fold would change refuses the word, never stripped: at 18.0.0 every bidi control, invisible and tag
+     character (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). The rest of rule 3, and every other
+     character the chain refuses, the fold leaves in place for `checkWord`;
+  3. toNFKC_Casefold: the per-code-point NFKC_CF mapping of the text as typed, then NFC (canonical decomposition,
+     ordering by combining class, composition; Hangul algorithmic), as the UCD defines it ("apply NFC after mapping
+     each character") and ICU computes it. Joiners and variation selectors are removed (`❤️` gives `❤`);
+  4. the white-space step again (`東京　都` gives `東京_都`; `ﷺ` gives `صلى_الله_عليه_وسلم`).
+
+  For an all-ASCII word it is exactly the interim fold (A–Z to a–z, the same white-space step), so no ASCII word
+  changes when it switches on.
+  - **Unassigned code points are admitted (James, 2026-12-10):** "Definitely admit as it would be really cruel to
+    people or agents 50 years from now using new languages that can't be used in EFS." The fold maps an unassigned
+    code point to itself (the unassigned default-ignorables, such as U+2065, are removed, as NFKC_CF says). The data's
+    `unassigned` table is loaded and checked, and never used to refuse.
+  - **Data, never the engine's tables.** No `normalize`, no `\p{…}`, no `toLowerCase`: every Unicode fact comes from
+    one data file, `fold.json`, which the contracts' generator writes from the pinned UCD 18.0.0 files (with their
+    sha-256) and which rides the vendored bundle under the drift check. Its shape (revision 2, contracts-v2
+    `tools/unicode/README.md`): `{ unicode: "18.0.0", notes, sources, nfkcCasefold, decomposition, ccc, composition,
+    whiteSpace, refusedWord, refusedText, leftToSdk, unassigned, never }`. An `nfkcCasefold` row is a list row,
+    `[lo, hi, [scalars]]` (every code point maps to the list; empty: removed), or a run, `[lo, hi, [first], step]`
+    (lo, lo+step, … map to first + (c − lo)). The loader refuses anything else as INVARIANT, for example another
+    version, rows out of order or covering a code point twice, a Hangul row, a mapping that maps again or makes a
+    character of `never`, a composite that doesn't decompose to its pair, or overlapping `never` groups.
+  - **Two derivations, cross-checked.** The contracts' file (builder/unicode 6adebf5, copied to
+    `packages/sdk/test/vectors/fold-data-contracts-6adebf5.json` until it is vendored) and a second derivation from
+    ICU 79.1 (`docs/design/word-fold/`: `fold-data.cpp`, `fold-data.mjs`; `fold-data-icu-18.0.0.json`) agree on every
+    table, compared by meaning (`compare.py`, and a test). Every fold test runs on both, against ICU's own string fold
+    (2,000 random strings, `strings.py`), every code point, and both evaluations' vectors. The contracts'
+    `fold-vectors.json` (all 20,171 NormalizationTest rows and 4,484 NFKC_CF samples) passes on both too.
+  - **When the data file lands:** codegen writes it from the vendored bundle into `src/generated/` (in a compact
+    encoding, about 28.5 KB gzipped, decoded on first use; the JSON as published is about 61 KB gzipped), and in
+    `fold.ts` `foldWord` becomes the ruled fold, `FOLD_RULE` becomes `efs/fold/1`, and `checkStableWord` becomes
+    "the word is its own fold" (a single check `not-folded`; the `nfc`, `lowercase`, `nfkc-casefold` and
+    `unassigned-or-private` checks go, and so does every use of the engine's Unicode data).
+- **The interim fold, until the ruled one is switched on** (`foldWord`, `FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`; PM default D15,
   2026-11-26). It is the default fold step of every planner, every read that takes words, and `parseLink`. A caller
   passes its own `fold` to override it; `parseLink(…, { fold: null })` parses the grammar alone.
   - **A word made only of ASCII** goes through the fold evaluation's white-space step (`analyze.py`'s `pre`), then
