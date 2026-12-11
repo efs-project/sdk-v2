@@ -181,6 +181,11 @@ export type ReasonCode =
   | "INVALID_RESUME_TOKEN"
   | "TOO_LARGE"
   | "JOURNAL_UNAVAILABLE"
+  /**
+   * The ruled word fold's data (its own chunk) could not be loaded, so a word with a non-ASCII character could not be
+   * folded: nothing was read or planned. Transient (a chunk that didn't arrive): ask again; the load is retried.
+   */
+  | "FOLD_UNAVAILABLE"
   | "OVER_TX_GAS_CAP"
   /**
    * A part turned out too large for one transaction and the save cut it into smaller ones, which needs more wallet
@@ -307,6 +312,14 @@ export type FaultCode =
    */
   | "RECORD_DAMAGED"
   | "STREAM_FAILED"
+  /**
+   * The ruled word fold's data (its own chunk) could not be loaded (`cause`: the loader's error; details.retry
+   * "transient"). Thrown by loadWordFold, and by a read whose result names the id of a place given as words, which
+   * can't be known without the fold (topicItems, topicItemsMerged, subFolders, propertyOf, propertiesAt,
+   * propertyAuthors). Every other read and planner returns it as UNKNOWN with reason FOLD_UNAVAILABLE. Ask again: the
+   * load is retried.
+   */
+  | "FOLD_UNAVAILABLE"
   | (string & Record<never, never>);
 
 /**

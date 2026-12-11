@@ -23,6 +23,7 @@ import {
   topicLookupReaderAbi,
 } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
+import { FOLD_RULE } from "../../src/names/fold.ts";
 import { parseLink } from "../../src/names/links.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { fileNames } from "../../src/tags/filenames.ts";
@@ -33,6 +34,7 @@ import { topicItems } from "../../src/tags/read.ts";
 import { planBroader, planLabel, planSame } from "../../src/tags/statements.ts";
 import { topicBroader, topicSynonyms } from "../../src/tags/synonyms.ts";
 import {
+  checkWord,
   labelKey,
   pathId,
   propertyAction,
@@ -891,8 +893,8 @@ describe("synonym direction and broader reads (fixture)", () => {
   });
 });
 
-describe("the interim fold on a real chain (fixture)", () => {
-  it("a typed word saves and reads as its fold: My Notes is my_notes everywhere, and a mixed word is judged as typed", async () => {
+describe("the word fold (efs/fold/1) on a real chain (fixture)", () => {
+  it("a typed word saves and reads as its fold: My Notes is my_notes everywhere, and École is école", async () => {
     const fileRef = (
       (await run(
         wc,
@@ -914,30 +916,38 @@ describe("the interim fold on a real chain (fixture)", () => {
     expect(typed.status === "PRESENT" && typed.rows.map((r) => r.thing)).toEqual(
       folded.status === "PRESENT" ? folded.rows.map((r) => r.thing) : null,
     );
-    // A word that mixes ASCII capitals with other text is left as typed, and the grammar refuses it as today.
-    await expect(planTag(efs, wc, { topic: ["Straße"], targets: [fileRef] })).rejects.toThrow(
-      /not a word the chain admits/,
-    );
-    // A capital the fold changes (here É) is refused by the chain's own grammar since the raw-text release (contracts
-    // 06c8d97, code 7), for writes, reads and links alike.
-    await expect(planTag(efs, wc, { topic: ["\u00c9cole"], targets: [fileRef] })).rejects.toThrow(
-      /code 7/,
-    );
+    // The ruled fold is in force (contracts 06c8d97 vendors its data): a capital outside ASCII folds, and so does ß.
+    expect(FOLD_RULE).toBe("efs/fold/1");
+    const tagged = async (typed: string, word: string) => {
+      const q = await planTag(efs, wc, { topic: [typed], targets: [fileRef] });
+      if (q.status !== "PLANNED") throw new Error(q.status);
+      expect(q.review.place).toMatchObject({ kind: "topic", words: [word] });
+      expect((await wc.runSequence(q.parts)).state).toBe("COMPLETE");
+      // read back by what was typed and by the word: one place, the file in it
+      for (const t of [typed, word]) {
+        const r = await topicItems(efs, [t], { view: "mine", lens: lens(C) });
+        expect(r.status === "PRESENT" && r.place, t).toBe(pathId(T, [word]));
+        expect(r.status === "PRESENT" && r.rows.map((x) => x.thing), t).toContain(fileRef.subject);
+      }
+    };
+    await tagged("\u00c9cole", "\u00e9cole");
+    await tagged("Stra\u00dfe", "strasse");
+    // the data is loaded now (planTag loaded it), so a synchronous parse folds too
+    expect(parseLink("\u00c9cole")).toMatchObject({
+      status: "OK",
+      target: { words: ["\u00e9cole"] },
+    });
+    // The word itself, unfolded, is still refused by the chain's own grammar (code 7) when no fold runs.
+    expect(checkWord("\u00c9cole")).toMatchObject({ ok: false, code: 7 });
+    // An unassigned code point (U+0378) is admitted and folds to itself (ruled 2026-12-10): written and read.
+    await tagged("a\u0378", "a\u0378");
+    expect(parseLink("a%CD%B8")).toMatchObject({ status: "OK", target: { words: ["a\u0378"] } });
+    // A bidi control is refused by the fold, never stripped.
     await expect(
-      topicItems(efs, ["\u00c9cole"], { view: "mine", lens: lens(C) }),
-    ).rejects.toMatchObject({ code: "MISUSE" });
-    expect(parseLink("\u00c9cole")).toMatchObject({ status: "INVALID", rule: "bad-word", code: 7 });
-    // Until the fold is ruled, a write refuses a word the chain admits but a ruling could fold differently (here an
-    // unassigned code point, U+0378): an app can show the copy. Reads and links still take it as typed.
-    await expect(
-      planTag(efs, wc, { topic: ["a\u0378"], targets: [fileRef] }),
+      planTag(efs, wc, { topic: ["a\u202eb"], targets: [fileRef] }),
     ).rejects.toMatchObject({
       code: "MISUSE",
-      details: { rule: "unstable-until-ruled", check: "unassigned-or-private" },
+      details: { rule: "bidi-control" },
     });
-    expect((await topicItems(efs, ["a\u0378"], { view: "mine", lens: lens(C) })).status).toBe(
-      "PRESENT",
-    );
-    expect(parseLink("a%CD%B8")).toMatchObject({ status: "OK", target: { words: ["a\u0378"] } });
   });
 });

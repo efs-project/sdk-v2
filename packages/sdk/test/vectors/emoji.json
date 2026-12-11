@@ -1,0 +1,352 @@
+{
+  "schema": "efs-sdk/vectors/emoji/1",
+  "note": "Emoji through the SDK's checks, with the word fold off (interim) and on (efs/fold/1). The PM's list (EFS shots 2026-12-11-emoji-vectors, made by run.mjs); the client and the contracts dev run the same list, keyed on `name`. `input` is `prefixA` letters 'a' then the code points `cps` (hex). `checkText`, `checkName` and `checkWord` are the chain grammars (the same with the fold off or on). `foldWord.interim` and `foldWord.ruled` are the fold's result (`ok` with the output, or the refusal's rule); `ruledFoldThenCheckWord` is checkWord of the ruled fold's output (null when the fold refuses). A ruled result written \"per the data at af45da8\" depends on what the fold data does with a joiner, a variation selector or a tag character (removed or refused at af45da8; under review): the test derives it from the data's own `nfkcCasefold` and `never`, so a new fold.json changes it without an edit here. Which characters the chain refuses is read from the data's refusedText and refusedWord tables, never written here.",
+  "unicodeData": "18.0.0",
+  "cases": [
+    {
+      "name": "heart+FE0F",
+      "input": {
+        "cps": ["2764", "FE0F"]
+      },
+      "bytes": 6,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["2764", "FE0F"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "thumbs up + tone",
+      "input": {
+        "cps": ["1F44D", "1F3FD"]
+      },
+      "bytes": 8,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": true
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F44D", "1F3FD"]
+        },
+        "ruled": {
+          "ok": true,
+          "cps": ["1F44D", "1F3FD"]
+        }
+      },
+      "ruledFoldThenCheckWord": {
+        "ok": true
+      }
+    },
+    {
+      "name": "woman technologist",
+      "input": {
+        "cps": ["1F469", "200D", "1F4BB"]
+      },
+      "bytes": 11,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F469", "200D", "1F4BB"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "family of four",
+      "input": {
+        "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
+      },
+      "bytes": 25,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "rainbow flag",
+      "input": {
+        "cps": ["1F3F3", "FE0F", "200D", "1F308"]
+      },
+      "bytes": 14,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F3F3", "FE0F", "200D", "1F308"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "pirate flag",
+      "input": {
+        "cps": ["1F3F4", "200D", "2620", "FE0F"]
+      },
+      "bytes": 13,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F3F4", "200D", "2620", "FE0F"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "flag Japan",
+      "input": {
+        "cps": ["1F1EF", "1F1F5"]
+      },
+      "bytes": 8,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": true
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F1EF", "1F1F5"]
+        },
+        "ruled": {
+          "ok": true,
+          "cps": ["1F1EF", "1F1F5"]
+        }
+      },
+      "ruledFoldThenCheckWord": {
+        "ok": true
+      }
+    },
+    {
+      "name": "keycap one",
+      "input": {
+        "cps": ["0031", "FE0F", "20E3"]
+      },
+      "bytes": 7,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["0031", "FE0F", "20E3"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "flag Scotland",
+      "input": {
+        "cps": ["1F3F4", "E0067", "E0062", "E0073", "E0063", "E0074", "E007F"]
+      },
+      "bytes": 28,
+      "checkText": { "ok": true },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1F3F4", "E0067", "E0062", "E0073", "E0063", "E0074", "E007F"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "U+1FAE9 (Unicode 16)",
+      "input": {
+        "cps": ["1FAE9"]
+      },
+      "bytes": 4,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": true
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1FAE9"]
+        },
+        "ruled": {
+          "ok": true,
+          "cps": ["1FAE9"]
+        }
+      },
+      "ruledFoldThenCheckWord": {
+        "ok": true
+      }
+    },
+    {
+      "name": "U+1FA7D (unassigned @18.0)",
+      "input": {
+        "cps": ["1FA7D"]
+      },
+      "bytes": 4,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": true
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "cps": ["1FA7D"]
+        },
+        "ruled": {
+          "ok": true,
+          "cps": ["1FA7D"]
+        }
+      },
+      "ruledFoldThenCheckWord": {
+        "ok": true
+      }
+    },
+    {
+      "name": "255 B ending in family",
+      "input": {
+        "prefixA": 230,
+        "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
+      },
+      "bytes": 255,
+      "checkText": {
+        "ok": true
+      },
+      "checkName": {
+        "status": "VALID"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 7
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "prefixA": 230,
+          "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    },
+    {
+      "name": "256 B ending in family",
+      "input": {
+        "prefixA": 231,
+        "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
+      },
+      "bytes": 256,
+      "checkText": {
+        "ok": false,
+        "code": 20
+      },
+      "checkName": {
+        "status": "INVALID",
+        "rule": "too-long"
+      },
+      "checkWord": {
+        "ok": false,
+        "code": 1
+      },
+      "foldWord": {
+        "interim": {
+          "ok": true,
+          "prefixA": 231,
+          "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
+        },
+        "ruled": "per the data at af45da8"
+      },
+      "ruledFoldThenCheckWord": "per the data at af45da8"
+    }
+  ]
+}

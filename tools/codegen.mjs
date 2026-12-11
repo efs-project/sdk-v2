@@ -3,19 +3,40 @@
 // checked in, carry a header naming their inputs, and are never edited by hand.
 //   node tools/codegen.mjs           write
 //   node tools/codegen.mjs --check   fail if a regenerated file differs from the checked-in one
+//   --in <dir> --lock <file> --out <dir>   another bundle, lock and output (tests: the fold data's own template)
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { keccak256, stringToHex } from "viem";
 import { fail, ok, ROOT } from "./lib/util.mjs";
 
-const IN = join(ROOT, "protocol-inputs/contracts");
-const OUT = join(ROOT, "packages/sdk/src/generated");
-const check = process.argv.includes("--check");
-const lock = JSON.parse(readFileSync(join(ROOT, "protocol-inputs/lock.json"), "utf8"));
+const { values: args } = parseArgs({
+  options: {
+    check: { type: "boolean", default: false },
+    in: { type: "string" },
+    lock: { type: "string" },
+    out: { type: "string" },
+  },
+});
+const IN = args.in ? resolve(args.in) : join(ROOT, "protocol-inputs/contracts");
+const OUT = args.out ? resolve(args.out) : join(ROOT, "packages/sdk/src/generated");
+const check = args.check;
+const lock = JSON.parse(
+  readFileSync(args.lock ? resolve(args.lock) : join(ROOT, "protocol-inputs/lock.json"), "utf8"),
+);
 const read = (p) => readFileSync(join(IN, p), "utf8");
 const json = (p) => JSON.parse(read(p));
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+/**
+ * The ruled word fold's data in the vendored bundle: a release document under the digest (contracts af45da8,
+ * tools/release-unicode.mjs FOLD_DATA: tools/unicode/out/fold.json byte for byte), vendored with test/vectors. ONE
+ * constant: if a release moves it, change it here. Absent from a bundle (contracts cb35766 has none), codegen writes
+ * nothing for it and the SDK keeps the interim fold (packages/sdk/src/names/fold.ts, THE SWITCH).
+ */
+const FOLD_DATA_PATH = "test/vectors/fold.json";
+/** The Unicode version the fold data must carry (names/word-fold.ts WORD_FOLD_UNICODE). */
+const FOLD_DATA_UNICODE = "18.0.0";
 /** The target the SDK's ABIs and sample deployment are read from (contracts tools/targets.mjs DEFAULT_TARGET). */
 const DEFAULT_TARGET = "prague";
 
@@ -896,6 +917,31 @@ const files = {};
       return row;
     })
     .join(";");
+  // The table checks loadFoldData made while the fold kept its own NFC (names/word-fold.ts): no Hangul syllable rows
+  // (algorithmic), fully expanded, each primary composite canonically equivalent to its pair, nothing unassigned.
+  const isSyllable = (c) => c >= 0xac00 && c <= 0xd7a3;
+  const decMap = new Map(fold.decomposition);
+  const inUnassigned = (c) => fold.unassigned.some(([lo, hi]) => c >= lo && c <= hi);
+  for (const [c, to] of fold.decomposition) {
+    if (
+      isSyllable(c) ||
+      to.some((x) => decMap.has(x) || isSyllable(x)) ||
+      (to.length === 1 && to[0] === c)
+    )
+      throw new Error(
+        `codegen: fold.json decomposition of ${c} is Hangul, maps to itself, or is not fully expanded`,
+      );
+    if (inUnassigned(c)) throw new Error(`codegen: fold.json decomposes ${c}, which is unassigned`);
+  }
+  for (const [x, y, c] of fold.composition) {
+    const full = (v) => decMap.get(v) ?? [v];
+    if (
+      isSyllable(c) ||
+      inUnassigned(c) ||
+      JSON.stringify([...full(x), ...full(y)]) !== JSON.stringify(full(c))
+    )
+      throw new Error(`codegen: fold.json composition ${c} is Hangul, unassigned, or not its pair`);
+  }
   // decode, as nfc.ts does, and compare
   const rows = (t) => t.split(";").map((r) => r.split(",").map(un36));
   let k = 0;
@@ -936,17 +982,70 @@ const files = {};
   files["nfc.ts"] = src;
 }
 
+// ---- The ruled word fold's data (only when the bundle carries it; see FOLD_DATA_PATH)
+// Its own module, fold-data.ts: the JSON text (minified; parsed and validated by loadFoldData on first use), reached only
+// through WORD_FOLD_DATA.load's dynamic import in inputs.ts, so it is its own chunk and never in the main entry's static
+// graph. inputs.ts is the one generated module names/fold.ts can reach without naming a file that may be absent.
+const foldSha = lock.contracts.files[FOLD_DATA_PATH];
+if (foldSha !== undefined) {
+  // The bytes embedded are the bytes the lock pins (as `inputs verify` checks), so a bare `pnpm generate` never embeds
+  // a file that isn't the vendored release's.
+  const bytes = readFileSync(join(IN, FOLD_DATA_PATH));
+  const got = createHash("sha256").update(bytes).digest("hex");
+  if (got !== foldSha)
+    throw new Error(
+      `codegen: ${FOLD_DATA_PATH} has sha-256 ${got}, but lock.json pins ${foldSha} (run node tools/inputs.mjs verify)`,
+    );
+  const data = JSON.parse(bytes.toString("utf8"));
+  if (data?.unicode !== FOLD_DATA_UNICODE)
+    throw new Error(
+      `codegen: ${FOLD_DATA_PATH} is Unicode ${data?.unicode}, not ${FOLD_DATA_UNICODE} (names/word-fold.ts)`,
+    );
+  // ONE NFC engine: names/nfc.ts, from generated/nfc.ts (above). The fold's chunk carries what the fold needs beyond
+  // NFC; decomposition, ccc and composition stay out of it.
+  const { decomposition: _d, ccc: _c, composition: _k, ...beyondNfc } = data;
+  let src = header([FOLD_DATA_PATH]);
+  src += `/** The ruled word fold's data (Unicode ${FOLD_DATA_UNICODE}) less its NFC tables (generated/nfc.ts has them), as JSON text: names/word-fold.ts loadFoldData parses and checks it on first use. */\n`;
+  src += `export const FOLD_DATA_JSON = ${JSON.stringify(JSON.stringify(beyondNfc))};\n`;
+  files["fold-data.ts"] = src;
+}
+
 // ---- Protocol inputs provenance (what this SDK build was generated from)
 {
-  let src = header([]);
+  let src = header(foldSha === undefined ? [] : [FOLD_DATA_PATH]);
+  if (foldSha !== undefined) src += 'import type { WordFold } from "../names/word-fold.js";\n\n';
   src +=
     "/** The contracts commit (and, once release pinning starts, the release digest) this SDK build was generated from. */\n";
   src += `export const PROTOCOL_INPUTS = ${literal({ contractsCommit: lock.contracts.commit, releaseDigest: lock.contracts.releaseDigest })} as const;\n`;
+  if (foldSha !== undefined) {
+    src += "\n/**\n";
+    src += ` * The ruled word fold (efs/fold/1): its data (${FOLD_DATA_PATH}) is in this build, so names/fold.ts switches to it.\n`;
+    src +=
+      " * `load` brings in the engine (names/word-fold.ts) and the data (fold-data.ts) by dynamic import, their own chunk.\n */\n";
+    src += "export const WORD_FOLD_DATA = {\n";
+    src += `  path: ${JSON.stringify(FOLD_DATA_PATH)},\n`;
+    src += `  sha256: ${JSON.stringify(foldSha)},\n`;
+    src += "  load: async (): Promise<WordFold> => {\n";
+    src +=
+      "    const [{ createWordFold, loadFoldData }, { FOLD_DATA_JSON }] = await Promise.all([\n";
+    src += '      import("../names/word-fold.js"),\n';
+    src += '      import("./fold-data.js"),\n';
+    src += "    ]);\n";
+    src += "    return createWordFold(loadFoldData(JSON.parse(FOLD_DATA_JSON)));\n";
+    src += "  },\n} as const;\n";
+  }
   files["inputs.ts"] = src;
 }
 
 mkdirSync(OUT, { recursive: true });
 let drift = 0;
+// A generated file this bundle doesn't make (fold-data.ts once the fold data is gone): stale, or removed on write.
+for (const name of ["fold-data.ts"].filter((n) => !(n in files) && existsSync(join(OUT, n)))) {
+  if (check) {
+    fail(`generated/${name} is stale: this bundle has no ${FOLD_DATA_PATH} (run pnpm generate)`);
+    drift++;
+  } else rmSync(join(OUT, name));
+}
 for (const [name, content] of Object.entries(files)) {
   const path = join(OUT, name);
   if (check) {

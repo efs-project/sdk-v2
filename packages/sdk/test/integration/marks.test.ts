@@ -493,22 +493,22 @@ describe("folder-mark writers: what the plan relies on but does not write (PM re
     expect((await shown([])).get("mkdp2")).toMatchObject({ number: 1 });
   });
 
-  it("MISUSE: no input; a word not stable until the fold is ruled carries a code", async () => {
+  it("MISUSE: no input; a word the fold refuses (a bidi control) or the chain refuses carries a code", async () => {
     await expect(planNewFolder(efs, wk, undefined as never)).rejects.toMatchObject({
       code: "MISUSE",
     });
     await expect(planFolderMark(efs, wk, undefined as never)).rejects.toMatchObject({
       code: "MISUSE",
     });
-    // U+0378 is unassigned: the chain admits it in a word (ruled 2026-12-10), the interim stable-word check does not
-    await expect(planNewFolder(efs, wk, { path: ["a\u0378"] })).rejects.toMatchObject({
+    // The word fold (efs/fold/1, in force since contracts 06c8d97) refuses a bidi control, never strips it
+    await expect(planNewFolder(efs, wk, { path: ["a\u202eb"] })).rejects.toMatchObject({
       code: "MISUSE",
-      details: {
-        index: 0,
-        code: "UNSTABLE",
-        rule: "unstable-until-ruled",
-        check: "unassigned-or-private",
-      },
+      message: expect.stringMatching(/bidi-control/),
+    });
+    // and a word the chain's grammar refuses (an ASCII symbol, code 3) is refused with its code
+    await expect(planNewFolder(efs, wk, { path: ["c++"] })).rejects.toMatchObject({
+      code: "MISUSE",
+      details: { index: 0, code: 3 },
     });
   });
 });

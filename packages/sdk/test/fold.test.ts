@@ -12,6 +12,8 @@ import { FOLD_RULE, foldWord } from "../src/names/fold.ts";
 import { parseLink } from "../src/names/links.ts";
 import { checkWord, pathId } from "../src/tags/topics.ts";
 
+/** The interim fold's own cases (non-ASCII as typed, its name) run while it is the fold; ASCII cases run always. */
+const INTERIM = FOLD_RULE === "efs-sdk/fold/interim-ascii-1";
 const fold = (w: string) => {
   const f = foldWord(w);
   if (!f.ok) throw new Error(f.rule);
@@ -48,12 +50,13 @@ describe("foldWord (interim, all-ASCII words only)", () => {
     ["Ｔesla", "Ｔesla"],
     ["My École", "My École"],
   ];
-  it.each(vectors)("%j folds to %j", (typed, word) => {
+  const ascii = vectors.filter(([typed]) => [...typed].every((c) => c.charCodeAt(0) < 0x80));
+  it.each(INTERIM ? vectors : ascii)("%j folds to %j", (typed, word) => {
     expect(fold(typed)).toBe(word);
   });
 
   it("folding twice is folding once", () => {
-    for (const [typed] of vectors) expect(fold(fold(typed))).toBe(fold(typed));
+    for (const [typed] of INTERIM ? vectors : ascii) expect(fold(fold(typed))).toBe(fold(typed));
   });
 
   it("a folded all-ASCII word passes the chain's grammar; only spaces folds to empty, which it refuses", () => {
@@ -62,21 +65,24 @@ describe("foldWord (interim, all-ASCII words only)", () => {
     expect(checkWord(fold("   "))).toMatchObject({ ok: false, code: 1 });
   });
 
-  it("mixed words pass through as typed: an ASCII capital is still refused, and the chain refuses other capitals", () => {
-    expect(checkWord(fold("Straße"))).toMatchObject({ ok: false, code: 3 });
-    expect(checkWord(fold("My École"))).toMatchObject({ ok: false, code: 3 });
-    // É is not ASCII: the interim fold keeps it, and since the raw-text release (contracts 06c8d97) the chain refuses
-    // every scalar NFKC_Casefold changes (code 7). ß too (it folds to "ss").
-    expect(checkWord(fold("École"))).toMatchObject({ ok: false, code: 7 });
-    expect(checkWord(fold("straße"))).toMatchObject({ ok: false, code: 7 });
-    expect(checkWord(fold("école")).ok).toBe(true);
-  });
+  it.skipIf(!INTERIM)(
+    "mixed words pass through as typed: an ASCII capital is still refused, and the chain refuses other capitals",
+    () => {
+      expect(checkWord(fold("Straße"))).toMatchObject({ ok: false, code: 3 });
+      expect(checkWord(fold("My École"))).toMatchObject({ ok: false, code: 3 });
+      // É is not ASCII: the interim fold keeps it, and since the raw-text release (contracts 06c8d97) the chain
+      // refuses every scalar NFKC_Casefold changes (code 7). ß too (it folds to "ss").
+      expect(checkWord(fold("École"))).toMatchObject({ ok: false, code: 7 });
+      expect(checkWord(fold("straße"))).toMatchObject({ ok: false, code: 7 });
+      expect(checkWord(fold("école")).ok).toBe(true);
+    },
+  );
 
   it("`a b` and `a_b` are one topic", () => {
     expect(pathId(T, [fold("Cars"), fold("a b")])).toBe(pathId(T, ["cars", "a_b"]));
   });
 
-  it("is named, so an app can say which fold it applied", () => {
+  it.skipIf(!INTERIM)("is named, so an app can say which fold it applied", () => {
     expect(FOLD_RULE).toBe("efs-sdk/fold/interim-ascii-1");
   });
 });

@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkStableWord } from "../src/names/fold.ts";
+import { checkStableWord, FOLD_RULE } from "../src/names/fold.ts";
 import { placeOf } from "../src/tags/plan.ts";
 
 const evaluation = JSON.parse(
@@ -28,7 +28,10 @@ const T = {
   text: `0x${"33".repeat(32)}`,
 } as never;
 
-describe("checkStableWord", () => {
+// The interim guard only: under the ruled fold, checkStableWord is "the word is its own fold" (fold-switch.test.ts).
+const INTERIM = FOLD_RULE === "efs-sdk/fold/interim-ascii-1";
+
+describe.skipIf(!INTERIM)("checkStableWord", () => {
   it("covers every non-ASCII case of the fold evaluation (50)", () => {
     expect(nonAscii.length).toBe(50);
   });
@@ -71,7 +74,7 @@ describe("checkStableWord", () => {
   });
 });
 
-describe("writes only", () => {
+describe.skipIf(!INTERIM)("writes only", () => {
   it("adding a statement refuses an unstable word, with copy an app can show; taking one back does not", () => {
     // U+0378 is unassigned: the chain admits it in a word (ruled 2026-12-10), the interim stable-word check does not
     expect(() => placeOf(T, ["a\u0378"], undefined, true)).toThrow(

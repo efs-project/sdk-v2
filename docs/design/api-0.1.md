@@ -568,6 +568,7 @@ export type ReasonCode =
   | "NOT_VERIFIED_DEPLOYMENT" | "UNSUPPORTED_PROFILE" | "GATEWAY_UNAVAILABLE" | "DIGEST_MISMATCH"
   | "POLICY_BLOCKED" | "INVALID_RESUME_TOKEN" | "TOO_LARGE" | "CHAIN_MISMATCH"
   | "JOURNAL_UNAVAILABLE" | "OVER_TX_GAS_CAP" | "STALE" | "WALLET_MISMATCH" | "USER_REJECTED" | "BUSY"
+  | "FOLD_UNAVAILABLE"          // the word fold's data (its own chunk) could not be loaded: transient, ask again
   | "NOT_YET_DECIDABLE" | "REORGED_DROPPED" | "EXPIRED"
   | "WALLET_UNAUTHORIZED" | "WALLET_UNSUPPORTED" | "WALLET_INVALID_PARAMS"        // NOT_SENT
   | "WALLET_DISCONNECTED" | "WALLET_CHAIN_DISCONNECTED" | "INSUFFICIENT_FUNDS"   // AMBIGUOUS
@@ -826,19 +827,21 @@ string that an app places in its route, for example after `#/files/`:
     tag characters, white space) is percent-encoded, and so is a final `.`. Both forms parse back to the exact bytes
     (`parseSegment` decodes once). `test/link-ascii.test.ts` checks that `link()` is ASCII for every valid name of
     the vectors and 4,000 random ones.
-- **The fold:** `foldWord` (from `@efs/sdk` and `@efs/sdk/links`) is the interim fold (docs/design/tags-0.1.md
-  section 2). An all-ASCII word goes through the evaluation's white-space step (trimmed; a run of white space with the
-  underscores touching it becomes one underscore), then A–Z become a–z. Any other word is left as typed.
-  `checkStableWord(word)` is the write guard: a write that adds a statement refuses a word with any non-ASCII
-  character that either candidate rule would change. It is MISUSE with `details: { rule: "unstable-until-ruled",
-  check }`, and the copy "can't be used until the tag text rule is chosen". Apps can call it as a word is typed, like
-  `checkWord`. Reads, links and taking a statement back pass such a word through.
-  The fold and the guard keep the word's text stable across the ruling, not its id: topic ids can still move when the
-  refused table is regenerated from the pinned Unicode version. The guard uses the engine's Unicode data, so very new
-  characters can differ between engines until the pin. It is the default
-  fold of the tag planners, the topic reads and `parseLink`, so a typed `Cars/Tesla` opens `cars/tesla` and its
-  `canonical` is the folded link. Pass your own `fold` to override it, or `fold: null` to `parseLink` for the grammar
-  alone. It is marked interim until Q53: the ruled rule replaces it, extending it and never contradicting it.
+- **The fold:** `foldWord` (from `@efs/sdk` and `@efs/sdk/links`) is the ruled word fold, `efs/fold/1` (`FOLD_RULE`;
+  docs/design/tags-0.1.md section 2), in force since the re-vendor of contracts 06c8d97: the white-space step
+  (trimmed; a run of white space with the underscores touching it becomes one underscore), then NFKC_Casefold at the
+  chain's Unicode 18.0.0 (its NFC is the SDK's own, `names/nfc.ts`), then the white-space step again. `École` folds
+  to `école`, `Straße` to `strasse`, `My Notes` to `my_notes`; a bidi control, invisible or tag character refuses
+  (FoldStep refusal). An all-ASCII word folds at once. Any other word needs the fold's data, its own lazy chunk:
+  `await loadWordFold()` once before a synchronous fold (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
+  `namedKeyForm`); before that such a word is MISUSE `FOLD_NOT_LOADED`. The async reads and planners load it
+  themselves, and a failed load is `FOLD_UNAVAILABLE` (transient; UNKNOWN where the result can say so).
+  `checkStableWord(word)` is the write guard: a word is stable when it is its own fold (check `not-folded`
+  otherwise; only a caller's own fold can make one). A write that adds a statement refuses an unstable word as MISUSE
+  with `details: { rule: "unstable-until-ruled", check }` (the rule's name is from the interim fold). It is the
+  default fold of the tag planners, the topic reads and `parseLink`, so a typed `Cars/Tesla` opens `cars/tesla` and
+  its `canonical` is the folded link. Pass your own `fold` to override it, or `fold: null` to `parseLink` for the
+  grammar alone.
 - `parseLink(input, { fold? })` returns `{ status: "OK", target: ObjectLink | PathLink | RevisionLink | HomeLink |
   TopicLink, canonical }` or an INVALID result. `{ status: "INVALID", rule: "bad-word", segment, word, detail, code?,
   foldRule? }`: `word` is the refused segment as the link spelled it (percent-decoded, not folded), so a page can say
@@ -859,9 +862,8 @@ string that an app places in its route, for example after `#/files/`:
     C1 control, a noncharacter or a backslash makes the link INVALID, never a page for a word that can't exist.
   - **Grammar only (`fold: null`) applies only the fold-independent rules** (length; a slash, an ASCII control or
     any other ASCII but a–z, A–Z, 0–9, a space, `-`, `_` and `.`; a trailing `.`; a leading `-`; the address
-    shape). What the chain refuses in typed text depends on the fold: the recommended rule for Q53 (NFKC_Casefold)
-    removes bidi controls and joiners, so a link refused under the interim fold may name a real word under the ruled
-    one. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
+    shape). What the chain refuses in typed text depends on the fold: NFKC_Casefold removes joiners and variation
+    selectors, so a typed segment refused by the grammar alone may name a real word once folded. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
     becomes an id: a read by words refuses a word `checkWord` refuses with MISUSE, before any request.
   - **Kinds:** a first segment `~efs` starts a system link (a `~` segment in front of it is an app, above); a first segment that
     is an address (`0x` or `0X` and exactly 40 hex digits) is a home; anything else is a topic (tag model spec §5), a
@@ -890,8 +892,8 @@ string that an app places in its route, for example after `#/files/`:
   A revision link takes no names (rule `bad-id`). The app links and the web3:// gateway share this grammar
   (planning D12). One trailing "/" is ignored, an empty segment is refused, and each segment is percent-decoded once
   before folding. Home and topic segments are written in the canonical wire form (RFC 3986, uppercase %HH).
-- **The fold is the caller's** until the fold rule (`efs/fold/1`) is chosen: `fold(segment)` returns the word or the
-  rule it breaks. Without a fold, a topic parses with `segments` only and no `words`, and its `canonical` keeps the
+- **The fold is the caller's to override**: `fold(segment)` (by default `foldWord`, `efs/fold/1`) returns the word or
+  the rule it breaks. Without a fold, a topic parses with `segments` only and no `words`, and its `canonical` keeps the
   typed form (don't redirect on it). Either way the fold-independent word rules apply: 1–255 bytes, no `/`, no
   control, not `.` or `..`, no leading `~`, not address-shaped. The folded word is checked again, including for
   space and `A–Z`. Vectors: `packages/sdk/test/vectors/links.json`.
@@ -2727,6 +2729,7 @@ references' Types. The SDK's pre-checks only repeat the kernel's own (`LedgerIng
 export interface EfsFault extends Error {
   name: "EfsFault";
   code: "MISUSE" | "ABORTED" | "LIMIT" | "INVARIANT" | "JOURNAL_UNAVAILABLE" | "RECORD_DAMAGED" | "STREAM_FAILED"
+    | "FOLD_UNAVAILABLE"          // the word fold's data could not be loaded (cause: the loader's error): see tags-0.1 §2
     | (string & Record<never, never>);
   details?: Readonly<Record<string, unknown>>;
   // Set on every fault out of runSequence / resume (see "A throw is never 'nothing was saved'"), else undefined:
@@ -2857,21 +2860,22 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkGatewayUrl` | function | Check one gateway entry (for gateways.ipfs, arweave or swarm) as createEfs will, for a settings screen: the normalized URL, or why it is refused (never repeating the entry). |
 | `checkLocator` | function | Whether a writer may publish a files-external/1 locator, by its shape alone: pure, for checking one as it is typed (as checkName is for names), and exactly what the planners refuse. |
 | `checkName` | function | Check a name against files-name/3. |
-| `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
+| `checkStableWord` | function | Whether a word may be written now. |
 | `checksumAddress` | function | EIP-55 checksum form of an address (for display). |
 | `createEfs` | function | Create a client for one EFS deployment. |
 | `DEFAULT_ALLOW_SCHEMES` | const | The schemes read by default: content-addressed carriers, data: and web3:// (a publisher's https is left out). |
 | `displaySegment` | function | Human-friendly display segment for name text (an RFC 3987 IRI segment). |
 | `EfsFault` | class | The only thing the SDK throws: caller misuse, the caller's own abort, a bad caller-supplied limit, an attempt journal that cannot be read or written, a byte stream that cannot continue (STREAM_FAILED: a stream has no other way to report), or an internal invariant failure. |
 | `EVERYONE` | const | The everyone token (James 2026-12-03; PM 2026-12-11): one more Lens entry, after every author, meaning "then anyone". |
-| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
-| `foldWord` | const | Fold one typed word (see the header). |
+| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"): see FoldRule. |
+| `foldWord` | const | Fold one typed word (see the header): the ruled fold, efs/fold/1 ("École" → "école", "Straße" → "strasse"). |
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `fromJson` | function | Parse JSON text produced by `toJson`. |
 | `isPrivateHost` | function | Whether a hostname is one a record's location may not reach unless allowPrivateHosts: pass `new URL(x).hostname`, the canonical form the WHATWG parser (and so fetch) serializes, never raw text (`127.1`, `0x7f.0.0.1` and `[::ffff:7f00:1]` are loopback only once parsed). |
 | `keyPrincipal` | function | Key principal: the account's address left-padded to 32 bytes (lowercase), the author id results carry for an EOA or an exact 23-byte EIP-7702 delegation designator. efs.lens.principalOf is the same; addressOf turns one back. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `MAX_NAME_BYTES` | const | The longest name files-name/3 admits, in UTF-8 bytes. |
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
@@ -2913,6 +2917,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FaultCode` | type |  |
 | `FetchLike` | type | Structural fetch, so the portable core needs no DOM or Node types. |
 | `FloorBlock` | interface | A block a floor holds: its number and hash. |
+| `FoldRule` | type | The fold's name: the ruled fold (the vendored bundle carries its data), or the interim ASCII fold without it. |
 | `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
 | `GatewayConfig` | interface |  |
 | `Hex` | type | A lowercase-or-mixed 0x-prefixed hex string. |
@@ -2962,7 +2967,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SuggestedLens` | interface | A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
 | `TopicLink` | interface | A topic: a path of words. |
 | `TypeId` | type |  |
-| `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
+| `UnstableCheck` | type | Why a word is not stable (checkStableWord). |
 | `ViewKind` | type |  |
 | `ViewLens` | interface | A Lens with a view's sources applied (applyViewSources; James 2026-12-08, PM D2): the explicit Lens, then the sources after every explicit author, each marked with who added it and where. |
 | `ViewSource` | interface | One principal a view added to a Lens: who the view's author is (`addedBy`, in the explicit Lens) and where it is. |
@@ -2974,17 +2979,19 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | Export | Kind | Summary |
 | --- | --- | --- |
 | `acceptSuggestedLens` | function | The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's `{ lens }`. |
-| `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
-| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
-| `foldWord` | const | Fold one typed word (see the header). |
+| `checkStableWord` | function | Whether a word may be written now. |
+| `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"): see FoldRule. |
+| `foldWord` | const | Fold one typed word (see the header): the ruled fold, efs/fold/1 ("École" → "école", "Straße" → "strasse"). |
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `splitRealm` | function | Split the realm off the front of a route path (what follows `#/r/`). |
 | `suggestLens` | function | A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
+| `FoldRule` | type | The fold's name: the ruled fold (the vendored bundle carries its data), or the interim ASCII fold without it. |
 | `FoldStep` | type | One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
 | `LinkParam` | interface |  |
@@ -3005,7 +3012,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `StableWordCheck` | type |  |
 | `SuggestedLens` | interface | A Lens a link's sender suggested (the leading `@` segment; v1's `?lenses=` and `?lens=` read too; PM 2026-12-08): the sender's suggested view, never the reader's own Lens. |
 | `TopicLink` | interface | A topic: a path of words. |
-| `UnstableCheck` | type | Why a word is not stable until the fold rule is ruled (checkStableWord). |
+| `UnstableCheck` | type | Why a word is not stable (checkStableWord). |
 | `WordDetail` | type | Why a topic segment is refused (LinkParse `detail` for `bad-word`): the chain's word rules (each with its `code`) and the link grammar's own fold-independent ones, or "fold-refused" when the caller's fold refused the segment. |
 
 #### `@efs/sdk/files`

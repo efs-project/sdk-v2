@@ -10,6 +10,7 @@ import { sequenceEffect } from "../src/actions/sequence.ts";
 import type { EffectView } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
+import { FOLD_RULE } from "../src/names/fold.ts";
 import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "../src/tags/config.ts";
 import { resolvePropertyKey, settingKeyId } from "../src/tags/keyform.ts";
 import { labelOf } from "../src/tags/names.ts";
@@ -17,6 +18,8 @@ import { propertiesAt, propertyAuthors, propertyOf } from "../src/tags/propertie
 import { langTag, planLabel, planProperty } from "../src/tags/statements.ts";
 import { labelKey, propertyKey } from "../src/tags/topics.ts";
 
+/** The ruled fold is in (its data vendored): a non-ASCII named key is folded, not refused. */
+const RULED = (FOLD_RULE as string) === "efs/fold/1";
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
 ) as unknown;
@@ -61,9 +64,11 @@ describe("planProperty's input (MISUSE before any request)", () => {
     await expect(
       plan({ subject: { kind: "file", subject: "0x12" }, key: "k", value: FILE }),
     ).rejects.toThrow(/32 bytes/);
-    await expect(plan({ subject: ["a"], key: "École", value: FILE })).rejects.toThrow(
-      /not in this release/,
-    );
+    // Until the fold data is vendored: the international named-key profile is not in this release.
+    if (!RULED)
+      await expect(plan({ subject: ["a"], key: "École", value: FILE })).rejects.toThrow(
+        /not in this release/,
+      );
     await expect(plan({ subject: ["a"], key: "a::b", value: FILE })).rejects.toThrow(/segment 1/);
     await expect(plan(null)).rejects.toThrow(/planProperty takes/);
   });
@@ -112,9 +117,10 @@ describe("the readers' input", () => {
       propertyOf(efs, ["a"], { roleId: "0x12" } as never, { lens: [ME.principal] }),
     ).rejects.toThrow(/32 bytes/);
     await expect(propertyOf(efs, { kind: "url" } as never, "k")).rejects.toThrow(/subject/);
-    await expect(propertiesAt(efs, FILE, { lens: [ME.principal], keys: ["é"] })).rejects.toThrow(
-      /not in this release/,
-    );
+    if (!RULED)
+      await expect(propertiesAt(efs, FILE, { lens: [ME.principal], keys: ["é"] })).rejects.toThrow(
+        /not in this release/,
+      );
     await expect(
       propertiesAt(efs, FILE, { lens: [ME.principal], keys: "k" as never }),
     ).rejects.toThrow(/keys is a list/);

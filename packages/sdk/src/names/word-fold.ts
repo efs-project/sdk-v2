@@ -8,9 +8,8 @@
 //     nfkcCasefold: rows ascending by lo, no code point in two rows; a code point in no row maps to itself:
 //       [lo, hi, [mapped scalars]]   every code point lo..hi maps to the list (an empty list: removed)
 //       [lo, hi, [first], step]      a run: lo, lo+step, … up to hi; code point c maps to first + (c − lo)
-//     decomposition: [[scalar, [scalars]] …]          canonical only, fully expanded; Hangul is algorithmic (no rows)
-//     ccc: [[lo, hi, class] …]                        canonical combining class; absent = 0
-//     composition: [[first, second, composite] …]     primary composites, exclusions already removed; no Hangul
+//     decomposition, ccc, composition: the NFC tables. Not read here: ONE NFC engine, names/nfc.ts, from the same
+//       file's tables packed into generated/nfc.ts (codegen checks them); the fold's lazy chunk leaves them out
 //     whiteSpace, refusedWord, refusedText, unassigned: [[lo, hi] …],  leftToSdk: [scalars],
 //     never: { controls, privateUse, surrogates, bidiControls, invisibles, tagCharacters }: rule 3's groups, ranges }
 //
@@ -22,8 +21,8 @@
 //      it is never removed silently. At 18.0.0 that is every bidi control, invisible and tag character (each is
 //      Default_Ignorable). A character of `never` the fold keeps (a control, private use) is left in place for the
 //      chain's grammar (checkWord), as is every other character the chain refuses;
-//   3. toNFKC_Casefold: the per-code-point NFKC_CF mapping, then NFC (full canonical decomposition, Hangul
-//      algorithmic; canonical ordering by ccc; canonical composition, Hangul LV and LVT algorithmic). This is the
+//   3. toNFKC_Casefold: the per-code-point NFKC_CF mapping, then NFC (names/nfc.ts: full canonical decomposition,
+//      Hangul algorithmic; canonical ordering by ccc; canonical composition, Hangul LV and LVT algorithmic). This is the
 //      UCD's definition ("apply NFC after mapping each character", DerivedNormalizationProps.txt) and ICU's: the
 //      mapping is applied to the string as typed, not to its NFD;
 //   4. step 1 again, on the folded text: a compatibility mapping can make white space (U+3000 → space) or an
@@ -37,6 +36,7 @@
 // from it (lazily, on first use) and foldWord, FOLD_RULE and checkStableWord switch to it (docs/design/tags-0.1.md §2).
 import { EfsFault } from "../core/errors.js";
 import type { FoldStep } from "./links.js";
+import { nfcScalars } from "./nfc.js";
 
 /** The ruled fold's name (the evaluation's `efs/fold/1`): NFKC_Casefold plus the white-space step, Unicode 18.0.0. */
 export const WORD_FOLD_RULE = "efs/fold/1";
@@ -63,9 +63,10 @@ export interface FoldData {
   notes?: string;
   sources: { file: string; sha256: string }[];
   nfkcCasefold: ([number, number, number[]] | [number, number, [number], number])[];
-  decomposition: [number, number[]][];
-  ccc: [number, number, number][];
-  composition: [number, number, number][];
+  /** The NFC tables: accepted, never read (names/nfc.ts has them, from generated/nfc.ts). */
+  decomposition?: unknown;
+  ccc?: unknown;
+  composition?: unknown;
   whiteSpace: Ranges;
   refusedWord: Ranges;
   refusedText: Ranges;
@@ -87,10 +88,6 @@ export interface FoldTables {
   readonly sources: readonly { file: string; sha256: string }[];
   /** Every code point the mapping changes, expanded from both row forms; absent = itself. */
   readonly nfkcCasefold: ReadonlyMap<number, readonly number[]>;
-  readonly decomposition: ReadonlyMap<number, readonly number[]>;
-  readonly ccc: RangeTable<number>;
-  /** first * 0x110000 + second → composite. */
-  readonly composition: ReadonlyMap<number, number>;
   readonly whiteSpace: RangeTable<true>;
   readonly refusedWord: RangeTable<true>;
   readonly refusedText: RangeTable<true>;
@@ -107,17 +104,6 @@ const isScalar = (c: unknown): c is number =>
   Number.isInteger(c) && (c as number) >= 0 && (c as number) <= MAX && !isSurrogate(c as number);
 const isCodePoint = (c: unknown): c is number =>
   Number.isInteger(c) && (c as number) >= 0 && (c as number) <= MAX;
-// Hangul (Unicode §3.12): syllables decompose and compose algorithmically, so the data has no rows for them.
-const S_BASE = 0xac00;
-const L_BASE = 0x1100;
-const V_BASE = 0x1161;
-const T_BASE = 0x11a7;
-const L_COUNT = 19;
-const V_COUNT = 21;
-const T_COUNT = 28;
-const N_COUNT = V_COUNT * T_COUNT;
-const S_COUNT = L_COUNT * N_COUNT;
-const isHangulSyllable = (c: number) => c >= S_BASE && c < S_BASE + S_COUNT;
 
 const bad = (what: string, details?: Record<string, unknown>): EfsFault =>
   new EfsFault("INVARIANT", `fold data: ${what}`, details ? { details } : undefined);
@@ -225,8 +211,8 @@ function mapping(rows: unknown): Map<number, readonly number[]> {
 /**
  * Validate the fold data file and index it. Throws EfsFault INVARIANT, naming the first fault, on anything but the
  * agreed shape: a version other than 18.0.0, a source without a sha-256, rows out of order or covering a code point
- * twice, a Hangul syllable row, a mapping that is not its own fixed point or that makes a character of `never`, a
- * composite whose decomposition disagrees with its pair, or `never` groups that overlap or name an unassigned code
+ * twice, a mapping that is not its own fixed point or that makes a character of `never`, or `never` groups that
+ * overlap or name an unassigned code
  * point.
  */
 export function loadFoldData(raw: unknown): FoldTables {
@@ -236,9 +222,6 @@ export function loadFoldData(raw: unknown): FoldTables {
     "unicode",
     "sources",
     "nfkcCasefold",
-    "decomposition",
-    "ccc",
-    "composition",
     "whiteSpace",
     "refusedWord",
     "refusedText",
@@ -247,8 +230,11 @@ export function loadFoldData(raw: unknown): FoldTables {
     "never",
   ];
   for (const k of keys) if (!(k in d)) throw bad(`no ${k}`);
+  // The NFC tables may ride along (a release's fold.json has them) and are not read: names/nfc.ts has them.
+  const nfcTables = ["decomposition", "ccc", "composition"];
   for (const k of Object.keys(d))
-    if (!keys.includes(k) && k !== "notes") throw bad(`unknown field ${k}`);
+    if (!keys.includes(k) && k !== "notes" && !nfcTables.includes(k))
+      throw bad(`unknown field ${k}`);
   if ("notes" in d && typeof d.notes !== "string") throw bad("notes is not a string");
   if (d.unicode !== WORD_FOLD_UNICODE)
     throw bad(`Unicode ${String(d.unicode)}, not ${WORD_FOLD_UNICODE}`, { unicode: d.unicode });
@@ -262,56 +248,6 @@ export function loadFoldData(raw: unknown): FoldTables {
   });
 
   const nfkcCasefold = mapping(d.nfkcCasefold);
-  const decomposition = new Map<number, readonly number[]>();
-  if (!Array.isArray(d.decomposition)) throw bad("decomposition is not a list");
-  let last = -1;
-  d.decomposition.forEach((row, i) => {
-    if (!Array.isArray(row) || row.length !== 2 || !isScalar(row[0]))
-      throw bad(`decomposition[${i}] is not [scalar, [scalars]]`);
-    const c = row[0] as number;
-    if (c <= last) throw bad(`decomposition[${i}] is not sorted after the row before`);
-    if (isHangulSyllable(c))
-      throw bad(`decomposition[${i}] is a Hangul syllable (algorithmic: no rows)`);
-    last = c;
-    const to = scalars(`decomposition[${i}]`, row[1], false);
-    if (to.length === 1 && to[0] === c) throw bad(`decomposition[${i}] maps a scalar to itself`);
-    decomposition.set(c, Object.freeze(to));
-  });
-  // Fully expanded: no scalar of a decomposition decomposes again.
-  for (const [c, to] of decomposition)
-    if (to.some((x) => decomposition.has(x) || isHangulSyllable(x)))
-      throw bad(`the decomposition of U+${hex(c)} is not fully expanded`);
-  const ccc = rangeTable(
-    "ccc",
-    d.ccc,
-    (r, i) => {
-      const k = r[2];
-      if (!Number.isInteger(k) || (k as number) < 1 || (k as number) > 254)
-        throw bad(`ccc[${i}] has a class outside 1..254`);
-      return k as number;
-    },
-    3,
-  );
-  const composition = new Map<number, number>();
-  if (!Array.isArray(d.composition)) throw bad("composition is not a list");
-  let lastKey = -1;
-  d.composition.forEach((row, i) => {
-    if (!Array.isArray(row) || row.length !== 3 || !row.every(isScalar))
-      throw bad(`composition[${i}] is not [first, second, composite]`);
-    const [a, b, c] = row as [number, number, number];
-    const key = a * 0x110000 + b;
-    if (key <= lastKey)
-      throw bad(`composition[${i}] is not sorted by (first, second), or repeats a pair`);
-    lastKey = key;
-    if (isHangulSyllable(c)) throw bad(`composition[${i}] is Hangul (algorithmic: no rows)`);
-    // A primary composite is canonically equivalent to its pair.
-    const full = (x: number) => decomposition.get(x) ?? [x];
-    const want = [...full(a), ...full(b)];
-    const got = full(c);
-    if (want.length !== got.length || want.some((x, j) => x !== got[j]))
-      throw bad(`composition[${i}]: U+${hex(c)} does not decompose to its pair`);
-    composition.set(key, c);
-  });
   const ranges = (name: string, rows: unknown) => rangeTable<true>(name, rows, () => true, 2);
   const whiteSpace = ranges("whiteSpace", d.whiteSpace);
   const refusedWord = ranges("refusedWord", d.refusedWord);
@@ -322,10 +258,6 @@ export function loadFoldData(raw: unknown): FoldTables {
     if (i > 0 && c <= (left[i - 1] as number))
       throw bad(`leftToSdk[${i}] is not sorted, or repeats`);
   });
-  // An unassigned code point has no decomposition and composes into nothing.
-  for (const c of [...decomposition.keys(), ...composition.values()])
-    if (find(unassigned, c) !== undefined) throw bad(`U+${hex(c)} decomposes but is unassigned`);
-
   if (typeof d.never !== "object" || d.never === null || Array.isArray(d.never))
     throw bad("never is not an object");
   const groups = d.never as Record<string, unknown>;
@@ -364,9 +296,6 @@ export function loadFoldData(raw: unknown): FoldTables {
     unicode: WORD_FOLD_UNICODE,
     sources,
     nfkcCasefold,
-    decomposition,
-    ccc,
-    composition,
     whiteSpace,
     refusedWord,
     refusedText,
@@ -420,7 +349,6 @@ export interface WordFold {
 /** Build the ruled fold from loadFoldData's tables. */
 export function createWordFold(t: FoldTables): WordFold {
   const isSpace = (c: number) => find(t.whiteSpace, c) !== undefined;
-  const cccOf = (c: number) => find(t.ccc, c) ?? 0;
 
   /**
    * The white-space step (header step 1), on code points: the interim fold's algorithm, except that a run starts only
@@ -450,76 +378,8 @@ export function createWordFold(t: FoldTables): WordFold {
     return out;
   }
 
-  function decompose(c: number, out: number[]): void {
-    if (isHangulSyllable(c)) {
-      const s = c - S_BASE;
-      out.push(L_BASE + Math.floor(s / N_COUNT), V_BASE + Math.floor((s % N_COUNT) / T_COUNT));
-      if (s % T_COUNT !== 0) out.push(T_BASE + (s % T_COUNT));
-      return;
-    }
-    const d = t.decomposition.get(c);
-    if (d === undefined) out.push(c);
-    else out.push(...d);
-  }
-
-  function compose(a: number, b: number): number | undefined {
-    // Hangul LV: a leading consonant and a vowel; LVT: an LV syllable and a trailing consonant.
-    if (a >= L_BASE && a < L_BASE + L_COUNT && b >= V_BASE && b < V_BASE + V_COUNT)
-      return S_BASE + ((a - L_BASE) * V_COUNT + (b - V_BASE)) * T_COUNT;
-    if (isHangulSyllable(a) && (a - S_BASE) % T_COUNT === 0 && b > T_BASE && b < T_BASE + T_COUNT)
-      return a + (b - T_BASE);
-    return t.composition.get(a * 0x110000 + b);
-  }
-
-  /** NFC of a code point sequence (UAX #15): decompose, order the marks, compose. */
-  function nfc(cps: readonly number[]): number[] {
-    const d: number[] = [];
-    for (const c of cps) decompose(c, d);
-    return composeAll(reorder(d));
-  }
-
-  /** Canonical ordering: a stable sort by class of each run of non-starters (insertion sort: runs are short). */
-  function reorder(d: number[]): number[] {
-    const k = d.map(cccOf);
-    for (let i = 1; i < d.length; i++) {
-      const c = d[i] as number;
-      const ki = k[i] as number;
-      if (ki === 0) continue;
-      let j = i;
-      while (j > 0 && (k[j - 1] as number) > ki) {
-        d[j] = d[j - 1] as number;
-        k[j] = k[j - 1] as number;
-        j--;
-      }
-      d[j] = c;
-      k[j] = ki;
-    }
-    return d;
-  }
-
-  function composeAll(d: readonly number[]): number[] {
-    const out: number[] = [];
-    let starter = -1;
-    // The class of the last scalar kept since the starter, -1 when none: never 0, since a kept starter becomes the
-    // starter. So c is not blocked exactly when lastClass < its class (an adjacent starter: -1 < 0).
-    let lastClass = -1;
-    for (const c of d) {
-      const kc = cccOf(c);
-      if (starter >= 0 && lastClass < kc) {
-        const composite = compose(out[starter] as number, c);
-        if (composite !== undefined) {
-          out[starter] = composite;
-          continue;
-        }
-      }
-      if (kc === 0) {
-        starter = out.length;
-        lastClass = -1;
-      } else lastClass = kc;
-      out.push(c);
-    }
-    return out;
-  }
+  /** NFC: names/nfc.ts, the SDK's one NFC engine at the pin (Unicode 18.0.0). */
+  const nfc = nfcScalars;
 
   function nfkcCf(cps: readonly number[]): number[] {
     const mapped: number[] = [];

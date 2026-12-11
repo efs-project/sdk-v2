@@ -21,7 +21,7 @@ import {
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
-import { foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { type PropertyValueRead, type Stated, valuesAt } from "./properties.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
@@ -185,6 +185,17 @@ export async function labelsAt(
 /** What a topic or home is called under a Lens: its label in the reader's first language that has one. */
 export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promise<LabelResult> {
   const principals = lensOf(efs, o.lens);
+  {
+    const ready = foldReady(o.fold, subject);
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why)
+      return {
+        kind: "efs.label",
+        status: "UNKNOWN",
+        reason: why,
+        evidence: { attempts: [], requests: 0 },
+      };
+  }
   const langs = langsOf(o.langs);
   const { id } = placeId(efs, subject, o.fold);
   if (principals.length === 0)
@@ -242,6 +253,17 @@ export async function topicName(
   const principals = lensOf(efs, o.lens);
   const langs = langsOf(o.langs);
   let words: string[];
+  {
+    const ready = foldReady(o.fold, topic);
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why)
+      return {
+        kind: "efs.topicName",
+        status: "UNKNOWN",
+        reason: why,
+        evidence: { attempts: [], requests: 0 },
+      };
+  }
   let extraBasis: Basis | undefined;
   const extra: Evidence = { attempts: [], requests: 0 };
   if (Array.isArray(topic)) {

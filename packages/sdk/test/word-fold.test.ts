@@ -333,13 +333,22 @@ describe("the two derivations agree table for table", () => {
     );
     expect(differ).toEqual([]);
   });
-  it("decomposition and composition", () => {
-    expect([...c.decomposition]).toEqual([...i.decomposition]);
-    expect([...c.composition].sort(([a], [b]) => a - b)).toEqual(
-      [...i.composition].sort(([a], [b]) => a - b),
-    );
+  // The NFC tables (decomposition, ccc, composition) are names/nfc.ts's, not the fold's: compared as data.
+  it("decomposition, ccc and composition (as data)", () => {
+    expect(CONTRACTS.decomposition).toEqual(ICU.decomposition);
+    expect(CONTRACTS.composition).toEqual(ICU.composition);
+    const flat = (rows: unknown) => {
+      const out: [number, number, number][] = [];
+      for (const [lo, hi, v] of rows as [number, number, number][]) {
+        const last = out[out.length - 1];
+        if (last && last[1] === lo - 1 && last[2] === v) last[1] = hi;
+        else out.push([lo, hi, v]);
+      }
+      return out;
+    };
+    expect(flat(CONTRACTS.ccc)).toEqual(flat(ICU.ccc));
   });
-  it.each(["ccc", "whiteSpace", "refusedWord", "refusedText", "unassigned"] as const)("%s", (k) => {
+  it.each(["whiteSpace", "refusedWord", "refusedText", "unassigned"] as const)("%s", (k) => {
     expect(merged(c[k])).toEqual(merged(i[k]));
   });
   it.each(Object.keys(CONTRACTS.never) as (keyof FoldData["never"])[])("never.%s", (g) => {
@@ -374,8 +383,6 @@ describe("loadFoldData refuses anything but the agreed shape, loudly", () => {
   it.each(DERIVATIONS)("accepts %s", (_name, data) => {
     const t = loadFoldData(structuredClone(data));
     expect(t.unicode).toBe("18.0.0");
-    expect(t.decomposition.size).toBe(2081);
-    expect(t.composition.size).toBe(961);
   });
   type Mutate = (d: FoldData & Record<string, unknown>) => void;
   const run = (d: FoldData, step: number) =>
@@ -452,14 +459,6 @@ describe("loadFoldData refuses anything but the agreed shape, loudly", () => {
       /never\.tagCharacters holds U\+0378, which is unassigned/,
     ],
     [
-      "a decomposition of an unassigned code point",
-      (d) => {
-        const at = d.unassigned.findIndex(([lo]) => lo > 0xc0);
-        d.unassigned.splice(at, 0, [0xc0, 0xc0]);
-      },
-      /U\+00C0 decomposes but is unassigned/,
-    ],
-    [
       "a mapping into a never group the fold keeps (private use)",
       (d) => ((d.nfkcCasefold[0] as unknown[])[2] = [0xe000]),
       /maps to U\+E000, which is in never\.privateUse/,
@@ -471,7 +470,18 @@ describe("loadFoldData refuses anything but the agreed shape, loudly", () => {
   it.each<[string, Mutate, RegExp]>([
     ["not an object", () => {}, /x/],
     ["another Unicode version", (d) => (d.unicode = "17.0.0"), /Unicode 17\.0\.0, not 18\.0\.0/],
-    ["a missing table", (d) => delete (d as Partial<FoldData>).ccc, /no ccc/],
+    ["a missing table", (d) => delete (d as Partial<FoldData>).whiteSpace, /no whiteSpace/],
+    // the NFC tables are optional here (names/nfc.ts has them; codegen checks them)
+    [
+      "no NFC tables is fine",
+      (d) => {
+        delete d.decomposition;
+        delete d.ccc;
+        delete d.composition;
+        d.unicode = "17.0.0";
+      },
+      /Unicode 17\.0\.0/,
+    ],
     ["an unknown field", (d) => (d["extra"] = 1), /unknown field extra/],
     ["no sources", (d) => (d.sources = []), /no sources/],
     ["a source without a sha-256", (d) => (d.sources[0] = { file: "x", sha256: "AB" }), /sha256/],
@@ -490,8 +500,6 @@ describe("loadFoldData refuses anything but the agreed shape, loudly", () => {
     ],
     ["lo > hi", (d) => (d.whiteSpace[0] = [0x20, 0x09]), /whiteSpace\[0\] has lo > hi/],
     ["a range end past U+10FFFF", (d) => d.refusedText.push([0x110000, 0x110001]), /outside/],
-    ["a short row", (d) => (d.ccc[0] = [0x300, 0x314] as never), /ccc\[0\] is not a row of 3/],
-    ["ccc 0", (d) => ((d.ccc[0] as number[])[2] = 0), /ccc\[0\] has a class outside 1\.\.254/],
     [
       "a mapping to a surrogate",
       (d) => ((d.nfkcCasefold[0] as unknown[])[2] = [0xd800]),
@@ -510,65 +518,6 @@ describe("loadFoldData refuses anything but the agreed shape, loudly", () => {
         (d.nfkcCasefold[0] as unknown[])[2] = [0x202e];
       },
       /maps to U\+202E, which is in never\.bidiControls/,
-    ],
-    [
-      "a Hangul syllable decomposition row",
-      (d) => {
-        const at = d.decomposition.findIndex(([c]) => c > 0xac00);
-        d.decomposition.splice(at, 0, [0xac00, [0x1100, 0x1161]]);
-      },
-      /Hangul syllable/,
-    ],
-    [
-      "unsorted decompositions",
-      (d) => d.decomposition.reverse(),
-      /decomposition\[1\] is not sorted/,
-    ],
-    [
-      "a decomposition not fully expanded",
-      (d) => {
-        // U+1E09 (ḉ) fully expands to c U+0327 U+0301; give it U+00E7 U+0301 (one level only).
-        const row = d.decomposition.find(([c]) => c === 0x1e09) as [number, number[]];
-        row[1] = [0xe7, 0x301];
-      },
-      /U\+1E09 is not fully expanded/,
-    ],
-    [
-      "a composite that doesn't decompose to its pair",
-      (d) => ((d.composition[0] as number[])[2] = 0xe9),
-      /composition\[0\]: U\+00E9 does not decompose to its pair/,
-    ],
-    [
-      "a composite whose decomposition only starts with its pair",
-      (d) => {
-        // (A, U+0302) composes to U+00C2; U+1EA6 decomposes to A U+0302 U+0300.
-        const i = d.composition.findIndex(([a, b]) => a === 0x41 && b === 0x302);
-        (d.composition[i] as number[])[2] = 0x1ea6;
-      },
-      /U\+1EA6 does not decompose to its pair/,
-    ],
-    [
-      "a repeated decomposition row",
-      (d) => d.decomposition.splice(1, 0, d.decomposition[0] as [number, number[]]),
-      /decomposition\[1\] is not sorted after the row before/,
-    ],
-    [
-      "a decomposition to a Hangul syllable",
-      (d) => ((d.decomposition[0] as unknown[])[1] = [0xac00]),
-      /is not fully expanded/,
-    ],
-    [
-      "a decomposition of a scalar to itself",
-      (d) => {
-        const row = d.decomposition[0] as [number, number[]];
-        row[1] = [row[0]];
-      },
-      /decomposition\[0\] maps a scalar to itself/,
-    ],
-    [
-      "a repeated composition pair",
-      (d) => d.composition.splice(1, 0, d.composition[0] as [number, number, number]),
-      /composition\[1\] is not sorted by \(first, second\), or repeats a pair/,
     ],
     [
       "unsorted leftToSdk",

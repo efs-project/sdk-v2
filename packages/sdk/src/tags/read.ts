@@ -43,7 +43,7 @@ import {
 } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
-import { foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
@@ -509,6 +509,10 @@ export async function listing<R>(
   o: Omit<TopicItemsOpts, "kinds" | "kindsExact">,
   tail: ListingTail<R>,
 ): Promise<ListingPage<R>> {
+  {
+    const ready = foldReady(o.fold, place);
+    if (ready) await ready;
+  }
   const view = o.view ?? "everyone";
   const { id, topic, at } = placeId(efs, place, o.fold);
   checkViewLensAt(o.lens, at, "topicItems");
@@ -1562,6 +1566,11 @@ export function topicChildren(
   place: TopicPlace,
   o: PlacesOpts = {},
 ): Promise<LookupPage<PlaceCountRow>> {
+  const ready = foldReady(o.fold, place);
+  if (ready)
+    return foldLoaded(ready).then((why) =>
+      why ? lookupUnknown<PlaceCountRow>(why) : topicChildren(efs, place, o),
+    );
   const { id, topic } = placeId(efs, place, o.fold);
   if (!topic) throw misuse("a home has no child topics");
   const t = topicTypesOf(efs.deployment);
@@ -1590,8 +1599,7 @@ export function topicChildren(
     }
     const words = await bodies(s, basis, ctx, pages as Hex[], 255);
     if (!words.ok) return words;
-    const out: PlaceCountRow[] = [];
-    let notOwnFold = 0;
+    const childWords: string[] = [];
     for (const [i, c] of rows.entries()) {
       const w = decodeWord(words.value[i] as Uint8Array);
       if (w === null)
@@ -1610,6 +1618,19 @@ export function topicChildren(
             "a listed child's id is not (this topic, its word)",
           ),
         };
+      childWords.push(w);
+    }
+    // The filter folds words read from the chain: with the default fold, a non-ASCII child needs its data, even under
+    // an all-ASCII place (which readied nothing).
+    if (o.fold) {
+      const ready = foldReady(o.fold, childWords);
+      const why = ready ? await foldLoaded(ready) : null;
+      if (why) return { ok: false, retryElsewhere: false, reason: why };
+    }
+    const out: PlaceCountRow[] = [];
+    let notOwnFold = 0;
+    for (const [i, c] of rows.entries()) {
+      const w = childWords[i] as string;
       if (o.fold) {
         const f = o.fold(w);
         if (!f.ok || f.word !== w) {
@@ -1623,12 +1644,32 @@ export function topicChildren(
   });
 }
 
+/** @internal A lookup page that decided nothing: the fold's data could not be loaded (foldLoaded). */
+export const lookupUnknown = <R>(why: Reason): LookupPage<R> => ({
+  kind: "efs.lookupPage",
+  status: "UNKNOWN",
+  reason: why,
+  evidence: { attempts: [], requests: 0 },
+});
+/** A count that decided nothing: the fold's data could not be loaded (foldLoaded). */
+const countUnknown = <C>(why: Reason): CountResult<C> => ({
+  kind: "efs.topicCount",
+  status: "UNKNOWN",
+  reason: why,
+  evidence: { attempts: [], requests: 0 },
+});
+
 /** Every place whose own word is `word`: its root topic /<word> first, then each registered path ending in it. */
 export function wordPage(
   efs: Efs,
   word: string,
   o: PlacesOpts = {},
 ): Promise<LookupPage<PlaceCountRow>> {
+  const ready = foldReady(o.fold, word);
+  if (ready)
+    return foldLoaded(ready).then((why) =>
+      why ? lookupUnknown<PlaceCountRow>(why) : wordPage(efs, word, o),
+    );
   const f = (o.fold ?? foldWord)(word);
   if (!f.ok) throw misuse(`the word does not fold (${f.rule})`);
   const w = f.word;
@@ -1914,6 +1955,13 @@ export function placeCount(
   place: TopicPlace,
   o: CallOpts & { below?: boolean; fold?: FoldStep } = {},
 ): Promise<CountResult<{ positionsEver: bigint; filings: bigint }>> {
+  const ready = foldReady(o.fold, place);
+  if (ready)
+    return foldLoaded(ready).then((why) =>
+      why
+        ? countUnknown<{ positionsEver: bigint; filings: bigint }>(why)
+        : placeCount(efs, place, o),
+    );
   const { id, topic } = placeId(efs, place, o.fold);
   if (o.below && !topic) throw misuse("a home has nothing below it");
   return counted(
@@ -1935,6 +1983,13 @@ export function authorCount(
   thing: Hex,
   o: CallOpts & { fold?: FoldStep } = {},
 ): Promise<CountResult<{ statements: bigint; yes: bigint }>> {
+  const ready = foldReady(o.fold, place);
+  if (ready)
+    return foldLoaded(ready).then((why) =>
+      why
+        ? countUnknown<{ statements: bigint; yes: bigint }>(why)
+        : authorCount(efs, place, thing, o),
+    );
   if (!/^0x[0-9a-fA-F]{64}$/.test(thing ?? ""))
     throw misuse("a thing is 32 bytes of hex (an id, or a padded address)");
   const { id } = placeId(efs, place, o.fold);

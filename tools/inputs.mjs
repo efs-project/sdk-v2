@@ -38,7 +38,9 @@ const SNAPSHOT = [
   "vectors/layout.json",
   // The release digest covers these together (contracts tools/RELEASE.md "What changes for a consumer"): the gas
   // model (planning rule, kernel floor, tag-list terms, read bounds), the ABI snapshots, and every vector file (ids,
-  // media types, numbers, topics, and the planning rule's shared verdicts).
+  // media types, numbers, topics, and the planning rule's shared verdicts). test/vectors also carries the ruled word
+  // fold's data, fold.json, from contracts af45da8 on: codegen's FOLD_DATA_PATH, absent from older bundles, which keep
+  // the interim fold.
   "gas/model.json",
   "test/snapshots/abi",
   "test/vectors",

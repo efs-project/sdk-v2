@@ -342,7 +342,9 @@ describe("the realm part of a route", () => {
 });
 
 describe("@efs/sdk/links has no runtime dependencies", () => {
-  it("its runtime import graph is twelve local files (string code, the generated constants and the pinned NFC tables) and nothing else", async () => {
+  // The ruled word fold's engine and data (names/word-fold.ts, generated/fold-data.ts) are never in it: inputs.ts reaches
+  // them only by a dynamic import (WORD_FOLD_DATA.load), which this walk doesn't follow.
+  it("its runtime import graph is thirteen local files (string code, the generated constants, inputs and the pinned NFC tables) and nothing else", async () => {
     const { readFileSync } = await import("node:fs");
     const { dirname, join, relative } = await import("node:path");
     const src = join(import.meta.dirname, "../src");
@@ -365,6 +367,7 @@ describe("@efs/sdk/links has no runtime dependencies", () => {
       "core/errors.ts",
       "core/platform.ts",
       "generated/constants.ts",
+      "generated/inputs.ts", // the build's provenance, and the fold data's loader once it is vendored (names/fold.ts)
       "generated/nfc.ts",
       "links/index.ts",
       "names/fold.ts",

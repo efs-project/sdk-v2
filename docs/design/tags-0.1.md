@@ -109,8 +109,6 @@
 >
 >
 > **Not built yet:**
-> - the fold rule itself (Q53, James's). Meanwhile the interim fold `foldWord` (PM default D15, section 2) is the
->   default fold step of the planners, the reads and `parseLink`;
 > - the junk rule for children (two distinct authors), which needs a per-child author figure the readers don't
 >   give.
 
@@ -134,8 +132,9 @@
 - **`fold(text)`** gives the word a typed string stands for, or the rule it breaks. The rule (`efs/fold/1`) pins one
   Unicode version and refuses characters not assigned in it, so a later Unicode can never change an existing id.
 - **The ruled fold (James, 2026-11-26, Q53): NFKC_Casefold plus the white-space step**, `efs/fold/1`, pinned to
-  Unicode 18.0.0. Built (`src/names/word-fold.ts`, `test/word-fold.test.ts`), **not active yet**: the interim fold
-  below stays the default until the contracts' fold data file is vendored. For a typed word:
+  Unicode 18.0.0 (`src/names/word-fold.ts`, `test/word-fold.test.ts`). **In force** since the re-vendor of contracts
+  06c8d97, whose bundle carries the fold data (the switch: below); it is the default fold step of every planner,
+  every read that takes words, and `parseLink`. For a typed word:
   1. the white-space step (Unicode `White_Space`): trimmed at both ends, and a run of white space with the underscores
      touching it becomes one underscore (`a_ b`, `a _b`, `a__ b`, `a b` and `a　b` all give `a_b`; `model__y`,
      `__init__` and `_tesla` keep theirs);
@@ -145,37 +144,83 @@
      character the chain refuses, the fold leaves in place for `checkWord`;
   3. toNFKC_Casefold: the per-code-point NFKC_CF mapping of the text as typed, then NFC (canonical decomposition,
      ordering by combining class, composition; Hangul algorithmic), as the UCD defines it ("apply NFC after mapping
-     each character") and ICU computes it. Joiners and variation selectors are removed (`❤️` gives `❤`);
+     each character") and ICU computes it. The NFC is the SDK's one NFC engine, `src/names/nfc.ts` (the same that
+     judges the word grammar's code 14), never the engine's `String.prototype.normalize`. Joiners and variation
+     selectors are removed (`❤️` gives `❤`);
   4. the white-space step again (`東京　都` gives `東京_都`; `ﷺ` gives `صلى_الله_عليه_وسلم`).
 
   For an all-ASCII word it is exactly the interim fold (A–Z to a–z, the same white-space step), so no ASCII word
-  changes when it switches on.
+  changed when it switched on.
   - **Unassigned code points are admitted (James, 2026-12-10):** "Definitely admit as it would be really cruel to
     people or agents 50 years from now using new languages that can't be used in EFS." The fold maps an unassigned
     code point to itself (the unassigned default-ignorables, such as U+2065, are removed, as NFKC_CF says). The data's
     `unassigned` table is loaded and checked, and never used to refuse.
   - **Data, never the engine's tables.** No `normalize`, no `\p{…}`, no `toLowerCase`: every Unicode fact comes from
     one data file, `fold.json`, which the contracts' generator writes from the pinned UCD 18.0.0 files (with their
-    sha-256) and which rides the vendored bundle under the drift check. Its shape (revision 2, contracts-v2
+    sha-256) and which rides the vendored bundle under the drift check. Its NFC tables (`decomposition`, `ccc`,
+    `composition`) are packed into `src/generated/nfc.ts` for `names/nfc.ts` (codegen checks them: sorted, fully
+    expanded, no Hangul rows, each composite its pair, nothing unassigned); the fold's own loader reads the rest. Its shape (revision 2, contracts-v2
     `tools/unicode/README.md`): `{ unicode: "18.0.0", notes, sources, nfkcCasefold, decomposition, ccc, composition,
     whiteSpace, refusedWord, refusedText, leftToSdk, unassigned, never }`. An `nfkcCasefold` row is a list row,
     `[lo, hi, [scalars]]` (every code point maps to the list; empty: removed), or a run, `[lo, hi, [first], step]`
     (lo, lo+step, … map to first + (c − lo)). The loader refuses anything else as INVARIANT, for example another
-    version, rows out of order or covering a code point twice, a Hangul row, a mapping that maps again or makes a
-    character of `never`, a composite that doesn't decompose to its pair, or overlapping `never` groups.
+    version, rows out of order or covering a code point twice, a mapping that maps again or makes a character of
+    `never`, or overlapping `never` groups.
   - **Two derivations, cross-checked.** The contracts' file (builder/unicode 6adebf5, copied to
     `packages/sdk/test/vectors/fold-data-contracts-6adebf5.json` until it is vendored) and a second derivation from
     ICU 79.1 (`docs/design/word-fold/`: `fold-data.cpp`, `fold-data.mjs`; `fold-data-icu-18.0.0.json`) agree on every
     table, compared by meaning (`compare.py`, and a test). Every fold test runs on both, against ICU's own string fold
     (2,000 random strings, `strings.py`), every code point, and both evaluations' vectors. The contracts'
     `fold-vectors.json` (all 20,171 NormalizationTest rows and 4,484 NFKC_CF samples) passes on both too.
-  - **When the data file lands:** codegen writes it from the vendored bundle into `src/generated/` (in a compact
-    encoding, about 28.5 KB gzipped, decoded on first use; the JSON as published is about 61 KB gzipped), and in
-    `fold.ts` `foldWord` becomes the ruled fold, `FOLD_RULE` becomes `efs/fold/1`, and `checkStableWord` becomes
-    "the word is its own fold" (a single check `not-folded`; the `nfc`, `lowercase`, `nfkc-casefold` and
-    `unassigned-or-private` checks go, and so does every use of the engine's Unicode data).
-- **The interim fold, until the ruled one is switched on** (`foldWord`, `FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`; PM default D15,
-  2026-11-26). It is the default fold step of every planner, every read that takes words, and `parseLink`. A caller
+  - **The switch (on: contracts 06c8d97 vendors the data).** The contracts publish the data as a release document
+    under the digest: `test/vectors/fold.json` (`tools/unicode/out/fold.json` byte for byte; at 06c8d97 sha-256
+    `d2f5cf…`). `tools/inputs.mjs` vendors `test/vectors` whole; a bundle without it (cb35766 and older) would leave
+    every export below the interim fold (`FOLD_DATA_PATH` in `tools/codegen.mjs`, one constant). With it:
+    - codegen writes `src/generated/fold-data.ts` (the JSON text, minified, less the NFC tables) and adds `WORD_FOLD_DATA` to
+      `src/generated/inputs.ts`: its path, sha-256 and a loader that imports the engine (`word-fold.ts`) and the data
+      by dynamic import;
+    - `fold.ts` switches: `FOLD_RULE` is `efs/fold/1`, `foldWord` is the ruled fold, and `checkStableWord` is "the word
+      is its own fold" (one check, `not-folded`); the `nfc`, `lowercase`, `nfkc-casefold`, `unassigned-or-private`
+      and `leading-mark` checks, the only use of the engine's Unicode, are unreachable (kept only as the switch's off
+      position);
+    - the engine and the data are their own lazy chunk, never in the main entry's static graph: at 06c8d97, 5.8 KB
+      for the engine (2.5 KB gzipped) and 116 KB, 41 KB gzipped, for the data (before the one NFC engine, with its
+      own NFC and the NFC tables in the chunk: 8.1 KB and 174 KB, 3.3 KB and 59 KB gzipped). The NFC tables are in
+      the startup graph instead, as a shared chunk (`generated/nfc.js`, 12 KB gzipped), because the word grammar's
+      code 14 needs them. The `@efs/sdk/links` startup bundle also statically includes `generated/inputs.js`
+      (fold.ts reads `WORD_FOLD_DATA` from it: its provenance constant and the loader's few lines), never the engine
+      or the data (`examples/smoke-browser` lists the startup graph and the lazy chunks). An all-ASCII word never
+      needs them (the ruled fold is the interim fold there), so an app that never folds anything else never loads
+      them;
+    - `foldWord` stays synchronous. A word with a non-ASCII character before the data is loaded is MISUSE
+      `FOLD_NOT_LOADED` (never the interim fold). Every async read and planner that folds with the default fold loads
+      it first, only when a word needs it: the words typed, the words a caller's own fold makes for a write that adds
+      a statement (their stability check is the default fold's), and words read from the chain (`topicChildren`'s
+      `fold` filter); a synchronous caller (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
+      `namedKeyForm`, `resolvePropertyKey`) awaits `loadWordFold()` first. `namedKeyForm` refuses `FOLD_NOT_LOADED`
+      rather than throwing, and the named key lane's international profile opens (`INTERNATIONAL_PROFILE_NOT_IN_RELEASE`
+      is no longer given);
+    - a load that fails (a chunk that didn't arrive) is `EfsFault("FOLD_UNAVAILABLE")` from `loadWordFold`, with the
+      loader's error as `cause` and `details.retry: "transient"`, and the next call loads again. A read or planner
+      whose result can say "nothing decided" returns UNKNOWN with reason `FOLD_UNAVAILABLE` (transient); one whose
+      result names the id of a place given as words (`topicItems`, `topicItemsMerged`, `subFolders`, `propertyOf`,
+      `propertiesAt`, `propertyAuthors`) can't, and throws the fault;
+    - what the ruled fold changes for words typed today: capitals and compatibility forms fold (`École` → `école`,
+      `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a no-break or ideographic space is white space. Per the
+      data (af45da8 on, unchanged at 06c8d97), a joiner or variation selector is removed and a bidi control, invisible or tag character is
+      refused; that part is under review (whole emoji sequences, and a joiner where it shows in Persian and Indic
+      words), and is the data's to say: the engine holds no rule for any one code point (whatever `never` and the
+      mapping say), and the tests read those cases from the data (`emoji.test.ts`: rows "per the data at af45da8").
+
+    It landed together with the chain's side, in the re-vendor of 06c8d97: the new Type ids and the chain's NFC check
+    (code 14). The tests run the SDK with the fold on and off on the vendored `fold.json` and `nfc.json` (read from
+    `protocol-inputs/contracts`, sha-pinned by `lock.json`, injected: `fold-switch.test.ts`, `fold-flipped.test.ts`;
+    the copies from af45da8 under `packages/sdk/test/vectors/contracts-af45da8/` are gone), including NFC on all
+    33,791 words of `nfc.json`. Its data tables equal the 6adebf5 copy's, but for `notes` and `refusedText` (the
+    raw-text release refuses less text).
+- **The interim fold: the switch's off position, no longer in force** (`FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`;
+  PM default D15, 2026-11-26). It was the default fold step until the re-vendor of 06c8d97, and is what a bundle
+  without the fold data would still get. As it was: A caller
   passes its own `fold` to override it; `parseLink(…, { fold: null })` parses the grammar alone.
   - **A word made only of ASCII** goes through the fold evaluation's white-space step (`analyze.py`'s `pre`), then
     A–Z become a–z. White space (tab, LF, VT, FF, CR, space) is trimmed at both ends, and a run of white space together
@@ -223,7 +268,8 @@
     06c8d97; generated as `WORD_REFUSED`, cross-checked with fold.json `refusedWord`): every scalar NFKC_Casefold
     changes, every control, format, invisible, private-use, surrogate and noncharacter code point, and every assigned
     code point that is not a letter, mark, number or emoji (93 listed ones apart). An unassigned code point is admitted
-    (ruled 2026-12-10). So `École` and `straße` are refused (the fold changes `É` and `ß`); `école` is a word;
+    (ruled 2026-12-10). So the words `École` and `straße` are refused (the fold changes `É` and `ß`); `école` is a
+    word. Typed, they fold first (`École` → `école`, `Straße` → `strasse`), so a person never meets this refusal;
   - its own NFC (code 14, contracts 06c8d97) at the chain's pinned Unicode, 18.0.0: judged by the SDK's own textbook
     NFC (UAX #15, `src/names/nfc.ts`, a port of contracts `tools/unicode/nfc-reference.mjs`) over the vendored
     fold.json `decomposition`, `ccc` and `composition` tables, never the engine's `String.prototype.normalize`
@@ -744,8 +790,9 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   law 18, mapped when that is vendored.
 - **Words** are checked as every tag planner checks them, before any read: `foldWord`, `checkWord` and
   `checkStableWord` are pure and synchronous for a dialog's as-you-type line, and the planner throws MISUSE with the
-  same `{ index, code, rule }`. A word the chain admits but that is not stable until the fold is ruled
-  (`checkStableWord`) is MISUSE `{ index, code: "UNSTABLE", rule: "unstable-until-ruled", check }`. A missing input
+  same `{ index, code, rule }`. A word the chain admits but that is not its own fold (`checkStableWord`, check
+  `not-folded`: only a caller's own fold can make one) is MISUSE `{ index, code: "UNSTABLE", rule:
+  "unstable-until-ruled", check }` (the rule's name is from the interim fold, kept for now). A missing input
   is MISUSE too, never a TypeError.
 - **On chain or TypeScript only.** Registration: a contract can do it (`EfsTopics.registerPath`, `registerChild`, same
   vectors). Marks: the raw statements through `EfsNative` today; `EfsTopics.mark`, `denyMark` and `releaseMark` come

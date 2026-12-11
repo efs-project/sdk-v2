@@ -47,7 +47,7 @@ import {
 import { checkedGasSetup, type GasOpts } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { checkStableWord, foldWord } from "../names/fold.js";
+import { checkStableWord, FOLD_RULE, foldLoaded, foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
@@ -225,6 +225,33 @@ export function thingOf(
   }
 }
 
+/**
+ * @internal The fold a planner readies (foldReady) before placeOf. A write that adds a statement runs the default
+ * checkStableWord on every folded word, whatever fold made it, so it readies the default fold's data (undefined) even
+ * with a caller's own fold; other writes ready the fold they fold with.
+ */
+export const placeFold = (fold: FoldStep | undefined, adds: boolean): FoldStep | undefined =>
+  adds ? undefined : fold;
+
+/**
+ * @internal The words a caller's own fold makes of a place, for a write that adds a statement (their stability check
+ * needs the default fold's data when one is non-ASCII); nothing otherwise. A fold that refuses or throws gives nothing:
+ * placeOf then refuses the word itself.
+ */
+export function foldedBy(fold: FoldStep | undefined, adds: boolean, place: unknown): string[] {
+  if (!adds || fold === undefined || !Array.isArray(place)) return [];
+  const out: string[] = [];
+  for (const typed of place)
+    if (typeof typed === "string")
+      try {
+        const f = fold(typed);
+        if (f.ok) out.push(f.word);
+      } catch {
+        // placeOf calls the fold again and lets its error through
+      }
+  return out;
+}
+
 /** The place's id, its words (topics), every prefix's id root first, and the proper ancestors. */
 /** @internal A place from words (checked after the fold, with every prefix's id) or a home. */
 export function placeOf(
@@ -261,7 +288,9 @@ export function placeOf(
       const st = checkStableWord(w);
       if (!st.ok)
         throw misuse(
-          `word ${i} can't be used until the tag text rule is chosen (${st.check}): "${w}"`,
+          st.check === "not-folded"
+            ? `word ${i} is not its own fold (${FOLD_RULE}): "${w}"`
+            : `word ${i} can't be used until the tag text rule is chosen (${st.check}): "${w}"`,
           { index: i, code: "UNSTABLE", rule: "unstable-until-ruled", check: st.check },
         );
     }
@@ -356,6 +385,15 @@ async function plan(
       throw misuse("planTag's number is 0 or more: use planDeny for a negative one");
     if (mode === "deny" && !s.unbind)
       throw misuse("planDeny's number is below 0: use planTag for 0 or more");
+  }
+  {
+    const ready = foldReady(
+      placeFold(o.fold, mode !== "untag"),
+      input.topic,
+      foldedBy(o.fold, mode !== "untag", input.topic),
+    );
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: why };
   }
   const { place, words, ids } = placeOf(t, input.topic, o.fold, mode !== "untag");
   const placeId = place.id;

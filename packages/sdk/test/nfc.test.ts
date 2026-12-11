@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The SDK's NFC at the chain's pinned Unicode (src/names/nfc.ts): every word of the contracts' nfc.json (Unicode
-// 18.0.0), the Hangul arithmetic, blocking and ordering, code points the pin doesn't assign, and agreement with the
-// ruled fold's own NFC (word-fold.ts) over the same vendored fold.json.
+// 18.0.0), the Hangul arithmetic, blocking and ordering, and code points the pin doesn't assign. It is the SDK's one
+// NFC engine: the ruled fold (word-fold.ts) calls it too.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hexToString } from "viem";
@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { Hex } from "../src/core/hex.ts";
 import { checkName } from "../src/names/name.ts";
 import { isNfc, NFC_UNICODE, nfcScalars, nfdScalars, toNfc } from "../src/names/nfc.ts";
-import { createWordFold, type FoldData, loadFoldData } from "../src/names/word-fold.ts";
+import type { FoldData } from "../src/names/word-fold.ts";
 import { checkWord } from "../src/tags/topics.ts";
 
 const IN = join(import.meta.dirname, "../../../protocol-inputs/contracts");
@@ -39,12 +39,6 @@ describe("NFC at the pin (nfc.json, Unicode 18.0.0)", () => {
       expect(isNfc(n), w).toBe(true);
       expect(toNfc(n), w).toBe(n);
     }
-  });
-
-  it("agrees with the ruled fold's own NFC (word-fold.ts) over the vendored fold.json, on every vector word", () => {
-    const ruled = createWordFold(loadFoldData(structuredClone(fold)));
-    for (const w of words([...vectors.nfc, ...vectors.notNfc]))
-      expect(toNfc(w), w).toBe(ruled.toNfc(w));
   });
 
   it("Hangul is the §3.12 arithmetic: LV, LVT, and a syllable decomposed and recomposed", () => {
