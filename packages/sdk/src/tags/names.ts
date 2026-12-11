@@ -2,11 +2,11 @@
 // Names (the tag model spec §3.5, §3.7): what a topic, a path segment or a home is called, read under a Lens. A label is
 // one author's PROPERTY statement (subject, labelKey(lang)) → a text/1 record. For each language in the reader's order,
 // the chain's Lens law picks the winner (LensReader.resolve's): the first Lens author with a BOUND label there, unless
-// an earlier one's MASKED "no label" stops that language (then the next language is tried). The winner is used only
-// when its target really is a text/1 record of an admitted text (its id is recomputed from the Type and the body read
-// back); one that isn't is "no usable label here" (`unusable`: why, and whose), the word or id is shown, and no later
-// author's label takes its place (PM 2026-12-10: what a contract resolving the label sees). A failed read is UNKNOWN,
-// never "no name".
+// an earlier one's MASKED "no label" stops that language. The winner is used only when its target really is a text/1
+// record of an admitted text (its id is recomputed from the Type and the body read back); one that isn't is "no usable
+// label here", reported in `unusable` (why, and whose), and no later author's label takes its place: what a contract
+// resolving that key sees (PM 2026-12-10). Either way only that language ends: the next one in the reader's order is
+// tried, since the order is the reader's own preference. A failed read is UNKNOWN, never "no name".
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
@@ -15,11 +15,10 @@ import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
-import { writtenKey } from "./keyform.js";
 import { type PropertyValueRead, valuesAt } from "./properties.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
 import { langTag } from "./statements.js";
-import { checkWord, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
+import { checkWord, labelKey, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
 
 export interface NameOpts extends CallOpts {
   /** Whose labels count, in order (default: the client's default Lens). */
@@ -49,25 +48,27 @@ export interface UnusableLabel {
   /** What the winner states instead (an address, a file, another record). */
   value: PropertyValueRead;
 }
-/** @internal One subject's label read: a label, a winner that is no usable label, or nothing in any language. */
-export type LabelPick = { label: Label } | { unusable: UnusableLabel } | null;
+/** @internal One subject's label read: its label (or none), and every unusable winner met before it, in order. */
+export type LabelPick = { label: Label | null; unusable: UnusableLabel[] };
 
 export type LabelResult =
   | {
       kind: "efs.label";
       status: "PRESENT";
       label: Label;
+      /** The unusable winners of the languages before this label's, in the reader's order (often none). */
+      unusable: UnusableLabel[];
       basis: Basis;
       evidence: Evidence;
     }
   /**
-   * No usable label (proven at the basis): no Lens author labels it in any of these languages, or (`unusable`) the
-   * winner of the first language with one states something that is not a text.
+   * No usable label (proven at the basis) in any of these languages: none at all, or (`unusable`, in the reader's
+   * order) winners that state something that is not a text.
    */
   | {
       kind: "efs.label";
       status: "ABSENT_PROVEN";
-      unusable?: UnusableLabel;
+      unusable: UnusableLabel[];
       basis: Basis;
       evidence: Evidence;
     }
@@ -81,8 +82,8 @@ export interface SegmentName {
   /** path: a label of this place itself; word: a label of the word (its page); none: no label, the word is shown. */
   source: "path" | "word" | "none";
   label?: Label;
-  /** The label the Lens picked is no usable label (source "none"): nothing else is shown in its place. */
-  unusable?: UnusableLabel;
+  /** Unusable winners met for this segment (the place's own, then its word's), in order: reported, never shown. */
+  unusable: UnusableLabel[];
 }
 export type TopicNameResult =
   | {
@@ -128,20 +129,25 @@ export async function labelsAt(
   subjects: readonly Hex[],
   langs: readonly string[],
 ): Promise<Step<{ labels: LabelPick[] }>> {
-  const keys = langs.map((l) => writtenKey(`label:${l}`, "a label language").id);
+  const keys = langs.map((l) => labelKey(l));
   const cells = subjects.flatMap((subject) => keys.map((key) => ({ subject, key })));
   const r = await valuesAt(ctx, s, basis, principals, cells);
   if (!r.ok) return r;
   const labels = subjects.map((_, si): LabelPick => {
+    const unusable: UnusableLabel[] = [];
     for (let li = 0; li < langs.length; li++) {
       const f = r.value.found[si * langs.length + li];
       if (!f) continue;
       const lang = langs[li] as string;
-      return f.value.kind === "text"
-        ? { label: { text: f.value.text, lang, author: f.author, record: f.value.record } }
-        : { unusable: { lang, author: f.author, reason: "NOT_TEXT", value: f.value } };
+      // The winner decides its language: a text is the label; anything else ends this language only.
+      if (f.value.kind === "text")
+        return {
+          label: { text: f.value.text, lang, author: f.author, record: f.value.record },
+          unusable,
+        };
+      unusable.push({ lang, author: f.author, reason: "NOT_TEXT", value: f.value });
     }
-    return null;
+    return { label: null, unusable };
   });
   return { ok: true, value: { labels } };
 }
@@ -171,16 +177,17 @@ export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promi
     requests: ctx.requests,
   };
   if (!r.ok) return { kind: "efs.label", status: "UNKNOWN", reason: r.reason, basis, evidence };
-  const pick = r.value.labels[0] ?? null;
-  if (pick && "label" in pick)
-    return { kind: "efs.label", status: "PRESENT", label: pick.label, basis, evidence };
-  return {
-    kind: "efs.label",
-    status: "ABSENT_PROVEN",
-    ...(pick ? { unusable: pick.unusable } : {}),
-    basis,
-    evidence,
-  };
+  const pick = r.value.labels[0] ?? { label: null, unusable: [] };
+  return pick.label
+    ? {
+        kind: "efs.label",
+        status: "PRESENT",
+        label: pick.label,
+        unusable: pick.unusable,
+        basis,
+        evidence,
+      }
+    : { kind: "efs.label", status: "ABSENT_PROVEN", unusable: pick.unusable, basis, evidence };
 }
 
 /**
@@ -252,19 +259,31 @@ export async function topicName(
   const { labels } = r.value;
   const segments: SegmentName[] = words.map((word, i) => {
     const id = ids[i] as TopicId;
-    // The place's own label first, else its word's: the first pick that says anything decides, and a pick that is no
-    // usable label shows the word (never the word-level label behind it).
-    const pathPick = i === 0 ? null : (labels[i - 1] ?? null);
-    const pick = pathPick ?? labels[placeSubjects.length + i] ?? null;
-    if (pick && "label" in pick)
+    // The place's own label first, else its word's (two subjects, so an unusable one at the place does not hide the
+    // word's label; on one key, no later author's label is ever shown). Every unusable winner met is reported.
+    const none: LabelPick = { label: null, unusable: [] };
+    const pathPick = i === 0 ? none : (labels[i - 1] ?? none);
+    const wordPick = labels[placeSubjects.length + i] ?? none;
+    if (pathPick.label)
       return {
         word,
         id,
-        name: pick.label.text,
-        source: pick === pathPick ? "path" : "word",
-        label: pick.label,
+        name: pathPick.label.text,
+        source: "path",
+        label: pathPick.label,
+        unusable: pathPick.unusable,
       };
-    return { word, id, name: word, source: "none", ...(pick ? { unusable: pick.unusable } : {}) };
+    const unusable = [...pathPick.unusable, ...wordPick.unusable];
+    if (wordPick.label)
+      return {
+        word,
+        id,
+        name: wordPick.label.text,
+        source: "word",
+        label: wordPick.label,
+        unusable,
+      };
+    return { word, id, name: word, source: "none", unusable };
   });
   return { kind: "efs.topicName", status: "PRESENT", segments, basis, evidence };
 }

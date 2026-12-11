@@ -17,15 +17,22 @@
 //     for labels, or the settings keys) hash to it.
 //   - propertyAuthors ("who else set this key", every author): no chain list exists for PROPERTY (the index keeps
 //     position-authors for TAG and FOLDER only), so it answers UNSUPPORTED on every deployment of this release.
-// The key rule (the SDK's, shared by the planner and every reader, so a key written is a key read): the key's bytes
-// as given (no case fold), 1–255 bytes of UTF-8 in the chain's text grammar (text/1: no control, bidi or invisible
-// character), in Unicode NFC. The text grammar keeps the door open to publishing a key's text as a text/1 record, so a
-// later index can name a listed hash.
+// The key (keyform.ts, PM ruling 2026-12-10): three lanes, a named key (the authoring profile, then hashed), exact key
+// bytes (hashed as given) and an exact role id (used as given); every function here takes all three, so a binding
+// written under any spelling can be read, released, replaced and checked.
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Address, type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import {
+  type Address,
+  bytesToHex,
+  type Hex,
+  lower,
+  type PrincipalId,
+  uniquePrincipals,
+} from "../core/hex.js";
+import { utf8Encode } from "../core/platform.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
@@ -35,11 +42,20 @@ import { decodeScalars } from "../names/name.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY, writtenKey } from "./keyform.js";
+import {
+  COMMUNITY_KEY,
+  keyText,
+  LENS_LIST_KEY,
+  MAINTAINER_KEY,
+  type PropertyKeyInput,
+  type ResolvedPropertyKey,
+  resolvePropertyKey,
+  VIEW_KEY,
+} from "./keyform.js";
 import { badReply, callOf, decoded, type TagPlace, type TagTarget, thingOf } from "./plan.js";
 import { type PositionsCoverage, type PositionsCursor, positionsAt } from "./positions.js";
 import { placeId } from "./read.js";
-import { checkText, topicTypesOf } from "./topics.js";
+import { checkText, labelKey, labelLang, topicTypesOf } from "./topics.js";
 
 /**
  * What a property is about: a topic by its words (registered as needed by a write) or a home, or any existing record
@@ -59,23 +75,17 @@ export type PropertyValueRead =
   | { kind: "address"; address: Address };
 
 /**
- * A property key's id in the form it is written (propertyKeyForm, keyform.ts: the shipped mode is free text: 1–255
- * bytes of the text grammar, NFC, no case fold, a `label:` key's language folded A–Z). MISUSE when it has none.
+ * @internal planProperty's own key rule: the key resolved in its lane; a settings key (its role id, in any lane) is
+ * planSetting's, and a named `label:` key is planLabel's (which checks its value is a text; the exact lanes may write
+ * a label's role on purpose: a label reader judges the value, never the spelling).
  */
-export function checkPropertyKey(key: string, what = "a property key"): Hex {
-  return writtenKey(key, what).id;
-}
-
-/**
- * @internal planProperty's own key rule on the written form: labels and settings have their own planners. Returns
- * the form (the text the review and the effect name) and its id.
- */
-export function checkPlannedKey(key: string): { key: string; id: Hex } {
-  const f = writtenKey(key, "planProperty: the key");
-  if (f.key.startsWith("label:"))
+export function checkPlannedKey(key: PropertyKeyInput): ResolvedPropertyKey {
+  const k = resolvePropertyKey(key, "planProperty: the key");
+  if (k.reserved)
+    throw misuse(`planProperty: ${keyText(k)} is a settings key; write it with planSetting`);
+  if (k.lane === "named" && k.name.startsWith("label:"))
     throw misuse("planProperty: a label: key is a label; write it with planLabel");
-  if (f.reserved) throw misuse(`planProperty: ${f.key} is a setting; write it with planSetting`);
-  return { key: f.key, id: f.id };
+  return k;
 }
 
 /** @internal A subject that is not a place: a record or created subject, with what proves it exists. */
@@ -273,8 +283,8 @@ export interface PropertyOpts extends CallOpts {
 }
 /** A property the Lens decided: the key, who stated it, the stated word and the value it reads as. */
 export interface PropertyFound {
-  /** The key in its written form (propertyKeyForm): `label:EN` asked is `label:en` read. */
-  key: string;
+  /** The key as asked, resolved in its lane (a named key in its canonical form: `Color` asked is `color` read). */
+  key: ResolvedPropertyKey;
   keyId: Hex;
   author: PrincipalId;
   target: Hex;
@@ -319,10 +329,10 @@ export type PropertyResult =
 export async function propertyOf(
   efs: Efs,
   subject: PropertySubject,
-  key: string,
+  key: PropertyKeyInput,
   o: PropertyOpts = {},
 ): Promise<PropertyResult> {
-  const form = writtenKey(key, "propertyOf: the key");
+  const form = resolvePropertyKey(key, "propertyOf: the key");
   const keyId = form.id;
   const principals = lensOf(efs, o.lens, "propertyOf");
   const id = subjectIdOf(efs, subject, o.fold);
@@ -361,7 +371,7 @@ export async function propertyOf(
       kind: "efs.property",
       status: "PRESENT",
       subject: id,
-      property: { key: form.key, keyId, author: f.author, target: f.target, value: f.value },
+      property: { key: form, keyId, author: f.author, target: f.target, value: f.value },
       basis,
       evidence,
     };
@@ -384,12 +394,12 @@ export interface PropertiesAtOpts extends CallOpts {
   lens?: LensInput;
   fold?: FoldStep;
   /**
-   * Key texts to name rows by, each put in its written form first (propertyKeyForm; MISUSE when it has none). The
-   * chain stores a key's hash only: a row whose hash none of these (nor `langs`, nor the settings keys) gives is
-   * reported raw (`keyId`, `raw: true`, no `key`).
+   * Keys to name rows by, in any lane (MISUSE for one that resolves to nothing). The chain stores a role id only: a
+   * row whose id none of these (nor `langs`, nor the settings keys) gives, or that only a role id names, is an
+   * unknown key (`keyId`, `unknown: true`): never dropped and never guessed.
    */
-  keys?: readonly string[];
-  /** Label languages to name rows by (each `label:<lang>`, lowercased as labelKey folds it). */
+  keys?: readonly PropertyKeyInput[];
+  /** Label languages to name rows by (labelKey: the tag's ASCII A–Z lowercased, as EfsTopics.labelKey). */
   langs?: readonly string[];
   /** Rows wanted on this page (default 50). */
   rows?: number;
@@ -400,13 +410,15 @@ export interface PropertiesAtOpts extends CallOpts {
 /** One key of the subject and its value, decided by the Lens author `author`. */
 export interface PropertyRow {
   keyId: Hex;
-  /** The key's text in its written form, when `keys`, `langs` or the settings keys give its hash. */
+  /** The key's canonical name, when `keys` (a named key), `langs` or the settings keys give its role id. */
   key?: string;
+  /** The key's exact bytes, when known (a named key's, a settings key's, a label's, or `keys`' exact bytes). */
+  keyBytes?: Hex;
   /**
-   * The chain holds a hash no named key gives: a key this SDK did not write in this form (another writer's bytes, a
-   * key the caller did not name). The row is kept, by `keyId` alone; never dropped.
+   * The SDK can't name this role (no named key or exact bytes it was given hash to it): another writer's spelling,
+   * a key the caller did not name. The row is kept, by `keyId` alone; never dropped, never guessed.
    */
-  raw?: true;
+  unknown?: true;
   /** For a label key named by `langs`: its language. */
   lang?: string;
   author: PrincipalId;
@@ -452,20 +464,25 @@ export async function propertiesAt(
 ): Promise<PropertiesPage> {
   const id = subjectIdOf(efs, subject, o.fold);
   const principals = lensOf(efs, o.lens, "propertiesAt");
-  const names = new Map<Hex, { key: string; lang?: string }>();
-  for (const k of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY])
-    names.set(lower(writtenKey(k).id), { key: k });
+  // What the SDK can name: a canonical name and its bytes, or exact bytes alone. A role id names nothing.
+  const names = new Map<Hex, { key?: string; keyBytes: Hex; lang?: string }>();
+  for (const k of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY]) {
+    const f = resolvePropertyKey(k);
+    if (f.lane === "named") names.set(f.id, { key: f.name, keyBytes: f.bytes });
+  }
   if (o.keys !== undefined && !Array.isArray(o.keys))
-    throw misuse("propertiesAt: keys is a list of key texts");
+    throw misuse("propertiesAt: keys is a list of keys");
   for (const k of o.keys ?? []) {
-    const f = writtenKey(k, "propertiesAt: a key");
-    names.set(lower(f.id), { key: f.key });
+    const f = resolvePropertyKey(k, "propertiesAt: a key");
+    if (f.lane === "named") names.set(f.id, { key: f.name, keyBytes: f.bytes });
+    else if (f.lane === "bytes" && !names.has(f.id)) names.set(f.id, { keyBytes: f.bytes });
   }
   if (o.langs !== undefined && !Array.isArray(o.langs))
     throw misuse("propertiesAt: langs is a list of BCP 47 tags");
   for (const l of o.langs ?? []) {
-    const f = writtenKey(`label:${String(l)}`, "propertiesAt: a language");
-    names.set(lower(f.id), { key: f.key, lang: f.key.slice("label:".length) });
+    const lang = labelLang(String(l));
+    const key = `label:${lang}`;
+    names.set(labelKey(lang), { key, keyBytes: bytesToHex(utf8Encode(key)), lang });
   }
   const page = await positionsAt(
     efs,
@@ -571,8 +588,12 @@ export async function propertiesAt(
     rows.push({
       keyId: lower(row.role),
       ...(name
-        ? { key: name.key, ...(name.lang ? { lang: name.lang } : {}) }
-        : { raw: true as const }),
+        ? {
+            ...(name.key !== undefined ? { key: name.key } : {}),
+            keyBytes: name.keyBytes,
+            ...(name.lang ? { lang: name.lang } : {}),
+          }
+        : { unknown: true as const }),
       author: row.author,
       lensIndex: row.lensIndex,
       target,
@@ -613,10 +634,10 @@ export type PropertyAuthorsResult = {
 export async function propertyAuthors(
   efs: Efs,
   subject: PropertySubject,
-  key: string,
+  key: PropertyKeyInput,
   o: Pick<PropertyOpts, "fold"> = {},
 ): Promise<PropertyAuthorsResult> {
-  writtenKey(key, "propertyAuthors: the key");
+  resolvePropertyKey(key, "propertyAuthors: the key");
   subjectIdOf(efs, subject, o.fold);
   return {
     kind: "efs.propertyAuthors",

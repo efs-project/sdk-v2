@@ -46,8 +46,15 @@ export type {
   FileNamesResult,
 } from "./filenames.js";
 export { fileNames } from "./filenames.js";
-export type { PropertyKeyForm, PropertyKeyMode, PropertyKeyRefusal } from "./keyform.js";
-export { PROPERTY_KEY_MODE, propertyKeyForm } from "./keyform.js";
+export type {
+  NamedKeyForm,
+  NamedKeyRefusal,
+  PropertyKeyBytes,
+  PropertyKeyInput,
+  PropertyRoleId,
+  ResolvedPropertyKey,
+} from "./keyform.js";
+export { namedKeyForm, resolvePropertyKey } from "./keyform.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
 export type {
@@ -118,7 +125,7 @@ export type {
   PropertyValue,
   PropertyValueRead,
 } from "./properties.js";
-export { checkPropertyKey, propertiesAt, propertyAuthors, propertyOf } from "./properties.js";
+export { propertiesAt, propertyAuthors, propertyOf } from "./properties.js";
 export type {
   CountResult,
   Decider,

@@ -50,7 +50,7 @@ import { isAcceptedSuggestion, type PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import { COMMUNITY_KEY, MAINTAINER_KEY, VIEW_KEY, writtenKey } from "./keyform.js";
+import { COMMUNITY_KEY, MAINTAINER_KEY, settingKeyId, VIEW_KEY } from "./keyform.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import { checkWord, homeId, pathIds, topicTypesOf } from "./topics.js";
 
@@ -582,7 +582,7 @@ export async function loadConfig(
   const acceptPublished = checkAccept(o, "loadConfig");
   const places = walkPlaces(efs, place);
   const device = deviceMap(efs, (o as { device?: unknown }).device, places, "loadConfig");
-  const k = writtenKey(key, "loadConfig: the key").id;
+  const k = settingKeyId(key);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const authors = await authoritiesAt(ctx, s, basis, checked);
     return authors.ok
@@ -629,7 +629,7 @@ export async function loadView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<
   const order = checkOrder(o, "loadView");
   const authors = lensAuthors(efs, o.lens, "loadView");
   const places = walkPlaces(efs, place);
-  const k = writtenKey(VIEW_KEY).id;
+  const k = settingKeyId(VIEW_KEY);
   const r = configResult(
     VIEW_KEY,
     await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k, { order })),
@@ -784,7 +784,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     );
   const places = walkPlaces(efs, place);
   const device = deviceMap(efs, (o as { device?: unknown }).device, places, "lensAt");
-  const k = writtenKey(COMMUNITY_KEY).id;
+  const k = settingKeyId(COMMUNITY_KEY);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const rd = reader
       ? await resolveWho(ctx, s, basis, [reader])

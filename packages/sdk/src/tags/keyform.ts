@@ -1,22 +1,32 @@
 // SPDX-License-Identifier: MIT
-// The property key's written form (PM 2026-12-10): the one function every property planner and reader takes a key
-// through, so which grammar keys follow is this file's mode and nothing else. Vectors: test/vectors/property-keys.json.
-//   - "free-text" (shipped): the key as given, 1–255 bytes of the text grammar (text/1), in Unicode NFC; no case fold
-//     (`Color` and `color` are two keys). A key that starts with `label:` has A–Z after the prefix lowercased, as
-//     EfsTopics.labelKey folds a language, so `label:EN` is the key planLabel writes (`label:en`).
-//   - "folded-segments" (built for the ruling, not shipped): the key split on ':', each segment folded like a word
-//     (foldWord, names/fold.ts) and judged by the word grammar (checkWord), joined by ':'; then the text grammar and
-//     NFC on the whole. `label:en` already has this shape; `Opening Hours` is `opening_hours`.
-// In both modes the four settings keys (efs/view, efs/lenslist, efs/community, efs/osmaintainer) are taken verbatim:
-// they are fixed names the readers of settings already hash, and a '/' is no word character, so the folded mode would
-// otherwise refuse them (renaming them is the ruling's call, not this file's). The chain never sees the text, only
-// propertyKey(form): a contract hashes the bytes it is given, so a contract writer must apply the same form.
+// The property key (PM ruling 2026-12-10, handoff §8.1; Codex's reasoning in the governance reply §1): three lanes,
+// three operations, all present from the first release. Vectors: test/vectors/property-keys.json.
+//   - a NAMED key (a string): the authoring profile below, then hashed. The canonical result is in the plan's review,
+//     so it is shown before signing. Converging spellings (`Color`, `color`) are one key on purpose; no other spelling
+//     is ever probed.
+//   - EXACT KEY BYTES ({ bytes }): hashed exactly as given: no fold, no repair, binary allowed, no cap beyond what a
+//     transaction carries. The door for other bytes today, on purpose, and for a binding written under any spelling.
+//   - an EXACT ROLE ID ({ roleId }): the 32 bytes as given, never hashed again.
+// The exact lanes serve reads and the upkeep of a binding written under any spelling (mask, release, replace,
+// compare-and-set reach the original position), so every planner and reader takes all three.
+//
+// The named-key profile: split on ASCII ':' BEFORE folding; refuse an empty segment; fold and validate each segment by
+// the word rule (foldWord, checkWord: each segment is a word, 255 bytes at most; no limit on the number of segments);
+// refuse a folded segment holding ':' (a full-width colon must not become structure); join with ':'. Until the pinned
+// fold tables are vendored (the word fold's own switch: FOLD_RULE becomes "efs/fold/1", names/fold.ts), the named lane
+// takes ASCII only, where folding A–Z is exact, and refuses any other byte (INTERNATIONAL_PROFILE_NOT_IN_RELEASE).
+// Nothing here asks the runtime's Unicode (no string normalization, no Unicode property escapes): identity is never the JS engine's to decide.
+//
+// Kept byte for byte: the four settings keys (efs/view, efs/lenslist, efs/community, efs/osmaintainer), verbatim in
+// every lane and reserved, recognised by their role id (never by a spelling or a prefix); and label:<language>, whose
+// helper is labelKey (topics.ts, EfsTopics.labelKey's twin). The chain never sees a spelling, only the role id
+// EfsTopics.propertyKey(bytes) = keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(bytes))).
+import { encodeAbiParameters, keccak256 } from "viem";
 import { misuse } from "../core/errors.js";
-import type { Hex } from "../core/hex.js";
-import { foldWord } from "../names/fold.js";
+import { bytesToHex, type Hex, isHex, isWord, lower } from "../core/hex.js";
+import { utf8Encode } from "../core/platform.js";
+import { FOLD_RULE, foldWord } from "../names/fold.js";
 import { checkWord } from "../names/word.js";
-import { PROPERTY_KEY_MODE, type PropertyKeyMode } from "./keymode.js";
-import { checkText, propertyKey } from "./topics.js";
 
 // ---- the settings keys (config.ts re-exports them)
 
@@ -33,69 +43,145 @@ export const COMMUNITY_KEY = "efs/community";
  */
 export const MAINTAINER_KEY = "efs/osmaintainer";
 
-export { PROPERTY_KEY_MODE, type PropertyKeyMode } from "./keymode.js";
+const DOM_PROPERTY_KEY = keccak256(utf8Encode("efs/property-key/1"));
+/** EfsTopics.propertyKey(bytes): the role id of exact key bytes. */
+const roleOf = (bytes: Hex): Hex =>
+  lower(
+    keccak256(
+      encodeAbiParameters(
+        [{ type: "bytes32" }, { type: "bytes32" }],
+        [DOM_PROPERTY_KEY, keccak256(bytes)],
+      ),
+    ),
+  );
+const SETTINGS = [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY] as const;
+const SETTING_IDS: ReadonlySet<Hex> = new Set(
+  SETTINGS.map((k) => roleOf(bytesToHex(utf8Encode(k)))),
+);
 
-/** Why a key has no written form: not a string, a refused text or word (with the chain's own code), not NFC. */
-export type PropertyKeyRefusal = "NOT_A_STRING" | "NOT_TEXT" | "NOT_A_WORD" | "NOT_NFC";
-export type PropertyKeyForm =
-  /** `key`: the text written; `id`: propertyKey(key); `reserved`: one of the settings keys, taken verbatim. */
-  | { ok: true; key: string; id: Hex; reserved: boolean }
-  /** `chainCode`: the text or word grammar's code; `segment`: the refused word, counted from 0 (folded mode). */
-  | { ok: false; code: PropertyKeyRefusal; rule: string; chainCode?: number; segment?: number };
-
-const LABEL = "label:";
-const lowerAZ = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
-
-/** A key's written form and id in `mode` (default: the shipped mode), or why it has none. */
-export function propertyKeyForm(
-  key: string,
-  mode: PropertyKeyMode = PROPERTY_KEY_MODE,
-): PropertyKeyForm {
-  if (typeof key !== "string")
-    return { ok: false, code: "NOT_A_STRING", rule: "a key is a string" };
-  if (key === VIEW_KEY || key === LENS_LIST_KEY || key === COMMUNITY_KEY || key === MAINTAINER_KEY)
-    return { ok: true, key, id: propertyKey(key), reserved: true };
-  let form: string;
-  if (mode === "folded-segments") {
-    const words: string[] = [];
-    for (const [segment, typed] of key.split(":").entries()) {
-      const f = foldWord(typed);
-      if (!f.ok) return { ok: false, code: "NOT_A_WORD", rule: f.rule, segment };
-      const c = checkWord(f.word);
-      if (!c.ok) return { ok: false, code: "NOT_A_WORD", rule: c.rule, chainCode: c.code, segment };
-      words.push(f.word);
-    }
-    form = words.join(":");
-  } else form = key.startsWith(LABEL) ? LABEL + lowerAZ(key.slice(LABEL.length)) : key;
-  const t = checkText(form);
-  if (!t.ok) return { ok: false, code: "NOT_TEXT", rule: t.rule, chainCode: t.code };
-  if (form.normalize("NFC") !== form)
-    return { ok: false, code: "NOT_NFC", rule: "not in Unicode NFC" };
-  return { ok: true, key: form, id: propertyKey(form), reserved: false };
+/** A settings key's role id: its exact bytes, hashed (planSetting and loadConfig take a settings key this way). */
+export function settingKeyId(key: string): Hex {
+  if (typeof key !== "string" || key === "") throw misuse("a settings key is a non-empty string");
+  return roleOf(bytesToHex(utf8Encode(key)));
 }
+/** Whether a role id is one of the four settings keys' (reserved in every lane: planSetting writes them). */
+export const isSettingKeyId = (id: Hex): boolean => SETTING_IDS.has(lower(id));
 
-/**
- * @internal A key's written form, or MISUSE saying why it has none (`what` names the key in the message): what every
- * planner and reader calls, so the mode is propertyKeyForm's alone.
- */
-export function writtenKey(
-  key: string,
-  what = "a property key",
-): { key: string; id: Hex; reserved: boolean } {
-  const f = propertyKeyForm(key);
-  if (f.ok) return { key: f.key, id: f.id, reserved: f.reserved };
-  const code = { code: f.code, ...(f.chainCode !== undefined ? { chainCode: f.chainCode } : {}) };
-  switch (f.code) {
-    case "NOT_A_STRING":
-      throw misuse(`${what} is a string`, code);
-    case "NOT_NFC":
-      throw misuse(`${what} is not in Unicode NFC: pass key.normalize("NFC")`, code);
-    case "NOT_A_WORD":
-      throw misuse(
-        `${what}: segment ${f.segment} is not a word the chain admits (code ${f.chainCode}: ${f.rule})`,
-        { ...code, segment: f.segment },
-      );
-    default:
-      throw misuse(`${what} is not a text the chain admits (code ${f.chainCode}: ${f.rule})`, code);
+// ---- the three lanes
+
+/** Exact key bytes: hashed as given. */
+export interface PropertyKeyBytes {
+  bytes: Hex | Uint8Array;
+}
+/** An exact role id: the 32 bytes as given, never hashed again. */
+export interface PropertyRoleId {
+  roleId: Hex;
+}
+/** A property key in one of the three lanes: a named key (a string), exact key bytes, or an exact role id. */
+export type PropertyKeyInput = string | PropertyKeyBytes | PropertyRoleId;
+/** A key resolved to its role id, with what the lane knows of it. `reserved`: one of the four settings keys. */
+export type ResolvedPropertyKey =
+  /** `name`: the canonical key (shown before signing); `bytes`: its UTF-8 bytes, which are hashed. */
+  | { lane: "named"; name: string; bytes: Hex; id: Hex; reserved: boolean }
+  | { lane: "bytes"; bytes: Hex; id: Hex; reserved: boolean }
+  | { lane: "id"; id: Hex; reserved: boolean };
+
+/** Why a named key has no canonical form. */
+export type NamedKeyRefusal =
+  | "NOT_A_STRING"
+  | "EMPTY_SEGMENT"
+  | "NOT_A_WORD"
+  | "SEPARATOR_IN_SEGMENT"
+  | "INTERNATIONAL_PROFILE_NOT_IN_RELEASE";
+export type NamedKeyForm =
+  | { ok: true; name: string; bytes: Hex; id: Hex; reserved: boolean }
+  /** `segment`: counted from 0; `chainCode`: the word grammar's own refusal code (TopicProfile). */
+  | { ok: false; code: NamedKeyRefusal; rule: string; segment?: number; chainCode?: number };
+
+/** The ruled word fold is in (its pinned tables vendored): the switch the named lane's ASCII-only gate follows. */
+const PINNED_FOLD = (FOLD_RULE as string) === "efs/fold/1";
+const asciiOnly = (s: string): boolean => {
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) >= 0x80) return false;
+  return true;
+};
+
+/** A named key's canonical form and role id by the authoring profile (header), or why it has none. Never throws. */
+export function namedKeyForm(name: string): NamedKeyForm {
+  if (typeof name !== "string")
+    return { ok: false, code: "NOT_A_STRING", rule: "a named key is a string" };
+  if ((SETTINGS as readonly string[]).includes(name)) {
+    const bytes = bytesToHex(utf8Encode(name));
+    return { ok: true, name, bytes, id: roleOf(bytes), reserved: true };
   }
+  if (!PINNED_FOLD && !asciiOnly(name))
+    return {
+      ok: false,
+      code: "INTERNATIONAL_PROFILE_NOT_IN_RELEASE",
+      rule: "a named key outside ASCII needs the pinned fold tables, which are not in this release: pass its exact bytes ({ bytes }) on purpose",
+    };
+  const words: string[] = [];
+  for (const [segment, typed] of name.split(":").entries()) {
+    if (typed === "")
+      return { ok: false, code: "EMPTY_SEGMENT", rule: "an empty segment", segment };
+    const f = foldWord(typed);
+    if (!f.ok) return { ok: false, code: "NOT_A_WORD", rule: f.rule, segment };
+    if (f.word.includes(":"))
+      return {
+        ok: false,
+        code: "SEPARATOR_IN_SEGMENT",
+        rule: "a segment whose fold holds ':' (a separator only the typed ASCII ':' makes)",
+        segment,
+      };
+    const c = checkWord(f.word);
+    if (!c.ok) return { ok: false, code: "NOT_A_WORD", rule: c.rule, chainCode: c.code, segment };
+    words.push(f.word);
+  }
+  const canonical = words.join(":");
+  const bytes = bytesToHex(utf8Encode(canonical));
+  const id = roleOf(bytes);
+  return { ok: true, name: canonical, bytes, id, reserved: SETTING_IDS.has(id) };
 }
+
+/** Any key, in its lane, to its role id: MISUSE (with the refusal's code) when it has none. */
+export function resolvePropertyKey(
+  key: PropertyKeyInput,
+  what = "a property key",
+): ResolvedPropertyKey {
+  if (typeof key === "string") {
+    const f = namedKeyForm(key);
+    if (f.ok)
+      return { lane: "named", name: f.name, bytes: f.bytes, id: f.id, reserved: f.reserved };
+    const where = f.segment !== undefined ? ` (segment ${f.segment})` : "";
+    const code = f.chainCode !== undefined ? ` (code ${f.chainCode})` : "";
+    throw misuse(
+      f.code === "INTERNATIONAL_PROFILE_NOT_IN_RELEASE"
+        ? `${what}: the international named-key profile is not in this release; ${f.rule}`
+        : `${what}: ${f.rule}${where}${code}`,
+      {
+        code: f.code,
+        ...(f.segment !== undefined ? { segment: f.segment } : {}),
+        ...(f.chainCode !== undefined ? { chainCode: f.chainCode } : {}),
+      },
+    );
+  }
+  if (key === null || typeof key !== "object")
+    throw misuse(`${what} is a named key (a string), { bytes } or { roleId }`);
+  const k = key as { bytes?: unknown; roleId?: unknown };
+  if ((k.bytes !== undefined) === (k.roleId !== undefined))
+    throw misuse(`${what} is one of a named key, { bytes } or { roleId }`);
+  if (k.roleId !== undefined) {
+    if (!isWord(k.roleId)) throw misuse(`${what}: a role id is 32 bytes (0x and 64 hex digits)`);
+    const id = lower(k.roleId as Hex);
+    return { lane: "id", id, reserved: SETTING_IDS.has(id) };
+  }
+  let bytes: Hex;
+  if (k.bytes instanceof Uint8Array) bytes = bytesToHex(k.bytes);
+  else if (isHex(k.bytes)) bytes = lower(k.bytes);
+  else throw misuse(`${what}: exact key bytes are a Uint8Array or even-length hex (0x…)`);
+  const id = roleOf(bytes);
+  return { lane: "bytes", bytes, id, reserved: SETTING_IDS.has(id) };
+}
+
+/** How a resolved key reads in a review or an effect: the canonical name, else its bytes or its id. */
+export const keyText = (k: ResolvedPropertyKey): string =>
+  k.lane === "named" ? k.name : k.lane === "bytes" ? `key bytes ${k.bytes}` : `key ${k.id}`;
