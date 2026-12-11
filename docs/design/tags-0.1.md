@@ -923,6 +923,62 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
 
+### 5.12 A file's comment thread (`fileThread`)
+
+```ts
+FILE_THREAD_WORD // "talk"
+fileThread(file: SubjectId): readonly ["talk", Hex] // a TopicPlace: [talk, "0x" + 64 lowercase hex digits]
+planTextTag(efs, w, { topic: fileThread(file.subject), text }) // a comment on the file
+textsAt(efs, fileThread(file.subject), { lens })                // its comments
+```
+
+A comment thread keyed on a file, so comments follow the file wherever it lives. A topic path is shared only where
+people share a path; a file in a home or a created folder has none, so it gets its thread from its own id. Graph layer
+(`@efs/sdk/tags`), pure and synchronous: no read.
+
+- **The shape.** Two words: `talk`, then `0x` and the 64 hex digits of the file's subject id, lowercased (66 ASCII
+  bytes). The chain refuses uppercase ASCII in a word (code 3), so the lowercase spelling is the only one; the input
+  is lowercased. Anything that isn't 32 bytes of hex is MISUSE (pass a FileRef's `subject`). The id word passes the
+  word grammar: only `0x` with exactly 40 hex digits is refused (code 6, an address), so a 64-digit id never shadows a
+  home.
+- **Why the thread follows the file.** The subject is the id of (creator, salt) (Keys.subject), made once by the
+  file's CREATE (`planCreateFile`). Everything else about a file is a binding to that subject, never a new one:
+  - a **rename** releases the old FOLDER entry and binds the new name to the same subject (`planMoveEntries`);
+  - a **move** does the same into another folder;
+  - a **second link** (`planLinkEntries`) binds one more name, in any folder, to the same subject;
+  - a **new revision** (`planEditFile`) is a new files-child/1 record naming the subject, and HEAD at (HEAD, subject)
+    moves to it.
+
+  So `fileThread` of the file opened through any of its paths, before or after any of these, is the same thread.
+  `test/integration/file-thread.test.ts` opens the file through each path after each step (the SDK's own `openPath`
+  result, never the create call's) and reads the first comment back each time.
+- **Who registers what, and who pays.** The thread is an ordinary two-word topic, registered by planTag's rules. The
+  word page `talk` is registered once per chain, by the first commenter ever (on any file). The id word's page and the
+  path record `[talk, id]` are registered by each file's first commenter, in the same publication as the comment.
+  Every later comment, by anyone, registers nothing.
+- **Anywhere.** The same for a file in a home, a created folder or a shared place, since it depends on the file alone.
+- **Open to anyone.** Anyone can comment on any subject id, as anyone can tag at any topic: the thread is a shared
+  place, read through a Lens like every other (`textsAt`, §5.11). A file's owner has no say over who posts there;
+  which comments show is the reader's Lens.
+- **Gas** (fixture, prague, 2026-12-11; main's planTextTag, which writes no folder marks). Plan on this deployment's
+  pair (prague/prague) and on the shanghai/shanghai pair (planned only: the fixture runs the prague build), and the
+  receipt's gasUsed. The plan prices every calldata byte at 16, so it sits above the receipt.
+
+  | Comment | File thread: plan / shanghai plan / gasUsed | Shared place `[talk, <word>]`: plan / shanghai plan / gasUsed |
+  | --- | --- | --- |
+  | first on the chain (`talk` new; 4 records) | | 1,976,190 / 2,032,760 / 1,896,821 |
+  | first on a new thread, `talk` exists (3 records) | 1,836,053 / 1,885,987 / 1,781,466 | 1,741,751 / 1,791,499 / 1,562,866 |
+  | a later author's first (1 record) | 1,126,036 / 1,161,942 / 1,087,104 | 1,137,804 / 1,173,710 / 1,131,712 |
+  | the same author's second (1 record) | 1,114,251 / 1,150,157 / 1,034,507 | 1,114,286 / 1,150,192 / 1,052,117 |
+
+  A file thread's first comment plans about 94,000 more gas than a shared place's with a short word (it used about
+  219,000 more here), for the id word's 66 bytes; later comments cost about the same.
+
+| Part | On chain? | Chain test |
+| --- | --- | --- |
+| the thread's topic id | contract-capable: `EfsTopics.pathId(t, [bytes("talk"), the subject's lowercase hex])`. EfsTopics has no lowercase-hex helper: a contract needs a ten-line hexWord helper (as in `packages/solidity/test/FileThread.t.sol`) | `packages/solidity/test/FileThread.t.sol` and `test/file-thread.test.ts`, one vector |
+| registering and posting | contract-capable: `EfsTopics.registerPath`, then the text record and its tag (§5.11) | |
+
 ## 6. What this design guards against
 
 | Pitfall | Guard |
