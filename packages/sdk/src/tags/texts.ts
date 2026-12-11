@@ -279,14 +279,15 @@ export interface TextsOpts extends CallOpts {
    */
   limit?: number;
   /**
-   * Give each row `block`, the block that admitted its yes: three batched rounds after the page's batch, one call per
-   * distinct admission (admission → its publication), then per distinct publication (its evidence: author and nonce;
-   * then its view: the admission block). Default false: no read at all.
+   * Give each row `block`, the block that admitted its yes: two batched rounds after the page's batch, one call per
+   * distinct admission (LedgerReads.admission: a BIND of the row's text, and its publication), then one per distinct
+   * publication (LedgerReads.evidence: its author, its admissions and `basisBlock`, the block that admitted it).
+   * Default false: no read at all.
    */
   withBlock?: boolean;
   /**
-   * Give each row `timestamp` too (implies withBlock): one eth_getBlockByNumber per distinct block, batched. The node's
-   * header, for display: it decides nothing.
+   * Give each row `timestamp` too (implies withBlock): one eth_getBlockByNumber per distinct block, by number, batched.
+   * The node's header, for display: it decides nothing.
    */
   withTime?: boolean;
 }
@@ -318,13 +319,17 @@ export interface TextRow {
   /** With `authors: "PARTIAL"`: where the authors read stopped. textAuthorsAt reads on from it (its `cursor`). */
   authorsNext?: LookupCursor;
   /**
-   * The admission ordinal of this author's current yes for this text here (a repost after "not this" is the repost's).
-   * Admission ordinals are global and increasing, so rows sort by post with no read. Read with the authors (byName's
-   * row, or the Lens head), never an extra read. Undefined only when `author` is, or the row's deciding Lens author
-   * was not among the authors read (with `authors: "PARTIAL"`).
+   * The admission ordinal of this author's current yes for this text here: their latest statement, so a repost after
+   * "not this" or a change of the yes's number gives the newer one. Admission ordinals are global and increasing, so
+   * rows sort by post with no read. Read with the authors (byName's row, or the Lens head), never an extra read, and
+   * checked against the ledger only with `withBlock`. Undefined only when `author` is, or the row's deciding Lens
+   * author was not among the authors read (with `authors: "PARTIAL"`).
    */
   admission: bigint | undefined;
-  /** Everyone: the admission of this author's first statement at this text here (byName's), whatever came after. */
+  /**
+   * Everyone: the first post, the admission of this author's first statement at this text here (byName's), whatever
+   * came after. Not in Mine: the Lens heads it reads carry their own admission and the one before, never the first.
+   */
   firstAdmission?: bigint;
   /** With `withBlock`: the block that admitted `admission` (a contract can read it). Absent with no admission. */
   block?: bigint;
@@ -417,7 +422,6 @@ export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promis
   const when: TimesOpts = {
     block: o.withBlock === true || o.withTime === true,
     time: o.withTime === true,
-    cache: timesCache(),
   };
   const page = await listing<TextRow>(
     efs,
@@ -467,16 +471,11 @@ type RawAuthor = {
 /** @internal A yes's admission, and (Everyone) the author's first statement's there. */
 export type Posted = { admission: bigint; firstAdmission?: bigint };
 
-/** @internal What withBlock and withTime ask of the tail, and the reads they keep (by admission, by block). */
+/** @internal What withBlock and withTime ask of the tail. */
 export interface TimesOpts {
   block?: boolean;
   time?: boolean;
-  cache?: TimesCache;
 }
-/** @internal Blocks by admission and timestamps by block, kept across a page's tail calls (never across calls). */
-export type TimesCache = { block: Map<bigint, bigint>; time: Map<bigint, number> };
-/** @internal An empty TimesCache. */
-export const timesCache = (): TimesCache => ({ block: new Map(), time: new Map() });
 
 /** @internal The tail: each thing's record and its authors at the basis, in one batched round trip. */
 export async function textRowsAt(
@@ -569,11 +568,14 @@ const unreached = (out: RpcOutcome | undefined): Step<never> => ({
 const distinct = (xs: readonly bigint[]): bigint[] => [...new Set(xs)];
 
 /**
- * @internal withBlock and withTime: each row's admission block (and its timestamp), at the page's basis. The hop is
- * three reads, each batched over what is distinct and not cached: LedgerReads.admission(ordinal) gives its publication;
- * LedgerReads.evidence(publication) its author and nonce (the author must be the row's); LedgerViews.publication
- * (author, nonce) its admissionBlock (no later than the basis). Then eth_getBlockByNumber per distinct block for the
- * timestamp. A reply that doesn't decode, isn't PRESENT or contradicts the row fails over.
+ * @internal withBlock and withTime: each row's admission block (and its timestamp), at the page's basis. Two reads,
+ * each batched over what is distinct: LedgerReads.admission(ordinal) gives its kind, target and publication (a BIND
+ * whose target is the row's text); LedgerReads.evidence(publication) its author (the row's), its admissions (the
+ * ordinal among them) and its block (`basisBlock`, set to the admitting block's number at admission: the word
+ * LedgerViews.publication returns as `admissionBlock`, without rebuilding every leaf). Then eth_getBlockByNumber per
+ * distinct block for the timestamp, by number. A reply that doesn't decode, isn't PRESENT or contradicts the row fails
+ * over, as do two rows given one admission. Nothing is kept across calls, so a failed-over attempt's answers never
+ * reach the next attempt.
  */
 async function rowTimes(
   s: Session,
@@ -583,13 +585,19 @@ async function rowTimes(
   when: TimesOpts,
 ): Promise<Step<TextRow[]>> {
   const d = ctx.efs.deployment;
-  const cache = when.cache ?? timesCache();
-  const owner = new Map<bigint, PrincipalId>();
-  for (const r of rows)
-    if (r.admission !== undefined && r.author !== undefined) owner.set(r.admission, r.author);
-  const want = distinct([...owner.keys()].filter((a) => !cache.block.has(a)));
+  // Each admission names one row: its author's yes for its text.
+  const owner = new Map<bigint, { author: PrincipalId; id: Hex }>();
+  for (const r of rows) {
+    if (r.admission === undefined || r.author === undefined) continue;
+    const seen = owner.get(r.admission);
+    if (seen && (seen.author !== r.author || seen.id !== lower(r.id)))
+      return fault("two rows given one admission");
+    owner.set(r.admission, { author: r.author, id: lower(r.id) });
+  }
+  const want = [...owner.keys()];
+  const blockOf = new Map<bigint, bigint>();
   if (want.length) {
-    // 1. each admission's publication
+    // 1. each admission's row: a BIND of this text, and its publication
     const c1 = want.map(
       (a): CallRequest => ({
         to: d.readers.ledgerReads as `0x${string}`,
@@ -606,20 +614,24 @@ async function rowTimes(
     for (const [i, a] of want.entries()) {
       const out = o1[i];
       if (!out?.ok) return unreached(out);
+      let st: number;
+      let r: { kind: number; publication: bigint; a: Hex };
       try {
-        const [st, r] = decodeFunctionResult({
+        [st, r] = decodeFunctionResult({
           abi: ledgerReadsAbi,
           functionName: "admission",
           data: out.result as Hex,
-        }) as unknown as [number, { publication: bigint }];
-        if (chainStatus(st) !== "PRESENT" || r.publication === 0n)
-          return fault(`admission(${a}) answered no publication`);
-        pubOf.set(a, r.publication);
+        }) as unknown as [number, { kind: number; publication: bigint; a: Hex }];
       } catch {
         return fault("admission() did not decode");
       }
+      if (chainStatus(st) !== "PRESENT" || r.publication === 0n)
+        return fault(`admission(${a}) answered no publication`);
+      if (Number(r.kind) !== ACTION.BIND || lower(r.a) !== (owner.get(a) as { id: Hex }).id)
+        return fault(`admission(${a}) is not this row's yes (a BIND of its text)`);
+      pubOf.set(a, r.publication);
     }
-    // 2. each publication's evidence: its author and nonce
+    // 2. each publication's evidence: its author, its admissions and the block that admitted it
     const pubs = distinct([...pubOf.values()]);
     const c2 = pubs.map(
       (p): CallRequest => ({
@@ -633,64 +645,39 @@ async function rowTimes(
     );
     ctx.requests += c2.length;
     const o2 = await callsIn(s, basis.blockHash, c2);
-    const ev = new Map<bigint, { principalId: Hex; nonce: bigint }>();
+    type Ev = { principalId: Hex; firstAdmission: bigint; leafCount: number; basisBlock: bigint };
+    const ev = new Map<bigint, Ev>();
     for (const [i, p] of pubs.entries()) {
       const out = o2[i];
       if (!out?.ok) return unreached(out);
+      let st: number;
+      let e: Ev;
       try {
-        const [st, e] = decodeFunctionResult({
+        [st, e] = decodeFunctionResult({
           abi: ledgerReadsAbi,
           functionName: "evidence",
           data: out.result as Hex,
-        }) as unknown as [number, { principalId: Hex; nonce: bigint }];
-        if (chainStatus(st) !== "PRESENT") return fault(`evidence(${p}) answered no publication`);
-        ev.set(p, { principalId: lower(e.principalId), nonce: e.nonce });
+        }) as unknown as [number, Ev];
       } catch {
         return fault("evidence() did not decode");
       }
+      if (chainStatus(st) !== "PRESENT") return fault(`evidence(${p}) answered no publication`);
+      if (e.basisBlock === 0n || e.basisBlock > basis.blockNumber)
+        return fault("a publication with no block, or admitted after the page's block");
+      ev.set(p, e);
     }
-    for (const [a, p] of pubOf)
-      if ((ev.get(p) as { principalId: Hex }).principalId !== lower(owner.get(a) as Hex))
+    for (const [a, p] of pubOf) {
+      const e = ev.get(p) as Ev;
+      if (lower(e.principalId) !== lower((owner.get(a) as { author: PrincipalId }).author))
         return fault("a row's admission is in another author's publication");
-    // 3. each publication's admission block
-    const c3 = pubs.map((p): CallRequest => {
-      const e = ev.get(p) as { principalId: Hex; nonce: bigint };
-      return {
-        to: d.readers.ledgerViews as `0x${string}`,
-        data: encodeFunctionData({
-          abi: ledgerViewsAbi,
-          functionName: "publication",
-          args: [d.ledger, e.principalId, e.nonce],
-        }),
-      };
-    });
-    ctx.requests += c3.length;
-    const o3 = await callsIn(s, basis.blockHash, c3);
-    const blockOf = new Map<bigint, bigint>();
-    for (const [i, p] of pubs.entries()) {
-      const out = o3[i];
-      if (!out?.ok) return unreached(out);
-      try {
-        const [st, v] = decodeFunctionResult({
-          abi: ledgerViewsAbi,
-          functionName: "publication",
-          data: out.result as Hex,
-        }) as unknown as [number, { ordinal: bigint; admissionBlock: bigint }];
-        if (chainStatus(st) !== "PRESENT" || v.ordinal !== p)
-          return fault(`publication view for ${p} answered another publication`);
-        if (v.admissionBlock === 0n || v.admissionBlock > basis.blockNumber)
-          return fault("a publication admitted after the page's block");
-        blockOf.set(p, v.admissionBlock);
-      } catch {
-        return fault("publication() did not decode");
-      }
+      if (a < e.firstAdmission || a >= e.firstAdmission + BigInt(e.leafCount))
+        return fault("an admission outside its publication's leaves");
+      blockOf.set(a, e.basisBlock);
     }
-    for (const [a, p] of pubOf) cache.block.set(a, blockOf.get(p) as bigint);
   }
+  const timeOf = new Map<bigint, number>();
   if (when.time) {
-    const blocks = distinct(
-      [...owner.keys()].map((a) => cache.block.get(a) as bigint).filter((b) => !cache.time.has(b)),
-    );
+    const blocks = distinct([...blockOf.values()]);
     const size = s.port.maxBatch ?? 40;
     for (let i = 0; i < blocks.length; i += size) {
       const slice = blocks.slice(i, i + size);
@@ -706,7 +693,7 @@ async function rowTimes(
           return fault("eth_getBlockByNumber: no header");
         if (BigInt(h.number) !== b)
           return fault("eth_getBlockByNumber: a header for another block");
-        cache.time.set(b, Number(BigInt(h.timestamp)));
+        timeOf.set(b, Number(BigInt(h.timestamp)));
       }
     }
   }
@@ -714,12 +701,8 @@ async function rowTimes(
     ok: true,
     value: rows.map((r) => {
       if (r.admission === undefined || r.author === undefined) return r;
-      const block = cache.block.get(r.admission) as bigint;
-      return {
-        ...r,
-        block,
-        ...(when.time ? { timestamp: cache.time.get(block) as number } : {}),
-      };
+      const block = blockOf.get(r.admission) as bigint;
+      return { ...r, block, ...(when.time ? { timestamp: timeOf.get(block) as number } : {}) };
     }),
   };
 }
@@ -878,7 +861,8 @@ export function decodeLensHeads(
 
 /**
  * byName's authors who say yes now (BOUND, with a number of 0 or more), in its order, each with its admission and
- * first admission; a bound negative, or a bound author with no admission, fails over.
+ * first admission; a bound negative, a bound author with no admission, or one whose first statement is not at or before
+ * it (0 < firstAdmission <= admission), fails over.
  */
 function yesOf(
   raw: readonly RawAuthor[],
@@ -889,10 +873,13 @@ function yesOf(
     const st = chainStatus(a.status);
     if (st !== "PRESENT") continue;
     if (Number(a.number) < 0) return fault("byName: a bound author with a negative number");
+    const first = BigInt(a.firstAdmission);
     if (BigInt(a.admission) === 0n) return fault("byName: a bound author with no admission");
+    if (first === 0n || first > BigInt(a.admission))
+      return fault("byName: an author's first statement after their current one");
     const p = lower(a.principalId) as PrincipalId;
     yes.push(p);
-    at.set(p, { admission: BigInt(a.admission), firstAdmission: BigInt(a.firstAdmission) });
+    at.set(p, { admission: BigInt(a.admission), firstAdmission: first });
   }
   return { ok: true, value: { yes, at } };
 }

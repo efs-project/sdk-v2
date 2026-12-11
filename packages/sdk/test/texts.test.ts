@@ -13,7 +13,7 @@ import type { RpcOutcome } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../src/generated/abis.ts";
-import { STATUS_CODES } from "../src/generated/constants.ts";
+import { ACTION, STATUS_CODES } from "../src/generated/constants.ts";
 import type { BareRow, LookupCursor } from "../src/tags/read.ts";
 import { lookupQuery } from "../src/tags/read.ts";
 import {
@@ -28,7 +28,6 @@ import {
   textRows,
   textRowsAt,
   textsCoverage,
-  timesCache,
 } from "../src/tags/texts.ts";
 import { textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 
@@ -453,8 +452,17 @@ describe("decodeAuthors: a byName reply", () => {
     expect(decodeAuthors(byName(info("UNKNOWN", 1), [])).ok).toBe(false);
     expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", -1)])).ok).toBe(false);
   });
-  it("a yes with no admission fails over (a bound head was admitted)", () => {
+  it("a yes with no admission, or a first statement after it, fails over (0 < firstAdmission <= admission)", () => {
     expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 0n)])).ok).toBe(false);
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 5n, 0n)])).ok).toBe(
+      false,
+    );
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 5n, 6n)])).ok).toBe(
+      false,
+    );
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 5n, 5n)])).ok).toBe(
+      true,
+    );
   });
 });
 
@@ -706,23 +714,45 @@ describe("withBlock and withTime on a stub endpoint", () => {
   const AT = { ...BASIS, blockNumber: 100n } as Basis;
   const P1 = `0x${"b1".repeat(32)}` as Hex;
   const P2 = `0x${"b2".repeat(32)}` as Hex;
-  // S posted both texts in one publication (5, nonce 3, admitted in block 77): admissions 11 and 12.
-  const endpoint = (over: { principal?: Hex; block?: bigint; number?: string } = {}) =>
+  const FILE_SAVE = `0x${"f5".repeat(32)}` as Hex; // another of S's admissions: a HEAD bind to a file revision
+  type Over = {
+    principal?: Hex;
+    block?: bigint;
+    number?: string;
+    kind?: number;
+    a?: Hex;
+    second?: bigint;
+    first?: bigint;
+  };
+  // S posted both texts in one publication (5: admissions 11 and 12, admitted in block 77, nonce 3).
+  const endpoint = (over: Over = {}) =>
     stub((fn, args) => {
       if (fn === "record") return textReply(args[1] === one ? "one" : "two");
       if (fn === "byName")
-        return byNamePage([authorRow(S, "PRESENT", 0, args[0] === P1 ? 11n : 12n)], 1, "0x");
+        return byNamePage(
+          [authorRow(S, "PRESENT", 0, args[0] === P1 ? 11n : (over.second ?? 12n))],
+          1,
+          "0x",
+        );
       if (fn === "admission")
-        return reply(ledgerReadsAbi, "admission", [code("PRESENT"), { publication: 5n }]);
+        return reply(ledgerReadsAbi, "admission", [
+          code("PRESENT"),
+          {
+            kind: over.kind ?? ACTION.BIND,
+            publication: 5n,
+            a: over.a ?? (args[1] === 11n ? one : two),
+          },
+        ]);
       if (fn === "evidence")
         return reply(ledgerReadsAbi, "evidence", [
           code("PRESENT"),
-          { principalId: over.principal ?? S, nonce: 3n },
-        ]);
-      if (fn === "publication")
-        return reply(ledgerViewsAbi, "publication", [
-          code("PRESENT"),
-          { ordinal: 5n, admissionBlock: over.block ?? 77n },
+          {
+            principalId: over.principal ?? S,
+            nonce: 3n,
+            basisBlock: over.block ?? 77n,
+            firstAdmission: over.first ?? 11n,
+            leafCount: 2,
+          },
         ]);
       if (fn === "eth_getBlockByNumber")
         return {
@@ -745,7 +775,7 @@ describe("withBlock and withTime on a stub endpoint", () => {
     ]);
     expect(sent.requests).toBe(1);
   });
-  it("withBlock: admission → publication → its evidence (author, nonce) → its admission block, each once", async () => {
+  it("withBlock: admission → its publication → that publication's evidence (author, nonce, block): two rounds", async () => {
     const { session, sent } = endpoint();
     const r = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
       block: true,
@@ -754,44 +784,45 @@ describe("withBlock and withTime on a stub endpoint", () => {
       [11n, 77n, false],
       [12n, 77n, false],
     ]);
-    // two admissions, one publication: three rounds after the batch, one call per distinct admission or publication
-    expect(sent.requests).toBe(4);
+    // two admissions, one publication: one call per distinct admission, then per distinct publication
+    expect(sent.requests).toBe(3);
     expect(sent.calls.filter((c) => c === "admission")).toHaveLength(2);
     expect(sent.calls.filter((c) => c === "evidence")).toHaveLength(1);
-    expect(sent.calls.filter((c) => c === "publication")).toHaveLength(1);
+    expect(sent.calls).not.toContain("publication"); // the publication view rebuilds every leaf: never read
   });
-  it("withTime: the block's timestamp too, one eth_getBlockByNumber per distinct block; a cache reads nothing twice", async () => {
+  it("withTime: the block's timestamp too, one eth_getBlockByNumber per distinct block; nothing kept across calls", async () => {
     const { session, sent } = endpoint();
-    const cache = timesCache();
-    const r = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
-      block: true,
-      time: true,
-      cache,
-    });
+    const timed = () =>
+      textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
+        block: true,
+        time: true,
+      });
+    const r = await timed();
     expect(r.ok && r.value.rows.map((x) => [x.block, x.timestamp])).toEqual([
       [77n, 0x6567],
       [77n, 0x6567],
     ]);
-    expect(sent.requests).toBe(5);
+    expect(sent.requests).toBe(4);
     expect(sent.calls.filter((c) => c === "eth_getBlockByNumber")).toHaveLength(1);
-    const again = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
-      block: true,
-      time: true,
-      cache,
-    });
-    expect(again.ok && again.value.rows.map((x) => x.timestamp)).toEqual([0x6567, 0x6567]);
-    expect(sent.requests).toBe(6); // the batch only
+    // a later call (or a failed-over attempt) reads and checks again: no answer is carried over
+    await timed();
+    expect(sent.requests).toBe(8);
   });
-  it("lies fail over: a publication by another author, a block past the basis, a header for another block", async () => {
-    for (const [over, when] of [
-      [{ principal: B }, { block: true }],
-      [{ block: 101n }, { block: true }],
-      [{ number: "0x4e" }, { block: true, time: true }],
-    ] as const) {
-      const { session } = endpoint(over);
-      expect(
-        (await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], when)).ok,
-      ).toBe(false);
-    }
+  it.each([
+    ["a publication by another author", { principal: B }, false],
+    ["a block past the page's", { block: 101n }, false],
+    ["no block", { block: 0n }, false],
+    ["a header for another block", { number: "0x4e" }, true],
+    ["an admission that isn't a BIND", { kind: ACTION.UNBIND }, false],
+    ["another of the author's admissions (a file save)", { a: FILE_SAVE }, false],
+    ["two rows given one admission", { second: 11n }, false],
+    ["an admission outside its publication's leaves", { first: 12n }, false],
+  ] as const)("lies fail over: %s", async (_what, over, time) => {
+    const { session } = endpoint(over as Over);
+    const r = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
+      block: true,
+      time,
+    });
+    expect(r.ok).toBe(false);
   });
 });

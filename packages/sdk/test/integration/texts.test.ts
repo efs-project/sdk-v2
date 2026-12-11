@@ -335,10 +335,10 @@ describe("texts at a topic (fixture)", () => {
       page.rows.length,
     );
     expect(n.requests - before).toBe(3); // the row's admission costs no request
-    // withBlock: three more rounds (admissions, evidence, publication views); withTime: one more (block headers)
+    // withBlock: two more rounds (admissions, then each publication's evidence); withTime: one more (block headers)
     for (const [opts, more] of [
-      [{ withBlock: true }, 3],
-      [{ withTime: true }, 4],
+      [{ withBlock: true }, 2],
+      [{ withTime: true }, 3],
     ] as const) {
       const at = n.requests;
       present(await textsAt(counted, THREAD, { lens: { principals: [A] }, ...opts }));

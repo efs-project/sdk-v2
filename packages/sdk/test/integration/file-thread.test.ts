@@ -8,11 +8,19 @@
 // receipt's gasUsed). The integration files share one chain: every name carries the run's suffix. Accounts: anvil's
 // public development mnemonic, indexes 776 and 777 (770–779 is this block; solidity-filebox uses 770 and 771).
 import { readFileSync } from "node:fs";
+import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
-import type { Address, PrincipalId, SubjectId } from "../../src/core/hex.ts";
+import {
+  type Address,
+  type Hex,
+  lower,
+  type PrincipalId,
+  type SubjectId,
+  ZERO_WORD,
+} from "../../src/core/hex.ts";
 import { type FileRef, openFile } from "../../src/files/bytes.ts";
 import { planEditFile } from "../../src/files/edit.ts";
 import {
@@ -22,7 +30,10 @@ import {
   planMoveEntries,
 } from "../../src/files/entries.ts";
 import { type FolderRef, openPath, type ParentRef } from "../../src/files/folders.ts";
+import { ledgerReadsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
+import { PURPOSES } from "../../src/generated/constants.ts";
 import type { HomeLink, PathLink } from "../../src/names/links.ts";
+import { bindingKey, positionKey } from "../../src/protocol/keys.ts";
 import {
   fileThread,
   pathId,
@@ -32,6 +43,7 @@ import {
   textsAt,
   topicTypesOf,
 } from "../../src/tags/index.ts";
+import { lyingEfs } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -74,6 +86,27 @@ const rpc = async (method: string, params: unknown[]) => {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
   return ((await r.json()) as { result: unknown }).result;
+};
+/** The admission of `who`'s current HEAD of `file` (its latest save), read from the ledger. */
+const headAdmission = async (who: PrincipalId, file: SubjectId): Promise<bigint> => {
+  const d = efs.deployment;
+  const out = (await rpc("eth_call", [
+    {
+      to: d.readers.ledgerReads,
+      data: encodeFunctionData({
+        abi: ledgerReadsAbi,
+        functionName: "head",
+        args: [d.ledger, bindingKey(who, positionKey(PURPOSES.head, file, ZERO_WORD))],
+      }),
+    },
+    "latest",
+  ])) as Hex;
+  const [, h] = decodeFunctionResult({
+    abi: ledgerReadsAbi,
+    functionName: "head",
+    data: out,
+  }) as unknown as [number, { admission: bigint }];
+  return h.admission;
 };
 /** Gas the account's transactions used in the blocks after `from`. */
 const gasSince = async (from: number, who: string) => {
@@ -327,6 +360,34 @@ describe("a file's comment thread (fixture)", () => {
       `Shared three (${RUN}).`,
     );
     console.info("file-thread gas", JSON.stringify(gasRows, null, 1));
+
+    // A lie withBlock catches: the endpoint gives cat's yes to FIRST another of cat's own admissions, the file's
+    // latest save (a HEAD bind). The default read can't tell (the admission is the reader's answer); withBlock reads
+    // that admission and finds a bind of another target, so the page fails over (one endpoint: UNKNOWN).
+    const save = await headAdmission(C, created.subject);
+    const firstAt = positionKey(PURPOSES.tag, pathId(T, thread), textRecordId(T, FIRST));
+    const liar = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "byName",
+      (o) => {
+        const [info, rows] = o as [unknown, { principalId: Hex; admission: bigint }[]];
+        return [
+          info,
+          rows.map((r) => (lower(r.principalId) === C ? { ...r, admission: save } : r)),
+        ];
+      },
+      (calldata) => calldata.includes(firstAt.slice(2)),
+    );
+    const lens = { principals: [C] };
+    const shown = present(await textsAt(liar, thread, { lens }));
+    expect(shown.rows.find((r) => r.author === C && r.text === FIRST)?.admission).toBe(save);
+    expect(await textsAt(liar, thread, { lens, withBlock: true })).toMatchObject({
+      status: "UNKNOWN",
+    });
+    const honest = present(await textsAt(efs, thread, { lens, withBlock: true }));
+    expect(honest.rows.every((r) => typeof r.block === "bigint")).toBe(true);
     // Loose: the plan prices every calldata byte at 16, so it sits above the receipt, never far below it.
     for (const r of Object.values(gasRows) as { planned: number[]; gasUsed: number }[]) {
       const ratio = (r.planned[0] as number) / r.gasUsed;

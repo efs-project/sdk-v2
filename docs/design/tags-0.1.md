@@ -887,25 +887,36 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   - *Mine*: each Lens author's own head at the position (`LedgerViews.headsAt` over the whole Lens), so the yeses are
     exact and whole: an endpoint can't leave a Lens author out. Rows in Lens order.
   - Rows are newest first by the listing's entry (a text's newest filing); one text's rows share its `entry`. The row's
-    deciding Lens author is always among them. No row carries a block number: no read on the page returns one.
+    deciding Lens author is always among them. A row carries a block only with `withBlock` (below).
 - **When each comment was posted.** Every row carries `admission`, the admission ordinal of this author's current yes
-  for this text here, read with the authors at no extra request: byName's row in Everyone (which also gives
-  `firstAdmission`, the author's first statement there), the Lens head in Mine. A repost after "not this" gives the
-  repost's admission (its `firstAdmission` stays the first post's). Admission ordinals are global and increasing, so
-  rows sort by post with no read. `admission` is undefined only where `author` is, or for a deciding Lens author not
-  among the authors read (a PARTIAL row).
-  - `withBlock: true` adds `block`, the block that admitted it. The hop is three reads at the page's block, each one
-    batched call per distinct, not yet read item, in three rounds: `LedgerReads.admission(ordinal)` gives its
-    publication; `LedgerReads.evidence(publication)` its author and nonce (the publication view is keyed by them, and
-    no read maps a publication's ordinal to its block directly); `LedgerViews.publication(author, nonce)` its
-    `admissionBlock`. An admission in another author's publication, or a block past the page's, fails over. Reads are
-    kept by admission and by block across the page's tail calls (not across calls: a reorg may move a recent one).
-  - `withTime: true` (implies withBlock) adds `timestamp`, one `eth_getBlockByNumber` per distinct block, batched; a
-    header for another block fails over.
+  for this text here, read with the authors at no extra request: byName's row in Everyone, the Lens head in Mine.
+  - `admission` is the author's latest statement there, not the first post: a repost after "not this" gives the
+    repost's, and so does a change of the yes's number (strength), which moves the comment in a sort by admission.
+  - `firstAdmission` is the first post: the admission of the author's first statement at this text here, whatever
+    came after. Everyone only: byName's rows serve it, and the Lens heads Mine reads don't (a head carries its own
+    admission and the one before it, never the first).
+  - Admission ordinals are global and increasing, so rows sort by post with no read.
+  - `admission` is undefined only where `author` is, or for a deciding Lens author not among the authors read (a
+    PARTIAL row).
+  - Read by default, `admission` is the reader's answer, checked only for `0 < firstAdmission <= admission`. withBlock
+    checks it against the ledger.
+  - `withBlock: true` adds `block`, the block that admitted it. Two reads at the page's block, each one batched call
+    per distinct item:
+    - `LedgerReads.admission(ordinal)` gives the admission row, which must be a BIND whose target (`a`) is the row's
+      text, and its publication;
+    - `LedgerReads.evidence(publication)` gives the publication's author (the row's), its admissions (the ordinal
+      must be among them) and `basisBlock`, which the ledger sets to the admitting block's number at admission
+      (`LedgerViews.publication` returns the same word as `admissionBlock`, but rebuilds every leaf of the
+      publication, so a large batch's would run out of gas: it is never read).
+
+    A block of 0 or past the page's fails over, and so do two rows given one admission. Nothing is kept across calls
+    or attempts, so a failed-over endpoint's answers never reach the next one.
+  - `withTime: true` (implies withBlock) adds `timestamp`, one `eth_getBlockByNumber` per distinct block, by number,
+    batched; a header for another number fails over. It is display only.
   - The admission and the block are the order and the block a contract can read; the timestamp is the node's block
     header, for display, and decides nothing.
-  - The default adds no request (a page stays three round trips); withBlock adds three, withTime four, when each
-    round fits one batch.
+  - The default adds no request (a page stays three round trips); withBlock adds two, withTime three, when each round
+    fits one batch.
 - **Row checks.** The text is decoded from the body, and the id is checked as `textRecordId` of that body (whatever
   Type the endpoint names). A body that hashes to the id under neither text/1 nor the named Type is a row with
   `unreadable: { code: "DIGEST_MISMATCH" }`; a text/1 record with no body served is `BODY_UNREADABLE` (with the
@@ -943,7 +954,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
 | reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
 | a row's `admission` and `firstAdmission` | contract-capable: the head's admission (LedgerViews.headsAt) or byName's row | `test/integration/texts.test.ts` |
-| a row's `block` (`withBlock`) | contract-capable: LedgerReads.admission, LedgerReads.evidence, LedgerViews.publication | `test/integration/texts.test.ts` (the receipt's block) |
+| a row's `block` (`withBlock`) | contract-capable: LedgerReads.admission, then LedgerReads.evidence's `basisBlock` | `test/integration/texts.test.ts` (the receipt's block) |
 | a row's `timestamp` (`withTime`) | TypeScript only: the node's block header, for display; decides nothing | `test/integration/texts.test.ts` (the header) |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
 
