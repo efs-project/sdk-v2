@@ -1,22 +1,17 @@
-// SPDX-License-Identifier: MIT
-// Properties without a chain: the key's id is the contracts' propertyKey (vectors, and the label keys through it), the
-// key rule shared by the planner and the readers (text grammar, NFC, no case fold), planProperty's input checks
-// (labels and settings keys have their own planners), propertyAuthors' honest UNSUPPORTED, and the save's effect.
+// Properties without a chain: planProperty's input checks (a settings key, in any lane, is planSetting's by its role
+// id; a named label: key is planLabel's), the readers' input in all three key lanes, propertyAuthors' honest
+// UNSUPPORTED, and the save's effect. The key lanes themselves: test/property-keys.test.ts.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodeAbiParameters, keccak256, toHex } from "viem";
+import { toHex } from "viem";
 import { describe, expect, it } from "vitest";
 import { sequenceEffect } from "../src/actions/sequence.ts";
 import type { EffectView } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "../src/tags/config.ts";
-import {
-  checkPropertyKey,
-  propertiesAt,
-  propertyAuthors,
-  propertyOf,
-} from "../src/tags/properties.ts";
+import { resolvePropertyKey, settingKeyId } from "../src/tags/keyform.ts";
+import { propertiesAt, propertyAuthors, propertyOf } from "../src/tags/properties.ts";
 import { planProperty } from "../src/tags/statements.ts";
 import { labelKey, propertyKey } from "../src/tags/topics.ts";
 
@@ -24,53 +19,22 @@ const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
 ) as unknown;
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
-const topics = JSON.parse(
-  readFileSync(
-    join(import.meta.dirname, "../../../protocol-inputs/contracts/test/vectors/topics.json"),
-    "utf8",
-  ),
-) as { propertyKeys: { key: string; id: string }[] };
 const ME = { principal: `0x${"11".repeat(32)}` as PrincipalId };
 const FILE = { kind: "file", subject: `0x${"aa".repeat(32)}` as Hex } as const;
 
-describe("the key", () => {
-  it("is the contracts' propertyKey: the vendored vectors, and a label key is label:<lang> through it", () => {
-    expect(topics.propertyKeys.length).toBeGreaterThan(0);
-    for (const v of topics.propertyKeys) expect(checkPropertyKey(v.key)).toBe(v.id.toLowerCase());
-    // The formula itself, for keys the vectors don't carry (EfsTopics.propertyKey).
-    const dom = keccak256(toHex("efs/property-key/1"));
-    for (const k of ["definition", "moved-to", "display name", "École", "efs/view"])
-      expect(checkPropertyKey(k)).toBe(
-        keccak256(
-          encodeAbiParameters(
-            [{ type: "bytes32" }, { type: "bytes32" }],
-            [dom, keccak256(toHex(k))],
-          ),
-        ),
-      );
-    expect(labelKey("pt-BR")).toBe(checkPropertyKey("label:pt-br"));
-  });
-
-  it("is taken as its bytes: no case fold, text grammar, NFC, 1 to 255 bytes", () => {
-    expect(checkPropertyKey("Color")).not.toBe(checkPropertyKey("color"));
-    expect(checkPropertyKey("x".repeat(255))).toBe(propertyKey("x".repeat(255)));
-    for (const bad of ["", "x".repeat(256), "a\nb", "tab\there", "a‮b", "​"])
-      expect(() => checkPropertyKey(bad)).toThrow(/text the chain admits/);
-    // "é" as e + COMBINING ACUTE is not NFC: the same key typed two ways would be two hashes.
-    expect(() => checkPropertyKey("é")).toThrow(/NFC/);
-    expect(checkPropertyKey("é")).toBe(propertyKey("é"));
-    expect(() => checkPropertyKey(7 as unknown as string)).toThrow(/string/);
-  });
-});
-
 describe("planProperty's input (MISUSE before any request)", () => {
   const plan = (input: unknown) => planProperty(efs, ME, input as never);
-  it("labels and settings have their own planners", async () => {
+  it("a settings key is planSetting's in every lane, by its role id; a named label: key is planLabel's", async () => {
     await expect(
-      plan({ subject: ["a"], key: "label:en", value: { kind: "text", text: "A" } }),
+      plan({ subject: ["a"], key: "Label:EN", value: { kind: "text", text: "A" } }),
     ).rejects.toThrow(/planLabel/);
-    for (const key of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY])
-      await expect(plan({ subject: ["a"], key, value: FILE })).rejects.toThrow(/planSetting/);
+    for (const k of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY])
+      for (const key of [k, { bytes: toHex(k) }, { roleId: settingKeyId(k) }])
+        await expect(plan({ subject: ["a"], key, value: FILE })).rejects.toThrow(/planSetting/);
+    // A label's role through an exact lane is written on purpose (a label reader judges the value): no MISUSE, the
+    // plan goes on to read the chain (here a dead endpoint: UNKNOWN).
+    for (const key of [{ bytes: toHex("label:en") }, { roleId: labelKey("en") }])
+      expect(await plan({ subject: ["a"], key, value: FILE })).toMatchObject({ status: "UNKNOWN" });
   });
   it("exactly one of value or remove; a value is a text or a thing; a subject is a node", async () => {
     await expect(plan({ subject: ["a"], key: "k" })).rejects.toThrow(/exactly one/);
@@ -95,30 +59,35 @@ describe("planProperty's input (MISUSE before any request)", () => {
     await expect(
       plan({ subject: { kind: "file", subject: "0x12" }, key: "k", value: FILE }),
     ).rejects.toThrow(/32 bytes/);
-    await expect(plan({ subject: ["a"], key: "é", value: FILE })).rejects.toThrow(/NFC/);
+    await expect(plan({ subject: ["a"], key: "École", value: FILE })).rejects.toThrow(
+      /not in this release/,
+    );
+    await expect(plan({ subject: ["a"], key: "a::b", value: FILE })).rejects.toThrow(/segment 1/);
     await expect(plan(null)).rejects.toThrow(/planProperty takes/);
   });
 });
 
 describe("the readers' input", () => {
   it("propertyOf and propertiesAt check the key and subject first", async () => {
-    await expect(propertyOf(efs, ["a"], "a\nb", { lens: [ME.principal] })).rejects.toThrow(
-      /text the chain admits/,
+    await expect(propertyOf(efs, ["a"], "a\u0001b", { lens: [ME.principal] })).rejects.toThrow(
+      /segment 0/,
     );
+    await expect(
+      propertyOf(efs, ["a"], { roleId: "0x12" } as never, { lens: [ME.principal] }),
+    ).rejects.toThrow(/32 bytes/);
     await expect(propertyOf(efs, { kind: "url" } as never, "k")).rejects.toThrow(/subject/);
-    await expect(propertiesAt(efs, FILE, { lens: [ME.principal], keys: ["é"] })).rejects.toThrow(
-      /NFC/,
+    await expect(propertiesAt(efs, FILE, { lens: [ME.principal], keys: ["é"] })).rejects.toThrow(
+      /not in this release/,
     );
     await expect(
       propertiesAt(efs, FILE, { lens: [ME.principal], keys: "k" as never }),
     ).rejects.toThrow(/keys is a list/);
   });
-  it("a label: key is read in the form planLabel writes: its language folds A-Z (propertyKeyForm)", async () => {
-    expect(checkPropertyKey("label:EN")).toBe(labelKey("en"));
-    expect(checkPropertyKey("label:pt-BR")).toBe(labelKey("pt-br"));
-    // Only the exact prefix: "Label:EN" is a key like any other, taken as typed.
-    expect(checkPropertyKey("Label:EN")).toBe(propertyKey("Label:EN"));
-    expect(await propertyAuthors(efs, FILE, "label:EN")).toMatchObject({ status: "UNSUPPORTED" });
+  it("every reader takes all three lanes: a named key, exact bytes and a role id resolve to their role", async () => {
+    // A named label key folds by the profile like any key (label:EN is label:en, the label helper's own key).
+    expect(resolvePropertyKey("label:EN").id).toBe(labelKey("en"));
+    for (const key of ["Color", { bytes: toHex("Color") }, { roleId: propertyKey("Color") }])
+      expect(await propertyAuthors(efs, FILE, key)).toMatchObject({ status: "UNSUPPORTED" });
   });
   it("propertyAuthors is UNSUPPORTED on this release: no all-authors list for PROPERTY", async () => {
     expect(await propertyAuthors(efs, FILE, "definition")).toMatchObject({
@@ -126,7 +95,7 @@ describe("the readers' input", () => {
       status: "UNSUPPORTED",
       reason: { code: "UNSUPPORTED_PROFILE", retry: "never" },
     });
-    await expect(propertyAuthors(efs, FILE, "")).rejects.toThrow(/text the chain admits/);
+    await expect(propertyAuthors(efs, FILE, "")).rejects.toThrow(/empty segment/);
   });
 });
 

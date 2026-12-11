@@ -211,21 +211,19 @@ describe("labels: plan and read (fixture)", () => {
     expect((await wd.run(junk.plan)).reconcile?.outcome).toBe("COMMITTED");
     // Dov is first in the Lens and said yes: his is the winner (as LensReader.resolve answers a contract), and it is
     // not a text. No usable label, with why and whose; Cleo's "Cars" behind him is not shown in its place.
+    const dovEn = {
+      lang: "en",
+      author: D,
+      reason: "NOT_TEXT",
+      value: { kind: "record", record: wordPageId(T, "nmcars") },
+    };
     const dovFirst = await labelOf(efs, ["nmcars"], { lens: lens(D, C), langs: ["en", "de"] });
-    expect(dovFirst).toMatchObject({
-      status: "ABSENT_PROVEN",
-      unusable: {
-        lang: "en",
-        author: D,
-        reason: "NOT_TEXT",
-        value: { kind: "record", record: wordPageId(T, "nmcars") },
-      },
-    });
+    expect(dovFirst).toMatchObject({ status: "ABSENT_PROVEN", unusable: [dovEn] });
     expect(dovFirst).not.toHaveProperty("label");
     const shown = await topicName(efs, ["nmcars"], { lens: lens(D, C), langs: ["en"] });
     expect(shown).toMatchObject({
       status: "PRESENT",
-      segments: [{ word: "nmcars", name: "nmcars", source: "none", unusable: { author: D } }],
+      segments: [{ word: "nmcars", name: "nmcars", source: "none", unusable: [{ author: D }] }],
     });
     expect(shown.status === "PRESENT" && shown.segments[0]?.label).toBeUndefined();
     // Cleo first: hers.

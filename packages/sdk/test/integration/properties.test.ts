@@ -82,7 +82,7 @@ const raw = async (writer: typeof wa, action: ReturnType<typeof propertyAction>)
 };
 const readProp = async (
   subject: Parameters<typeof propertyOf>[1],
-  key: string,
+  key: Parameters<typeof propertyOf>[2],
   ...ps: PrincipalId[]
 ) => propertyOf(efs, subject, key, { lens: lens(...ps) });
 
@@ -129,8 +129,9 @@ describe("planProperty: set any key on any node, read back", () => {
       kind: "efs.propertyReview",
       author: A,
       subject: { kind: "topic", words: PLACE, id: placeId },
-      key: "display name",
-      keyId: propertyKey("display name"),
+      // The named key's canonical form, in the review before signing: the space folds to an underscore.
+      key: { lane: "named", name: "display_name", reserved: false },
+      keyId: propertyKey("display_name"),
       remove: false,
       value: { kind: "text", text: CARS },
       target: textId,
@@ -144,25 +145,25 @@ describe("planProperty: set any key on any node, read back", () => {
       kind: ACTION.BIND,
       purpose: PURPOSES.property,
       subject: placeId,
-      role: propertyKey("display name"),
+      role: propertyKey("display_name"),
       target: textId,
     });
     expect(sequenceEffect(p.parts)).toEqual({
       kind: "tags.property",
       subject: placeId,
-      key: propertyKey("display name"),
-      name: "display name",
+      key: propertyKey("display_name"),
+      name: "display_name",
       remove: false,
       target: textId,
     });
     expect(p.parts.at(-1)?.effects[0]?.text).toBe(
-      `Set display name on /${ROOT}/${W2} to "${CARS}"`,
+      `Set display_name on /${ROOT}/${W2} to "${CARS}"`,
     );
     expect(await readProp(PLACE, "display name", A)).toMatchObject({
       status: "PRESENT",
       subject: placeId,
       property: {
-        key: "display name",
+        key: { lane: "named", name: "display_name" },
         author: A,
         target: textId,
         value: { kind: "text", text: CARS, record: textId },
@@ -268,11 +269,11 @@ describe("planProperty: set any key on any node, read back", () => {
     });
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(
-      page.rows.map((r) => [r.key, r.keyId, r.raw, r.author, r.lensIndex, r.value.kind]),
+      page.rows.map((r) => [r.key, r.keyId, r.unknown, r.author, r.lensIndex, r.value.kind]),
     ).toEqual([
-      ["display name", propertyKey("display name"), undefined, A, 0, "text"],
+      ["display_name", propertyKey("display_name"), undefined, A, 0, "text"],
       ["readme", propertyKey("readme"), undefined, A, 0, "record"],
-      // a key the caller did not name: reported raw, by its hash only, never dropped
+      // a key the caller did not name: an unknown key id, never dropped and never guessed
       [undefined, propertyKey("moved-to"), true, A, 0, "address"],
     ]);
     // Each row agrees with propertyOf.
@@ -368,6 +369,69 @@ describe("planProperty: set any key on any node, read back", () => {
   });
 });
 
+describe("the exact lanes: a key written under any spelling stays reachable", () => {
+  it("two keys that differ only by case, written as exact bytes, are separately readable and releasable", async () => {
+    // A place of this run's own (the shared chain): Hue and hue are two roles; the named lane would fold both to hue.
+    const HUES = [ROOT, "hues"];
+    const upper = { bytes: toHex("Hue") };
+    const lowerKey = { bytes: toHex("hue") };
+    const p = await send(
+      wa,
+      planProperty(efs, wa, {
+        subject: HUES,
+        key: upper,
+        value: { kind: "text", text: `Upper ${RUN}` },
+      }),
+    );
+    expect(p.review.key).toEqual({
+      lane: "bytes",
+      bytes: toHex("Hue"),
+      id: propertyKey("Hue"),
+      reserved: false,
+    });
+    await send(
+      wa,
+      planProperty(efs, wa, {
+        subject: HUES,
+        key: lowerKey,
+        value: { kind: "text", text: `Lower ${RUN}` },
+      }),
+    );
+    expect(await readProp(HUES, upper, A)).toMatchObject({
+      property: { keyId: propertyKey("Hue"), value: { text: `Upper ${RUN}` } },
+    });
+    expect(await readProp(HUES, lowerKey, A)).toMatchObject({
+      property: { keyId: propertyKey("hue"), value: { text: `Lower ${RUN}` } },
+    });
+    // The same roles by id, never hashed again; and the named lane's "Hue" is hue (it folds), never Hue.
+    expect(await readProp(HUES, { roleId: propertyKey("Hue") }, A)).toMatchObject({
+      property: { key: { lane: "id" }, value: { text: `Upper ${RUN}` } },
+    });
+    expect(await readProp(HUES, "Hue", A)).toMatchObject({
+      property: { key: { lane: "named", name: "hue" }, value: { text: `Lower ${RUN}` } },
+    });
+    // The listing names each by the exact bytes it was given; a role nothing names is an unknown key id.
+    const listed = await propertiesAt(efs, HUES, { lens: lens(A), keys: [upper] });
+    expect(
+      listed.status === "PRESENT" && listed.rows.map((r) => [r.keyId, r.keyBytes, r.unknown]),
+    ).toEqual([
+      [propertyKey("Hue"), toHex("Hue"), undefined],
+      [propertyKey("hue"), undefined, true],
+    ]);
+    // Release Hue by its role id: hue stands. Then hue by its bytes.
+    await send(
+      wa,
+      planProperty(efs, wa, { subject: HUES, key: { roleId: propertyKey("Hue") }, remove: true }),
+    );
+    expect(await readProp(HUES, upper, A)).toMatchObject({ status: "ABSENT_PROVEN" });
+    expect(await readProp(HUES, lowerKey, A)).toMatchObject({
+      property: { value: { text: `Lower ${RUN}` } },
+    });
+    await send(wa, planProperty(efs, wa, { subject: HUES, key: lowerKey, remove: true }));
+    expect(await readProp(HUES, lowerKey, A)).toMatchObject({ status: "ABSENT_PROVEN" });
+  });
+});
+
 describe("under a Lens: the first author who has spoken decides", () => {
   it("two authors: Lens order picks; a release falls through; a 'no value here' blocks", async () => {
     await send(
@@ -450,9 +514,9 @@ describe("labels are properties", () => {
     expect(await readProp(PLACE, "label:en", A)).toMatchObject({
       property: { keyId: labelKey("en"), value: { kind: "text", text: "Cars (en)" } },
     });
-    // The key a reader asks for is put in the written form first: label:EN is planLabel's label:en.
+    // A named key is put in its canonical form first: label:EN is label:en, the label helper's own key.
     expect(await readProp(PLACE, "label:EN", A)).toMatchObject({
-      property: { key: "label:en", keyId: labelKey("en"), value: { text: "Cars (en)" } },
+      property: { key: { name: "label:en" }, keyId: labelKey("en"), value: { text: "Cars (en)" } },
     });
     const page = await propertiesAt(efs, PLACE, { lens: lens(A), langs: ["EN"] });
     expect(page.status === "PRESENT" && page.rows.find((r) => r.lang === "en")).toMatchObject({
@@ -469,38 +533,55 @@ describe("labels are properties", () => {
     expect(await readProp(PLACE, "label:en", B, A)).toMatchObject({
       property: { author: B, value: { kind: "address", address: OTHER } },
     });
+    const benEn = {
+      lang: "en",
+      author: B,
+      reason: "NOT_TEXT",
+      value: { kind: "address", address: OTHER },
+    };
     const benFirst = await labelOf(efs, PLACE, { lens: lens(B, A), langs: ["en"] });
-    expect(benFirst).toMatchObject({
-      status: "ABSENT_PROVEN",
-      unusable: {
-        lang: "en",
-        author: B,
-        reason: "NOT_TEXT",
-        value: { kind: "address", address: OTHER },
-      },
-    });
+    expect(benFirst).toMatchObject({ status: "ABSENT_PROVEN", unusable: [benEn] });
     expect(benFirst).not.toHaveProperty("label");
     expect(await labelOf(efs, PLACE, { lens: lens(A, B), langs: ["en"] })).toMatchObject({
       status: "PRESENT",
       label: { text: "Cars (en)", author: A },
+      unusable: [],
     });
-    // In a topic's name the place's own label comes before its word's: an unusable one shows the word, never the
-    // word's label behind it (Amy labels the word itself here).
+    // An unusable winner ends its own language only: the reader's next language is tried (PM 2026-12-10). Amy's
+    // German label stands behind Ben's broken English one: PRESENT, with the English one reported.
+    await send(wa, planLabel(efs, wa, { topic: PLACE, lang: "de", text: "Autos (de)" }) as never);
+    const deNext = await labelOf(efs, PLACE, { lens: lens(B, A), langs: ["en", "de"] });
+    expect(deNext).toMatchObject({
+      status: "PRESENT",
+      label: { text: "Autos (de)", lang: "de", author: A },
+      unusable: [benEn],
+    });
+    // Unusable in every language: ABSENT_PROVEN with all of them, in the reader's order.
+    await raw(wb, propertyAction(pathId(T, PLACE), labelKey("de"), fileA, 0n));
+    const benDe = { lang: "de", author: B, reason: "NOT_TEXT", value: { kind: "file" } };
+    expect(await labelOf(efs, PLACE, { lens: lens(B, A), langs: ["en", "de"] })).toMatchObject({
+      status: "ABSENT_PROVEN",
+      unusable: [benEn, benDe],
+    });
+    // In a topic's name the place's own label comes before its word's. The place's are unusable (a statement at
+    // another subject, not a later author on the same key), so the word's label is shown, with them reported.
     await send(
       wa,
       planLabel(efs, wa, { topic: [W2], lang: "en", text: "Cars, the word" }) as never,
     );
-    const named = await topicName(efs, PLACE, { lens: lens(B, A), langs: ["en"] });
+    const named = await topicName(efs, PLACE, { lens: lens(B, A), langs: ["en", "de"] });
     expect(named).toMatchObject({
       status: "PRESENT",
       segments: [
-        { word: ROOT, source: "none" },
-        { word: W2, name: W2, source: "none", unusable: { lang: "en", author: B } },
+        { word: ROOT, source: "none", unusable: [] },
+        {
+          word: W2,
+          name: "Cars, the word",
+          source: "word",
+          label: { author: A, lang: "en" },
+          unusable: [benEn, benDe],
+        },
       ],
-    });
-    expect(named.status === "PRESENT" && named.segments[1]?.label).toBeUndefined();
-    expect(await topicName(efs, [W2], { lens: lens(B, A), langs: ["en"] })).toMatchObject({
-      segments: [{ word: W2, name: "Cars, the word", source: "word", label: { author: A } }],
     });
   });
 });

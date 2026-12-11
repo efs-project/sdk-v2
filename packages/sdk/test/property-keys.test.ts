@@ -1,88 +1,213 @@
 // SPDX-License-Identifier: MIT
-// The property key's form against its vectors (test/vectors/property-keys.json), both modes: the shipped free text and
-// the folded segments built for the ruling. Every planner and reader takes a key through propertyKeyForm, so the
-// mode is that one function's: the label and settings keys agree with it in both modes.
+// The property key's three lanes (PM ruling 2026-12-10, handoff §8.1), against their vectors
+// (test/vectors/property-keys.json) and the vendored Solidity: a named key (the authoring profile, then hashed), exact
+// key bytes (hashed as given) and an exact role id (used as given). One test for each acceptance point.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { encodeAbiParameters, keccak256, toHex } from "viem";
 import { describe, expect, it } from "vitest";
-import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "../src/tags/config.ts";
-import { PROPERTY_KEY_MODE, type PropertyKeyMode, propertyKeyForm } from "../src/tags/keyform.ts";
-import { checkPropertyKey } from "../src/tags/properties.ts";
-import { labelKey, propertyKey } from "../src/tags/topics.ts";
+import type { Hex } from "../src/core/hex.ts";
+import { FOLD_RULE } from "../src/names/fold.ts";
+import {
+  COMMUNITY_KEY,
+  LENS_LIST_KEY,
+  MAINTAINER_KEY,
+  namedKeyForm,
+  resolvePropertyKey,
+  settingKeyId,
+  VIEW_KEY,
+} from "../src/tags/keyform.ts";
+import { labelKey } from "../src/tags/topics.ts";
 
-const vectors = JSON.parse(
-  readFileSync(join(import.meta.dirname, "vectors/property-keys.json"), "utf8"),
-) as {
+const here = import.meta.dirname;
+const vectors = JSON.parse(readFileSync(join(here, "vectors/property-keys.json"), "utf8")) as {
   schema: string;
-  cases: {
+  named: {
     label: string;
-    mode: PropertyKeyMode;
     input: string;
     expect:
-      | { status: "OK"; key: string; id: string; reserved?: true }
+      | { status: "OK"; key: string; bytes: Hex; id: Hex; reserved: boolean }
       | { status: "REFUSED"; code: string; chainCode?: number; segment?: number };
   }[];
+  bytes: { label: string; input: Hex; id: Hex }[];
 };
-const MODES: PropertyKeyMode[] = ["free-text", "folded-segments"];
+const topics = JSON.parse(
+  readFileSync(join(here, "../../../protocol-inputs/contracts/test/vectors/topics.json"), "utf8"),
+) as {
+  propertyKeys: { key: string; id: Hex }[];
+  labelKeys: { language: string; canonical: string; id: Hex }[];
+};
+const solidity = readFileSync(
+  join(here, "../../../protocol-inputs/contracts/src/lib/EfsTopics.sol"),
+  "utf8",
+);
+/** EfsTopics.propertyKey, from its definition, with viem. */
+const DOM = keccak256(toHex("efs/property-key/1"));
+const solidityId = (bytes: Hex): Hex =>
+  keccak256(
+    encodeAbiParameters([{ type: "bytes32" }, { type: "bytes32" }], [DOM, keccak256(bytes)]),
+  );
+/** The ruled word fold is in (its tables vendored): the named lane's ASCII-only gate lifts on the same switch. */
+const RULED_FOLD = (FOLD_RULE as string) === "efs/fold/1";
 
-describe("propertyKeyForm", () => {
-  it("ships in free-text mode", () => {
-    expect(PROPERTY_KEY_MODE).toBe("free-text");
-    expect(propertyKeyForm("Color")).toEqual(propertyKeyForm("Color", "free-text"));
-  });
-
-  it("matches every vector, in both modes", () => {
-    expect(vectors.schema).toBe("efs-sdk/vectors/property-keys/1");
-    for (const m of MODES) expect(vectors.cases.some((c) => c.mode === m)).toBe(true);
-    for (const c of vectors.cases) {
-      const got = propertyKeyForm(c.input, c.mode);
-      const e = c.expect;
-      if (e.status === "OK")
-        expect(got, `${c.mode}: ${c.label}`).toEqual({
+describe("the named lane: the authoring profile", () => {
+  it("its canonical bytes hash to EfsTopics.propertyKey's role id (the vendored Solidity and its vectors)", () => {
+    // The definition the SDK twins, as the vendored contract source states it.
+    expect(solidity).toContain('DOM_PROPERTY_KEY = keccak256("efs/property-key/1")');
+    expect(solidity).toContain("return keccak256(abi.encode(DOM_PROPERTY_KEY, keccak256(key)));");
+    // The contracts' own vectors: each key is already canonical, so the named lane keeps it and hashes it the same.
+    expect(topics.propertyKeys.length).toBeGreaterThan(0);
+    for (const v of topics.propertyKeys)
+      expect(resolvePropertyKey(v.key)).toEqual({
+        lane: "named",
+        name: v.key,
+        bytes: toHex(v.key),
+        id: v.id.toLowerCase(),
+        reserved: false,
+      });
+    // Every vector: the canonical form, its bytes, and the id computed from them with viem.
+    expect(vectors.schema).toBe("efs-sdk/vectors/property-keys/2");
+    for (const v of vectors.named) {
+      const got = namedKeyForm(v.input);
+      const e = v.expect;
+      if (e.status === "OK") {
+        expect(e.id).toBe(solidityId(e.bytes));
+        expect(got, v.label).toEqual({
           ok: true,
-          key: e.key,
-          id: e.id.toLowerCase(),
-          reserved: e.reserved === true,
+          name: e.key,
+          bytes: e.bytes,
+          id: e.id,
+          reserved: e.reserved,
         });
-      else {
-        expect(got, `${c.mode}: ${c.label}`).toMatchObject({
+      } else if (!RULED_FOLD || e.code !== "INTERNATIONAL_PROFILE_NOT_IN_RELEASE")
+        expect(got, v.label).toMatchObject({
           ok: false,
           code: e.code,
           ...(e.chainCode !== undefined ? { chainCode: e.chainCode } : {}),
           ...(e.segment !== undefined ? { segment: e.segment } : {}),
         });
-        expect(typeof (got as { rule: string }).rule).toBe("string");
-      }
     }
   });
 
-  it("refuses what is not a string, in both modes", () => {
-    for (const m of MODES)
-      for (const bad of [7, null, undefined, ["a"]])
-        expect(propertyKeyForm(bad as unknown as string, m)).toMatchObject({
+  it("ASCII folds: A-Z to a-z and white space to one underscore, segment by segment", () => {
+    expect(namedKeyForm("Color")).toMatchObject({ ok: true, name: "color" });
+    expect(namedKeyForm("Shop:Opening  Hours")).toMatchObject({
+      ok: true,
+      name: "shop:opening_hours",
+    });
+    // Converging spellings are one key, on purpose (shown before signing); nothing else is probed.
+    expect(resolvePropertyKey("COLOR").id).toBe(resolvePropertyKey("color").id);
+  });
+
+  // Until the pinned fold tables are vendored, folding anything but ASCII would mean the runtime's Unicode deciding
+  // identity, which the ruling forbids: such a key is refused, and its bytes can go through the exact lane on purpose.
+  it.skipIf(RULED_FOLD)(
+    "a non-ASCII named key is refused in this release: the international profile is not in it (exact bytes are the door)",
+    () => {
+      for (const k of ["École", "straße", "名前", "a b"])
+        expect(namedKeyForm(k)).toMatchObject({
           ok: false,
-          code: "NOT_A_STRING",
+          code: "INTERNATIONAL_PROFILE_NOT_IN_RELEASE",
         });
+      expect(() => resolvePropertyKey("École")).toThrow(/not in this release/);
+      expect(resolvePropertyKey({ bytes: toHex("École") })).toMatchObject({ lane: "bytes" });
+    },
+  );
+
+  it("an empty segment is refused, before any fold", () => {
+    for (const [k, segment] of [
+      ["", 0],
+      [":", 0],
+      [":a", 0],
+      ["a::b", 1],
+      ["a:", 1],
+    ] as const)
+      expect(namedKeyForm(k)).toMatchObject({ ok: false, code: "EMPTY_SEGMENT", segment });
   });
 
-  it("agrees with the label key (EfsTopics.labelKey) and the settings keys, in both modes", () => {
-    for (const m of MODES) {
-      for (const lang of ["en", "EN", "pt-BR", "zh-Hant-TW", "x-private"])
-        expect(propertyKeyForm(`label:${lang}`, m)).toMatchObject({ ok: true, id: labelKey(lang) });
-      for (const k of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY])
-        expect(propertyKeyForm(k, m)).toEqual({
-          ok: true,
-          key: k,
-          id: propertyKey(k),
-          reserved: true,
-        });
+  // A full-width colon (U+FF1A) folds to ':' under NFKC_Casefold; it must not become a separator. Only the pinned
+  // tables fold it (today it is refused earlier, as any non-ASCII byte is), so this runs once they are vendored.
+  it.skipIf(!RULED_FOLD)(
+    "separator injection: a segment whose fold holds ':' is refused (needs the vendored fold tables)",
+    () => {
+      expect(namedKeyForm("a：b")).toMatchObject({
+        ok: false,
+        code: "SEPARATOR_IN_SEGMENT",
+        segment: 0,
+      });
+    },
+  );
+
+  it("is never a runtime-Unicode decision: no String.prototype.normalize and no \\p{…} in the key form", () => {
+    const src = readFileSync(join(here, "../src/tags/keyform.ts"), "utf8");
+    expect(src).not.toMatch(/\.normalize\(/);
+    expect(src).not.toMatch(/\\p\{/);
+  });
+});
+
+describe("kept byte for byte", () => {
+  it("the four settings keys (verbatim and reserved in every lane) and a label key", () => {
+    for (const k of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY]) {
+      const id = solidityId(toHex(k));
+      expect(settingKeyId(k)).toBe(id);
+      expect(resolvePropertyKey(k)).toEqual({
+        lane: "named",
+        name: k,
+        bytes: toHex(k),
+        id,
+        reserved: true,
+      });
+      expect(resolvePropertyKey({ bytes: toHex(k) })).toEqual({
+        lane: "bytes",
+        bytes: toHex(k),
+        id,
+        reserved: true,
+      });
+      expect(resolvePropertyKey({ roleId: id })).toEqual({ lane: "id", id, reserved: true });
     }
+    expect([VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY]).toEqual([
+      "efs/view",
+      "efs/lenslist",
+      "efs/community",
+      "efs/osmaintainer",
+    ]);
+    // The label helper (EfsTopics.labelKey's twin) lowercases ASCII A-Z of the tag and nothing else: label:EN is
+    // label:en. Stated here, in the helper; the contracts' own label vectors agree.
+    expect(labelKey("EN")).toBe(solidityId(toHex("label:en")));
+    expect(labelKey("pt-BR")).toBe(solidityId(toHex("label:pt-br")));
+    for (const v of topics.labelKeys) expect(labelKey(v.language)).toBe(v.id.toLowerCase());
+  });
+});
+
+describe("the exact lanes", () => {
+  it("exact key bytes: hashed as given, binary included, no fold, no repair, no cap", () => {
+    for (const v of vectors.bytes) {
+      expect(resolvePropertyKey({ bytes: v.input }), v.label).toMatchObject({
+        lane: "bytes",
+        bytes: v.input,
+        id: v.id.toLowerCase(),
+      });
+      expect(v.id).toBe(solidityId(v.input));
+    }
+    expect(resolvePropertyKey({ bytes: new Uint8Array([0, 255, 128, 254]) }).id).toBe(
+      solidityId("0x00ff80fe"),
+    );
+    // Upper-case hex digits are the same bytes.
+    expect(resolvePropertyKey({ bytes: "0x00FF80FE" }).id).toBe(solidityId("0x00ff80fe"));
+    const long = `0x${"ab".repeat(10_000)}` as Hex;
+    expect(resolvePropertyKey({ bytes: long }).id).toBe(solidityId(long));
+    for (const bad of ["0x0", "abc", "0xzz", 5])
+      expect(() => resolvePropertyKey({ bytes: bad as never })).toThrow(/bytes/);
   });
 
-  it("is what checkPropertyKey applies: a refusal is MISUSE, a form is its id", () => {
-    expect(checkPropertyKey("label:EN")).toBe(labelKey("en"));
-    expect(checkPropertyKey("Color")).toBe(propertyKey("Color"));
-    expect(() => checkPropertyKey("é")).toThrow(/NFC/);
-    expect(() => checkPropertyKey("")).toThrow(/text the chain admits/);
+  it("an exact role id is used as given, never hashed again", () => {
+    const id = solidityId(toHex("anything"));
+    expect(resolvePropertyKey({ roleId: id })).toEqual({ lane: "id", id, reserved: false });
+    expect(resolvePropertyKey({ roleId: id.toUpperCase().replace("0X", "0x") as Hex }).id).toBe(id);
+    for (const bad of ["0x12", `0x${"g".repeat(64)}`, 7])
+      expect(() => resolvePropertyKey({ roleId: bad as never })).toThrow(/32 bytes/);
+    // One lane at a time.
+    expect(() => resolvePropertyKey({ roleId: id, bytes: "0x" } as never)).toThrow(/one of/);
+    expect(() => resolvePropertyKey(null as never)).toThrow(/a named key/);
   });
 });
