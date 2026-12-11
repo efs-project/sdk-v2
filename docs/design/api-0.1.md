@@ -2305,8 +2305,9 @@ Biomapper (`test/integrations-boundary.test.ts`).
     caller's `scope`, else `scopeOfGeneration(1n)` (`from: "test-default"`). Any other gate, no code included, gives
     the caller's `scope` as is (`gateKind: "custom"`); without one it is MISUSE, thrown after the read. A log with no
     generation yet is ABSENT_PROVEN, and a read that fails is UNKNOWN. `count` reads the gate on a count reader's
-    chain. On chain: a contract can do all of this (EXTCODEHASH against the same hashes, then `generationsHead()`;
-    BiomapperGate also answers `currentScope()`). TypeScript only: the test gate's default scope, a convention.
+    chain. On chain: a contract can do all of this (EXTCODEHASH against the same hashes, then BiomapperLog
+    `generationsHead`; BiomapperGate also answers `currentScope`). TypeScript only: the test gate's default scope, a
+    convention.
   - **`checkPollContracts(efs, count, { basis?, count? })`** reads, at one block of the count chain, the code at a
     poll's gate and (for a counter poll) its counter, each HAS_CODE with its `codehash` or NO_CODE, and the label the
     poll would get (`GateLabel`, from the same reads `openPoll` makes). A form can say "no counter at that address
