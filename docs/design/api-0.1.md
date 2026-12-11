@@ -433,6 +433,16 @@ token: an empty list never means everyone (PM ruling 2).
       this read's (another place, Lens or option) is MISUSE. `[A]` and `[A, EVERYONE]` never share a cursor
       (`lensKey`). The block is S4's (`pinAt`: still canonical, probed once as still served); a call at it that an
       endpoint answers as pruned mid-read is `BASIS_STALE` too.
+    - **Coverage across pages** (`topicItems`, `textsAt`, `topicItemsMerged`, with or without the token): COMPLETE
+      only on the last page (`finished`), when every reader call of the listing from its origin, on every page and in
+      both tiers, was one the index vouched for by the page laws (`listingVouched`: served, `listingCoverage`
+      COMPLETE exactly for an origin-started call that ended the list, PARTIAL for every other); every other page is
+      PARTIAL. So an empty thread under `[A, EVERYONE]` (the Lens tier's page, then the everyone tier's) ends
+      COMPLETE, and so does any listing read whole over many pages. One call not vouched for anywhere (or, textsAt, a
+      page whose text authors weren't read whole; the merged view, a missing list) leaves the end PARTIAL. The
+      verdict so far rides in the cursor as `vouched`, read only after its seal checks: a cursor changed to claim it
+      is `CURSOR_REFUSED`. A client never works out coverage itself. TypeScript-only: each call's vouching is the
+      chain's; ANDing them across pages is the SDK's.
   - **A stranger's odd statement is never a fault.** A tag's place is a registered topic or a home (final validator
     code 9) and its target its role (code 14), so a head that says otherwise contradicts the chain and stays the
     endpoint's fault. Nothing checks what a tag names: a stranger's tag of an address, a record of another Type or an
