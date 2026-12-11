@@ -501,8 +501,8 @@ export function decodeTextBody(
       value: { kind: "text", text: (decodeScalars(bytes) as { text: string }).text },
     };
   }
-  if (!textType && lower(recordId(typeId, bytes)) === lower(id))
-    return { ok: true, value: { kind: "other" } };
+  // (a body that hashes under text/1 was taken above, so this is a record of another Type)
+  if (lower(recordId(typeId, bytes)) === lower(id)) return { ok: true, value: { kind: "other" } };
   return { ok: true, value: { kind: "unreadable", unreadable: { code: "DIGEST_MISMATCH" } } };
 }
 

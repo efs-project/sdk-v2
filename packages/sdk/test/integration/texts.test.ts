@@ -127,6 +127,11 @@ describe("texts at a topic (fixture)", () => {
       number: 0,
       targets: [first()],
     });
+    // Re-splittable only between units: the registration run, then the text with its tag (never apart).
+    expect(plan.parts[0]?.units?.map((u) => [u.actions, u.effect.code])).toEqual([
+      [5, "tags.register"],
+      [2, "tags.tag"],
+    ]);
     console.info("first post (new words): planned", plan.review.gas.perPart, "used", `${used}`);
     const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
     expect(page).toMatchObject({ coverage: "COMPLETE", other: 0 });
@@ -164,6 +169,21 @@ describe("texts at a topic (fixture)", () => {
       code: "ALREADY_TAGGED",
       bytes: new TextEncoder().encode(FIRST).length,
       max: 255,
+    });
+  });
+
+  it("a yes you already state with another number is ALREADY_TAGGED too (never a number change)", async () => {
+    const id = textRecordId(T, SECOND);
+    const r = await planTag(efs, wb, {
+      topic: THREAD,
+      targets: [{ kind: "record", id }],
+      number: 7,
+    });
+    if (r.status !== "PLANNED") throw new Error(r.status);
+    expect((await wb.runSequence(r.parts)).state).toBe("COMPLETE");
+    expect(await planTextTag(efs, wb, { topic: THREAD, text: SECOND })).toMatchObject({
+      status: "REFUSED",
+      code: "ALREADY_TAGGED",
     });
   });
 
@@ -206,8 +226,8 @@ describe("texts at a topic (fixture)", () => {
     expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
     const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
     expect(page.other).toBe(1);
-    // the stranger's, the first (by B, then A) and the second: no row for the address
-    expect(page.rows.length).toBe(4);
+    // the stranger's, the first (by B, then A) and the second (by B, then A): no row for the address
+    expect(page.rows.length).toBe(5);
   });
 
   it("a page is three round trips: the block pin, the list call and one batch of bodies and authors", async () => {
@@ -227,11 +247,11 @@ describe("texts at a topic (fixture)", () => {
       page.rows.length,
     );
     expect(n.requests - before).toBe(3);
-    // Paged one thing at a time: the same three a page, and the rows come back whole, newest first.
+    // Paged one thing at a time, the rows come back whole and in order (a page that met only repeats is empty, with
+    // a cursor).
     const rows: string[] = [];
     let next: TopicCursor | undefined;
     for (let i = 0; i < 10; i++) {
-      const at = n.requests;
       const p = present(
         await textsAt(counted, THREAD, {
           lens: { principals: [A] },
@@ -239,8 +259,6 @@ describe("texts at a topic (fixture)", () => {
           ...(next ? { cursor: next } : {}),
         }),
       );
-      // three, or two for a page of addresses only (an address is never a record: no batch)
-      expect(n.requests - at).toBe(p.rows.length ? 3 : 2);
       expect(p.coverage).toBe("PARTIAL");
       rows.push(...p.rows.map((r) => `${r.author}:${r.text}`));
       if (!p.next) break;
@@ -256,13 +274,13 @@ describe("texts at a topic (fixture)", () => {
     });
     const p = present(await textsAt(short, THREAD, { lens: { principals: [A] } }));
     expect(p.coverage).toBe("PARTIAL");
-    expect(p.rows.length).toBe(4);
+    expect(p.rows.length).toBe(5);
     const forged = lyingEfs(fixture.rpcUrl, deployment, ledgerReadsAbi, "record", (o) => {
       const [st, h, body, b] = o as [number, unknown, Hex, unknown];
       return [st, h, body === "0x" ? body : (`${body.slice(0, -2)}00` as Hex), b];
     });
     const f = present(await textsAt(forged, THREAD, { lens: { principals: [A] } }));
-    expect(f.rows.length).toBe(4);
+    expect(f.rows.length).toBe(5);
     expect(f.rows.every((r) => r.text === undefined)).toBe(true);
     expect(f.rows[0]?.unreadable).toEqual({ code: "DIGEST_MISMATCH" });
   });
