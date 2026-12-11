@@ -357,6 +357,11 @@ describe("textRows: a page's rows", () => {
         authorsNext: cursorOf(bare[0]?.position as Hex, "0x07"),
       },
     ]);
+    // an author list that isn't whole and gives no resume point would be a dead end: the endpoint's fault
+    expect(
+      textRows(bare, bare, [text("one")], [{ yes: [], complete: false }], "everyone", [A], cursorOf)
+        .ok,
+    ).toBe(false);
   });
   it("authors that contradict the listing fail over: Everyone's yes count, a deciding author not listed", () => {
     const bare = [row(t1, { yes: 2n })];
