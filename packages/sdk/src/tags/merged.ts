@@ -23,6 +23,9 @@
 //   A synonym list the chain refuses is named in `missing` (never retried in this listing); the page stays PRESENT
 //   with coverage PARTIAL and `complete: false`. The topic's own list refused, or any list's basis gone stale, is the
 //   page's own status.
+//   Coverage (topicItems' rule): COMPLETE only on the page that ends the listing, when every reader call of every list,
+//   from its origin, on every page and in both tiers, was vouched for by the page laws (listingVouched) and no list
+//   was ever missing. The verdict so far travels in the sealed cursor (`vouched`).
 
 import { decodeFunctionResult, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
@@ -80,6 +83,7 @@ import {
   type Kinded,
   kindsOf,
   kindsQuery,
+  listingVouched,
   MAX_BACKOFFS,
   NO_DECIDER,
   placeId,
@@ -164,6 +168,12 @@ export interface MergedCursor {
   /** A Lens ending with EVERYONE: the block every page reads at (the first page's, both tiers); absent without it. */
   basis?: CursorBasis;
   /**
+   * Every reader call of this listing so far, on every list from its origin and in both tiers, was one the index
+   * vouched for (listingVouched), and no list was missing. The last page is COMPLETE only when it still holds there.
+   * Trusted only under the seal; absent: not vouched.
+   */
+  vouched?: boolean;
+  /**
    * HMAC-SHA256 of the rest under this client's own key (files/cursor-seal.ts): the read trusts nothing else in the
    * cursor. Changed in any byte, or made by another client, it is UNKNOWN CURSOR_REFUSED: read again from the start.
    */
@@ -236,6 +246,11 @@ export type MergedPage =
       missing: readonly MissingList[];
       /** No list is missing and the synonym set itself is complete (no bound cut it). */
       complete: boolean;
+      /**
+       * topicItems' rule: COMPLETE only on the page that ends the listing (`finished`), when every reader call of every
+       * list, from its origin, on every page and in both tiers, was vouched for and no list was ever missing. PARTIAL on
+       * every other page.
+       */
       coverage: "COMPLETE" | "PARTIAL";
       synonyms: { limited: boolean; complete: boolean };
       dedup: { state: "COMPLETE" | "BOUNDED"; dropped: number };
@@ -441,7 +456,7 @@ export async function topicItemsMerged(
         cursorLists: MergedCursor["lists"][number][];
         missing: MissingList[];
         finished: boolean;
-        complete: boolean;
+        vouched: boolean;
         shownTo: bigint | null;
         seen: Hex[];
         bounded: boolean;
@@ -467,9 +482,10 @@ export async function topicItemsMerged(
         entryCap: number;
         rowCap: number;
         calls: number;
-        completeCall: boolean;
       };
       const meter = meterOf(budget, ctx);
+      // A fresh listing starts at its lists' origins, vouched until a call isn't; a cursor carries it (sealed, checked).
+      let vouched = cursor ? cursor.vouched === true : true;
       const st: State[] = lists.map((_, i) => {
         const c = cursor?.lists[i];
         return {
@@ -484,7 +500,6 @@ export async function topicItemsMerged(
           entryCap: callEntries,
           rowCap: b.maxRows,
           calls: 0,
-          completeCall: false,
         };
       });
       const seenList: Hex[] = [...(cursor?.seen ?? [])];
@@ -631,7 +646,7 @@ export async function topicItemsMerged(
                   maxRows,
                   GAS_RESERVE,
                 ]);
-          return { x, i, at, limit, maxRows, call };
+          return { x, i, at, limit, maxRows, call, sent: x.next };
         });
         ctx.requests += plan.length;
         listCalls += plan.length;
@@ -675,6 +690,7 @@ export async function topicItemsMerged(
             // endpointFault() above took every refusal but BASIS_STALE (returned above) and UNKNOWN.
             x.missing = { status: "UNKNOWN", reason: refused.reason };
             x.buffer = [];
+            vouched = false;
             continue;
           }
           x.calls++;
@@ -688,14 +704,9 @@ export async function topicItemsMerged(
           const late = frontierFault(scan, info, raw, x.lastFrontier);
           if (late) return badReply(late);
           x.lastFrontier = BigInt(info.frontier);
-          if (
-            x.calls === 1 &&
-            !cursor &&
-            scan === "EXHAUSTED" &&
-            info.completeFromOrigin &&
-            Number(info.listingCoverage) === 3
-          )
-            x.completeCall = true;
+          const vouch = listingVouched(p.sent, scan, info);
+          if (!vouch.ok) return badReply(vouch.fault);
+          vouched = vouched && vouch.vouched;
           read += Number(info.scanned);
           counts.scanned += Number(info.scanned);
           for (const row of raw) {
@@ -796,9 +807,8 @@ export async function topicItemsMerged(
           cursorLists,
           missing,
           finished,
-          // The whole listing on this one page: every list read whole in one vouched call, and no row left over for
-          // the cursor (a list read whole can still hold rows past `rows`).
-          complete: missing.length === 0 && finished && st.every((x) => x.completeCall),
+          // Every call so far vouched for, and no list missing (a missing list is never read in this tier).
+          vouched: vouched && missing.length === 0,
           shownTo,
           seen: seenList,
           bounded,
@@ -830,6 +840,7 @@ export async function topicItemsMerged(
           synonyms,
           tier: "everyone" as const,
           ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+          vouched: v.vouched,
         })
       : seal(efs, {
           v: 1 as const,
@@ -842,6 +853,7 @@ export async function topicItemsMerged(
           synonyms,
           ...(tier === "everyone" ? { tier: "everyone" as const } : {}),
           ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+          vouched: v.vouched,
         });
   if (tier === "everyone" && onward && v.rows.length === 0)
     return fail("UNKNOWN", unfinished("topicItemsMerged", onward), basis);
@@ -856,8 +868,8 @@ export async function topicItemsMerged(
     lists,
     missing: v.missing,
     complete: v.missing.length === 0 && synonyms.complete && !synonyms.limited,
-    // COMPLETE only for the whole listing: never a Lens tier that everyone's follows.
-    coverage: v.complete && !cursor && last ? "COMPLETE" : "PARTIAL",
+    // COMPLETE only on the listing's last page (never a Lens tier that everyone's follows), every call vouched for.
+    coverage: finished && v.vouched ? "COMPLETE" : "PARTIAL",
     synonyms,
     dedup: { state: v.bounded ? "BOUNDED" : "COMPLETE", dropped: v.dropped },
     counts: v.counts,

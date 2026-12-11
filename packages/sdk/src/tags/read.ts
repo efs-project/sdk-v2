@@ -172,6 +172,12 @@ export interface TopicCursor {
    */
   basis?: CursorBasis;
   /**
+   * topicItems and textsAt: every reader call of this listing so far, from its origin and in both tiers, was one the
+   * index vouched for (listingVouched), and every page's tail read its rows whole. The last page is COMPLETE only
+   * when it still holds there. Trusted only under the seal; absent: not vouched.
+   */
+  vouched?: boolean;
+  /**
    * HMAC-SHA256 of the rest under this client's own key (files/cursor-seal.ts): the read trusts nothing else in the
    * cursor. Changed in any byte, or made by another client, it is UNKNOWN CURSOR_REFUSED: read again from the start.
    */
@@ -232,7 +238,12 @@ export type TopicPage =
       finished: boolean;
       scan: ScanStatus;
       next?: TopicCursor;
-      /** COMPLETE only for a whole listing read from its origin in one call that the index vouches for. */
+      /**
+       * COMPLETE only on the page that ends the listing (`finished`), and only when every reader call of the listing,
+       * from its origin, on every page and in both tiers of a Lens ending with EVERYONE, was one the index vouched for
+       * (the chain's page laws; listingVouched). PARTIAL on every other page. The verdict across pages travels in the
+       * sealed cursor and is the SDK's; each call's vouching is the chain's.
+       */
       coverage: "COMPLETE" | "PARTIAL";
       /** COMPLETE: no row repeats a thing already returned. BOUNDED: past the cursor's memory, repeats may slip. */
       dedup: { state: "COMPLETE" | "BOUNDED"; dropped: number };
@@ -457,6 +468,7 @@ export type RawInfo = {
   q: { status: number };
   listingCoverage: number;
   scanStatus: number;
+  startsAtOrigin: boolean;
   completeFromOrigin: boolean;
   scanned: bigint;
   /** The entry the next page reads first (the newest not yet processed); 0 exactly at EXHAUSTED on a served page. */
@@ -560,7 +572,8 @@ export type ListingTail<R> = {
     rows: BareRow[],
     mode: ReaderMode,
     meter: Meter | null,
-  ) => Promise<Step<{ rows: R[]; filtered: number }>>;
+  ) => Promise<Step<{ rows: R[]; filtered: number; partial?: boolean }>>;
+  // `partial`: the tail could not read a row whole (textsAt: a text's authors), so the listing is never COMPLETE.
 };
 /** @internal A topic page whose rows are a tail's. */
 export type ListingPage<R> =
@@ -608,6 +621,37 @@ export interface CheckedCursor {
   bounded: boolean;
   tier?: "everyone";
   basis?: CursorBasis;
+  /** Every call of the listing so far was vouched for (TopicCursor.vouched; absent there: false). */
+  vouched: boolean;
+}
+
+/**
+ * @internal One served topic-reader call against the page laws (contracts TopicPageInfo; TopicReaderBase._finish): a
+ * served page's lists are all COMPLETE in the index (the list-coverage rule: otherwise the page is refused), so its
+ * `listingCoverage` is about paging alone: COMPLETE exactly when the call started at the listing's origin (`sent` is
+ * "0x") and ended it (EXHAUSTED), which is `completeFromOrigin`; PARTIAL on every other served call, a continuation's
+ * last included. A call that says exactly that is vouched: its rows are the listing's, from where it resumed to where
+ * it stopped, all lists covered. So calls chained from the origin to an EXHAUSTED end, every one vouched, are the
+ * whole listing (as of its origin: entries appended later are not part of it). Anything else is not vouched (the
+ * listing ends PARTIAL), and a claim of a whole listing the call cannot be is the endpoint's fault (fail over).
+ */
+export function listingVouched(
+  sent: Hex,
+  st: ScanStatus,
+  info: { listingCoverage: number; startsAtOrigin: boolean; completeFromOrigin: boolean },
+): { ok: true; vouched: boolean } | { ok: false; fault: string } {
+  const origin = sent === "0x" || sent.length <= 2;
+  const whole = origin && st === "EXHAUSTED";
+  const cov = Number(info.listingCoverage);
+  if ((info.completeFromOrigin || cov === 3) && !whole)
+    return { ok: false, fault: "the reader claimed a whole listing it cannot be" };
+  return {
+    ok: true,
+    vouched:
+      info.startsAtOrigin === origin &&
+      info.completeFromOrigin === whole &&
+      cov === (whole ? 3 : 2),
+  };
 }
 
 /**
@@ -634,6 +678,8 @@ export function checkTopicCursor(
     bounded: x.bounded,
     ...(x.tier ? { tier: x.tier } : {}),
     ...(x.basis !== undefined ? { basis: x.basis } : {}),
+    // Read only here, after the seal checked: an unsealed or changed cursor never reaches this line.
+    vouched: x.vouched === true,
   };
 }
 
@@ -757,7 +803,7 @@ export async function listing<R>(
         rows: R[];
         scan: ScanStatus;
         next: Hex;
-        complete: boolean;
+        vouched: boolean;
         dropped: number;
         seen: Hex[];
         bounded: boolean;
@@ -792,7 +838,8 @@ export async function listing<R>(
       let calls = 0;
       let dropped = 0;
       let scan: ScanStatus = "LIMIT";
-      let complete = false;
+      // A fresh listing starts at its origin, vouched until a call isn't; a cursor carries it (sealed, checked).
+      let vouched = cursor ? cursor.vouched : true;
       const parents = new Map<string, Hex>();
       const decided = new Map<string, boolean>();
       const counts = {
@@ -852,6 +899,7 @@ export async function listing<R>(
                 GAS_RESERVE,
               ]);
         ctx.requests += 1;
+        const sent = next;
         const [out] = await callsAt(s, basis.blockHash, [call]);
         if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
           return staleStep();
@@ -911,14 +959,14 @@ export async function listing<R>(
             reason: reason("RPC_ERROR", "transient", late),
           };
         lastFrontier = BigInt(info.frontier);
-        if (
-          calls === 1 &&
-          !o.cursor &&
-          st === "EXHAUSTED" &&
-          info.completeFromOrigin &&
-          Number(info.listingCoverage) === 3
-        )
-          complete = true;
+        const vouch = listingVouched(sent, st, info);
+        if (!vouch.ok)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason("RPC_ERROR", "transient", vouch.fault),
+          };
+        vouched = vouched && vouch.vouched;
         read += Number(info.scanned);
         counts.scanned += Number(info.scanned);
         counts.rawTotal = BigInt(info.rawTotal);
@@ -979,6 +1027,7 @@ export async function listing<R>(
           if (!k.ok) return k;
           rows.push(...k.value.rows);
           counts.filtered += k.value.filtered;
+          if (k.value.partial) vouched = false;
         } else {
           unkinded.push(...fresh);
           // Their reads are made at the end of the page: promised now, so no later call spends them.
@@ -995,6 +1044,7 @@ export async function listing<R>(
         if (!k.ok) return k;
         rows.push(...k.value.rows);
         counts.filtered += k.value.filtered;
+        if (k.value.partial) vouched = false;
       }
       if (seenList.length > memory) {
         bounded = true;
@@ -1009,7 +1059,7 @@ export async function listing<R>(
           rows,
           scan,
           next,
-          complete,
+          vouched,
           dropped,
           seen: seenList,
           bounded,
@@ -1058,6 +1108,8 @@ export async function listing<R>(
         bounded: v.bounded,
         ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
         ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+        // Every call so far vouched for, carried to the next page (the Lens tier's into everyone's) under the seal.
+        vouched: v.vouched,
       });
   if (tier === "everyone" && onward && v.rows.length === 0)
     return {
@@ -1078,8 +1130,8 @@ export async function listing<R>(
     finished,
     scan: v.scan,
     ...(onward ? { next: onward } : {}),
-    // COMPLETE only for the whole listing: never a Lens tier that everyone's follows.
-    coverage: v.complete && last ? "COMPLETE" : "PARTIAL",
+    // COMPLETE only on the listing's last page (never a Lens tier that everyone's follows), every call vouched for.
+    coverage: finished && v.vouched ? "COMPLETE" : "PARTIAL",
     dedup: { state: v.bounded ? "BOUNDED" : "COMPLETE", dropped: v.dropped },
     counts: v.counts,
     basis,

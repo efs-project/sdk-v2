@@ -347,7 +347,8 @@ describe("texts at a topic (fixture)", () => {
           ...(next ? { cursor: next } : {}),
         }),
       );
-      expect(p.coverage).toBe("PARTIAL");
+      // Every page but the last is PARTIAL; the last ends a listing whose every call was vouched for: COMPLETE.
+      expect(p.coverage).toBe(p.next ? "PARTIAL" : "COMPLETE");
       rows.push(...p.rows.map((r) => `${r.author}:${r.text}`));
       if (!p.next) break;
       next = p.next;

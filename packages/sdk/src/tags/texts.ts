@@ -402,8 +402,9 @@ export type TextsPage =
        */
       dedup: { state: "COMPLETE" | "BOUNDED"; dropped: number };
       /**
-       * COMPLETE only when the listing is whole from its origin in one call (topicItems' rule) and every text's
-       * authors were read to the end. Never COMPLETE for a page that may be missing rows.
+       * COMPLETE only on the page that ends the listing, when every reader call of it from its origin (both tiers)
+       * was vouched for (topicItems' rule) and every text's authors on every page were read to the end. Never
+       * COMPLETE for a page that may be missing rows.
        */
       coverage: "COMPLETE" | "PARTIAL";
       /** Things listed here that are not text/1 records (files, folders, addresses, other records): skipped. */
@@ -438,8 +439,9 @@ const DEFAULT_LIMIT = 20;
 export const AUTHOR_PAGES_MORE = 3;
 
 /**
- * @internal A texts page's coverage: COMPLETE only when its listing is (topicItems' rule) and every text's authors
- * were read to the end; a page that may be missing rows is never COMPLETE.
+ * @internal A texts page's coverage: COMPLETE only when its listing is (topicItems' rule, which already counts every
+ * earlier page's authors) and every text's authors on this page were read to the end; a page that may be missing rows
+ * is never COMPLETE.
  */
 export const textsCoverage = (
   listed: "COMPLETE" | "PARTIAL",
@@ -503,7 +505,12 @@ export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promis
         );
         if (!got.ok) return got;
         state = { other: got.value.other, partial: got.value.partial };
-        return { ok: true, value: { rows: got.value.rows, filtered: 0 } };
+        // A text whose authors weren't read whole may be missing rows: the listing is then never COMPLETE, on this
+        // page or any later one (carried in the sealed cursor).
+        return {
+          ok: true,
+          value: { rows: got.value.rows, filtered: 0, partial: got.value.partial },
+        };
       },
     },
   );

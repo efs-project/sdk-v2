@@ -523,8 +523,19 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   (`decider`, section 5.1), when it was first stated (its sequence), and, for roll-up, the topic it was filed under.
   - A public row does not say who made the filing that put it at the top. Where that matters, as for a home used as
     an inbox, it comes from the first page of `byName` at that position (section 5.6).
-- **Coverage** follows listFolder's rule: COMPLETE only for a list scanned from its start to its end. A page from a
-  cursor is at most PARTIAL, and an empty PARTIAL page means "keep reading".
+- **Coverage** (topicItems, textsAt, topicItemsMerged): COMPLETE only on the page that ends the listing, and only
+  when every reader call of it, from its origin to the EXHAUSTED end, on every page and in both tiers of a Lens
+  ending with EVERYONE, was one the index vouched for; every other page is PARTIAL, and an empty PARTIAL page means
+  "keep reading". The chain vouches call by call (its page laws): a served page's lists are all COMPLETE in the
+  index (the list-coverage rule; otherwise the page is refused), and its `listingCoverage` says COMPLETE exactly
+  when the call started at the origin and ended the list (`completeFromOrigin`), PARTIAL on every other served
+  call. A call that says exactly that is vouched (`listingVouched`); anything else leaves the listing PARTIAL, and a
+  claim of a whole listing the call can't be is the endpoint's fault (fail over). Calls chained from the origin to
+  the end, all vouched, are the whole listing as of its origin (entries appended later are not part of it). The
+  verdict so far travels from page to page, the Lens tier's into everyone's, as `vouched` inside the sealed cursor
+  only: a cursor changed to claim it is `CURSOR_REFUSED`, never COMPLETE. The merged view also needs no list ever
+  missing. **On chain:** each call's vouching is the chain's; the verdict across pages is TypeScript (a contract
+  paging the same readers ANDs the same fields).
 - **A short page is never the end** (spec 3.3). Rows nobody says yes to, repeats and hidden rows are skipped, so a
   page can return fewer rows than asked for, or none, while more remain.
   - Every paged result says whether its list is finished, and if not, gives the point to resume from. Finished is
@@ -1112,8 +1123,10 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   skipped and counted in `other`. With a text's whole author list read, Everyone must list exactly the listing's
   yes count, and the deciding Lens author must say yes (Everyone: listed; Mine: its head BOUND): else the endpoint
   lies and the read fails over.
-- **Coverage and repeats.** COMPLETE only when topicItems' listing is (whole from its origin in one call) and every
-  text's authors were read to the end (`textsCoverage`, a pure function with its own unit table). A partial page is never a COMPLETE empty. `finished` and `dedup` are
+- **Coverage and repeats.** COMPLETE only on the page that ends the listing, when topicItems' listing is (every
+  call from its origin vouched for, §5.2, on every page and both tiers) and every text's authors on every page were
+  read to the end (a page with a PARTIAL author list clears the cursor's `vouched`; `textsCoverage`, a pure function
+  with its own unit table, for this page's). A partial page is never a COMPLETE empty. `finished` and `dedup` are
   topicItems': past `dedupMemory` (default 256, raisable) a text listed again from an older filing shows again (all
   its rows), and `dedup.state` is BOUNDED.
 - **Bounds and cost.** `limit` is the things listed a page: default 20 (two calls a thing, so the second read is one
