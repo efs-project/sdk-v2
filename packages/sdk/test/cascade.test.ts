@@ -82,6 +82,15 @@ describe("cascadeSteps", () => {
     expect(
       cascadeSteps([a, u, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
     ).toEqual({ releases: [C], stops: [{ id: B, why: "COUNT_UNKNOWN" }] });
+    // Fewer live marks than this plan releases (an unpin under a count that says none): unknown, never released.
+    const a0 = { ...a, live: { entries: 0n, tags: 0n, marks: 0n } };
+    expect(cascadeSteps([a0], { starts: [A], removed: new Map([[A, { marks: 1 }]]) })).toEqual({
+      releases: [],
+      stops: [{ id: A, why: "COUNT_UNKNOWN" }],
+    });
+    expect(cascadeSteps([a0], { starts: [A], removed: new Map([[A, { tags: 1 }]]) }).stops).toEqual(
+      [{ id: A, why: "COUNT_UNKNOWN" }],
+    );
     // Fewer live entries than this plan removes contradicts its own reads: treated as unknown.
     const lie = { ...c, live: { entries: 0n, tags: 0n, marks: 0n } };
     expect(
