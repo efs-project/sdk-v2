@@ -1003,7 +1003,7 @@ describe("the cascade on removal (fixture)", () => {
 
   // The atomic-batch path: parts after one already committed go in one EIP-5792 request; a part whose places hang
   // under the committed part's marks guards them (a part in the same request lands with it, or none does).
-  it("an atomic batch after a walk part landed: the request's first part guards the committed part's deepest mark, and it lands", async () => {
+  it("an atomic batch after a walk part landed: each part of the request guards the committed part's deepest mark, and it lands", async () => {
     const P = Array.from({ length: 40 }, (_, k) => `csb${k}`);
     const wallet = annWallet();
     const j = memoryJournal();
@@ -1037,14 +1037,25 @@ describe("the cascade on removal (fixture)", () => {
     expect(atomic.sends).toBe(0);
     const rec = await j.getSequence(done.sequenceId);
     const inFirst = atomic.batches[0] as number;
-    // the first request: its first part hangs under the committed part's marks and guards that part's deepest; the
-    // parts after it hang under marks in the same request, which land with them or not at all (none to guard)
-    expect(rec?.parts.slice(f + 1, f + 1 + inFirst).map((x) => x.priorGuard?.length ?? 0)).toEqual(
-      Array.from({ length: inFirst }, (_, k) => (k === 0 ? 1 : 0)),
+    // the first request: every part hangs under the committed part's marks (the climb follows the save's path past
+    // the marks in the same request, which land with it or not at all, so none of those is guarded) and guards that
+    // part's deepest, with the head as read after the pin
+    const firstRequest = rec?.parts.slice(f + 1, f + 1 + inFirst) ?? [];
+    expect(firstRequest.map((x) => x.priorGuard?.length ?? 0)).toEqual(
+      Array.from({ length: inFirst }, () => 1),
     );
-    expect(rec?.parts[f + 1]?.priorGuard?.[0]?.expected).toBe(
-      headSnapshotHash(Number(h.state), h.revision, h.admission, h.target.toLowerCase() as Hex),
+    const snap = headSnapshotHash(
+      Number(h.state),
+      h.revision,
+      h.admission,
+      h.target.toLowerCase() as Hex,
     );
+    for (const x of firstRequest) {
+      expect(x.priorGuard?.[0]?.position.toLowerCase()).toBe(
+        positionKey(deepest.purpose, deepest.subject, deepest.role).toLowerCase(),
+      );
+      expect(x.priorGuard?.[0]?.expected).toBe(snap);
+    }
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
 
@@ -1199,6 +1210,54 @@ describe("the cascade on removal (fixture)", () => {
     const rec = await j.getSequence(done.sequenceId);
     expect(rec?.parts.map((x) => x.priorGuard?.length ?? 0)).toEqual(stand);
     expect(await pathShows(P)).toBe(true);
+  }, 300_000);
+
+  // Item C: the climb goes by the save's paths, past a level that stood before the save. /crg0/crg1 is marked (crg1
+  // under crg0) but crg0 is not shown at the root: the save marks the root's level in a walk part, the level below
+  // stands, the deeper ones are marked again. The root's level is released between parts: the data part is refused.
+  it("a level that stood before the save between its marks: the mark above it is read, and its move refuses the part", async () => {
+    const G = ["crg0", "crg1"];
+    await file(wa, G, "crg.txt");
+    const rootKey = bindingKey(A, positionKey(SUBFOLDER, ROOT_PLACE, id(G.slice(0, 1))));
+    const unmarkRoot = async () => {
+      const [h] = (await headsOf([rootKey])) as unknown as PriorHeadRead[];
+      await state(wa, [
+        unmarkAction(ROOT_PLACE, id(G.slice(0, 1)), BigInt((h as PriorHeadRead).revision)),
+      ]);
+    };
+    await unmarkRoot();
+    expect(await pathShows(G)).toBe(false);
+    const P = [...G, ...Array.from({ length: 30 }, (_, k) => `crg${k + 2}`)];
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "crg.txt", content: text("crg\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThanOrEqual(2);
+    // the root's level is a walk mark; the level below it stood before the save (a decision head, not a mark)
+    expect(markKeys(p.parts)).toContain(rootKey.toLowerCase());
+    const below = bindingKey(A, positionKey(SUBFOLDER, id(G.slice(0, 1)), id(G))).toLowerCase();
+    expect(markKeys(p.parts)).not.toContain(below);
+    wallet.refuse = (k) => k === p.parts.length;
+    const first = await w.runSequence(p.parts);
+    expect(first).toMatchObject({ state: "PARTIAL", committed: p.parts.length - 1 });
+    expect(await pathShows(P)).toBe(true);
+    await unmarkRoot();
+    wallet.refuse = () => false;
+    const sends = wallet.sends;
+    const again = await w.resume(first.sequenceId);
+    expect(again.reason).toMatchObject({
+      code: "PRIOR_PART_MOVED",
+      prior: { child: id(G.slice(0, 1)) },
+    });
+    expect(wallet.sends).toBe(sends);
   }, 300_000);
 
   // Item B: a decision head left out of the guard for room is read at the send like the earlier parts' marks. A part
