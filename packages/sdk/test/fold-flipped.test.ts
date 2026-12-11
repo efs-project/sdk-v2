@@ -41,7 +41,10 @@ const fresh = async () => {
 const code = (e: unknown) =>
   (e as { details?: { code?: unknown } } | null)?.details?.code ?? (e as Error)?.message;
 
-describe("switched on: the sync callers", () => {
+// Each case imports a fresh module graph and loads the data (about 0.3 s alone, more when the suite runs in parallel).
+const SLOW = { timeout: 60_000 };
+
+describe("switched on: the sync callers", SLOW, () => {
   it("FOLD_RULE is efs/fold/1; an ASCII word folds with nothing loaded; a non-ASCII word is FOLD_NOT_LOADED until loadWordFold", async () => {
     const { fold } = await fresh();
     expect(fold.FOLD_RULE).toBe("efs/fold/1");
@@ -93,7 +96,7 @@ describe("switched on: the sync callers", () => {
   });
 });
 
-describe("switched on: every async read and planner loads the data itself", () => {
+describe("switched on: every async read and planner loads the data itself", SLOW, () => {
   const W = ["École", "Notes"];
   const lens = { principals: [ME] };
   const writer = { principal: ME };
