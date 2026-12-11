@@ -272,6 +272,11 @@ export type ReasonCode =
    */
   | "UNFINISHED"
   /**
+   * UNKNOWN, retry "after-replan": an everyone read's cursor failed its seal (files/cursor-seal.ts): it was changed, or
+   * another client made it. Nothing was read on from it: read again from the start, with no cursor.
+   */
+  | "CURSOR_REFUSED"
+  /**
    * Retry "never": the Lens is the everyone token alone, and this read never reads everyone (settings, names and
    * labels, properties, hides, joins, a poll). It answers as if no listed author said anything, with no request; a
    * client can tell the person to add someone to their view.

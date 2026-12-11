@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: MIT
+// S3a on a real chain: listFolder through everyone. The listed authors' entries come first (their own pages, as a Lens
+// of them alone lists them); then, for each name where they are silent, everyone's pick (the newest save, else the
+// newest placement: case 8 per name), rows marked `fromEveryone` and `by`. A listed author's mask hides the name. The
+// folder's README is one of the rows. Paged with a budget: a page past it comes back with `next`, or UNKNOWN UNFINISHED
+// with `next` when no name was final, and the pages together are the whole listing.
+// Accounts 924 to 927 of anvil's public development mnemonic (used by no other test file); names are run-unique.
+import { readFileSync } from "node:fs";
+import { mnemonicToAccount } from "viem/accounts";
+import { beforeAll, describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import type { FetchLike } from "../../src/chain/rpc.ts";
+import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
+import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
+import { planAdoptRevision } from "../../src/files/adopt.ts";
+import type { FileRef } from "../../src/files/bytes.ts";
+import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
+import {
+  type FolderCursor,
+  type FolderRef,
+  type FolderRow,
+  type ListFolderOpts,
+  listFolder,
+  lookupEntry,
+} from "../../src/files/folders.ts";
+import { findReadme } from "../../src/files/readme.ts";
+import { keyPrincipal } from "../../src/protocol/keys.ts";
+import { planHeadRelease, planLoneHide } from "../../src/testing/index.ts";
+
+const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as { ledger: Address };
+const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+const MNEMONIC = "test test test test test test test test test test test junk";
+const accounts = [924, 925, 926, 927].map((i) => mnemonicToAccount(MNEMONIC, { addressIndex: i }));
+const RUN = `evl${Date.now().toString(36)}`;
+const text = (s: string) => new TextEncoder().encode(s);
+const journal = memoryJournal();
+type Writer = Awaited<ReturnType<typeof createWriter>>;
+let wa: Writer;
+let wb: Writer;
+let wc: Writer;
+let wd: Writer;
+let A: PrincipalId;
+let B: PrincipalId;
+let C: PrincipalId;
+let L: { principals: LensEntry[] };
+let P: FolderRef;
+let bFile: FileRef;
+
+const run = async <T>(w: Writer, planned: Promise<unknown>): Promise<T> => {
+  const p = (await planned) as { status: string; parts?: unknown; review?: T };
+  if (p.status !== "PLANNED")
+    throw new Error(
+      `not planned: ${JSON.stringify(p, (_k, v) => (typeof v === "bigint" ? `${v}` : v))}`,
+    );
+  expect((await w.runSequence(p.parts as never)).state).toBe("COMPLETE");
+  return p.review as T;
+};
+const own = (w: Writer) => ({ principals: [w.principal] });
+const fileIn = (w: Writer, name: string, body: string) =>
+  run<{ file: FileRef; revision: RecordId }>(
+    w,
+    planCreateFile(efs, w, { folder: P, name, content: text(body), lens: own(w) }),
+  );
+const folderIn = async (w: Writer, name: string) =>
+  (
+    await run<{ created: FolderRef }>(
+      w,
+      planCreateFolder(efs, w, { folder: P, name, lens: own(w) }),
+    )
+  ).created;
+
+/** Every page of the listing, read on through `next` and UNFINISHED; the pages' statuses too. */
+async function all(
+  o: ListFolderOpts,
+  at: FolderRef = P,
+  between?: (call: number) => Promise<void>,
+  client = efs,
+) {
+  const rows: FolderRow[] = [];
+  const statuses: string[] = [];
+  let cursor: FolderCursor | undefined;
+  for (let i = 0; i < 200; i++) {
+    if (i > 0 && between) await between(i);
+    const page = await listFolder(client, at, { ...o, ...(cursor ? { cursor } : {}) });
+    if (page.status === "UNKNOWN" && page.reason.code === "UNFINISHED") {
+      statuses.push("UNFINISHED");
+      cursor = (page.reason as unknown as { next: FolderCursor }).next;
+      continue;
+    }
+    if (page.status !== "PRESENT")
+      throw new Error(`${page.status}: ${page.reason.code} ${page.reason.detail ?? ""}`);
+    statuses.push(page.status);
+    rows.push(...page.rows);
+    if (!page.next) return { rows, statuses, coverage: page.coverage };
+    cursor = page.next;
+  }
+  throw new Error("the listing never ended");
+}
+
+beforeAll(async () => {
+  for (const a of accounts)
+    await fetch(fixture.rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "anvil_setBalance",
+        params: [a.address, "0x56bc75e2d63100000"],
+      }),
+    });
+  const ws = await Promise.all(
+    accounts.map((account) =>
+      createWriter(efs, { authorizer: { kind: "local", profile: "direct", account }, journal }),
+    ),
+  );
+  [wa, wb, wc, wd] = ws as [Writer, Writer, Writer, Writer];
+  [A, B, C] = accounts.map((a) => keyPrincipal(a.address)) as [
+    PrincipalId,
+    PrincipalId,
+    PrincipalId,
+  ];
+  L = { principals: [A, EVERYONE] };
+  P = (
+    await run<{ created: FolderRef }>(
+      wa,
+      planCreateFolder(efs, wa, {
+        folder: { kind: "folder", directory: efs.deployment.root.directoryRecordId as RecordId },
+        name: `${RUN}-dir`,
+        lens: own(wa),
+      }),
+    )
+  ).created;
+  await fileIn(wa, "a.txt", "A's\n"); // the listed author's own entry
+  bFile = (await fileIn(wb, "b.txt", "B's\n")).file; // strangers' entries
+  await fileIn(wc, "c.txt", "C's\n");
+  await fileIn(wb, "README.md", "# B's readme\n"); // a stranger's README
+  await fileIn(wb, "secret", "hidden by A\n");
+  await run(wa, planLoneHide(efs, wa, { folder: P, name: "secret", lens: own(wa) }));
+  // Case 8 per name: B's file "z" (a save), then C's folder "z" (the newer placement); D's file "y" with its save taken
+  // back, then C's folder "y".
+  await fileIn(wb, "z", "B's z\n");
+  await folderIn(wc, "z");
+  const y = await fileIn(wd, "y", "D's y\n");
+  await run(wd, planHeadRelease(efs, wd, { file: y.file }));
+  await folderIn(wc, "y");
+});
+
+describe("listFolder through everyone", () => {
+  it("strangers' files appear after the listed authors' entries, marked fromEveryone", async () => {
+    const { rows } = await all({ lens: L });
+    const names = rows.map((r) => r.name);
+    expect(names[0]).toBe("a.txt");
+    expect(rows[0]).toMatchObject({ author: A, kind: "file" });
+    expect(rows[0]).not.toHaveProperty("fromEveryone");
+    expect([...names].sort()).toEqual(["README.md", "a.txt", "b.txt", "c.txt", "y", "z"]); // each name once
+    expect(rows.find((r) => r.name === "b.txt")).toMatchObject({
+      fromEveryone: true,
+      by: "save",
+      author: B,
+      kind: "file",
+      target: { kind: "file", subject: bFile.subject },
+      head: { author: B, fromEveryone: true },
+    });
+    expect(rows.find((r) => r.name === "c.txt")).toMatchObject({ fromEveryone: true, author: C });
+    // The last page says the listing is done: COMPLETE (every listed-authors page vouched for, one block).
+    const whole = await all({ lens: L });
+    expect(whole.coverage).toEqual({ state: "COMPLETE" });
+    // Under the listed author alone: only their entry.
+    expect((await all({ lens: { principals: [A] } })).rows.map((r) => r.name)).toEqual(["a.txt"]);
+  });
+
+  it("a listed author's mask hides a name: it is in no tier", async () => {
+    const { rows } = await all({ lens: L });
+    expect(rows.map((r) => r.name)).not.toContain("secret");
+    // Everyone alone: nothing hides it, in a listing or a lookup ([EVERYONE] lists no author whose mask counts).
+    expect((await all({ lens: { principals: [EVERYONE] } })).rows.map((r) => r.name)).toContain(
+      "secret",
+    );
+    expect(
+      await lookupEntry(efs, { folder: P, name: "secret" }, { lens: { principals: [EVERYONE] } }),
+    ).toMatchObject({ status: "PRESENT", selected: { author: B, fromEveryone: true } });
+  });
+
+  it("case 8 in a listing: a file with a save beats a newer folder; with no save, the folder", async () => {
+    const { rows } = await all({ lens: L });
+    expect(rows.find((r) => r.name === "z")).toMatchObject({ kind: "file", by: "save", author: B });
+    expect(rows.find((r) => r.name === "y")).toMatchObject({
+      kind: "folder",
+      by: "placement",
+      author: C,
+      target: { kind: "folder" },
+    });
+  });
+
+  it("the folder's README is included: a stranger's README.md is the folder's README", async () => {
+    const { rows } = await all({ lens: L });
+    expect(findReadme(rows)).toMatchObject({ name: "README.md", author: B, fromEveryone: true });
+  });
+
+  it("paging: a small budget reads on through next and UNFINISHED to the same listing", async () => {
+    const whole = await all({ lens: L });
+    const paged = await all({ lens: L, budget: 1, limit: 1 });
+    expect(paged.rows.map((r) => [r.name, r.author, r.by])).toEqual(
+      whole.rows.map((r) => [r.name, r.author, r.by]),
+    );
+    expect(paged.statuses).toContain("UNFINISHED");
+    expect(paged.statuses.length).toBeGreaterThan(whole.statuses.length);
+  });
+});
+
+describe("listFolder through everyone: one block, the fill, and a block no longer served", () => {
+  let Q: FolderRef;
+  const fileAt = (w: Writer, name: string, body: string) =>
+    run<{ file: FileRef; revision: RecordId }>(
+      w,
+      planCreateFile(efs, w, { folder: Q, name, content: text(body), lens: own(w) }),
+    );
+  beforeAll(async () => {
+    Q = (
+      await run<{ created: FolderRef }>(
+        wa,
+        planCreateFolder(efs, wa, {
+          folder: { kind: "folder", directory: efs.deployment.root.directoryRecordId as RecordId },
+          name: `${RUN}-q`,
+          lens: own(wa),
+        }),
+      )
+    ).created;
+    await fileAt(wa, "q1", "A's q1\n");
+    await fileAt(wb, "q2", "B's q2\n");
+    await fileAt(wc, "q3", "C's q3\n");
+    // A's entry whose only version is B's: B adopts A's revision, then A takes A's own save back.
+    const shared = await fileAt(wa, "shared.txt", "A's shared\n");
+    await run(
+      wb,
+      planAdoptRevision(efs, wb, { file: shared.file, revision: shared.revision, lens: own(wb) }),
+    );
+    await run(wa, planHeadRelease(efs, wa, { file: shared.file }));
+  });
+
+  it("a listed file with no listed version takes it from anyone, as lookupEntry does (row 9)", async () => {
+    const { rows } = await all({ lens: L }, Q);
+    const row = rows.find((r) => r.name === "shared.txt");
+    expect(row).toMatchObject({ author: A, kind: "file", head: { author: B, fromEveryone: true } });
+    expect(row).not.toHaveProperty("fromEveryone"); // the entry is A's
+    const look = await lookupEntry(efs, { folder: Q, name: "shared.txt" }, { lens: L });
+    expect(look).toMatchObject({
+      status: "PRESENT",
+      selected: { author: A, kind: "file", head: { author: B, fromEveryone: true } },
+    });
+    // Without the token, A's entry shows no version.
+    const plain = await all({ lens: { principals: [A] } }, Q);
+    expect(plain.rows.find((r) => r.name === "shared.txt")).toMatchObject({ kind: "other" });
+  });
+
+  it("a write between two paged calls changes nothing: every page reads at the first call's block", async () => {
+    const before = await all({ lens: L }, Q);
+    const want = before.rows.map((r) => r.name);
+    let wrote = false;
+    const paged = await all({ lens: L, budget: 2, limit: 1 }, Q, async (call) => {
+      if (call !== 1) return;
+      wrote = true;
+      await fileAt(wa, "late-a", "A, late\n"); // a listed author's new entry: tier 1
+      await fileAt(wd, "late-d", "D, late\n"); // a stranger's: tier 2
+    });
+    expect(wrote).toBe(true);
+    expect(paged.rows.map((r) => r.name)).toEqual(want); // no name twice, none dropped, none new
+    expect(paged.coverage).toEqual({ state: "COMPLETE" });
+    const after = (await all({ lens: L }, Q)).rows.map((r) => r.name);
+    expect(after).toEqual(expect.arrayContaining([...want, "late-a", "late-d"]));
+  });
+
+  it("a cursor whose block no endpoint still serves is BASIS_STALE: list again from the start", async () => {
+    let pruned: string | undefined;
+    const pruning: FetchLike = async (url, init) => {
+      const sent = JSON.parse(init.body ?? "null");
+      const reqs = (Array.isArray(sent) ? sent : [sent]) as {
+        id: number;
+        method: string;
+        params?: [unknown, { blockHash?: string }];
+      }[];
+      if (
+        pruned &&
+        reqs.some((r) => r.method === "eth_call" && r.params?.[1]?.blockHash === pruned)
+      ) {
+        const outs = reqs.map((r) => ({
+          jsonrpc: "2.0",
+          id: r.id,
+          error: { code: -32000, message: "missing trie node" },
+        }));
+        const body = JSON.stringify(Array.isArray(sent) ? outs : outs[0]);
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: async () => body,
+          arrayBuffer: async () => new TextEncoder().encode(body).buffer as ArrayBuffer,
+        } as never;
+      }
+      return (await fetch(url, init as RequestInit)) as never;
+    };
+    const client = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: pruning });
+    const first = await listFolder(client, Q, { lens: L, limit: 1 });
+    expect(first.status).toBe("PRESENT");
+    const next = first.status === "PRESENT" ? first.next : undefined;
+    expect(next?.at).toBeDefined();
+    pruned = next?.at?.blockHash;
+    // A new block, so the cursor's block is old.
+    await fetch(fixture.rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "evm_mine", params: [] }),
+    });
+    const r = await listFolder(client, Q, { lens: L, limit: 1, cursor: next as FolderCursor });
+    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE" } });
+    expect(r.status === "UNKNOWN" && r.reason.detail).toMatch(/read again from the start/);
+    // Another client's cursor (this file's client sealed none of it) is refused before any read.
+    const theirs = await listFolder(efs, Q, { lens: L, limit: 1, cursor: next as FolderCursor });
+    expect(theirs).toMatchObject({ status: "UNKNOWN", reason: { code: "CURSOR_REFUSED" } });
+  });
+});
