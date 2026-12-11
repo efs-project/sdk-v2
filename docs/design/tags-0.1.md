@@ -627,8 +627,9 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   the folder top down (never set or released: a mark of number 0; a yes: nothing; the author's own "not this":
   nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits
   over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write; it still carries `hiddenAbove`, so the
-  caller can say why a folder that is already pinned does not show (§7.2 rule 4). The walk in the other write planners (files,
-  tags) is the next slice.
+  caller can say why a folder that is already pinned does not show (§7.2 rule 4). The walk above the folder is the
+  shared helper of §5.10, over the heads this planner reads at its block (with `walk: false`, none: the review says
+  `walk: "OFF"`).
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
   change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
@@ -664,6 +665,68 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   with the places release. The walk rule, Unpin's data rule and the reader's child check are TypeScript only today;
   their Solidity twins are asked of the contracts dev (a New folder that walks, a sub-folders read that filters).
   The outcomes, `unpin`, `mine`, the tally and `folderRefusal` are presentation.
+
+### 5.10 The walk on save (`tags/walk.ts`, in every planner that places data)
+
+```ts
+planCreateFile(efs, writer, input, { walk?: boolean })   // and planCreateFolder, planMoveEntries (destinations),
+planTag(efs, writer, input, { walk?: boolean })          // planRestoreEntries, planLinkEntries, planNewFolder (above it)
+```
+
+The rules are contracts `docs/design/folder-marks.md` §7.1, §7.2 and §7.7 (cb35766). When a save puts the author's
+data at a shared path P, every level of P's chain must show for the author by their own folder mark: the levels
+(parent(P), P), (parent(parent(P)), parent(P)) and so on, and last (`ROOT_PLACE`, the top-level place), which no
+record leads to and the walk adds itself. The planners the client already calls carry the walk in the same save, so
+a client never composes it:
+
+- **Which saves walk.** A named entry at a shared path (`{ kind: "path", words }`): `planCreateFile` (and so
+  `planReadme`), `planCreateFolder`, `planLinkEntries`, `planRestoreEntries` (data in its place again), the
+  destinations of `planMoveEntries`, and the test tools `planOtherEntry` and `planFolderEntry`. A tag: `planTag` at a
+  topic. **A tag counts as data inside** until James rules (`TAGS_ARE_DATA_INSIDE`, folder-marks.md §9): a tag at
+  `/cats/` makes `/cats/` show for its author. Not walked: a folder or a home parent (they have no marks), a home tag,
+  `planDeny` and every hide ("not this" is not data, §7.1), and the removals (`planRemoveEntries`, `planUntag`, the
+  source of a move: the cascade's, folder-marks.md §7.5). `planEditFile`, `planAdoptRevision` and `planAddLocation`
+  write a file's HEAD or a record, never an entry at a path, so they do not walk.
+- **The reads.** The author's own heads at every level, the root's included, read raw at the plan's block with
+  `LedgerViews.heads(ledger, keys)` and `key = Keys.binding(author, position)`, in calls of at most the deployment's
+  `limits.maxReadIds` keys (read from the document, never assumed). Never through a Lens reader: it gives no revision
+  for a released head. A head state above 3 stops the plan (`UNKNOWN`, `NOT_YET_DECIDABLE`), writing nothing.
+- **Each level.** Never set or released: a folder mark of number 0 (BIND, strength 0) expecting the head's revision.
+  A yes for the child (target kind record, target the child): nothing, whatever its number. A yes for anything else
+  is no folder mark of the child: re-bound with 0 at its own revision. The author's own "not this": nothing, listed in
+  `review.hiddenAbove` (only the person may unhide). The walk never stops at the first level already shown.
+- **Guards.** A guarded plan guards each head it writes (written term) and each level it relied on without writing
+  (a yes, a "not this") as a decision head (read term), carried on the action that places the data (the first entry
+  bind, or the first tag statement), so the data lands only while those levels still show it. An unguarded plan lists
+  those levels in `review.unguarded`.
+- **Order (§7.7, §7.2 steps 5 and 6).** The path's registration first, then the folder marks top level down, then the
+  data, in one publication when it fits one. When it does not, the walk goes first in parts of its own (the
+  registration moves with it) and the data last, so a save that stops halfway leaves shown folders with nothing in
+  them yet, never data in a folder that does not show. Parts carry `folders.mark` effects (parent, child, kind, stage
+  `folders`) for every position the walk writes, and `folders.register` for a walk part that carries only the
+  registration.
+- **Labels.** `partStage(part)` (`@efs/sdk/actions`) reads a part's effects: `folders` (the walk's own parts, or a
+  folder-mark write), `register`, `content` or `finish` (the part that places the data). Every folder and tag review
+  carries `stages`, one per part, so a progress line says "showing the folders" before "saving the file". The label
+  rides in the effects, so a part resumed from the journal or cut again at send time keeps it.
+- **The review** (`WalkReview`, in each review above): `walk` is `WALKED` (it ran; `marks` may be empty when every
+  level shows), `OFF` (the caller passed `walk: false`) or `NONE` (nothing at a shared path); `marks` lists each
+  folder mark in publication order (`{ parent, child, before, after, first }`, the shape of §5.9); `hiddenAbove`;
+  `unguarded`. Pricing is §5.9's (`markRow`): a first folder mark `bindPropertyFresh` (first), a re-mark of a
+  released level `restoreProperty` (or `bindPropertyAfterNo` where the author only ever said "not this" and then
+  released it), a re-bind of a yes of another target `bindPropertyRebind`.
+- **The opt-out.** `walk: false` in the plan options (`FolderPlanOpts`, `TagPlanOpts`): no level is read or marked,
+  for a caller that must not walk (a bulk seeder that marks its folders itself). The review says `walk: "OFF"`. No
+  such switch existed before.
+- **The helper**, for the repair (§7.2 "the walk also repairs") and any later planner: `walkLevels` (every level of each
+  path's chain, each once, top level down), `readWalk` (the raw heads and, guarded, their checked snapshots),
+  `planWalk` (pure, from the author, the levels, the heads and the snapshots: the folder marks as priced, guarded actions, their review
+  rows, `hiddenAbove`, the decision heads, the unguarded levels), `walkAt` (both), `carryDecisions` and
+  `splitWalkFirst`. Internal to the SDK (`src/tags/walk.ts`), not an entry-point export.
+- **On chain or TypeScript.** The walk is TypeScript only: nothing on chain judges a folder mark or requires one
+  (folder-marks.md §5), so a contract that places data at a path writes no folder marks today. Its on-chain twin would
+  be a library that, given (author, path ids), reads the same heads with `LedgerViews.heads` and returns the same
+  BINDs; the rule that decides meaning here is "a tag is data inside", one switch, with James.
 
 ## 6. What this design guards against
 

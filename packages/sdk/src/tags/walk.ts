@@ -63,7 +63,7 @@ export interface WalkLevel {
 }
 
 /** The author's own raw head at a level (LedgerViews.heads). */
-export interface MarkHead {
+export interface FolderMarkHead {
   state: number;
   revision: bigint;
   admission: bigint;
@@ -92,7 +92,7 @@ export interface Walk {
   /** Every level of every path's chain, the root's included, each once, top level down. */
   levels: readonly WalkLevel[];
   /** The author's own head at each level, as read. */
-  heads: readonly MarkHead[];
+  heads: readonly FolderMarkHead[];
   verdicts: readonly WalkVerdict[];
   /**
    * The marks to add, top level down: BIND strength 0 expecting each head's revision, priced by markRow (the same rows
@@ -111,7 +111,7 @@ export interface Walk {
   /** Unguarded: the levels relied on without a statement, which nothing on chain checks. Empty when guarded. */
   unguarded: readonly WalkLevelRef[];
   /** Guarded: each level's head with its expected snapshot, by position (for planners that guard by position). */
-  guarded: ReadonlyMap<Hex, GuardedHeadOf<MarkHead>>;
+  guarded: ReadonlyMap<Hex, GuardedHeadOf<FolderMarkHead>>;
 }
 
 /**
@@ -160,7 +160,7 @@ export function walkLevels(t: TopicTypes, paths: readonly (readonly string[])[])
 }
 
 /** What the walk does at a level, from the author's own head (§7.2 steps 2–4). INVARIANT on a state above 3. */
-export function walkVerdict(level: Pick<WalkLevel, "child">, h: MarkHead): WalkVerdict {
+export function walkVerdict(level: Pick<WalkLevel, "child">, h: FolderMarkHead): WalkVerdict {
   const st = headState(h.state);
   if (st === "UNRECOGNIZED") throw new EfsFault("INVARIANT", "a walk on a head of unknown state");
   if (st === "MASKED") return "HIDDEN";
@@ -173,7 +173,7 @@ export function walkVerdict(level: Pick<WalkLevel, "child">, h: MarkHead): WalkV
   return "MARK";
 }
 
-const numberOf = (h: MarkHead): number | null => {
+const numberOf = (h: FolderMarkHead): number | null => {
   const s = headState(h.state);
   return s === "BOUND" ? h.strength : s === "MASKED" ? -1 - h.strength : null;
 };
@@ -185,12 +185,12 @@ const numberOf = (h: MarkHead): number | null => {
 export function planWalk(
   me: PrincipalId,
   levels: readonly WalkLevel[],
-  heads: readonly MarkHead[],
-  snapshots: ReadonlyMap<Hex, GuardedHeadOf<MarkHead>> | null,
+  heads: readonly FolderMarkHead[],
+  snapshots: ReadonlyMap<Hex, GuardedHeadOf<FolderMarkHead>> | null,
 ): Walk {
   if (heads.length !== levels.length)
     throw new EfsFault("INVARIANT", "a walk needs one head per level");
-  const verdicts = levels.map((l, i) => walkVerdict(l, heads[i] as MarkHead));
+  const verdicts = levels.map((l, i) => walkVerdict(l, heads[i] as FolderMarkHead));
   const actions: PlannedAction[] = [];
   const marks: FolderMarkReview[] = [];
   const hiddenAbove: WalkLevelRef[] = [];
@@ -203,7 +203,7 @@ export function planWalk(
     return g;
   };
   levels.forEach((l, i) => {
-    const h = heads[i] as MarkHead;
+    const h = heads[i] as FolderMarkHead;
     const v = verdicts[i] as WalkVerdict;
     const g = snap(l);
     if (v === "MARK") {
@@ -285,7 +285,9 @@ export async function readWalk(
   me: PrincipalId,
   levels: readonly WalkLevel[],
   o: { guard: boolean; ctx?: { requests: number } },
-): Promise<Step<{ heads: MarkHead[]; snapshots: Map<Hex, GuardedHeadOf<MarkHead>> | null }>> {
+): Promise<
+  Step<{ heads: FolderMarkHead[]; snapshots: Map<Hex, GuardedHeadOf<FolderMarkHead>> | null }>
+> {
   const d = efs.deployment;
   if (levels.length === 0)
     return { ok: true, value: { heads: [], snapshots: o.guard ? new Map() : null } };
@@ -317,17 +319,17 @@ export async function readWalk(
   if (o.ctx) o.ctx.requests += calls.length;
   const outs = await callsAt(s, basis.blockHash, calls);
   let k = 0;
-  const heads: MarkHead[] = [];
+  const heads: FolderMarkHead[] = [];
   for (const c of keyChunks) {
     const out = outs[k++];
     if (!out?.ok) return fail(out);
-    let hs: readonly MarkHead[];
+    let hs: readonly FolderMarkHead[];
     try {
       [hs] = decodeFunctionResult({
         abi: ledgerViewsAbi,
         functionName: "heads",
         data: out.result as Hex,
-      }) as unknown as [MarkHead[]];
+      }) as unknown as [FolderMarkHead[]];
     } catch {
       return fail(undefined, "heads did not decode");
     }
@@ -357,13 +359,13 @@ export async function readWalk(
     }
   }
   if (!o.guard) return { ok: true, value: { heads, snapshots: null } };
-  const snapshots = new Map<Hex, GuardedHeadOf<MarkHead>>();
+  const snapshots = new Map<Hex, GuardedHeadOf<FolderMarkHead>>();
   let at = 0;
   for (const c of snapChunks) {
     const sn = decodeHeadSnapshots(outs[k++], c.length);
     if (!sn.ok) return sn;
     for (const [j, l] of c.entries()) {
-      const h = heads[at++] as MarkHead;
+      const h = heads[at++] as FolderMarkHead;
       const v = consistentSnapshot(
         h,
         SUBFOLDER,

@@ -2053,6 +2053,11 @@ is never a filter that matches nothing, which a scan from the start would report
   back is `NOT_YET_DECIDABLE`. A target is never guessed.
 
 **Writes** (each `PLANNED { parts, review }` for `runSequence` | `REFUSED { refused }` | `TOO_LARGE` | `UNKNOWN`):
+- **The walk on save** (tags-0.1 §5.10): every planner that puts your entry in a shared path (create file or folder,
+  link, restore, a move's destination) also writes, in the same save, a folder mark of 0 at each level of the path's
+  chain you do not show yet, the root's included; its review says `walk`, `marks`, `hiddenAbove` and `unguarded`, and
+  every folder review says `stages` (partStage, one per part: the walk's own parts first when the save does not fit one
+  publication). `walk: false` in the options writes none.
 - `planCreateFile(efs, w, { folder, name, content, mediaType?, lens?, salt? })`: CREATE, the root revision (inline,
   or chunks under a descriptor; a declared type means a descriptor), the name record if new, BIND(HEAD), BIND(FOLDER).
 - `planCreateFolder(efs, w, { folder, name, lens?, salt? })`: PUBLISH(files-directory/1 (writer, salt)), the name
@@ -2663,7 +2668,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MediaTypeCheck` | type |  |
 | `MoveEntriesInput` | interface |  |
 | `MoveInput` | interface |  |
-| `MoveReview` | interface |  |
+| `MoveReview` | interface | A move's review: the walk is the destinations' (the source side's cascade is not this review's). |
 | `MoveReviewItem` | interface |  |
 | `ObjectOpen` | type |  |
 | `OpenedFile` | interface |  |
@@ -2742,6 +2747,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_SPLIT_DEPTH` | const | How many times a planned part may be re-split, at most (each level at least doubles its pieces). |
 | `memoryJournal` | function | In-memory journal with an in-process lock. |
 | `openJournal` | function | Open a journal without a writer: what an app shows after a reload, before the person reconnects ("Partially saved (2 of 5) — Continue"). |
+| `partStage` | function | The stage of a part from its effects; null when no effect says (a part an app planned by hand). |
 | `planPublication` | function | Plan one publication from its actions and bodies, without a wallet (what `writer.planActions` runs): limits checked, the nonce and acceptance profile read at a pinned basis, the calldata encoded. |
 | `publicationGas` | function | The planning estimate shown to people: the model plus intrinsic gas and the calldata of the encoded call (every byte priced as non-zero), plus the first-write surcharge when `firstWrite`. |
 | `reconcileAttempt` | function | Settle one journaled attempt from the ledger, by plan id, without a wallet (what `writer.reconcile` runs): COMMITTED, NOT_COMMITTED_PROVEN or UNKNOWN, with `final`. |
@@ -2777,6 +2783,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `KernelQuote` | interface | The kernel's own quote of a publication's floor (LedgerIngress.indexFloor's four numbers). |
 | `LocalAccountLike` | interface | A viem LocalAccount satisfies this structurally; the SDK holds no private-key code. |
 | `PartGuardHead` | interface | A guarded head in a sequence part: a GuardHead and the index, in the part's actions, of the action it belongs to (the action that writes it, or the one it decided). |
+| `PartStage` | type | folders: only the walk's folder marks (and the path's registration they need), or a folder-mark write (planNewFolder, planFolderMark). register: only a shared path's registration (a tag or setting save's first part). content: a file's content records, before its finish. finish: the part that places the data (an entry, a tag, a setting), with whatever else it carries. |
 | `PartUnit` | interface | A run of a part's actions that must stay in one publication (a folder entry's actions, a topic's registration, one tag statement), with the effect that describes it. |
 | `Plan` | interface | Plain, journal-safe data. |
 | `PlanInput` | interface |  |

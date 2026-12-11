@@ -16,7 +16,7 @@ import { ROOT_PLACE, SUBFOLDER } from "../src/tags/subfolders.ts";
 import { pathId, type TopicTypes } from "../src/tags/topics.ts";
 import {
   carryDecisions,
-  type MarkHead,
+  type FolderMarkHead,
   planWalk,
   splitWalkFirst,
   walkLevels,
@@ -31,7 +31,7 @@ const t: TopicTypes = {
 const id = (w: readonly string[]) => (w.length ? pathId(t, w) : ROOT_PLACE).toLowerCase() as Hex;
 const me = `0x${"0".repeat(24)}${"ab".repeat(20)}` as PrincipalId;
 const RECORD = 1;
-const head = (state: number, extra: Partial<MarkHead> = {}): MarkHead => ({
+const head = (state: number, extra: Partial<FolderMarkHead> = {}): FolderMarkHead => ({
   state,
   revision: state === 0 ? 0n : 4n,
   admission: state === 0 ? 0n : 9n,
@@ -83,7 +83,7 @@ describe("walkVerdict (§7.2 steps 2–4)", () => {
 describe("planWalk", () => {
   const ls = walkLevels(t, [["a", "b", "c", "d", "e"]]);
   // a: never set; a/b: yes; a/b/c: released (a yes before: restore); a/b/c/d: not this; a/b/c/d/e: a yes of another.
-  const heads: MarkHead[] = [
+  const heads: FolderMarkHead[] = [
     head(0),
     yes(id(["a", "b"]), 1),
     head(3, { revision: 2n, targetKind: RECORD }),
@@ -114,7 +114,7 @@ describe("planWalk", () => {
     // The same rows planNewFolder prices with (folder-marks.json `pricing`).
     for (const [j, k] of [0, 2, 4].entries()) {
       const a = w.actions[j] as PlannedAction;
-      const r = markRow(ACTION.BIND, heads[k] as MarkHead);
+      const r = markRow(ACTION.BIND, heads[k] as FolderMarkHead);
       expect([a.bindRow, a.firstStatement]).toEqual([r.row, r.first]);
     }
     expect(w.actions.map((a) => a.bindRow)).toEqual([
@@ -142,9 +142,9 @@ describe("planWalk", () => {
   });
 
   it("guarded: each mark guards the head it writes; each relied-on level is a decision head (read term)", () => {
-    const snaps = new Map<Hex, GuardedHeadOf<MarkHead>>(
+    const snaps = new Map<Hex, GuardedHeadOf<FolderMarkHead>>(
       ls.map((l, k) => {
-        const h = heads[k] as MarkHead;
+        const h = heads[k] as FolderMarkHead;
         const target = h.state === 1 ? h.target : ZERO_WORD;
         return [
           l.position,
