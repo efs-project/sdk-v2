@@ -563,8 +563,9 @@ describe("labels are properties", () => {
       status: "ABSENT_PROVEN",
       unusable: [benEn, benDe],
     });
-    // In a topic's name the place's own label comes before its word's. The place's are unusable (a statement at
-    // another subject, not a later author on the same key), so the word's label is shown, with them reported.
+    // The name to show (displayName's order) asks every author: Ben's address is passed over and Amy's English
+    // label names the place. A label of the word's page in a language names that word's top-level topic, never this
+    // path (display-name.md row h4), so Amy's "Cars, the word" is not read here.
     await send(
       wa,
       planLabel(efs, wa, { topic: [W2], lang: "en", text: "Cars, the word" }) as never,
@@ -573,15 +574,20 @@ describe("labels are properties", () => {
     expect(named).toMatchObject({
       status: "PRESENT",
       segments: [
-        { word: ROOT, source: "none", unusable: [] },
+        { word: ROOT, source: "word", passedOver: [] },
         {
           word: W2,
-          name: "Cars, the word",
-          source: "word",
-          label: { author: A, lang: "en" },
-          unusable: [benEn, benDe],
+          name: "Cars (en)",
+          source: "label",
+          language: 0,
+          author: A,
+          passedOver: [{ lang: "en", author: B, why: "NOT_TEXT" }],
         },
       ],
+    });
+    // The word's own page is named by that label.
+    expect(await topicName(efs, [W2], { lens: lens(B, A), langs: ["en"] })).toMatchObject({
+      segments: [{ word: W2, name: "Cars, the word", source: "label", author: A }],
     });
   });
 });

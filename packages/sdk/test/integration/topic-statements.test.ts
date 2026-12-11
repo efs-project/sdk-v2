@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Topic statements and names on a real chain: labels per language (planLabel), "same as" and "broader" (planSame,
 // planBroader), each registering the topics it needs in the same save; and the names a reader sees (labelOf,
-// topicName) under a Lens: a path label, else the word's label, else the word, in the reader's languages. The first
-// Lens author with a yes decides (LensReader's winner): a winner whose value is not a text is "no usable label here",
-// reported with its author, and the word is shown, never a later author's label; any failed read is UNKNOWN.
+// topicName) under a Lens. labelOf is the label law: the first Lens author with a yes decides (LensReader's winner),
+// and a winner whose value is not a text is "no usable label here", reported with its author. topicName is
+// displayName's order: a label in the reader's languages, else the typed form, else the word, every author asked (one
+// with no usable label is passed over and reported). Any failed read is UNKNOWN.
 // Two accounts of anvil's public development mnemonic (indexes 20 and 21, used by no other test file), funded here.
 import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionResult, keccak256 } from "viem";
@@ -120,17 +121,19 @@ describe("labels: plan and read (fixture)", () => {
     expect(named).toMatchObject({
       status: "PRESENT",
       segments: [
-        { word: "nmcars", name: "Cars", source: "word", label: { author: C, lang: "en" } },
-        { word: "nmtesla", name: "Tesla, Inc.", source: "path" },
+        { word: "nmcars", name: "Cars", source: "label", author: C, lang: "en", language: 0 },
+        { word: "nmtesla", name: "Tesla, Inc.", source: "label" },
       ],
     });
-    // Another place using the word: no path label there, so the word's own label; a word nobody labels is itself.
+    // Another place using the word: no label there, and a word page's label in a language names that word's own
+    // top-level topic, never a path that ends in it (display-name.md row h4): the word itself. A word nobody labels is
+    // itself.
     expect(
       await topicName(efs, ["nmpeople", "nmtesla"], { lens: lens(C), langs: ["en"] }),
     ).toMatchObject({
       segments: [
-        { word: "nmpeople", name: "nmpeople", source: "none" },
-        { word: "nmtesla", name: "Tesla", source: "word" },
+        { word: "nmpeople", name: "nmpeople", source: "word" },
+        { word: "nmtesla", name: "nmtesla", source: "word" },
       ],
     });
     // By id: the words are read back first.
@@ -232,11 +235,19 @@ describe("labels: plan and read (fixture)", () => {
       },
     );
     const shown = await topicName(efs, ["nmcars"], { lens: lens(D, C), langs: ["en"] });
+    // The name to show asks every author (displayName): Dov's address is passed over, and Cleo's label names it.
     expect(shown).toMatchObject({
       status: "PRESENT",
-      segments: [{ word: "nmcars", name: "nmcars", source: "none", unusable: [{ author: D }] }],
+      segments: [
+        {
+          word: "nmcars",
+          name: "Cars",
+          source: "label",
+          author: C,
+          passedOver: [{ author: D, lang: "en", why: "NOT_TEXT" }],
+        },
+      ],
     });
-    expect(shown.status === "PRESENT" && shown.segments[0]?.label).toBeUndefined();
     // Cleo first: hers.
     expect(await labelOf(efs, ["nmcars"], { lens: lens(C, D), langs: ["en"] })).toMatchObject({
       status: "PRESENT",
@@ -296,7 +307,7 @@ describe("labels: plan and read (fixture)", () => {
     });
     expect(many).toMatchObject({ status: "PRESENT" });
     expect(many.status === "PRESENT" && many.segments.map((x) => x.source)).toEqual(
-      deep.map(() => "none"),
+      deep.map(() => "word"),
     );
     // Every label read failing: UNKNOWN.
     const fail: Edit = () => ({ error: { code: -32000, message: "the node is sick" } });

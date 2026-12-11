@@ -401,9 +401,14 @@ export function createWordFold(t: FoldTables): WordFold {
   };
 
   const foldWord: FoldStep = (typed) => {
-    const first = whiteSpaceStep(codePoints(typed));
+    const cps = codePoints(typed);
+    const first = whiteSpaceStep(cps);
     const r1 = refused(first);
-    if (r1 !== null) return { ok: false, rule: r1 };
+    if (r1 !== null) {
+      // The character, where it stands in what was typed (the white-space step never removes one of `never`).
+      const index = cps.findIndex((c) => t.refusedBeforeFold.has(c));
+      return { ok: false, rule: r1, index, codePoint: cps[index] as number };
+    }
     // Step 2 again is not needed: no mapping makes a character of `never` (loadFoldData checks it).
     return { ok: true, word: fromCodePoints(whiteSpaceStep(nfkcCf(first))) };
   };

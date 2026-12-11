@@ -4,7 +4,7 @@
  * planners (registration before the tag, the 16-bit number, pricing by the gas model's tag rows), and the topic
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
- * give (labelOf, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
+ * give (labelOf, displayName, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
  * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
@@ -88,14 +88,21 @@ export type {
 } from "./merged.js";
 export { topicItemsMerged } from "./merged.js";
 export type {
+  DisplayNameOpts,
+  DisplayNameResult,
+  HiddenLabel,
   Label,
   LabelResult,
   NameOpts,
+  NameSource,
+  PassedOver,
   SegmentName,
+  ShownName,
+  TooLongName,
   TopicNameResult,
   UnusableLabel,
 } from "./names.js";
-export { labelOf, topicName } from "./names.js";
+export { displayName, labelOf, NAME_SOURCE, topicName } from "./names.js";
 export { DEFAULT_TAG_BUDGET } from "./paging.js";
 export type {
   TagInput,

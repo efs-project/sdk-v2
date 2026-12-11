@@ -148,22 +148,24 @@ type Candidate = { author: PrincipalId; target: Hex; kind: number };
 const addressWord = (w: Hex): Address | null =>
   /^0x0{24}[0-9a-f]{40}$/.test(w) && !/^0x0{64}$/.test(w) ? (`0x${w.slice(26)}` as Address) : null;
 
+/** @internal One Lens author's head at a cell, as headsAt reads it: a yes (its target), a "no value here", or nothing. */
+type AuthorHead =
+  | { state: "BOUND"; author: PrincipalId; target: Hex; kind: number }
+  | { state: "MASKED"; author: PrincipalId }
+  | { state: "NONE" };
+
 /**
- * @internal Each cell's value under the Lens, on one endpoint at the basis: one headsAt per (subject, key), then the
- * winners' records. A cell's winner is the chain's (LensReader.resolve's): its first Lens author whose head is a yes
- * (BOUND), unless an earlier one's "no value here" (MASKED) comes first, which `blocked` names. The winner's value is
- * whatever it is (a caller that wants a kind judges it, never skips to a later author). A record value is read with
- * its Type and body checked against its id; a reply that contradicts the chain's law is the endpoint's fault.
+ * @internal Every Lens author's head at each cell, on one endpoint at the basis: one headsAt per (subject, key), its
+ * status and selection checked against the Lens law, every BOUND head checked to name a target the chain admits.
  */
-export async function valuesAt(
+async function headsOf(
   ctx: Ctx,
   s: Session,
   basis: Basis,
   principals: readonly PrincipalId[],
   cells: readonly { subject: Hex; key: Hex }[],
-): Promise<Step<{ found: (Stated | null)[]; blocked: (PrincipalId | null)[] }>> {
+): Promise<Step<AuthorHead[][]>> {
   const d = ctx.efs.deployment;
-  const textType = lower(topicTypesOf(d).text);
   ctx.requests += cells.length;
   const outs = await callsIn(
     s,
@@ -177,14 +179,9 @@ export async function valuesAt(
     ),
   );
   type RawHead = { state: number; target: Hex; targetKind: number };
-  const winners: (Candidate | null)[] = [];
-  const masker: (PrincipalId | null)[] = [];
-  for (const out of outs) {
-    const h = decoded<[number, unknown, number, readonly RawHead[]]>(
-      ledgerViewsAbi,
-      "headsAt",
-      out,
-    );
+  const out: AuthorHead[][] = [];
+  for (const o of outs) {
+    const h = decoded<[number, unknown, number, readonly RawHead[]]>(ledgerViewsAbi, "headsAt", o);
     if (!h.ok) return h;
     const st = chainStatus(h.value[0]);
     if (st !== "PRESENT" && st !== "MASKED" && st !== "ABSENT_PROVEN")
@@ -199,16 +196,19 @@ export async function valuesAt(
     const states = all.map((x) => headState(Number(x.state)));
     if (!selectionAgrees(st, Number(h.value[2]), states))
       return badReply("headsAt (its selection)");
-    let winner: Candidate | null = null;
-    let masked: PrincipalId | null = null;
+    const heads: AuthorHead[] = [];
     for (const [i, head] of all.entries()) {
       const hs = states[i];
+      const author = principals[i] as PrincipalId;
       if (hs === "UNRECOGNIZED") return badReply("headsAt (a head state outside the law)");
       if (hs === "MASKED") {
-        masked = principals[i] as PrincipalId;
-        break;
+        heads.push({ state: "MASKED", author });
+        continue;
       }
-      if (hs !== "BOUND") continue;
+      if (hs !== "BOUND") {
+        heads.push({ state: "NONE" });
+        continue;
+      }
       const target = lower(head.target);
       const kind = Number(head.targetKind);
       // The kernel binds only to something that exists: a nonzero word of a known kind, an address that is one.
@@ -220,19 +220,28 @@ export async function valuesAt(
         (kind === FILES.targetKind.ADDRESS && !addressWord(target))
       )
         return badReply("headsAt (a yes with no target the chain admits)");
-      // Every BOUND head is checked (a lie anywhere is refused); the first one is the winner.
-      winner ??= { author: principals[i] as PrincipalId, target, kind };
+      heads.push({ state: "BOUND", author, target, kind });
     }
-    winners.push(winner);
-    masker.push(masked);
+    out.push(heads);
   }
+  return { ok: true, value: out };
+}
+
+/**
+ * @internal What each stated word reads as: a record read back (Type and body checked against its id), a file, an
+ * address. A record that is a text/1 record of an admitted text reads as its text.
+ */
+async function readValues(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  stated: readonly Candidate[],
+): Promise<Step<Stated[]>> {
+  const d = ctx.efs.deployment;
+  const textType = lower(topicTypesOf(d).text);
   const records = new Map<Hex, PropertyValueRead>(); // record id → its value, checked against the id
   const want = [
-    ...new Set(
-      winners
-        .filter((c): c is Candidate => !!c && c.kind === FILES.targetKind.RECORD)
-        .map((c) => c.target),
-    ),
+    ...new Set(stated.filter((c) => c.kind === FILES.targetKind.RECORD).map((c) => c.target)),
   ];
   if (want.length) {
     ctx.requests += want.length;
@@ -261,12 +270,8 @@ export async function valuesAt(
       );
     }
   }
-  const found: (Stated | null)[] = [];
-  for (const c of winners) {
-    if (!c) {
-      found.push(null);
-      continue;
-    }
+  const found: Stated[] = [];
+  for (const c of stated) {
     const value: PropertyValueRead | undefined =
       c.kind === FILES.targetKind.SUBJECT
         ? { kind: "file", subject: c.target }
@@ -276,8 +281,94 @@ export async function valuesAt(
     if (!value) return badReply("property records (a value not read)");
     found.push({ author: c.author, target: c.target, value });
   }
-  const blocked = cells.map((_, i) => (found[i] ? null : (masker[i] ?? null)));
+  return { ok: true, value: found };
+}
+
+/**
+ * @internal Each cell's value under the Lens, on one endpoint at the basis: one headsAt per (subject, key), then the
+ * winners' records. A cell's winner is the chain's (LensReader.resolve's): its first Lens author whose head is a yes
+ * (BOUND), unless an earlier one's "no value here" (MASKED) comes first, which `blocked` names. The winner's value is
+ * whatever it is (a caller that wants a kind judges it, never skips to a later author). A record value is read with
+ * its Type and body checked against its id; a reply that contradicts the chain's law is the endpoint's fault.
+ */
+export async function valuesAt(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  principals: readonly PrincipalId[],
+  cells: readonly { subject: Hex; key: Hex }[],
+): Promise<Step<{ found: (Stated | null)[]; blocked: (PrincipalId | null)[] }>> {
+  const h = await headsOf(ctx, s, basis, principals, cells);
+  if (!h.ok) return h;
+  const winners: (Candidate | null)[] = [];
+  const blocked: (PrincipalId | null)[] = [];
+  for (const heads of h.value) {
+    let winner: Candidate | null = null;
+    let masked: PrincipalId | null = null;
+    for (const x of heads) {
+      if (x.state === "MASKED") {
+        masked = x.author;
+        break;
+      }
+      if (x.state === "BOUND") {
+        winner = { author: x.author, target: x.target, kind: x.kind };
+        break;
+      }
+    }
+    winners.push(winner);
+    blocked.push(winner ? null : masked);
+  }
+  const v = await readValues(
+    ctx,
+    s,
+    basis,
+    winners.filter((c): c is Candidate => !!c),
+  );
+  if (!v.ok) return v;
+  let k = 0;
+  const found = winners.map((c) => (c ? (v.value[k++] as Stated) : null));
   return { ok: true, value: { found, blocked } };
+}
+
+/** @internal One Lens author who has spoken at a cell: a yes (its value read back) or a "no value here". */
+export type Spoken =
+  | { author: PrincipalId; said: "yes"; stated: Stated }
+  | { author: PrincipalId; said: "no" };
+
+/**
+ * @internal Every Lens author who has spoken at each cell, in Lens order, on one endpoint at the basis: each yes with
+ * its value read back, each "no value here" as said. No author decides for another here: the chain's
+ * EfsProperties.anyOf (LensReader.resolveNoTiebreak), which displayName reads; a reader that passes an author over
+ * (displayName's "not this", a value of another kind) sees every later one.
+ */
+export async function spokenAt(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  principals: readonly PrincipalId[],
+  cells: readonly { subject: Hex; key: Hex }[],
+): Promise<Step<Spoken[][]>> {
+  const h = await headsOf(ctx, s, basis, principals, cells);
+  if (!h.ok) return h;
+  const yes: Candidate[] = [];
+  for (const heads of h.value)
+    for (const x of heads)
+      if (x.state === "BOUND") yes.push({ author: x.author, target: x.target, kind: x.kind });
+  const v = await readValues(ctx, s, basis, yes);
+  if (!v.ok) return v;
+  let k = 0;
+  return {
+    ok: true,
+    value: h.value.map((heads) =>
+      heads.flatMap((x): Spoken[] =>
+        x.state === "BOUND"
+          ? [{ author: x.author, said: "yes", stated: v.value[k++] as Stated }]
+          : x.state === "MASKED"
+            ? [{ author: x.author, said: "no" }]
+            : [],
+      ),
+    ),
+  };
 }
 
 // ---- propertyOf

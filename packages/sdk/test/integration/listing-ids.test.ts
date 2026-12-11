@@ -980,10 +980,18 @@ describe("listing ids round-trip (fixture)", () => {
       await topicName(efs, { kind: "topic", id: place }, { lens: lensW, langs: ["en"] }),
     );
     expect(n.segments.map((s) => [s.word, s.id, s.name, s.source])).toEqual([
-      [words[0], lower(pathId(T, [words[0] as string])), words[0], "none"],
-      ["rows", place, LABEL, "path"],
+      [words[0], lower(pathId(T, [words[0] as string])), words[0], "word"],
+      ["rows", place, LABEL, "label"],
     ]);
-    expect(n.segments[1]?.label).toEqual(l.label);
+    // The word's record is its page; the label's is the text record its author bound, read on the place itself.
+    expect(n.segments[0]?.record).toBe(lower(pathId(T, [words[0] as string])));
+    expect(n.segments[1]).toMatchObject({
+      text: l.label.text,
+      lang: "en",
+      author: l.label.author,
+      record: l.label.record,
+      on: place,
+    });
   });
 
   it("topicSynonyms and topicBroader: each joined topic is the other topic, with the statement's own ends", async () => {
