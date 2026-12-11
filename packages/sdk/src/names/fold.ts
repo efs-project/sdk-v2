@@ -13,6 +13,10 @@
 // is ruled. Its topic id still can: the word Type's id covers the chain's refused-character table, regenerated
 // from the pinned Unicode version. A word that mixes ASCII with other text is left alone because a rule could fold
 // it differently (Straße to strasse; École to école).
+//
+// RULED 2026-11-26 (Q53): NFKC_Casefold plus the white-space step. It is built in word-fold.ts from pinned data only
+// (Unicode 18.0.0), and switches on here when the contracts' fold data file is vendored: foldWord becomes that fold,
+// FOLD_RULE becomes "efs/fold/1", and checkStableWord becomes "the word is its own fold" (docs/design/tags-0.1.md §2).
 import type { FoldStep } from "./links.js";
 
 /** The fold's name, for an app that says which fold it applied ("Saved as notes"). */
