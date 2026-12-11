@@ -33,6 +33,7 @@
 | `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
+| `@efs/sdk/integrations/biomapper/testing` | rehearsals of Biomapper polls on a local chain: `localTestPollCode` (the TestGate's and GatedPoll's runtime code), `planTestAllow` / `sendTestAllow` (TestGate.allow, refused unless the gate's code is the TestGate's). Neither `@efs/sdk` nor the biomapper entry imports it | dev only |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
 | `@efs/sdk/node` | `fileJournal`, file-system stores, `serveMockBee` (the mock Bee over HTTP, for tests) (Node condition only) | no |
@@ -356,6 +357,12 @@ export interface Reason {
   unguarded?: { index?: number; planId?: Hex; positions: readonly Hex[]; off?: true };
                                   // on UNGUARDED_HEADS: the part, its attempt and the positions read before the send
                                   // but not in its guard; `off`: this writer adds no heads on this chain (no positions)
+  twin?: {                        // on ALREADY_ATTEMPTED for a held-back repeat: the open attempt that holds it
+    planId: Hex;
+    stage: "SUBMISSION_POSSIBLE" | "SUBMITTED" | "COMMITTED";
+    sequenceId?: Hex;             // its save, when the journal holds it
+    relation: "same-save" | "shared-part"; // the same save again, or another save that shares this part
+  };
 }
 export interface RevertInfo {
   selector: Hex;                // always
@@ -379,7 +386,7 @@ export type ReasonCode =
   | "CHAIN_STALLED"             // NOT_SENT: no block since before the plan's deadline (stall: how long since the last)
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
   | "PRIOR_PART_MOVED"          // a split save: a folder mark an earlier part wrote moved; this part not sent (prior)
-  | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin), or too close to its deadline to resend
+  | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
   | "RESPONSE_LOST"             // AMBIGUOUS: the answer to a send was lost; reconcile decides
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
@@ -1712,12 +1719,24 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   single parts and batches alike:
   - **While the first attempt is open** (SUBMISSION_POSSIBLE or SUBMITTED, or COMMITTED and not yet final):
     - the send is NOT_SENT and the save is NOT_STARTED, with reason ALREADY_ATTEMPTED (`retry: "after-reconcile"`);
-    - the reason's `twin` names the earlier attempt, `{ planId, stage, sequenceId? }`, with `sequenceId` when the
-      journal holds its save;
+    - the reason's `twin` names the earlier attempt, `{ planId, stage, sequenceId?, relation }`, with `sequenceId`
+      when the journal holds its save;
     - settle that one with `reconcileSequence(sequenceId)` (or `reconcile(planId)`), keep it tracked, and abandon the
       second.
     A committed attempt is held until it is final because a PUBLISH repeats without a revert: the record only gains
-    an occurrence. A part of PUBLISHes alone would otherwise go out a second time.
+    an occurrence. Except for content (below), a part of PUBLISHes alone would otherwise go out a second time.
+  - **Content parts go past a committed twin.** A content part is one whose every action is a PUBLISH of the
+    deployment's `files-bytes/1` or `files-span/1` (a file's chunks and spans; the planner builds them without
+    reading the chain). Its twin holds it only while the twin may still go out (SUBMISSION_POSSIBLE or SUBMITTED: the
+    two may share the ledger nonce). Once the twin is COMMITTED, final or not, the part is sent. What the repeat does
+    on chain:
+    - each record gains one more occurrence, an admission row and its postings (the record read's `occurrences`
+      counts it);
+    - its bytes, its id, and every file read (openFile, readBytes, the revision a path resolves to) are unchanged.
+    This already happened before, once the twin was final: the rule only removes the wait (64 blocks on a quiet
+    anvil, about 13 minutes on Sepolia) and adds no new kind of state. Measured on prague, one republished 8,192-byte
+    chunk adds about 297k gas to a part (the model: publishExisting + perByte × 8,192 = 273,391). Every other part
+    (a BIND, a mark, a tag, a text/1 record, a part that mixes content with anything else) keeps the hold.
   - **Once the first is final:** the journal lets go. Every planner part that binds, masks, releases or creates is
     refused by the ledger in simulation, so the save is STALE: E_CAS for BIND, UNBIND and RELEASE (each carries the
     revision it expects), and E_SUBJECT_EXISTS for a CREATE with the same salt. A part of PUBLISHes alone is not
@@ -1727,17 +1746,25 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
     land, or have landed already.
   - **When the hold ends:** a twin left at SUBMISSION_POSSIBLE (a tab that crashed, or a wallet popup whose answer
     was lost) holds the same publication until someone reconciles it. Reconcile then decides it from the ledger:
-    COMMITTED (the ledger refuses the repeat, as above), or NOT_COMMITTED_PROVEN once its deadline has passed, and
-    then the repeat may go out.
+    COMMITTED (the ledger refuses the repeat, as above, or a content part goes), or NOT_COMMITTED_PROVEN once its
+    deadline has passed, and then the repeat may go out.
 
   Only the same publication (the same actions and bodies) from the same account is held back. Any other save goes
   out as usual.
 
   **Two different saves can share a publication.** A part of PUBLISHes alone is the same publication whenever the
-  same bytes are saved twice: one image into two folders, or a big file uploaded again. The second save's identical
-  part is then held too, until the first save's part is final.
-  - `twin.sequenceId` tells the cases apart: the save the person just started again, or another save of the same
-    bytes.
+  same bytes are saved twice: one image into two folders, a big file uploaded again, two files with the same first
+  16 KiB, or an edit that changed only the end of a file. The second save's identical part is held while the first
+  save's part may still go out (and, for a part that is not content, until it is final).
+  - `twin.relation` tells the cases apart, so a page never guesses from a file name:
+    - `"same-save"`: the two saves are one publication: every part of each, its actions and bodies in order (wherever
+      the parts are cut), is identical. The same thing saved again (a double click, another tab): "Already being
+      saved."
+    - `"shared-part"`: the held part is one the earlier save also publishes, and the saves differ elsewhere. Say that
+      another save is publishing the same data and this one continues after it, never "this is already being saved".
+    - A save is the journal's open save (sequence) that holds the attempt; a plan sent outside a save is its own
+      one-part save.
+  - `twin.sequenceId` names the earlier save, to show its progress.
   - The planner publishes each record once per save (a repeated chunk or subtree is published at its first
     occurrence), so a save is never held by its own parts.
   - Final means the admission's block is at or below the endpoint's `finalized` block. On anvil (the fixture and
@@ -2351,6 +2378,23 @@ Biomapper (`test/integrations-boundary.test.ts`).
     the client keeps its own dev config and its "local RPC only" rule. The runtimes (`gateRuntime`,
     `counterRuntime`) are not on this entry: they would add about 2.2 kB gzipped to every app that imports it. On
     chain: the same four constants.
+- **Rehearsals** (`@efs/sdk/integrations/biomapper/testing`, PM 2026-12-11). A separate entry, for local chains only:
+  neither `@efs/sdk` nor `@efs/sdk/integrations/biomapper` imports it (a test walks both import graphs). The client
+  keeps its own dev config and its "local RPC only" rule; this entry supplies facts and a plan.
+  - **`localTestPollCode()`** returns `{ gateRuntime, counterRuntime }`, the TestGate's and GatedPoll's runtime code
+    from the vendored artifact, to install at `localTestPoll()`'s addresses. Their keccak256 hashes are
+    `localTestPoll()`'s code hashes.
+  - **`planTestAllow(efs, { gate, scope, account, from? }, { basis?, count?, tipCeiling? })`** plans
+    TestGate.allow(scope, account), sent by `from` (default: `account` itself). It is planned like a vote: at one
+    block, then estimated, with the same review of gas and fee. It is REFUSED, unsent and unestimated, unless the
+    code at `gate` at the plan's block is the TestGate's (`codehash` and `expected` say what was there and what was
+    needed; `codehash` null is no code). It is UNCHANGED when the account is already allowed in that scope, and
+    UNKNOWN when a read fails. The review's `text` and `warning` say this is a test gate where anyone can allow
+    anyone. **`sendTestAllow(efs, wallet, plan, { waitMs?, pollMs?, count? })`** sends it as `sendVote` sends a vote:
+    the wallet's chain and account are checked first (NOT_SENT WALLET_MISMATCH, nothing asked), then COMMITTED,
+    REVERTED, SUBMITTED, NOT_SENT or AMBIGUOUS. `testGateAbi` is the two TestGate functions it calls. On chain: a
+    contract can do all of it (EXTCODEHASH against the same hash, then `allowed` and `allow`). TypeScript only: the
+    review's words and fee arithmetic.
 
 ### Records of any Type (`@efs/sdk/records`, 0.1)
 
@@ -3339,6 +3383,21 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `VotePlanResult` | type |  |
 | `VoteReview` | interface |  |
 | `VoteSendResult` | type |  |
+
+#### `@efs/sdk/integrations/biomapper/testing`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `localTestPollCode` | function | TestGate's and GatedPoll's runtime code, from the vendored poll artifact. |
+| `planTestAllow` | function | Plan TestGate.allow(scope, account) at `gate`, sent by `from` (default: `account` itself). |
+| `sendTestAllow` | function | Send a planned allow through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt on the plan's chain: the client's own, or `count`'s. |
+| `testGateAbi` | const | The TestGate functions this entry calls (contracts-v2 integrations/poll). |
+| `LocalTestPollCode` | interface | The runtime code a local rehearsal chain installs at localTestPoll()'s addresses. |
+| `TestAllowOpts` | interface |  |
+| `TestAllowPlan` | interface | A signed-ready call of TestGate.allow. |
+| `TestAllowPlanResult` | type |  |
+| `TestAllowReview` | interface |  |
+| `TestAllowSendResult` | type |  |
 
 #### `@efs/sdk/testing`
 

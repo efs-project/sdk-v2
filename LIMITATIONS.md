@@ -41,11 +41,16 @@ depend on anything in this repository yet.
   candidate rule would change. The ruled rule extends the interim one and never contradicts it. Topic ids can still
   move when the refused-character table is regenerated from the pinned Unicode version.
 - **Plan-time reuse.** A part whose records all exist, or are being published by an attempt in flight, is still sent.
-  An identical publish-only part (the same bytes saved again) is held back while its first attempt is not final
-  (ALREADY_ATTEMPTED), and sent again after. Reuse is parked until after the MVP: it waits on a design note settling
-  occurrences (what reads an author's own occurrence).
+  An identical publish-only part (the same bytes saved again) is held back while its first attempt may still go out
+  (ALREADY_ATTEMPTED). A content part (only files-bytes/1 and files-span/1 PUBLISHes) goes once that attempt is
+  COMMITTED; any other publish-only part (a text/1 record) waits until it is final. Reuse is parked until after the
+  MVP: it waits on a design note settling occurrences (what reads an author's own occurrence).
 - **Chunk reuse.** For the same reason, an edit re-publishes every chunk of its content, including chunks already on
-  chain.
+  chain. Each repeat adds one occurrence, an admission row and postings, and costs about 297k gas per 8,192-byte chunk
+  on prague (measured; the model says publishExisting + perByte × 8,192 = 273,391); the bytes, the record ids and
+  every file read are unchanged. This happened before too, once the earlier save was final; sending a content part
+  past a COMMITTED twin only removes that wait (64 blocks on a quiet anvil, about 13 minutes on Sepolia) and adds no
+  new kind of state.
 - **Glamsterdam: measured on Sepolia, not yet run by the SDK there.**
   - Sepolia runs Glamsterdam. The contracts dev measured its rules on Geth and reth, and they match the SDK's gas limit
     (EIP-8037's reservoir: never clamped at 2^24, state gas held above it, at most the block gas limit). That includes

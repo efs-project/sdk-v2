@@ -29,7 +29,7 @@ import {
 import { actionsHash, checkPlan } from "./plan.js";
 import { scheduleCheck } from "./schedule.js";
 import { txGasCapOf } from "./split.js";
-import type { Plan, SendResult } from "./types.js";
+import { ACTION, type Plan, type SendResult } from "./types.js";
 
 /** A viem LocalAccount satisfies this structurally; the SDK holds no private-key code. */
 export interface LocalAccountLike {
@@ -745,45 +745,110 @@ async function walletFees(efs: Efs, o: SendOpts): Promise<PoolResult<Fees> | und
 const quantity = (n: bigint): Hex => `0x${n.toString(16)}`;
 
 /**
+ * @internal This deployment's content Types (files-bytes/1 and files-span/1), lowercase, or undefined when its
+ * document lacks either. inFlightTwin lets a content part go past a COMMITTED twin.
+ */
+export function contentTypesOf(d: {
+  readonly typeIds: Readonly<Record<string, Hex>>;
+}): ContentTypes | undefined {
+  const bytes = d.typeIds["files-bytes/1"];
+  const span = d.typeIds["files-span/1"];
+  return bytes && span ? { bytes: lower(bytes), span: lower(span) } : undefined;
+}
+
+/** @internal The two content Types of a deployment (contentTypesOf). */
+export interface ContentTypes {
+  bytes: Hex;
+  span: Hex;
+}
+
+/**
+ * @internal A content part: at least one action, and every action a PUBLISH of this deployment's files-bytes/1 or
+ * files-span/1. Published again, such a part only adds an occurrence, an admission row and postings to records that
+ * are already there: the bytes, the record ids and every file read stay as they were.
+ */
+export function contentOnly(plan: Pick<Plan, "actions">, t: ContentTypes | undefined): boolean {
+  if (!t || plan.actions.length === 0) return false;
+  return plan.actions.every((a) => {
+    const type = lower(a.typeId);
+    return a.kind === ACTION.PUBLISH && (type === t.bytes || type === t.span);
+  });
+}
+
+/** A save's whole publication: every part's actions and bodies, in order, part boundaries left out. */
+const publicationKey = (parts: readonly Pick<Plan, "actions" | "bodies">[]): string =>
+  `${actionsHash(parts.flatMap((p) => p.actions))}:${parts
+    .flatMap((p) => p.bodies)
+    .map((b) => b.toLowerCase())
+    .join(",")}`;
+
+/**
  * @internal The open attempt of another plan for the same publication (the same actions and bodies) from this
  * account, with its save when the journal knows it, or undefined. Open: on its way (SUBMISSION_POSSIBLE, SUBMITTED)
  * or COMMITTED and not yet final. A second plan of one publication (a double submit, or the same parts saved again)
  * has a new id, so the plan id alone can't stop it. While the first is unconfirmed the second's simulation passes,
  * and a PUBLISH repeats without any revert (the record only gains an occurrence), so a committed attempt is held too
  * until it is final. Read under the account's lock, so two sends can't both miss each other.
+ *
+ * One exception, a content part (contentOnly, with `content` this deployment's content Types): a COMMITTED twin does
+ * not hold it. The twin's ledger nonce is spent, and the repeat only adds an occurrence, an admission row and postings
+ * (bytes, ids and every file read unchanged), as it already did once the twin was final. A twin still
+ * SUBMISSION_POSSIBLE or SUBMITTED holds it as before: the two may share the ledger nonce. Without `content`, every
+ * part keeps the rule above.
+ *
+ * `relation`: "same-save" when the two saves are one publication (publicationKey of every part of each, in order:
+ * the same thing saved again), else "shared-part" (another save that publishes this part too, e.g. the same bytes at
+ * another path). A save is the open journal sequence that holds the plan's id; a plan sent outside one is its own
+ * one-part save.
  */
 export async function inFlightTwin(
   journal: Journal,
   lock: string,
   plan: Plan,
-): Promise<{ record: AttemptRecord; sequenceId?: Hex } | undefined> {
+  content?: ContentTypes,
+): Promise<
+  { record: AttemptRecord; sequenceId?: Hex; relation: "same-save" | "shared-part" } | undefined
+> {
   const mine = actionsHash(plan.actions);
   const bodies = plan.bodies.map((b) => b.toLowerCase()).join(",");
+  const holding: ReadonlySet<AttemptStage> = contentOnly(plan, content)
+    ? new Set(["SUBMISSION_POSSIBLE", "SUBMITTED"])
+    : new Set(["SUBMISSION_POSSIBLE", "SUBMITTED", "COMMITTED"]);
   const record = (await journal.unresolved(lock)).find(
     (r) =>
       r.planId !== plan.id &&
-      (r.stage === "SUBMISSION_POSSIBLE" || r.stage === "SUBMITTED" || r.stage === "COMMITTED") &&
+      holding.has(r.stage) &&
       actionsHash(r.plan.actions) === mine &&
       r.plan.bodies.map((b) => b.toLowerCase()).join(",") === bodies,
   );
   if (!record) return undefined;
-  const seq = (await journal.openSequences(lock)).find((q) =>
-    q.parts.some((p) => p.planId === record.planId),
-  );
-  return { record, ...(seq ? { sequenceId: seq.sequenceId } : {}) };
+  const open = await journal.openSequences(lock);
+  const saveOf = (id: Hex) => open.find((q) => q.parts.some((p) => p.planId === id));
+  const seq = saveOf(record.planId);
+  const own = saveOf(plan.id);
+  const relation =
+    publicationKey(seq ? seq.parts : [record.plan]) === publicationKey(own ? own.parts : [plan])
+      ? "same-save"
+      : "shared-part";
+  return { record, ...(seq ? { sequenceId: seq.sequenceId } : {}), relation };
 }
 
 /** @internal NOT_SENT's reason when the same publication is already open: the earlier attempt, structured. */
-export const twinReason = (twin: { record: AttemptRecord; sequenceId?: Hex }): Reason => ({
+export const twinReason = (twin: {
+  record: AttemptRecord;
+  sequenceId?: Hex;
+  relation: "same-save" | "shared-part";
+}): Reason => ({
   ...reason(
     "ALREADY_ATTEMPTED",
     "after-reconcile",
-    `the same publication is already ${twin.record.stage === "COMMITTED" ? "committed, not yet final" : "on its way"} (attempt ${twin.record.planId}): settle it from the ledger; this call sent nothing`,
+    `${twin.relation === "same-save" ? "the same save" : "a part this save shares with another save"} is already ${twin.record.stage === "COMMITTED" ? "committed, not yet final" : "on its way"} (attempt ${twin.record.planId}): settle it from the ledger; this call sent nothing`,
   ),
   twin: {
     planId: twin.record.planId,
     stage: twin.record.stage as "SUBMISSION_POSSIBLE" | "SUBMITTED" | "COMMITTED",
     ...(twin.sequenceId ? { sequenceId: twin.sequenceId } : {}),
+    relation: twin.relation,
   },
 });
 
@@ -840,7 +905,7 @@ export async function sendPlan(
             };
       }
       // The same publication under another plan, still in flight: nothing is sent, and the wallet is never asked.
-      const twin = await inFlightTwin(journal, lock, plan);
+      const twin = await inFlightTwin(journal, lock, plan, contentTypesOf(efs.deployment));
       if (twin)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: twinReason(twin) };
       // The document's fee schedule must be the chain's: the gas limit is set by it.
