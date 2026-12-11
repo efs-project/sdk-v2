@@ -2910,6 +2910,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
+| `fitText` | function | The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
@@ -3000,6 +3001,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FileNameRow` | interface |  |
 | `FileNamesOpts` | interface |  |
 | `FileNamesResult` | type |  |
+| `FittedText` | interface | What fitText kept: the prefix, its UTF-8 size, and whether anything was removed. |
 | `FolderAct` | type |  |
 | `FolderInput` | interface |  |
 | `FolderMarkReview` | interface |  |

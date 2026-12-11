@@ -69,6 +69,49 @@ export function textBytes(text: string | Uint8Array): number {
   throw misuse("a text is a string or bytes");
 }
 
+/** What fitText kept: the prefix, its UTF-8 size, and whether anything was removed. */
+export interface FittedText {
+  text: string;
+  bytes: number;
+  cut: boolean;
+}
+
+type GraphemeSegmenter = new (
+  locales: undefined,
+  o: { granularity: "grapheme" },
+) => { segment(text: string): Iterable<{ segment: string }> };
+
+/**
+ * The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters
+ * (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks
+ * is kept whole or dropped whole. For display and for fitting a field, e.g. a comment to TEXT_MAX_BYTES. It decides no
+ * identity: where it cuts follows the runtime's Unicode version (Intl.Segmenter's data), so two runtimes may cut one
+ * text differently. It does not check text/1's grammar: a cut text can still be refused by planTextTag (a tag
+ * character, say). Sizes are counted as textBytes counts them. MISUSE when `maxBytes` is not a non-negative integer,
+ * and when the runtime has no Intl.Segmenter (never a cut by code point instead).
+ */
+export function fitText(text: string, maxBytes: number): FittedText {
+  if (typeof text !== "string") throw misuse("fitText's text is a string");
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw misuse("maxBytes is a non-negative integer", { maxBytes });
+  }
+  const Segmenter = (globalThis as { Intl?: { Segmenter?: GraphemeSegmenter } }).Intl?.Segmenter;
+  if (typeof Segmenter !== "function") {
+    throw misuse("fitText needs Intl.Segmenter (grapheme segmentation); this runtime has none");
+  }
+  const whole = textBytes(text);
+  if (whole <= maxBytes) return { text, bytes: whole, cut: false };
+  let bytes = 0;
+  let end = 0;
+  for (const { segment } of new Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    const size = textBytes(segment);
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    end += segment.length;
+  }
+  return { text: text.slice(0, end), bytes, cut: true };
+}
+
 /** Why a text can't be posted. The text codes are the chain's own (TopicProfile.textRefusal), mapped one to one. */
 export type TextRefusalCode =
   /** Chain code 20, with no bytes. */

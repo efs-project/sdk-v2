@@ -845,6 +845,7 @@ textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, lim
 textAuthorsAt(efs, topic: TopicPlace, id, { cursor?: LookupCursor, limit? }) // a text's yes authors, a page at a time
 TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
 textBytes(text) // UTF-8 bytes, as the chain counts them
+fitText(text, maxBytes) // { text, bytes, cut }: the longest prefix that fits, cut between grapheme clusters
 type TextRow = {
   id; author: PrincipalId | undefined; entry; text: string | undefined; unreadable?;
   authors?: "PARTIAL"; authorsNext?: LookupCursor; // where its authors read stopped: textAuthorsAt reads on
@@ -866,6 +867,15 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 - **Duplicates never revert.** The same text by another author is the same record: the save only tags it
   (`publishes: false`). Your own text at the same topic again, when you already say yes there, is REFUSED
   `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
+- **Fitting a text** (`fitText`): the longest prefix of a string whose UTF-8 size (as `textBytes` counts it) is at
+  most `maxBytes`, cut only at an extended grapheme cluster boundary (`Intl.Segmenter`, granularity "grapheme"), so
+  an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. `cut` is
+  true when anything was removed. It is for display and for fitting a field (a comment to `TEXT_MAX_BYTES`, say), and
+  it decides no identity: where it cuts follows the runtime's Unicode version (`Intl.Segmenter`'s data), so two
+  runtimes may cut one text differently. It does not check text/1's grammar: a cut text can still be refused by
+  `planTextTag` (a tag character, say). `maxBytes` is a non-negative integer, else MISUSE; a runtime with no
+  `Intl.Segmenter` is MISUSE ("needs Intl.Segmenter"), never a cut by code point. TypeScript only, and decides no
+  meaning.
 - **No folder marks.** planTag writes none (folder marks have their own planners, §5.9), so a text post works on a
   chain that keeps no marks (Testnet 5).
 - **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage, de-duplication; default view
@@ -922,6 +932,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
 | reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
+| `fitText` | TypeScript only: a display and input helper (grapheme cuts follow the runtime's Unicode data); decides no identity and no meaning | `test/fit-text.test.ts` |
 
 ## 6. What this design guards against
 

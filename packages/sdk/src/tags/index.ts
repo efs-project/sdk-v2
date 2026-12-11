@@ -9,7 +9,8 @@
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
- * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext).
+ * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext); fitText cuts a text to a byte
+ * budget between grapheme clusters, for display and for fitting a field.
  * See docs/design/tags-0.1.md.
  */
 
@@ -207,6 +208,7 @@ export type {
 } from "./synonyms.js";
 export { topicBroader, topicSynonyms } from "./synonyms.js";
 export type {
+  FittedText,
   TextAuthorsOpts,
   TextRefusal,
   TextRefusalCode,
@@ -218,7 +220,14 @@ export type {
   TextTagReview,
   UnreadableText,
 } from "./texts.js";
-export { planTextTag, TEXT_MAX_BYTES, textAuthorsAt, textBytes, textsAt } from "./texts.js";
+export {
+  fitText,
+  planTextTag,
+  TEXT_MAX_BYTES,
+  textAuthorsAt,
+  textBytes,
+  textsAt,
+} from "./texts.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
   blockAction,
