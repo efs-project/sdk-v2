@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk/vectors/emoji/1",
-  "note": "Emoji through the SDK's checks, with the word fold off (interim) and on (efs/fold/1, the release data of contracts af45da8). The PM's list (EFS shots 2026-12-11-emoji-vectors, emoji-results.json, made by run.mjs); the client and the contracts dev run the same list, keyed on `name`. `input` is `prefixA` letters 'a' then the code points `cps` (hex). `checkText`, `checkName` and `checkWord` are the chain grammars (the same with the fold off or on); `chainRefuses` lists, in order, the scalars of the input in the release's refusedText and refusedWord tables; `foldWord.interim` and `foldWord.ruled` are the fold's result (`ok` with the output, or the refusal's rule); `ruledFoldThenCheckWord` is checkWord of the ruled fold's output (null when the fold refuses). Unicode data 18.0.0; U+1FA7D was unassigned there.",
+  "note": "Emoji through the SDK's checks, with the word fold off (interim) and on (efs/fold/1). The PM's list (EFS shots 2026-12-11-emoji-vectors, made by run.mjs); the client and the contracts dev run the same list, keyed on `name`. `input` is `prefixA` letters 'a' then the code points `cps` (hex). `checkText`, `checkName` and `checkWord` are the chain grammars (the same with the fold off or on). `foldWord.interim` and `foldWord.ruled` are the fold's result (`ok` with the output, or the refusal's rule); `ruledFoldThenCheckWord` is checkWord of the ruled fold's output (null when the fold refuses). A ruled result written \"per the data at af45da8\" depends on what the fold data does with a joiner, a variation selector or a tag character (removed or refused at af45da8; under review): the test derives it from the data's own `nfkcCasefold` and `never`, so a new fold.json changes it without an edit here. Which characters the chain refuses is read from the data's refusedText and refusedWord tables, never written here.",
   "unicodeData": "18.0.0",
   "cases": [
     {
@@ -19,23 +19,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["FE0F"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["2764", "FE0F"]
         },
-        "ruled": {
-          "ok": true,
-          "cps": ["2764"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "thumbs up + tone",
@@ -51,10 +42,6 @@
       },
       "checkWord": {
         "ok": true
-      },
-      "chainRefuses": {
-        "text": [],
-        "word": []
       },
       "foldWord": {
         "interim": {
@@ -86,23 +73,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["200D"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["1F469", "200D", "1F4BB"]
         },
-        "ruled": {
-          "ok": true,
-          "cps": ["1F469", "1F4BB"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "family of four",
@@ -120,23 +98,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["200D", "200D", "200D"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
         },
-        "ruled": {
-          "ok": true,
-          "cps": ["1F468", "1F469", "1F467", "1F466"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "rainbow flag",
@@ -154,23 +123,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["FE0F", "200D"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["1F3F3", "FE0F", "200D", "1F308"]
         },
-        "ruled": {
-          "ok": true,
-          "cps": ["1F3F3", "1F308"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "pirate flag",
@@ -188,23 +148,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["200D", "FE0F"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["1F3F4", "200D", "2620", "FE0F"]
         },
-        "ruled": {
-          "ok": true,
-          "cps": ["1F3F4", "2620"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "flag Japan",
@@ -220,10 +171,6 @@
       },
       "checkWord": {
         "ok": true
-      },
-      "chainRefuses": {
-        "text": [],
-        "word": []
       },
       "foldWord": {
         "interim": {
@@ -255,23 +202,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["FE0F"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["0031", "FE0F", "20E3"]
         },
-        "ruled": {
-          "ok": true,
-          "cps": ["0031", "20E3"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "flag Scotland",
@@ -290,21 +228,14 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": ["E0067", "E0062", "E0073", "E0063", "E0074", "E007F"],
-        "word": ["E0067", "E0062", "E0073", "E0063", "E0074", "E007F"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "cps": ["1F3F4", "E0067", "E0062", "E0073", "E0063", "E0074", "E007F"]
         },
-        "ruled": {
-          "ok": false,
-          "rule": "tag-character"
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": null
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "U+1FAE9 (Unicode 16)",
@@ -320,10 +251,6 @@
       },
       "checkWord": {
         "ok": true
-      },
-      "chainRefuses": {
-        "text": [],
-        "word": []
       },
       "foldWord": {
         "interim": {
@@ -353,10 +280,6 @@
       },
       "checkWord": {
         "ok": true
-      },
-      "chainRefuses": {
-        "text": [],
-        "word": []
       },
       "foldWord": {
         "interim": {
@@ -389,25 +312,15 @@
         "ok": false,
         "code": 7
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["200D", "200D", "200D"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "prefixA": 230,
           "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
         },
-        "ruled": {
-          "ok": true,
-          "prefixA": 230,
-          "cps": ["1F468", "1F469", "1F467", "1F466"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     },
     {
       "name": "256 B ending in family",
@@ -428,25 +341,15 @@
         "ok": false,
         "code": 1
       },
-      "chainRefuses": {
-        "text": [],
-        "word": ["200D", "200D", "200D"]
-      },
       "foldWord": {
         "interim": {
           "ok": true,
           "prefixA": 231,
           "cps": ["1F468", "200D", "1F469", "200D", "1F467", "200D", "1F466"]
         },
-        "ruled": {
-          "ok": true,
-          "prefixA": 231,
-          "cps": ["1F468", "1F469", "1F467", "1F466"]
-        }
+        "ruled": "per the data at af45da8"
       },
-      "ruledFoldThenCheckWord": {
-        "ok": true
-      }
+      "ruledFoldThenCheckWord": "per the data at af45da8"
     }
   ]
 }

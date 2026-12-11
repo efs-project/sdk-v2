@@ -200,8 +200,11 @@
       result names the id of a place given as words (`topicItems`, `topicItemsMerged`, `subFolders`, `propertyOf`,
       `propertiesAt`, `propertyAuthors`) can't, and throws the fault;
     - what the ruled fold changes for words typed today: capitals and compatibility forms fold (`École` → `école`,
-      `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a joiner or variation selector is removed, a no-break or
-      ideographic space is white space; a bidi control, invisible or tag character is refused.
+      `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a no-break or ideographic space is white space. Per the
+      data at af45da8, a joiner or variation selector is removed and a bidi control, invisible or tag character is
+      refused; that part is under review (whole emoji sequences, and a joiner where it shows in Persian and Indic
+      words), and is the data's to say: the engine holds no rule for any one code point (whatever `never` and the
+      mapping say), and the tests read those cases from the data (`emoji.test.ts`: rows "per the data at af45da8").
 
     It must land together with the chain's side: the topics/2 vectors (new Type ids) and the chain's NFC check
     (code 14). The tests already run the switched-on SDK on the release's `fold.json` and `nfc.json` (copied byte for

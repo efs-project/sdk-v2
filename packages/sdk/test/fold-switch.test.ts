@@ -154,18 +154,44 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
     ["Ⅻ", "xii"],
     ["Ｔｅｓｌａ", "tesla"],
     ["東京　都", "東京_都"],
-    ["❤️", "❤"],
   ])("%j folds to %j", async (typed, word) => {
     const { sw } = await ruled();
     expect(sw.foldWord(typed)).toEqual({ ok: true, word });
   });
 
-  it("a bidi control, an invisible or a tag character is refused, never stripped", async () => {
+  // What the data's `never` holds (bidi controls, invisibles, tag characters at af45da8; under review for joiners and
+  // emoji sequences) is read from the data, never written here: a character of a group the fold would change is
+  // refused with the group's rule, between letters, never stripped.
+  it("a character of the data's never that the fold would change is refused, never stripped", async () => {
     const { sw } = await ruled();
-    expect(sw.foldWord("a‮b")).toEqual({ ok: false, rule: "bidi-control" });
-    expect(sw.foldWord("École‎")).toEqual({ ok: false, rule: "bidi-control" });
-    expect(sw.foldWord("a⁠b")).toEqual({ ok: false, rule: "invisible" });
-    expect(sw.foldWord("a\u{E0041}")).toEqual({ ok: false, rule: "tag-character" });
+    const data = foldData() as {
+      never: Record<string, [number, number][]>;
+      nfkcCasefold: [number, number, number[], number?][];
+    };
+    const changes = (cp: number) =>
+      data.nfkcCasefold.some(
+        ([lo, hi, to, step]) =>
+          cp >= lo &&
+          cp <= hi &&
+          (step === undefined ? !(to.length === 1 && to[0] === cp) : (cp - lo) % step === 0),
+      );
+    const rules: Record<string, string> = {
+      bidiControls: "bidi-control",
+      invisibles: "invisible",
+      tagCharacters: "tag-character",
+    };
+    let checked = 0;
+    for (const [group, rule] of Object.entries(rules))
+      for (const [lo, hi] of data.never[group] ?? [])
+        for (const cp of new Set([lo, hi]))
+          if (changes(cp)) {
+            expect(sw.foldWord(`a${String.fromCodePoint(cp)}b`), `U+${cp.toString(16)}`).toEqual({
+              ok: false,
+              rule,
+            });
+            checked++;
+          }
+    expect(checked).toBeGreaterThan(0); // the data refuses something (a bidi control, at least)
   });
 
   it("an all-ASCII word folds exactly as the interim fold (and as the engine), on the vectors and 5,000 random strings", async () => {
