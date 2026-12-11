@@ -3,6 +3,8 @@
 // reader recomputes the tally key from the file's own bytes plus its publisher, never trusting an id written anywhere,
 // so nobody can point a poll at another tally. pollId = keccak256(abi.encode(POLL_DOMAIN, author, gate, scope,
 // choices, subject)), subject = keccak256(the file's exact bytes).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { encodeAbiParameters, keccak256, toBytes, toHex } from "viem";
 import { describe, expect, it } from "vitest";
 import type { Hex } from "../src/core/hex.ts";
@@ -128,5 +130,30 @@ describe("efs-poll/1", () => {
       ].map(pollIdOf),
     );
     expect(ids.size).toBe(6);
+  });
+});
+
+describe("efs-poll/1 files already valid keep their bytes and their key", () => {
+  // Fixed files (test/vectors/efs-poll-1.json), valid before choices could be text only: a later SDK reading one must
+  // give the same poll, write the same bytes back, and so recompute the same subject and pollId (the tally's key).
+  const pinned = JSON.parse(
+    readFileSync(join(import.meta.dirname, "vectors/efs-poll-1.json"), "utf8"),
+  ) as { vectors: { name: string; file: string; author: Hex; subject: Hex; pollId: Hex }[] };
+  it.each(pinned.vectors.map((v) => [v.name, v] as const))("%s", (_, v) => {
+    const bytes = new TextEncoder().encode(v.file);
+    const p = parsePoll(bytes);
+    if (!p.ok) throw new Error(p.why);
+    expect(p.subject).toBe(v.subject);
+    expect(encodePoll(p.poll)).toEqual(bytes);
+    const c = p.poll.count;
+    expect(
+      pollIdOf({
+        author: v.author,
+        gate: c.gate,
+        scope: c.scope,
+        choices: p.poll.choices.length,
+        subject: p.subject,
+      }),
+    ).toBe(v.pollId);
   });
 });
