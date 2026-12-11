@@ -13,7 +13,7 @@ import type { Hex, PrincipalId } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
 import { planCreateFile, planMoveEntries, planRemoveEntries } from "../../src/files/entries.ts";
 import { listFolder, type PathRef } from "../../src/files/folders.ts";
-import { topicLookupReaderAbi } from "../../src/generated/abis.ts";
+import { ledgerViewsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
 import { markAction, planFolderMark, planNewFolder, unmarkAction } from "../../src/tags/marks.ts";
@@ -112,6 +112,25 @@ function seriesShape(parts: readonly unknown[]) {
     const named = x.effects.filter((e) => e.code === "folders.mark");
     if (named.length) expect(named).toHaveLength(marks.length);
   }
+}
+/**
+ * Finish a cascade that continues: planRepair at each level it names, again and again from fresh reads, one
+ * publication each, until nothing is left (UNCHANGED or NOTHING_TO_REPAIR). Returns the repairs sent.
+ */
+async function finish(c: { continues: readonly { words: readonly string[] }[] }): Promise<number> {
+  const todo = c.continues.map((x) => [...x.words]);
+  let sent = 0;
+  while (todo.length) {
+    const words = todo.shift() as string[];
+    const r = await planRepair(efs, wa, { path: words });
+    if (r.status === "REFUSED") continue;
+    if (r.status !== "PLANNED") throw new Error(toJson(r));
+    expect(r.parts).toHaveLength(1);
+    expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
+    sent++;
+    for (const x of r.review.cascade?.continues ?? []) todo.push([...x.words]);
+  }
+  return sent;
 }
 const released = (r: { releases: readonly { child: { words: readonly string[] } }[] }) =>
   r.releases.map((x) => x.child.words.join("/"));
@@ -369,6 +388,27 @@ describe("the cascade on removal (fixture)", () => {
 });
 
 describe("the cascade on a move and an untag (fixture)", () => {
+  it("a deep move into a deep folder: the walk's decision heads and the removal's guard are in the group before the releases are fitted; it plans and lands", async () => {
+    // ann has /cmv-d0/…/cmv-d39/keep.txt and moves /cmv-s0/…/cmv-s71/f.txt into it: about 40 decision heads ride on
+    // the destination's bind, beside the source's releases, in one group.
+    const dst = Array.from({ length: 40 }, (_, k) => `cmv-d${k}`);
+    const src = Array.from({ length: 72 }, (_, k) => `cmv-s${k}`);
+    await file(wa, dst, "keep.txt");
+    await file(wa, src, "f.txt");
+    const p = planned(
+      await planMoveEntries(efs, wa, {
+        moves: [{ from: { folder: path(...src), name: "f.txt" }, to: { folder: path(...dst) } }],
+      }),
+    );
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect((await shown(A, dst.slice(0, -1))).has(dst.at(-1) as string)).toBe(true);
+    // What the group had no room for is finished by planRepair, one publication at a time, from fresh reads.
+    await finish(p.review.cascade as NonNullable<typeof p.review.cascade>);
+    const c = await folderChain(efs, src, { me: ann.address });
+    if (c.status !== "PRESENT") throw new Error(toJson(c));
+    expect(c.levels.every((l) => l.mine === "released")).toBe(true);
+  }, 300_000);
+
   it("a move out of a folder releases its mark; the destination's level stops it", async () => {
     await file(wa, ["cm1", "cm2"], "m.txt");
     const p = await run(
@@ -814,5 +854,70 @@ describe("folderChain: the repair's read (fixture)", () => {
       status: "REFUSED",
       code: "NOTHING_TO_REPAIR",
     });
+  });
+
+  it("planRepair never releases on an unknown count: a COUNT_UNKNOWN stop is UNKNOWN, not NOTHING_TO_REPAIR", async () => {
+    // Walk marks of two empty levels (a registered path, its file removed, marked by hand).
+    const P = ["frpu1", "frpu2"];
+    await file(wa, P, "u.txt", false);
+    await run(wa, planRemoveEntries(efs, wa, { entries: [{ folder: path(...P), name: "u.txt" }] }));
+    await state(wa, walkMarks(P));
+    // An endpoint whose count at frpu1 (the level above the place) is PARTIAL: the place's own count stays complete.
+    const above = id(["frpu1"]).slice(2);
+    const e = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "entryCount",
+      (out) => {
+        const o = [...out];
+        o[1] = 2;
+        return o;
+      },
+      (data) => data.toLowerCase().includes(above),
+    );
+    const w = await createWriter(e, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    // The cascade from frpu2 releases it, then reaches frpu1, whose count is unknown: never "nothing to repair".
+    expect(await planRepair(e, w, { path: P })).toMatchObject({
+      kind: "efs.folderRepairPlan",
+      status: "UNKNOWN",
+      reason: { code: "NOT_YET_DECIDABLE" },
+    });
+  });
+
+  it("planRepair never starts above a head state it does not know", async () => {
+    const P = ["frpx1", "frpx2", "frpx3"];
+    await file(wa, P, "x.txt", false);
+    await run(wa, planRemoveEntries(efs, wa, { entries: [{ folder: path(...P), name: "x.txt" }] }));
+    await state(wa, walkMarks(P));
+    // The endpoint says ann's head at (frpx2, frpx3) is in a state this SDK does not know (5).
+    const at = positionKey(SUBFOLDER, id(["frpx1", "frpx2"]), id(P))
+      .toLowerCase()
+      .slice(2);
+    const e = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      ledgerViewsAbi,
+      "headsAt",
+      (out) => {
+        const o = [...out];
+        const hs = [...(o[3] as Record<string, unknown>[])];
+        hs[0] = { ...(hs[0] as Record<string, unknown>), state: 5 };
+        o[3] = hs;
+        return o;
+      },
+      (data) => data.toLowerCase().includes(at),
+    );
+    const w = await createWriter(e, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const r = await planRepair(e, w, { path: P });
+    // Never frpx2 and frpx1 released over a level it can't read.
+    expect(r.status).not.toBe("PLANNED");
+    expect(r).toMatchObject({ status: "UNKNOWN" });
   });
 });

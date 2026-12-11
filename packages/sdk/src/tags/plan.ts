@@ -757,25 +757,6 @@ async function plan(
     typeNames: gas.typeNames,
     firstWrite: true,
   };
-  let cascade: CascadePlan | null = null;
-  // The series' later releases (after the last statement's group): each its own unit in the following parts.
-  let follow = new Set<PlannedAction>();
-  if (seen.cascade && yesTaken > 0) {
-    cascade = cascadePlan(
-      seen.cascade,
-      { starts: [placeId], removed: new Map([[placeId, { tags: yesTaken }]]) },
-      me,
-    );
-    if (cascade.actions.length || cascade.decisions.length) {
-      const last = statements.pop() as PlannedAction;
-      const c = withCascade([last], cascade, 1, cascadeRoom(splitOpts));
-      statements.push(...c.actions, ...c.follow);
-      follow = new Set(c.follow);
-      cascade = c.plan;
-    }
-  }
-  const fromCascade = new Set(statements.filter((a) => a.action.purpose === SUBFOLDER));
-
   // ---- parts: registration, then the walk's marks top down, then the statements (§7.7); the marks first in their own
   // parts when the save does not fit one publication (§7.2 step 6). The levels the walk relied on ride on the first
   // statement.
@@ -789,12 +770,43 @@ async function plan(
       new Set((statements[0]?.guard ?? []).map((g) => lower(g.position))).size,
   );
   const data = carryDecisions(statements, 0, { decisions: capped.kept });
+  // The cascade comes after the walk's decision heads join the statements, so the room it measures is the room left
+  // beside what the group will really carry (its written heads' guards are already on).
+  let cascade: CascadePlan | null = null;
+  // The statements without the cascade, and its review with every release left to continue: a plan that needs more
+  // than one publication carries no release (planRepair takes them from a fresh read once it lands).
+  const plain = [...data];
+  let bare: CascadeReview | null = null;
+  if (seen.cascade && yesTaken > 0) {
+    cascade = cascadePlan(
+      seen.cascade,
+      { starts: [placeId], removed: new Map([[placeId, { tags: yesTaken }]]) },
+      me,
+    );
+    if (cascade.actions.length) bare = cascade.fewer?.(0).review ?? null;
+    if (cascade.actions.length || cascade.decisions.length) {
+      const last = data.pop() as PlannedAction;
+      // What has no room is the review's `continues` (planRepair finishes it from a fresh read).
+      const c = withCascade([last], cascade, 1, cascadeRoom(splitOpts));
+      data.push(...c.actions);
+      cascade = c.plan;
+    }
+  }
   const walking = walk.actions.length > 0;
-  const split = splitWalkFirst(
-    walking ? [...registration, ...walk.actions] : [],
-    walking ? data : [...registration, ...data],
-    splitOpts,
-  );
+  const splitOf = (list: readonly PlannedAction[]) =>
+    splitWalkFirst(
+      walking ? [...registration, ...walk.actions] : [],
+      walking ? list : [...registration, ...list],
+      splitOpts,
+    );
+  let split = splitOf(data);
+  if (bare && split.ok && split.parts.length > 1) {
+    // A release only from the read it was planned from, beside the statement it counts, in one publication.
+    data.splice(0, data.length, ...plain);
+    cascade = { ...(cascade as CascadePlan), actions: [], decisions: [], review: bare };
+    split = splitOf(data);
+  }
+  const fromCascade = new Set(data.filter((a) => a.action.purpose === SUBFOLDER));
   if (!split.ok) return { kind: "efs.tagPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -858,18 +870,14 @@ async function plan(
         ? [...markEffects, ...stmtEffects, ...releasedEffects]
         : [regEffect];
     // Units: the registration this part carries is one run, and each mark and each statement is one; the cascade's
-    // releases in the last statement's group join its unit, and the series' later ones are one each. A re-split never
+    // releases in the last statement's group join its unit. A re-split never
     // cuts a statement from the registration before it, and keeps the order.
     const units: PartUnit[] = [];
     const regCount = part.actions.filter((a) => regSet.has(a)).length;
     if (regCount) units.push({ actions: regCount, effect: regEffect });
     for (const e of [...markEffects, ...stmtEffects]) units.push({ actions: 1, effect: e });
     const lastUnit = units[units.length - 1];
-    const grouped = released.filter((a) => !follow.has(a)).length;
-    if (grouped && lastUnit) lastUnit.actions += grouped;
-    released.forEach((a, j) => {
-      if (follow.has(a)) units.push({ actions: 1, effect: releasedEffects[j] as EffectView });
-    });
+    if (released.length && lastUnit) lastUnit.actions += released.length;
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),

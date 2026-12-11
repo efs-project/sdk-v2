@@ -806,18 +806,17 @@ const markEffects = (
 ): EffectView[] =>
   actions
     .filter((a) => lower(a.action.purpose) === lower(SUBFOLDER) && !isWalkMark(a))
-    .map((a) => markEffectOf(a, part, parts));
-const markEffectOf = (a: PlannedAction, part: number, parts: number): EffectView => ({
-  code: "folders.mark",
-  args: {
-    parent: lower(a.action.subject),
-    child: lower(a.action.role),
-    kind: String(a.action.kind),
-    part: String(part),
-    parts: String(parts),
-  },
-  text: a.action.kind === ACTION.RELEASE ? "Stop showing an empty folder" : "Show a folder",
-});
+    .map((a) => ({
+      code: "folders.mark",
+      args: {
+        parent: lower(a.action.subject),
+        child: lower(a.action.role),
+        kind: String(a.action.kind),
+        part: String(part),
+        parts: String(parts),
+      },
+      text: a.action.kind === ACTION.RELEASE ? "Stop showing an empty folder" : "Show a folder",
+    }));
 
 interface Unit {
   /** The entry the actions serve, for the part's effects. */
@@ -825,8 +824,6 @@ interface Unit {
   actions: PlannedAction[];
   /** The unit's last action finishes it (the others store content only). */
   finishes: boolean;
-  /** A release of the cascade's series after the removal's group: its effect says it (markEffects skips it). */
-  cascade?: true;
 }
 
 /** The walk on save a plan carries (walkPlaces), and the registration actions its marks need first. */
@@ -993,14 +990,7 @@ async function toParts<R extends FolderReviewBase>(
       bodies: part.actions.map((a) => a.body),
       // ...and each folder mark of the cascade the part carries (the walk's say themselves in their own units), so the
       // save's effect names every mark it writes (holds).
-      effects: [
-        ...(said.length ? said : effects),
-        ...markEffects(
-          part.actions.filter((a) => !(all[owner.get(a) as number] as Unit).cascade),
-          i + 1,
-          n,
-        ),
-      ],
+      effects: [...(said.length ? said : effects), ...markEffects(part.actions, i + 1, n)],
       units: runs,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
@@ -1033,6 +1023,20 @@ async function toParts<R extends FolderReviewBase>(
 const isEntryBind = (a: PlannedAction): boolean =>
   a.action.kind === ACTION.BIND && lower(a.action.purpose) === lower(PURPOSES.folder);
 
+/** The walk's decision heads of the levels above (and at) a folder, top level down. */
+const walkReliedBy = (walk: Walk): ((folder: Hex) => GuardHead[]) => {
+  const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
+  const levelOf = new Map(walk.levels.map((l) => [lower(l.child), l]));
+  return (folder) => {
+    const out: GuardHead[] = [];
+    for (let l = levelOf.get(lower(folder)); l; l = levelOf.get(lower(l.parent))) {
+      const g = decisionAt.get(lower(l.position));
+      if (g) out.unshift(g);
+    }
+    return out;
+  };
+};
+
 /**
  * The walk's decision heads (levels relied on without a statement), each on the parts that place data under it: a
  * part's first entry bind carries the decision heads of every level above its entries' folders, once. A part they no
@@ -1049,16 +1053,7 @@ function withOwnDecisions(
   const depth = (g: GuardHead) => walkLevelAt(walk, g.position)?.words.length ?? 0;
   const dropped = new Set<string>();
   const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
-  const levelOf = new Map(walk.levels.map((l) => [lower(l.child), l]));
-  /** The decision heads of the levels above (and at) a folder, top level down. */
-  const reliedBy = (folder: Hex): GuardHead[] => {
-    const out: GuardHead[] = [];
-    for (let l = levelOf.get(lower(folder)); l; l = levelOf.get(lower(l.parent))) {
-      const g = decisionAt.get(lower(l.position));
-      if (g) out.unshift(g);
-    }
-    return out;
-  };
+  const reliedBy = walkReliedBy(walk);
   const carried = new Set<string>();
   const own = (list: readonly PlannedAction[]): PlannedAction[] | null => {
     const at = list.findIndex(isEntryBind);
@@ -1589,7 +1584,8 @@ async function cascadeOf(
   from: readonly Place[],
   to: readonly Place[],
   o: GasOpts,
-): Promise<Step<{ plan: CascadePlan; units: Unit[] } | null>> {
+  sent: { heads: ReadonlyMap<Hex, GuardedHead> | null; walk: Walk | null },
+): Promise<Step<{ plan: CascadePlan; units: Unit[]; bare: CascadeReview | null } | null>> {
   const left = from.filter((p) => p.parent.kind === "path");
   if (left.length === 0 || units.length === 0) return { ok: true, value: null };
   const removed = new Map<Hex, { entries: number }>();
@@ -1611,32 +1607,76 @@ async function cascadeOf(
   );
   if (!r.ok) return r;
   let plan = cascadePlan(r.value, { starts: [...removed.keys()], removed, placed }, me);
+  // The cascade with no release in this plan (all of it `continues`): what the review says when the plan needs more
+  // than one publication (onePublicationOnly).
+  const bare = plan.actions.length ? (plan.fewer?.(0).review ?? null) : null;
   const out = [...units];
   if (plan.actions.length || plan.decisions.length) {
     const last = out[out.length - 1] as Unit;
+    const d = ctx.efs.deployment;
+    // The last unit as it will be sent, so the room is measured with what will really be there: its written heads'
+    // guards (toParts' guard pass, the same heads: withGuard is idempotent), then the walk's decision heads its entry
+    // binds rely on, on the first of them (withOwnDecisions' rule; it finds them carried and adds none twice). The
+    // data's levels come first: the cascade takes what room is left.
+    let lastActions = sent.heads
+      ? last.actions.map((a) => withGuard(a, me, sent.heads as ReadonlyMap<Hex, GuardedHead>))
+      : [...last.actions];
+    const walk = sent.walk;
+    const at = lastActions.findIndex(isEntryBind);
+    if (walk?.decisions.length && at >= 0) {
+      const have = new Set(
+        lastActions.flatMap((a) => (a.guard ?? []).map((h) => lower(h.position))),
+      );
+      const need = new Map<string, GuardHead>();
+      const reliedBy = walkReliedBy(walk);
+      for (const a of lastActions)
+        if (isEntryBind(a))
+          for (const h of reliedBy(a.action.subject))
+            if (!have.has(lower(h.position))) need.set(lower(h.position), h);
+      const { kept } = capDecisions(
+        [...need.values()],
+        (h) => walkLevelAt(walk, h.position)?.words.length ?? 0,
+        readSetRoom(d.limits) - have.size,
+      );
+      if (kept.length) {
+        const carrier = lastActions[at] as PlannedAction;
+        lastActions = lastActions.map((a, i) =>
+          i === at ? { ...carrier, guard: [...(carrier.guard ?? []), ...kept] } : a,
+        );
+      }
+    }
     // The last unit's own group (a move's), else a new one (a removal's units carry none). Its releases and decision
     // heads take the room one publication has beside what the group already holds (never a refusal for depth),
     // measured with the split options the plan's parts are cut with (without a gas setup, toParts refuses anyway).
-    const d = ctx.efs.deployment;
+    // What has no room is the review's `continues`: planRepair finishes it from fresh reads.
     const g = gasSetup(d, o);
     const c = withCascade(
-      last.actions,
+      lastActions,
       plan,
-      last.actions[last.actions.length - 1]?.group ?? out.length + 1,
+      lastActions[lastActions.length - 1]?.group ?? out.length + 1,
       g.ok ? cascadeRoom(splitOptsOf(d, g.gas)) : { positions: readSetRoom(d.limits) },
     );
     out[out.length - 1] = { ...last, actions: c.actions };
-    // The series' later releases, deepest first, each its own unit (the split packs them into the following parts).
-    for (const a of c.follow)
-      out.push({
-        effect: (_stage, part, parts) => markEffectOf(a, part, parts),
-        actions: [a],
-        finishes: true,
-        cascade: true,
-      });
     plan = c.plan;
   }
-  return { ok: true, value: { plan, units: out } };
+  return { ok: true, value: { plan, units: out, bare } };
+}
+/**
+ * The rule that keeps the cascade from relying on an old read (PM 2026-12-10): a release rides only in a plan of one
+ * publication, beside every removal it counts, sent from the read it was planned from. When the plan with its
+ * releases needs more than one publication, it is planned again without them (`without`), and its review's cascade
+ * is `bare`: every release `continues`, for planRepair to take from a fresh read once these parts land. So no
+ * release is ever a stored action, and between any two sends no entry sits in a folder that does not show because of
+ * this plan.
+ */
+async function onePublicationOnly<R>(
+  cascade: { plan: CascadePlan; bare: CascadeReview | null } | null,
+  withReleases: () => Promise<FolderPlanResult<R>>,
+  without: () => Promise<FolderPlanResult<R>>,
+): Promise<FolderPlanResult<R>> {
+  const r = await withReleases();
+  if (!cascade?.bare || r.status !== "PLANNED" || r.parts.length <= 1) return r;
+  return without();
 }
 /** The written heads' guard map, with the cascade's released marks beside the plan's own heads. */
 const withCascadeHeads = (
@@ -1855,28 +1895,37 @@ export async function planMoveEntries(
       moves.map((m) => m.from),
       moves.map((m) => m.to),
       o,
+      { heads: guard.on ? seen.snapshots : null, walk: w.value?.walk ?? null },
     );
     if (!c.ok) return c;
     const cascade = c.value;
+    const moveParts = (
+      c: { units: Unit[]; review: CascadeReview; plan?: CascadePlan } | null,
+    ): Promise<FolderPlanResult<MoveReview>> =>
+      toParts(
+        efs,
+        o,
+        c ? c.units : units,
+        (base, walk) => ({
+          kind: "efs.moveReview",
+          ...base,
+          ...walk,
+          moves: items,
+          ...(c ? { cascade: c.review } : {}),
+        }),
+        me,
+        basis,
+        records,
+        guard.on ? withCascadeHeads(seen.snapshots, c?.plan) : null,
+        { ...w.value, registration: reg.made },
+      );
     return {
       ok: true,
       value: () =>
-        toParts(
-          efs,
-          o,
-          cascade ? cascade.units : units,
-          (base, walk) => ({
-            kind: "efs.moveReview",
-            ...base,
-            ...walk,
-            moves: items,
-            ...(cascade ? { cascade: cascade.plan.review } : {}),
-          }),
-          me,
-          basis,
-          records,
-          guard.on ? withCascadeHeads(seen.snapshots, cascade?.plan) : null,
-          { ...w.value, registration: reg.made },
+        onePublicationOnly(
+          cascade,
+          () => moveParts(cascade && { ...cascade, review: cascade.plan.review }),
+          () => moveParts(cascade?.bare ? { units, review: cascade.bare } : null),
         ),
     };
   });
@@ -2065,27 +2114,38 @@ export async function planRemoveEntries(
     }
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     // The cascade (§7.5) from each shared path an entry leaves, counting every removal of this plan, read at its basis.
-    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, [], o);
+    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, [], o, {
+      heads: guard.on ? seen.snapshots : null,
+      walk: null,
+    });
     if (!c.ok) return c;
     const cascade = c.value;
+    const removeParts = (
+      c: { units: Unit[]; review: CascadeReview; plan?: CascadePlan } | null,
+    ): Promise<FolderPlanResult<RemoveReview>> =>
+      toParts(
+        efs,
+        o,
+        c ? c.units : units,
+        (base) => ({
+          kind: "efs.removeReview",
+          ...base,
+          hide,
+          entries: items,
+          ...(c ? { cascade: c.review } : {}),
+        }),
+        me,
+        basis,
+        0,
+        guard.on ? withCascadeHeads(seen.snapshots, c?.plan) : null,
+      );
     return {
       ok: true,
       value: () =>
-        toParts(
-          efs,
-          o,
-          cascade ? cascade.units : units,
-          (base) => ({
-            kind: "efs.removeReview",
-            ...base,
-            hide,
-            entries: items,
-            ...(cascade ? { cascade: cascade.plan.review } : {}),
-          }),
-          me,
-          basis,
-          0,
-          guard.on ? withCascadeHeads(seen.snapshots, cascade?.plan) : null,
+        onePublicationOnly(
+          cascade,
+          () => removeParts(cascade && { ...cascade, review: cascade.plan.review }),
+          () => removeParts(cascade?.bare ? { units, review: cascade.bare } : null),
         ),
     };
   });

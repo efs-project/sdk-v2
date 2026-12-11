@@ -55,8 +55,10 @@ import {
   type CascadeHead,
   type CascadeRead,
   type CascadeReview,
+  type CascadeRoom,
   cascadePlan,
   cascadeRoom,
+  namedPositions,
   readCascade,
   withCascade,
 } from "./cascade.js";
@@ -71,6 +73,7 @@ import {
   TAGS_ARE_DATA_INSIDE,
 } from "./subfolders.js";
 import { releaseAction, type TopicId, topicTypesOf } from "./topics.js";
+import { readSetRoom } from "./walk.js";
 
 export interface RemoveMineInput {
   /** The folder: a shared path, one word or more. */
@@ -90,8 +93,16 @@ export interface RemoveMinePlace {
  * COUNT_UNKNOWN: a count was not PRESENT and COMPLETE, or below what the listings found there (a contradiction). NOT_ALL_FOUND: your counts there are above what the listings
  * found (a mark naming no child of it, or something added since the listing): plan again, or remove it by hand.
  * INSIDE_KEPT: a folder inside it keeps its mark. TRUNCATED: the plan stops before this place's mark (review.more).
+ * PLAN_AGAIN: the folder's own mark (and the cascade above it) is not in these parts, because they are more than one
+ * publication and a release never rides in a stored part (it would rely on a read from before the removals inside
+ * landed): once they land, planRemoveMine again releases it from a fresh read, in one publication.
  */
-export type RemoveMineKept = "COUNT_UNKNOWN" | "NOT_ALL_FOUND" | "INSIDE_KEPT" | "TRUNCATED";
+export type RemoveMineKept =
+  | "COUNT_UNKNOWN"
+  | "NOT_ALL_FOUND"
+  | "INSIDE_KEPT"
+  | "TRUNCATED"
+  | "PLAN_AGAIN";
 export interface RemoveMineReview {
   kind: "efs.removeMineReview";
   author: PrincipalId;
@@ -485,8 +496,6 @@ export async function planRemoveMine(
   let ownMark: FolderMarkReview | null = null;
   let cascadeReview: CascadeReview | null = null;
   let tail: PlannedAction[] = [];
-  // The cascade's later releases, deepest first, after the tail's group: each its own unit in the following parts.
-  let follow: PlannedAction[] = [];
   if (ownYes && emptied.get(xId)) {
     const snap = chain.snapshots.get(own.position);
     if (guard.on && !snap)
@@ -512,27 +521,51 @@ export async function planRemoveMine(
       { starts: [xParent], removed: new Map([[xParent, { marks: 1 }]]) },
       me,
     );
-    const withC = withCascade([ownRelease], c, 1, cascadeRoom(splitOpts));
+    // What has no room is the review's `continues` (planRepair finishes it from a fresh read). The tail rides only in
+    // a plan of one publication, so its room is what that publication has beside the removals inside.
+    const inner = splitPublications(actions, splitOpts);
+    const room: CascadeRoom =
+      inner.ok && inner.parts.length <= 1
+        ? {
+            positions: readSetRoom(d.limits) - namedPositions(actions).size,
+            fits: (g) => {
+              const one = splitPublications([...actions, ...g], splitOpts);
+              return one.ok && one.parts.length === 1;
+            },
+          }
+        : cascadeRoom(splitOpts);
+    const withC = withCascade([ownRelease], c, 1, room);
     cascadeReview = withC.review;
     tail = withC.actions;
-    follow = withC.follow;
   }
   if (inside === 0 && tail.length === 0)
     return { kind: "efs.removeMinePlan", status: "REFUSED", code: "NOT_STATED", basis };
 
   // ---- parts
-  const split = splitPublications([...actions, ...tail, ...follow], splitOpts);
+  let split = splitPublications([...actions, ...tail], splitOpts);
+  const kept2 = [...kept];
+  // The folder's own release and its cascade ride only in a plan of one publication, beside every removal inside that
+  // they rely on: never in a stored part.
+  if (split.ok && split.parts.length > 1 && tail.length && inside > 0) {
+    tail = [];
+    split = splitPublications(actions, splitOpts);
+  }
   if (!split.ok) return { kind: "efs.removeMinePlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   const more = split.parts.length > maxParts;
-  const kept2 = [...kept];
-  if (more) {
-    // Cut at a part boundary: post-order makes any prefix safe (a mark never goes before what is inside it).
+  // Cut at a part boundary: post-order makes any prefix safe (a mark never goes before what is inside it). The review
+  // describes the parts returned: the own mark and its cascade only when their group is among them (a group is never
+  // split, so it is all there or none of it is).
+  const used = split.parts.slice(0, maxParts);
+  const sentTail =
+    tail.length > 0 && used.some((p) => p.actions.includes(tail[0] as PlannedAction));
+  if (!sentTail) {
     ownMark = null;
     cascadeReview = null;
-    kept2.push({ words, id: xId as TopicId, why: "TRUNCATED" });
   }
-  const used = split.parts.slice(0, maxParts);
+  if (more) kept2.push({ words, id: xId as TopicId, why: "TRUNCATED" });
+  else if (ownYes && emptied.get(xId) && !sentTail)
+    kept2.push({ words, id: xId as TopicId, why: "PLAN_AGAIN" });
   const total = used.length;
   const tailSet = new Set(tail);
   const parts = used.map((part, k): SequencePartInput => {

@@ -19,7 +19,7 @@ import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
-import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
+import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, isAddress, lower, type PrincipalId } from "../core/hex.js";
 import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
 import { guardingOf, partGuardOf } from "../files/guardheads.js";
@@ -31,6 +31,7 @@ import { chainStatus, headState } from "../protocol/status.js";
 import {
   type CascadePlan,
   type CascadeReview,
+  type CascadeStop,
   cascadePlan,
   cascadeRoom,
   markStop,
@@ -186,9 +187,14 @@ export async function folderChain(
   };
 }
 
-/** The repair's write: the place's path. */
+/**
+ * The repair's write: the place's path, and `after`, the review of the step this one follows (a client looping
+ * planRepair passes the last one it sent). When what that step wrote is not on the chain at this read, planRepair
+ * refuses (`PREVIOUS_NOT_ON_CHAIN`) instead of planning the same step again.
+ */
 export interface RepairInput {
   path: readonly string[];
+  after?: Pick<FolderRepairReview, "marks" | "cascade">;
 }
 /**
  * What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts; or, where
@@ -213,7 +219,10 @@ export type FolderRepairPlanResult =
       review: FolderRepairReview;
       basis: Basis;
     }
-  /** UNCHANGED: every level already shows the place for you (or is one you hide: `hiddenAbove`). */
+  /**
+   * UNCHANGED: you have data at the place and every level already shows it for you (or is one you hide:
+   * `hiddenAbove`): nothing to mark, and nothing to release (every level above holds the place).
+   */
   | {
       kind: "efs.folderRepairPlan";
       status: "REFUSED";
@@ -231,12 +240,26 @@ export type FolderRepairPlanResult =
     }
   /**
    * NOTHING_TO_REPAIR: you have no live data at the place (entries, tags or marks), so a mark would show an empty
-   * folder, and no walk mark of yours above it is left to take back (none, or the cascade stops at once: data, a pin).
+   * folder; no folder of its chain hides data of yours; and no walk mark of yours on it is left to take back. `stops`
+   * says why: where the cascade stopped at once (`DATA`: data of yours arrived there, a pin, a hide...), or empty
+   * when no level is a walk mark of yours.
    */
   | {
       kind: "efs.folderRepairPlan";
       status: "REFUSED";
       code: "NOTHING_TO_REPAIR";
+      stops: readonly CascadeStop[];
+      basis: Basis;
+    }
+  /**
+   * PREVIOUS_NOT_ON_CHAIN: what `after` wrote is not on the chain at this read (`pending`: those levels): it has not
+   * landed (or was undone). Planning it again would only repeat it; wait for it, or stop.
+   */
+  | {
+      kind: "efs.folderRepairPlan";
+      status: "REFUSED";
+      code: "PREVIOUS_NOT_ON_CHAIN";
+      pending: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
   | { kind: "efs.folderRepairPlan"; status: "TOO_LARGE"; reason: Reason }
@@ -285,9 +308,10 @@ export async function planRepair(
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
   type Seen =
     | { absent: { words: readonly string[]; id: TopicId }[] }
-    | { empty: true }
+    | { empty: readonly CascadeStop[] }
+    | { pending: { words: readonly string[]; id: TopicId }[] }
     | { release: CascadePlan }
-    | { walk: Walk };
+    | { walk: Walk; at: { words: readonly string[]; id: TopicId } };
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
     async (s) => {
@@ -366,19 +390,109 @@ export async function planRepair(
           return badReply("entryCount (more live entries than entries)");
         if (k !== countIdx[1] || TAGS_ARE_DATA_INSIDE) data += BigInt(live);
       }
-      if (data === 0n) {
-        // The release direction: the cascade from the deepest level still a walk mark of 0 (its counts decide).
-        const rc = await readCascade(ctx, s, basis, me, guard.on, [words]);
-        if (!rc.ok) return rc;
-        const start = [...rc.value.levels]
-          .sort((a, b) => b.words.length - a.words.length)
-          .find((l) => markStop(l) === null);
-        if (!start) return { ok: true, value: { empty: true } };
-        const c = cascadePlan(rc.value, { starts: [start.id] }, me);
-        return { ok: true, value: c.actions.length ? { release: c } : { empty: true } };
+      // The chain's marks and counts at the same basis, and the levels the previous step wrote (`after`).
+      const before = [...(input.after?.cascade?.releases ?? []), ...(input.after?.marks ?? [])].map(
+        (m) => m.child,
+      );
+      const rc = await readCascade(ctx, s, basis, me, guard.on, [
+        words,
+        ...before.map((c) => c.words),
+      ]);
+      if (!rc.ok) return rc;
+      const byId = new Map(rc.value.levels.map((l) => [lower(l.id), l]));
+      // The previous step not on the chain yet (not landed, or undone since): planning it again would only repeat it.
+      const pending = before.filter((c) => {
+        const l = byId.get(lower(c.id));
+        if (!l) return true;
+        const wasRelease = input.after?.cascade?.releases.some(
+          (x) => lower(x.child.id) === lower(c.id),
+        );
+        return wasRelease ? markStop(l) === null : !isMarkOf(l.head, l.id);
+      });
+      if (pending.length)
+        return {
+          ok: true,
+          value: { pending: pending.map((c) => ({ words: c.words, id: c.id as TopicId })) },
+        };
+      const chain = ids
+        .map((x) => byId.get(lower(x)))
+        .filter((l): l is (typeof rc.value.levels)[number] => l !== undefined);
+      if (data > 0n) {
+        const w = await walkAt(efs, s, basis, me, t, [words], { guard: guard.on, ctx });
+        return w.ok ? { ok: true, value: { walk: w.value, at: place } } : w;
       }
-      const w = await walkAt(efs, s, basis, me, t, [words], { guard: guard.on, ctx });
-      return w.ok ? { ok: true, value: { walk: w.value } } : w;
+      // The dangerous direction first: data in a folder of the chain that does not show (a level above it, or it,
+      // not a mark of its own place and not one the author hides) is marked before any empty folder is released.
+      let gap = false;
+      let hidden: (typeof chain)[number] | undefined;
+      for (const l of chain) {
+        const st = headState(l.head.state);
+        if (st === "UNRECOGNIZED") break;
+        if (st === "MASKED") break;
+        if (!isMarkOf(l.head, l.id)) gap = true;
+        if (!gap) continue;
+        const { entries, tags, marks } = l.live;
+        if (entries === null || tags === null || marks === null)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason(
+              "NOT_YET_DECIDABLE",
+              "transient",
+              `the counts at /${l.words.join("/")} are not complete: never decided on unknown`,
+            ),
+          };
+        if (entries + marks + (TAGS_ARE_DATA_INSIDE ? tags : 0n) > 0n) hidden = l;
+      }
+      if (hidden) {
+        const w = await walkAt(efs, s, basis, me, t, [hidden.words], { guard: guard.on, ctx });
+        return w.ok
+          ? {
+              ok: true,
+              value: { walk: w.value, at: { words: hidden.words, id: hidden.id as TopicId } },
+            }
+          : w;
+      }
+      // The release direction: the cascade from the deepest level still a walk mark of 0 (its counts decide).
+      // Deeper levels already released (an earlier publication of the same cascade), never marked, or marked
+      // otherwise are stepped past: their marks are counted at their parents. A head state this SDK does not know
+      // is never stepped past: what it counts as is unknown.
+      let start: (typeof chain)[number] | undefined;
+      for (const l of [...chain].reverse()) {
+        const why = markStop(l);
+        if (why === "UNKNOWN_STATE")
+          return {
+            ok: false,
+            retryElsewhere: false,
+            reason: reason(
+              "NOT_YET_DECIDABLE",
+              "after-replan",
+              `/${l.words.join("/")}: a head state this SDK does not know; never a release above it`,
+            ),
+          };
+        if (why === null) {
+          start = l;
+          break;
+        }
+      }
+      if (!start) return { ok: true, value: { empty: [] } };
+      const c = cascadePlan(rc.value, { starts: [start.id] }, me);
+      // Never "nothing to repair" on a count it could not read: an unknown count is unknown.
+      const unknownAt = c.review.stops.find((x) => x.why === "COUNT_UNKNOWN");
+      if (unknownAt)
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason(
+            "NOT_YET_DECIDABLE",
+            "transient",
+            `the counts at /${unknownAt.words.join("/")} are not complete: never a release on unknown`,
+          ),
+        };
+      return {
+        ok: true,
+        value: c.actions.length ? { release: c } : { empty: c.review.stops },
+      };
     },
     o,
   );
@@ -391,10 +505,25 @@ export async function planRepair(
       absent: r.value.absent,
       basis,
     };
+  if ("pending" in r.value)
+    return {
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "PREVIOUS_NOT_ON_CHAIN",
+      pending: r.value.pending,
+      basis,
+    };
   if ("empty" in r.value)
-    return { kind: "efs.folderRepairPlan", status: "REFUSED", code: "NOTHING_TO_REPAIR", basis };
+    return {
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "NOTHING_TO_REPAIR",
+      stops: r.value.empty,
+      basis,
+    };
   if ("release" in r.value) return releasePlan(efs, me, place, r.value.release, o, basis);
   const walk = r.value.walk;
+  const at = r.value.at;
   if (walk.actions.length === 0)
     return {
       kind: "efs.folderRepairPlan",
@@ -464,7 +593,7 @@ export async function planRepair(
     review: {
       kind: "efs.folderRepairReview",
       author: me,
-      place,
+      place: at,
       cascade: null,
       ...walkReview("WALKED", {
         ...walk,
@@ -483,7 +612,10 @@ export async function planRepair(
   };
 }
 
-/** planRepair's release direction: the cascade's releases, deepest first, an ordered series of parts. */
+/**
+ * planRepair's release direction: the cascade's releases, deepest first, as many as one publication holds (one part);
+ * the review's `cascade.continues` names where the next planRepair goes on.
+ */
 async function releasePlan(
   efs: Efs,
   me: PrincipalId,
@@ -505,23 +637,21 @@ async function releasePlan(
     typeNames: gas.typeNames,
     firstWrite: true,
   };
+  // One publication's worth, deepest first, from this fresh read: the rest is the review's `continues`, planned again
+  // from a fresh read after this one lands (so data saved meanwhile stops it there).
   const w = withCascade([], c, 1, cascadeRoom(splitOpts));
-  const split = splitPublications([...w.actions, ...w.follow], splitOpts);
-  if (!split.ok) return { kind: "efs.folderRepairPlan", status: "TOO_LARGE", reason: split.reason };
-  const maxParts = o.maxParts ?? 64;
-  if (split.parts.length > maxParts)
+  if (w.actions.length === 0)
     return {
       kind: "efs.folderRepairPlan",
       status: "TOO_LARGE",
-      reason: {
-        ...reason(
-          "LIMIT_EXCEEDED",
-          "never",
-          `${split.parts.length} publications; the limit is ${maxParts}`,
-        ),
-        parts: { maxParts, partsNeeded: split.parts.length },
-      },
+      reason: reason("TOO_LARGE", "never", "not one release fits a publication"),
     };
+  const split = splitPublications(w.actions, splitOpts);
+  if (!split.ok) return { kind: "efs.folderRepairPlan", status: "TOO_LARGE", reason: split.reason };
+  if (split.parts.length !== 1)
+    throw new EfsFault("INVARIANT", "the repair's releases are one group: one publication", {
+      details: { parts: split.parts.length },
+    });
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
     const effects: EffectView[] = part.actions.map((a) => ({

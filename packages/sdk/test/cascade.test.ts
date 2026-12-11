@@ -59,6 +59,7 @@ describe("cascadeSteps", () => {
     ).toEqual({
       releases: [C],
       stops: [{ id: B, why: "DATA" }],
+      continues: [],
     });
     // The same entry at /a/b removed too: /a/b is empty after the publication.
     expect(
@@ -76,6 +77,7 @@ describe("cascadeSteps", () => {
     expect(cascadeSteps([a, b, c], { starts: [C] })).toEqual({
       releases: [],
       stops: [{ id: C, why: "DATA" }],
+      continues: [],
     });
   });
 
@@ -89,12 +91,13 @@ describe("cascadeSteps", () => {
     const u = { ...b, live: { entries: 0n, tags: null, marks: 1n } };
     expect(
       cascadeSteps([a, u, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
-    ).toEqual({ releases: [C], stops: [{ id: B, why: "COUNT_UNKNOWN" }] });
+    ).toEqual({ releases: [C], stops: [{ id: B, why: "COUNT_UNKNOWN" }], continues: [] });
     // Fewer live marks than this plan releases (an unpin under a count that says none): unknown, never released.
     const a0 = { ...a, live: { entries: 0n, tags: 0n, marks: 0n } };
     expect(cascadeSteps([a0], { starts: [A], removed: new Map([[A, { marks: 1 }]]) })).toEqual({
       releases: [],
       stops: [{ id: A, why: "COUNT_UNKNOWN" }],
+      continues: [],
     });
     expect(cascadeSteps([a0], { starts: [A], removed: new Map([[A, { tags: 1 }]]) }).stops).toEqual(
       [{ id: A, why: "COUNT_UNKNOWN" }],
@@ -132,7 +135,7 @@ describe("cascadeSteps", () => {
         removed: new Map([[C, { entries: 1 }]]),
         placed: new Set([A]),
       }),
-    ).toEqual({ releases: [C, B], stops: [{ id: A, why: "DATA_PLACED" }] });
+    ).toEqual({ releases: [C, B], stops: [{ id: A, why: "DATA_PLACED" }], continues: [] });
   });
 
   it("sibling chains are decided once at a shared parent, whatever the input order", () => {
@@ -156,7 +159,7 @@ describe("cascadeSteps", () => {
     // Only one emptied: /a/b keeps the other mark.
     expect(
       cascadeSteps([a, b2, c, d], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
-    ).toEqual({ releases: [C], stops: [{ id: B, why: "DATA" }] });
+    ).toEqual({ releases: [C], stops: [{ id: B, why: "DATA" }], continues: [] });
   });
 
   it("a level not reached is not decided (a stale mark above an untouched place stays)", () => {
@@ -169,6 +172,7 @@ describe("cascadeSteps", () => {
     expect(cascadeSteps([], { starts: [ROOT_PLACE] })).toEqual({
       releases: [],
       stops: [{ id: ROOT_PLACE, why: "ROOT" }],
+      continues: [],
     });
     // Unpin of /a/b with /a otherwise empty: the start is /a, the removed mark is /a/b's.
     expect(
@@ -203,13 +207,18 @@ describe("withCascade: the decision heads share the publication's read-set room"
   // Two stops: a shallow one (1 word) and a deep one (3 words).
   const plan: CascadePlan = {
     actions: [act(W("c1"))],
-    parents: [W("bb")],
     decisions: [head(W("e1")), head(W("e3"))],
     decided: [
       { words: ["a"], id: W("f1"), position: W("e1") },
       { words: ["a", "b", "c"], id: W("f3"), position: W("e3") },
     ],
-    review: { releases: [], stops: [], unguarded: [] },
+    review: {
+      releases: [],
+      stops: [],
+      continues: [],
+      remaining: { releases: 0, steps: 0 },
+      unguarded: [],
+    },
     snapshots: new Map(),
   };
 
@@ -236,7 +245,7 @@ describe("withCascade: the decision heads share the publication's read-set room"
   });
 });
 
-describe("the cascade's releases as an ordered series: the deepest in the removal's group, the rest after it", () => {
+describe("the cascade's releases in one publication: the deepest that fit in the group, the rest continue later", () => {
   // /a/b/c/d, every level a walk mark (0) and nothing else: removing d's last entry releases d, c, b, a.
   const chain = [
     level({ id: A, parent: ROOT_PLACE, words: ["a"], live: { entries: 0n, tags: 0n, marks: 1n } }),
@@ -262,22 +271,40 @@ describe("the cascade's releases as an ordered series: the deepest in the remova
     expected: W("02"),
     term: "twoWords" as never,
   });
-  /** The cascade as a plan; a stop's decision head at position `p<id>`. */
-  const planOf = (levels: CascadeLevel[]): CascadePlan => {
-    const s = cascadeSteps(levels, own);
+  /** The cascade as a plan (at most `max` releases); a stop's decision head at position `<id>`. */
+  const planOf = (levels: CascadeLevel[], max = Number.POSITIVE_INFINITY): CascadePlan => {
+    const s = cascadeSteps(levels, own, true, max);
     const byId = new Map(levels.map((l) => [l.id, l]));
     const heads = s.stops.filter((x) => x.why === "PINNED");
     return {
       actions: s.releases.map(rel),
-      parents: s.releases.map((x) => byId.get(x)?.parent as Hex),
       decisions: heads.map((x) => headAt(x.id)),
       decided: heads.map((x) => ({ words: byId.get(x.id)?.words ?? [], id: x.id, position: x.id })),
-      review: { releases: [], stops: [], unguarded: [] },
+      review: {
+        releases: [],
+        stops: [],
+        continues: s.continues.map((id) => ({ words: byId.get(id)?.words ?? [], id })),
+        remaining: { releases: 0, steps: 0 },
+        unguarded: [],
+      },
       snapshots: new Map(),
+      fewer: (m) => planOf(levels, m),
     };
   };
+  const continuing = (r: { review: { continues: readonly { id: Hex }[] } }) =>
+    r.review.continues.map((x) => x.id);
 
-  it("what fits rides in the group (deepest first); the rest follow in order, in no group", () => {
+  it("cascadeSteps past maxReleases: the next level is left to continue, its parent never reached", () => {
+    expect(cascadeSteps(chain, own, true, 2)).toEqual({
+      releases: [D, C],
+      stops: [],
+      continues: [B],
+    });
+    expect(cascadeSteps(chain, own, true, 0)).toEqual({ releases: [], stops: [], continues: [D] });
+    expect(cascadeSteps(chain, own).continues).toEqual([]);
+  });
+
+  it("what fits rides in the group (deepest first); the rest is named to continue, never stored", () => {
     const fits = (g: readonly PlannedAction[]) => g.length <= 3;
     const r = withCascade([rel(W("c0"))], planOf(chain), 1, { positions: 128, fits });
     expect(r.actions.map((a) => [a.action.role, a.group])).toEqual([
@@ -285,41 +312,48 @@ describe("the cascade's releases as an ordered series: the deepest in the remova
       [D, 1],
       [C, 1],
     ]);
-    expect(r.follow.map((a) => [a.action.role, a.group])).toEqual([
-      [B, undefined],
-      [A, undefined],
-    ]);
-    // Everything fits: nothing follows.
-    expect(withCascade([rel(W("c0"))], planOf(chain), 1, { positions: 128 }).follow).toEqual([]);
+    expect(continuing(r)).toEqual([B]);
+    expect(r.plan.review.continues).toEqual(r.review.continues);
+    // Everything fits: nothing continues.
+    expect(continuing(withCascade([rel(W("c0"))], planOf(chain), 1, { positions: 128 }))).toEqual(
+      [],
+    );
     // The read set's positions cut the same way (each release writes one head): room 2 = the removal and one.
     const p = withCascade([rel(W("c0"))], planOf(chain), 1, { positions: 2 });
     expect(p.actions.map((a) => a.action.role)).toEqual([W("c0"), D]);
-    expect(p.follow.map((a) => a.action.role)).toEqual([C, B, A]);
-    // Nothing fits beside the removal: every release follows; the removal is never dropped.
+    expect(continuing(p)).toEqual([C]);
+    // Nothing fits beside the removal: the removal alone, the cascade continues from d; never dropped.
     const none = withCascade([rel(W("c0"))], planOf(chain), 1, {
       positions: 128,
       fits: (g) => g.length <= 1,
     });
     expect(none.actions.map((a) => a.action.role)).toEqual([W("c0")]);
-    expect(none.follow.map((a) => a.action.role)).toEqual([D, C, B, A]);
+    expect(continuing(none)).toEqual([D]);
   });
 
-  it("a decision head rides with the last release below its level: in the part that relies on it", () => {
-    // a pinned: the cascade releases d, c, b and stops at a.
+  it("a stop the cut never reaches carries no decision head; one it reaches rides on the group's final action", () => {
+    // a pinned: the whole cascade releases d, c, b and stops at a.
     const pinned = chain.map((l) => (l.id === A ? { ...l, head: { ...l.head, strength: 1 } } : l));
-    const late = withCascade([rel(W("c0"))], planOf(pinned), 1, {
+    const cut = withCascade([rel(W("c0"))], planOf(pinned), 1, {
       positions: 128,
       fits: (g) => g.length <= 2,
     });
-    expect(late.follow.map((a) => [a.action.role, a.guard?.map((g) => g.position)])).toEqual([
-      [C, undefined],
-      [B, [A]],
-    ]);
-    expect(late.actions.flatMap((a) => a.guard ?? [])).toEqual([]);
-    expect(late.review.unguarded).toEqual([]);
-    // All in the group: the head rides on its final action, as before.
+    expect(cut.actions.map((a) => a.action.role)).toEqual([W("c0"), D]);
+    expect(continuing(cut)).toEqual([C]);
+    expect(cut.actions.flatMap((a) => a.guard ?? [])).toEqual([]);
+    expect(cut.review.unguarded).toEqual([]);
+    // All in the group: the head rides on its final action.
     const all = withCascade([rel(W("c0"))], planOf(pinned), 1, { positions: 128 });
-    expect(all.follow).toEqual([]);
+    expect(continuing(all)).toEqual([]);
     expect(all.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([A]);
+  });
+
+  it("the decision heads never push a release out: they are cut first (named unguarded), the releases kept", () => {
+    const pinned = chain.map((l) => (l.id === A ? { ...l, head: { ...l.head, strength: 1 } } : l));
+    // Room for the removal and three releases, not a fourth position for a's head.
+    const r = withCascade([rel(W("c0"))], planOf(pinned), 1, { positions: 4 });
+    expect(r.actions.map((a) => a.action.role)).toEqual([W("c0"), D, C, B]);
+    expect(continuing(r)).toEqual([]);
+    expect(r.review.unguarded.map((u) => u.id)).toEqual([A]);
   });
 });

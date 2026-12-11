@@ -619,6 +619,10 @@ async function plan(
     firstWrite: true,
   };
   let cascade: CascadeReview | undefined;
+  // The statements without the cascade, and its review with every release left to continue: a plan that needs more
+  // than one publication carries no release (planRepair takes them from a fresh read once it lands).
+  const plain = [...planned];
+  let bare: CascadeReview | null = null;
   if (act === "unmark" && statements[0]?.after === null) {
     const up = levels[X]?.parent as Hex;
     const c = await cascadeAt(
@@ -631,14 +635,20 @@ async function plan(
       o,
     );
     if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };
+    if (c.value.actions.length) bare = c.value.fewer?.(0).review ?? null;
     const withC = withCascade(planned, c.value, 1, cascadeRoom(splitOpts));
     cascade = withC.review;
-    // The series' later releases follow the group, deepest first (the split packs them into the following parts).
-    planned.splice(0, planned.length, ...withC.actions, ...withC.follow);
+    // What has no room is the review's `continues` (planRepair finishes it from a fresh read).
+    planned.splice(0, planned.length, ...withC.actions);
   }
 
   // ---- parts: registration first, then the marks top down (the folder's own last)
-  const split = splitPublications([...registration, ...planned], splitOpts);
+  let split = splitPublications([...registration, ...planned], splitOpts);
+  if (bare && split.ok && split.parts.length > 1) {
+    planned.splice(0, planned.length, ...plain);
+    cascade = bare;
+    split = splitPublications([...registration, ...planned], splitOpts);
+  }
   if (!split.ok) return { kind: "efs.folderMarkPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
