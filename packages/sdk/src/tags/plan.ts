@@ -47,7 +47,7 @@ import {
 import { checkedGasSetup, type GasOpts } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { checkStableWord, FOLD_RULE, foldLoaded, foldReady, foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
@@ -58,7 +58,6 @@ import {
   neverBoundHead,
 } from "../protocol/status.js";
 import {
-  checkWord,
   denyAction,
   homeId,
   numberOf,
@@ -73,6 +72,15 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
+import { foldTyped } from "./typed.js";
+import {
+  readTypedLabels,
+  type TypedLabelReview,
+  type TypedLabelSeen,
+  typedLabelActions,
+  typedLabelsOf,
+  typedPartUnits,
+} from "./typedlabels.js";
 
 /** Where a statement is made: a topic by its words (registered as needed), or a home (an address; no record). */
 export type TagPlace = readonly string[] | { kind: "home"; address: Address };
@@ -132,15 +140,24 @@ export interface TagStatementReview {
 export interface TagReview {
   kind: "efs.tagReview";
   author: PrincipalId;
-  /** The place: a topic (its words and id) or a home (its address and id). */
+  /**
+   * The place: a topic (its words and id) or a home (its address and id). `typed`: what was typed, one per word,
+   * present only when a word differs from its stored (folded) form ("École" for école).
+   */
   place:
-    | { kind: "topic"; words: readonly string[]; id: TopicId }
+    | { kind: "topic"; words: readonly string[]; id: TopicId; typed?: readonly string[] }
     | { kind: "home"; address: Address; id: Hex };
   /** The topics this save registers (each missing prefix, root first), with their ids. */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   /** Records the save publishes (word pages and path records). */
   records: number;
   statements: readonly TagStatementReview[];
+  /**
+   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, with `write: true` when
+   * the save writes it as the word page's `und` label (a text/1 record when new, and the label), `false` when your
+   * `und` label there is that text already. Empty when every word was typed as stored.
+   */
+  typedLabels: readonly TypedLabelReview[];
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -252,15 +269,18 @@ export function foldedBy(fold: FoldStep | undefined, adds: boolean, place: unkno
   return out;
 }
 
-/** The place's id, its words (topics), every prefix's id root first, and the proper ancestors. */
-/** @internal A place from words (checked after the fold, with every prefix's id) or a home. */
+/**
+ * @internal A place from words or a home. Each typed word is folded by `fold` (default foldWord) and checked against
+ * the chain's grammar (foldTyped: MISUSE naming the rule and the character only for text that cannot be a word); the
+ * place carries the words stored and, when any differs, what was typed (`typed`, one per word). A write that adds a
+ * statement also refuses a word the active fold would change (only a caller's own fold makes one: `not-own-fold`).
+ */
 export function placeOf(
   t: TopicTypes,
   p: TagPlace,
   fold: FoldStep | undefined,
-  /** A write that adds a statement: refuse a word that isn't stable until the fold rule is ruled (checkStableWord). */
   adds = false,
-): { place: TagReview["place"]; words: string[]; ids: TopicId[] } {
+): { place: TagReview["place"]; words: string[]; typed: string[]; ids: TopicId[] } {
   if (!Array.isArray(p)) {
     const home = p as { kind: "home"; address: Address };
     if (home?.kind !== "home")
@@ -268,36 +288,26 @@ export function placeOf(
     return {
       place: { kind: "home", address: home.address, id: homeId(home.address) },
       words: [],
+      typed: [],
       ids: [],
     };
   }
   if (p.length === 0) throw misuse("a topic is at least one word");
-  const step = fold ?? foldWord;
-  const words = (p as readonly string[]).map((typed, i) => {
-    const f = step(typed);
-    if (!f.ok) throw misuse(`word ${i} does not fold (${f.rule})`, { index: i, rule: f.rule });
-    const w = f.word;
-    const c = checkWord(w);
-    if (!c.ok)
-      throw misuse(`word ${i} is not a word the chain admits (code ${c.code}: ${c.rule})`, {
-        index: i,
-        code: c.code,
-        rule: c.rule,
-      });
-    if (adds) {
-      const st = checkStableWord(w);
-      if (!st.ok)
-        throw misuse(
-          st.check === "not-folded"
-            ? `word ${i} is not its own fold (${FOLD_RULE}): "${w}"`
-            : `word ${i} can't be used until the tag text rule is chosen (${st.check}): "${w}"`,
-          { index: i, code: "UNSTABLE", rule: "unstable-until-ruled", check: st.check },
-        );
-    }
-    return w;
-  });
+  const folded = (p as readonly unknown[]).map((typed, i) => foldTyped(typed, i, fold, adds));
+  const words = folded.map((f) => f.word);
+  const typed = folded.map((f) => f.typed);
   const ids = pathIds(t, words);
-  return { place: { kind: "topic", words, id: ids[ids.length - 1] as TopicId }, words, ids };
+  return {
+    place: {
+      kind: "topic",
+      words,
+      id: ids[ids.length - 1] as TopicId,
+      ...(typed.some((x, i) => x !== words[i]) ? { typed } : {}),
+    },
+    words,
+    typed,
+    ids,
+  };
 }
 
 /** @internal */
@@ -395,7 +405,9 @@ async function plan(
     const why = ready ? await foldLoaded(ready) : null;
     if (why) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: why };
   }
-  const { place, words, ids } = placeOf(t, input.topic, o.fold, mode !== "untag");
+  const { place, words, typed, ids } = placeOf(t, input.topic, o.fold, mode !== "untag");
+  // The typed forms this save keeps (PM ruling B): a word typed other than it is stored gets its und label.
+  const typedLabels = mode === "untag" ? [] : typedLabelsOf(t, words, typed);
   const placeId = place.id;
   // Every word's page, so a tag on an existing topic republishes nothing.
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
@@ -426,6 +438,7 @@ async function plan(
     /** With a guard: each statement's expected snapshot of your head (guardheads.ts), by statement. */
     snapshots: Snapshot[];
     statements: bigint[];
+    typedSeen: TypedLabelSeen;
     mineBelow: bigint[];
     sharedBelow: bigint[];
   };
@@ -582,6 +595,9 @@ async function plan(
         if (!c.ok || chainStatus(c.value[0].status) !== "PRESENT") return 0n;
         return fn === "placeCount" ? BigInt(c.value[3]) : BigInt(c.value[2]);
       };
+      // The writer's own und label at each typed word's page, at the same block.
+      const typedSeen = await readTypedLabels(s, basis, ctx, me, typedLabels, guard.on);
+      if (!typedSeen.ok) return typedSeen;
       return {
         ok: true,
         value: {
@@ -589,6 +605,7 @@ async function plan(
           created,
           heads,
           snapshots,
+          typedSeen: typedSeen.value,
           statements: authorIdx.map((k) => counted(k, "authorCount")),
           mineBelow: mineIdx.map((k) => counted(k, "entryCount")),
           sharedBelow: sharedIdx.map((k) => counted(k, "placeCount")),
@@ -754,6 +771,14 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
+  // The typed forms, after the statements: each its text record (when new) and its bind, in one publication.
+  const kept = typedLabelActions(t, me, typedLabels, seen.typedSeen, {
+    firstGroup: (extra.publish?.length ?? 0) + 1,
+    published: new Set([...publishing.keys()].filter((id) => !seen.present.has(id))),
+    guarded: guard.on,
+  });
+  const typedSet = new Set(kept.actions);
+  const typedByPage = new Map(kept.review.map((r) => [r.page, r]));
   // Each published record sits just before its statement (one unit); the registration runs first, as ever.
   const all = [
     ...registration,
@@ -761,6 +786,7 @@ async function plan(
       const p = a.group === undefined ? undefined : published.find((r) => r.group === a.group);
       return p ? [p, a] : [a];
     }),
+    ...kept.actions,
   ];
   const split = splitPublications(all, {
     model: gas.model,
@@ -791,27 +817,35 @@ async function plan(
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
     const pubSet = new Set(published);
-    const stmts = part.actions.filter((a) => !regSet.has(a) && !pubSet.has(a));
-    const effects: EffectView[] = stmts.length
-      ? stmts.map((a) => ({
-          code,
-          args: {
-            topic: placeId,
-            thing: a.action.role,
-            ...(n !== null ? { number: String(n) } : {}),
-            part: String(k + 1),
-            parts: String(total),
-            stage: "finish",
-          },
-          text: `${mode === "untag" ? "Untag" : mode === "deny" ? "Not this" : "Tag"} in ${place.kind === "topic" ? `/${words.join("/")}` : place.address}`,
-        }))
-      : [
-          {
-            code: "tags.register",
-            args: { topic: placeId, part: String(k + 1), parts: String(total), stage: "register" },
-            text: `Register /${words.join("/")}`,
-          },
-        ];
+    const stmts = part.actions.filter((a) => !regSet.has(a) && !pubSet.has(a) && !typedSet.has(a));
+    const typedUnits = typedPartUnits(part.actions, typedSet, typedByPage, k + 1, total);
+    const stmtEffects: EffectView[] = stmts.map((a) => ({
+      code,
+      args: {
+        topic: placeId,
+        thing: a.action.role,
+        ...(n !== null ? { number: String(n) } : {}),
+        part: String(k + 1),
+        parts: String(total),
+        stage: "finish",
+      },
+      text: `${mode === "untag" ? "Untag" : mode === "deny" ? "Not this" : "Tag"} in ${place.kind === "topic" ? `/${words.join("/")}` : place.address}`,
+    }));
+    const effects: EffectView[] =
+      stmtEffects.length || typedUnits.effects.length
+        ? [...stmtEffects, ...typedUnits.effects]
+        : [
+            {
+              code: "tags.register",
+              args: {
+                topic: placeId,
+                part: String(k + 1),
+                parts: String(total),
+                stage: "register",
+              },
+              text: `Register /${words.join("/")}`,
+            },
+          ];
     // Units: the registration this part carries is one run, and each statement is one. A re-split never cuts a
     // statement from the registration before it, and keeps the order.
     const units: PartUnit[] = [];
@@ -831,6 +865,7 @@ async function plan(
         actions: stmts[j]?.group !== undefined ? 2 : 1,
         effect: effects[j] as EffectView,
       });
+    units.push(...typedUnits.units);
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
@@ -853,6 +888,7 @@ async function plan(
     newTopics,
     records: registration.length,
     statements: reviews,
+    typedLabels: kept.review,
     parts: total,
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },

@@ -43,8 +43,8 @@ import {
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
-import type { FoldStep, PlaceRef } from "../names/links.js";
+import { foldLoaded, foldReady } from "../names/fold.js";
+import type { PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -98,6 +98,15 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
+import { foldTyped } from "./typed.js";
+import {
+  readTypedLabels,
+  type TypedLabelReview,
+  type TypedLabelSeen,
+  typedLabelActions,
+  typedLabelsOf,
+  typedPartUnits,
+} from "./typedlabels.js";
 
 /**
  * A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). The tag as typed
@@ -141,8 +150,8 @@ export interface TopicStatementReview {
   /** label: the language (lowercased) and the text (absent with remove). */
   lang?: string;
   text?: string;
-  /** same / broader: the other topic. */
-  other?: { words: readonly string[]; id: TopicId };
+  /** same / broader: the other topic (`typed`: what was typed, when a word differs from its stored form). */
+  other?: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
   /** true: a RELEASE of your statement (back to "said nothing"). */
   remove: boolean;
   /** Your statement there before: its state and target (label: the text record id), or null. */
@@ -150,6 +159,11 @@ export interface TopicStatementReview {
   /** The topics this save registers, root first, and the records it publishes (those, plus a new text record). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
+  /**
+   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, `write: true` when the
+   * save writes it as the word page's `und` label, `false` when your `und` label there is that text already.
+   */
+  typedLabels: readonly TypedLabelReview[];
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -236,6 +250,11 @@ export interface PropertyReview {
   /** The topics this save registers, root first (a subject given by words), and the records it publishes. */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
+  /**
+   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, `write: true` when the
+   * save writes it as the word page's `und` label, `false` when your `und` label there is that text already.
+   */
+  typedLabels: readonly TypedLabelReview[];
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -333,6 +352,7 @@ export async function planProperty(
       before: c.before,
       newTopics: c.newTopics,
       records: c.records,
+      typedLabels: c.typedLabels,
       parts: c.parts,
       prompts: c.prompts,
       gas: c.gas,
@@ -373,8 +393,8 @@ export function planBroader(
 /** What to publish at a place (planSetting): exactly one of `value`, `release` or `block`. */
 export interface SettingInput {
   /**
-   * Where: a path of folded words (as loadConfig, loadView and lensAt read it; MISUSE for a word that is not its own
-   * fold) or an address (`{ kind: "address", address, words: [] }`).
+   * Where: a path (its words as typed: each is folded, as every planner folds, and the review says so) or an address
+   * (`{ kind: "address", address, words: [] }`). loadConfig, loadView and lensAt read the folded path.
    */
   place: PlaceRef;
   /**
@@ -398,7 +418,8 @@ export interface SettingReview {
   action: "publish" | "release" | "block";
   /** Says, in words, that the statement is published: public, and permanent. */
   notice: string;
-  place: PlaceRef;
+  /** The place, its words folded; `typed`: what was typed, one per word, when a word differs from its stored form. */
+  place: PlaceRef & { typed?: readonly string[] };
   placeId: Hex;
   key: string;
   keyId: Hex;
@@ -410,6 +431,11 @@ export interface SettingReview {
   /** The topics this registers first, root first (a path's missing word pages and path records). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
+  /**
+   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, `write: true` when the
+   * save writes it as the word page's `und` label, `false` when your `und` label there is that text already.
+   */
+  typedLabels: readonly TypedLabelReview[];
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -446,14 +472,6 @@ const KEY_VALUE: Readonly<Record<string, "file" | "address">> = {
 };
 const SETTING_NOTICE =
   "Published on the chain: public, and permanent. A later statement replaces it or takes it back; nothing erases it.";
-/** A word as the readers take it: already its own fold (placeRefId hashes the words as given). */
-const asFolded: FoldStep = (w) => {
-  const f = foldWord(w);
-  return f.ok && f.word === w
-    ? f
-    : { ok: false, rule: "not folded: pass the folded word, as loadConfig reads the place" };
-};
-
 /**
  * Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement
  * back (`release`), or block (`block`). A path's missing topics are registered first, as the entry planners do; a
@@ -481,15 +499,31 @@ export async function planSetting(
     throw misuse("planSetting: a label: key is a topic's label; write it with planLabel");
   // A settings key is exact bytes (kept byte for byte, PM 2026-12-10): hashed as given, never folded.
   const keyId = settingKeyId(input.key);
-  placesUp(input.place); // the place's own checks: a path's words, or an address with no words below it
-  const place = input.place;
-  const topic: TagPlace =
-    place.kind === "address" ? { kind: "home", address: place.address } : place.words;
   {
-    const ready = foldReady(undefined, topic);
+    const words = (input.place as { words?: unknown } | null)?.words;
+    const ready = foldReady(undefined, Array.isArray(words) ? words : []);
     const why = ready ? await foldLoaded(ready) : null;
     if (why) return { kind: "efs.settingPlan", status: "UNKNOWN", reason: why };
   }
+  // A path's typed words are folded and said so (PM ruling A): the review's place is the folded one, with `typed`.
+  const given = input.place;
+  const folded =
+    given?.kind === "path" && Array.isArray(given.words)
+      ? given.words.map((w, i) => foldTyped(w, i, undefined, true))
+      : null;
+  const place: PlaceRef = folded
+    ? { kind: "path", words: folded.map((f) => f.word) }
+    : (given as PlaceRef);
+  placesUp(place); // the place's own checks: a path's words, or an address with no words below it
+  const typedWords = folded?.some((f) => f.typed !== f.word)
+    ? folded.map((f) => f.typed)
+    : undefined;
+  const topic: TagPlace =
+    place.kind === "address"
+      ? { kind: "home", address: place.address }
+      : folded
+        ? folded.map((f) => f.typed)
+        : place.words;
   const verb = verbs[0] ? "state" : verbs[1] ? "remove" : "block";
   let value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
   if (place.kind === "address" && input.key === COMMUNITY_KEY)
@@ -514,7 +548,7 @@ export async function planSetting(
     writer,
     { purpose: "setting", topic, key: input.key, keyId, value },
     verb,
-    { ...o, fold: asFolded },
+    o,
   );
   if (r.status === "REFUSED") {
     if (r.code === "SUBJECT_ABSENT")
@@ -536,7 +570,7 @@ export async function planSetting(
       author: c.author,
       action: verb === "state" ? "publish" : verb === "remove" ? "release" : "block",
       notice: SETTING_NOTICE,
-      place,
+      place: typedWords ? { ...place, typed: typedWords } : place,
       placeId: c.subject.id,
       key: input.key,
       keyId,
@@ -546,6 +580,7 @@ export async function planSetting(
       before: c.before,
       newTopics: c.newTopics,
       records: c.records,
+      typedLabels: c.typedLabels,
       parts: c.parts,
       prompts: c.prompts,
       gas: c.gas,
@@ -597,10 +632,11 @@ type Core = {
   subject: PropertySubjectView;
   /** The word the statement states (absent for a removal or a block). */
   target?: Hex;
-  other?: { words: readonly string[]; id: TopicId };
+  other?: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
   before: { state: "BOUND" | "MASKED"; target: Hex } | null;
   newTopics: { words: readonly string[]; id: TopicId }[];
   records: number;
+  typedLabels: TypedLabelReview[];
   parts: number;
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
@@ -648,6 +684,7 @@ async function statementPlan(
     before: c.before,
     newTopics: c.newTopics,
     records: c.records,
+    typedLabels: c.typedLabels,
     parts: c.parts,
     prompts: c.prompts,
     gas: c.gas,
@@ -689,8 +726,18 @@ async function plan(
     spec.purpose === "property" && (spec.topic as { kind?: unknown }).kind === "thing"
       ? (spec.topic as ThingSubject)
       : undefined;
-  const subject: { place: PropertySubjectView; words: string[]; ids: TopicId[] } = thing
-    ? { place: { kind: "thing", ref: thing.ref, id: thing.thing }, words: [], ids: [] }
+  const subject: {
+    place: PropertySubjectView;
+    words: string[];
+    typed: string[];
+    ids: TopicId[];
+  } = thing
+    ? {
+        place: { kind: "thing", ref: thing.ref, id: thing.thing },
+        words: [],
+        typed: [],
+        ids: [],
+      }
     : placeOf(t, spec.topic as TagPlace, o.fold, !remove);
   const other =
     spec.purpose === "property" || spec.purpose === "setting"
@@ -721,6 +768,15 @@ async function plan(
   // its creator.
   const value = spec.purpose === "setting" || spec.purpose === "property" ? spec.value : undefined;
   const position = lower(positionKey(purpose, subjectId, role));
+  // The typed forms this save keeps (PM ruling B): both ends' words typed other than they are stored. Not for a
+  // removal, and never over the statement itself (a label the caller asks for at a word's und: the caller's text).
+  const typedLabels = remove
+    ? []
+    : typedLabelsOf(
+        t,
+        [...subject.words, ...(other?.words ?? [])],
+        [...subject.typed, ...(other?.typed ?? [])],
+      );
   // Both ends' chains of topics, root first, each id once: the registration order.
   const chains = [subject, ...(other ? [other] : [])];
   const topics: { words: string[]; id: Hex; pageOf: Hex; parent: Hex | null }[] = [];
@@ -765,6 +821,7 @@ async function plan(
     snapshot?: Snapshot;
     created?: boolean;
     subjectCreated?: boolean;
+    typedSeen: TypedLabelSeen;
   }>(
     efs._internal.pool,
     async (s: Session) => {
@@ -861,11 +918,15 @@ async function plan(
         if (!cr.ok) return cr;
         subjectCreated = cr.value !== null;
       }
+      // The writer's own und label at each typed word's page, at the same block.
+      const typedSeen = await readTypedLabels(s, basis, ctx, me, typedLabels, guard.on);
+      if (!typedSeen.ok) return typedSeen;
       return {
         ok: true,
         value: {
           present,
           head,
+          typedSeen: typedSeen.value,
           ...(snapshot ? { snapshot } : {}),
           ...(created !== undefined ? { created } : {}),
           ...(subjectCreated !== undefined ? { subjectCreated } : {}),
@@ -875,7 +936,7 @@ async function plan(
     o,
   );
   if (!r.ok) return { status: "UNKNOWN", reason: r.reason, basis };
-  const { present, head, snapshot, created, subjectCreated } = r.value;
+  const { present, head, snapshot, created, subjectCreated, typedSeen } = r.value;
   const state = headState(head.state);
   const before = state === "BOUND" || state === "MASKED" ? { state, target: head.target } : null;
   const refused = (
@@ -976,7 +1037,7 @@ async function plan(
             : `restore${P}`;
   if (guard.on && !snapshot)
     throw new EfsFault("INVARIANT", "a head this plan writes was not read for its guard");
-  actions.push({
+  const main: PlannedAction = {
     action: statement,
     body: "0x",
     firstStatement: first,
@@ -985,7 +1046,19 @@ async function plan(
     ...(snapshot
       ? { guard: [guardHead(me, position, snapshot, writtenTerm(statement.kind, head))] }
       : {}),
+  };
+  actions.push(main);
+  // The typed forms, after the statement: each its text record (when new) and its bind, in one publication.
+  const kept = typedLabelActions(t, me, typedLabels, typedSeen, {
+    firstGroup: 1,
+    skip: new Set([position]),
+    published: new Set(textId && !present.has(lower(textId)) ? [lower(textId)] : []),
+    guarded: guard.on,
   });
+  actions.push(...kept.actions);
+  records += kept.records;
+  const typedSet = new Set(kept.actions);
+  const typedByPage = new Map(kept.review.map((x) => [x.page, x]));
 
   // ---- parts
   const g = await checkedGasSetup(efs, o);
@@ -1051,8 +1124,9 @@ async function plan(
               : `${subjectText} is narrower than ${otherText}`;
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
-    const finishes = part.actions.includes(actions[actions.length - 1] as PlannedAction);
-    const effects: EffectView[] = [
+    const finishes = part.actions.includes(main);
+    const typedUnits = typedPartUnits(part.actions, typedSet, typedByPage, k + 1, total);
+    const shown: EffectView[] = [
       finishes && spec.purpose === "setting"
         ? {
             code: "settings.setting",
@@ -1112,6 +1186,9 @@ async function plan(
                     : `Register ${subjectText}${otherText ? ` and ${otherText}` : ""}`,
               },
     ];
+    // A part that carries only typed forms shows them alone; any other shows its own effect, then theirs.
+    const own = finishes || part.actions.some((a) => !typedSet.has(a));
+    const effects: EffectView[] = [...(own ? shown : []), ...typedUnits.effects];
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
@@ -1126,10 +1203,21 @@ async function plan(
     author: me,
     subject: subject.place,
     ...(remove || verb === "block" ? {} : { target: lower(target as Hex) }),
-    ...(other ? { other: { words: other.words, id: otherId as TopicId } } : {}),
+    ...(other
+      ? {
+          other: {
+            words: other.words,
+            id: otherId as TopicId,
+            ...(other.place.kind === "topic" && other.place.typed
+              ? { typed: other.place.typed }
+              : {}),
+          },
+        }
+      : {}),
     before,
     newTopics,
     records,
+    typedLabels: kept.review,
     parts: total,
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },

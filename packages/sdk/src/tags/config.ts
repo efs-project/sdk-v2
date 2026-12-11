@@ -51,13 +51,14 @@ import type { Ctx, Evidence } from "../files/bytes.js";
 import { decodePrincipal, principalProbe } from "../files/folders.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { isAcceptedSuggestion, type PlaceRef } from "../names/links.js";
+import { type FoldStep, isAcceptedSuggestion, type PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { COMMUNITY_KEY, MAINTAINER_KEY, settingKeyId, VIEW_KEY } from "./keyform.js";
 import { badReply, callOf, decoded } from "./plan.js";
-import { checkWord, homeId, pathIds, topicTypesOf } from "./topics.js";
+import { homeId, pathIds, topicTypesOf } from "./topics.js";
+import { foldTyped } from "./typed.js";
 
 // The settings keys live with the key form (keyform.ts), which takes them verbatim in every mode.
 export { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "./keyform.js";
@@ -72,6 +73,8 @@ export { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "./keyfor
 export type ReadOrder = "nearest" | "author";
 
 /** @internal A place checked: a path's folded words, or an address with no words below it. MISUSE otherwise. */
+/** A PlaceRef's words are folded already: taken as given, then checked. */
+const asGiven: FoldStep = (w) => ({ ok: true, word: w });
 function checkPlace(place: PlaceRef): void {
   if (place === null || typeof place !== "object" || !Array.isArray(place.words))
     throw misuse("a place is { kind: 'path', words } or { kind: 'address', address, words }");
@@ -85,10 +88,9 @@ function checkPlace(place: PlaceRef): void {
   }
   if (place.kind !== "path") throw misuse("a place is a path or an address path");
   if (place.words.length === 0) throw misuse("a path has at least one word");
-  for (const [i, w] of place.words.entries()) {
-    const c = checkWord(w);
-    if (!c.ok) throw misuse(`word ${i} is not a folded word the chain admits (code ${c.code})`);
-  }
+  // Folded words, as given (a PlaceRef's words are its stored words): a word the chain refuses is MISUSE naming the
+  // rule and the character (foldTyped's details), before any request.
+  for (const [i, w] of place.words.entries()) foldTyped(w, i, asGiven);
 }
 
 /**

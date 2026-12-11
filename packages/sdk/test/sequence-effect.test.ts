@@ -210,6 +210,27 @@ describe("sequenceEffect for tag saves", () => {
     expect(sequenceEffect([part(reg)])).toEqual({ kind: "tags.register", topics: [TOPIC] });
   });
 
+  it("a typed form the save keeps (tags.typed) rides with its statements, never the save's kind", () => {
+    const typed = fx("tags.typed", {
+      subject: OTHER,
+      word: "cars",
+      record: A,
+      part: "2",
+      parts: "2",
+    });
+    expect(sequenceEffect([part(reg), part(tag("tags.tag", A, "0"), typed)])).toEqual({
+      kind: "tags.tag",
+      topic: TOPIC,
+      number: 0,
+      targets: [A],
+    });
+    // A part of only typed forms: still the tag.
+    expect(sequenceEffect([part(tag("tags.tag", A, "0")), part(typed)])).toMatchObject({
+      kind: "tags.tag",
+    });
+    expect(sequenceEffect([part(typed)])).toBeUndefined();
+  });
+
   it("labels, same as and broader name their subject and the rest", () => {
     const fin = { part: "1", parts: "1", stage: "finish" };
     expect(

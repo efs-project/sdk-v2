@@ -266,3 +266,6 @@ export {
   untagAction,
   wordPageId,
 } from "./topics.js";
+export type { TypedWordRefusal } from "./typed.js";
+export type { TypedLabelReview } from "./typedlabels.js";
+export { TYPED_EFFECT, TYPED_LANG } from "./typedlabels.js";

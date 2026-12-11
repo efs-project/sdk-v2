@@ -3442,6 +3442,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicPath` | function | A topic's words, root first, read from its path records, at any depth (the chain has no cap). |
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
+| `TYPED_EFFECT` | const | The effect code of a typed form a save keeps (args: `subject` the word's page, `word`, `record` the text). |
+| `TYPED_LANG` | const | The language a typed form is stored under (BCP 47 "undetermined"). |
 | `unmarkAction` | const | The author says nothing about `child` in `parent` any more (RELEASE). |
 | `untagAction` | function | Back to "said nothing": a TAG RELEASE of your own statement. |
 | `VIEW_KEY` | const | A place's view (efs-view/1): data, read through a Lens by loadView. |
@@ -3579,6 +3581,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type | The one view left (S2, PM 2026-12-11): "raw", every row, no Lens, no rule. |
+| `TypedLabelReview` | interface | What a plan does about a typed form, for the person to read: the word, what was typed, the word's page and the text record. |
+| `TypedWordRefusal` | interface | What a typed-word refusal carries in `details` (MISUSE): `index`, the word's place in the path; `rule`, the fold's refusal (`bidi-control`, `invisible`, `tag-character`, …), the chain's word rule (`code` 1–14, as checkWord), or `not-own-fold` (`code` "NOT_OWN_FOLD": a caller's own fold made a word the active fold changes); `char`, the character the rule is about when it is about one (its place among the code points of `typed` for a fold refusal, of `word` for a grammar refusal, and the code point). |
 | `UnreadableText` | type | Why a listed text could not be shown. |
 | `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |

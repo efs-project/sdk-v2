@@ -46,7 +46,7 @@ import {
 } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
-import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
@@ -72,6 +72,7 @@ import {
   topicTypesOf,
   wordPageId,
 } from "./topics.js";
+import { foldTyped } from "./typed.js";
 
 /** A place: a topic by its words or its id, or a home (an address). */
 export type TopicPlace =
@@ -359,12 +360,9 @@ export function placeId(
 ): { id: Hex; topic: boolean; at?: { words: readonly string[] } | { address: string } } {
   if (Array.isArray(p)) {
     const t = topicTypesOf(efs.deployment);
-    const step = fold ?? foldWord;
-    const words = (p as readonly string[]).map((typed, i) => {
-      const f = step(typed);
-      if (!f.ok) throw misuse(`word ${i} does not fold (${f.rule})`, { index: i });
-      return f.word;
-    });
+    // Text that cannot be a word after the fold is refused here, naming the rule and the character (PM ruling C):
+    // never an id no write can make, read as an empty page.
+    const words = (p as readonly unknown[]).map((typed, i) => foldTyped(typed, i, fold).word);
     return { id: pathId(t, words), topic: true, at: { words } };
   }
   const q = p as { kind: string; id?: Hex; address?: Address };
@@ -1890,9 +1888,12 @@ export function wordPage(
     return foldLoaded(ready).then((why) =>
       why ? lookupUnknown<PlaceCountRow>(why) : wordPage(efs, word, o),
     );
-  const f = (o.fold ?? foldWord)(word);
-  if (!f.ok) throw misuse(`the word does not fold (${f.rule})`);
-  const w = f.word;
+  let w: string;
+  try {
+    w = foldTyped(word, 0, o.fold).word;
+  } catch (e) {
+    return Promise.reject(e); // a promise, as every read: a word that cannot be one rejects (MISUSE), never throws
+  }
   const t = topicTypesOf(efs.deployment);
   const page = wordPageId(t, w);
   return paged<PlaceCountRow, RawCount>(efs, "wordPage", page, o, async (s, basis, ctx, rows) => {
