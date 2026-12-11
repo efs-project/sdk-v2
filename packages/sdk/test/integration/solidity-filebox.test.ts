@@ -54,6 +54,10 @@ const SOLIDITY = join(import.meta.dirname, "../../../solidity");
 let work: string;
 let abi: Abi;
 let box: Address;
+// Names this box alone uses: the integration suite shares one chain, and other files publish "hello.txt" and
+// "note.txt", so a "new name" assertion on a shared name is false on a full run.
+let HELLO: string;
+let NOTE: string;
 let P: PrincipalId;
 const home = (): HomeRef => ({ kind: "home", address: box });
 
@@ -150,6 +154,8 @@ beforeAll(async () => {
   if (!receipt.contractAddress) throw new Error("FileBox was not deployed");
   box = receipt.contractAddress.toLowerCase() as Address;
   P = contractPrincipal(deployment.realmOrigin, box);
+  HELLO = `hello-${box.slice(2, 10)}.txt`;
+  NOTE = `note-${box.slice(2, 10)}.txt`;
 });
 
 afterAll(() => {
@@ -166,23 +172,23 @@ describe("@efs/solidity FileBox on a fixture chain", () => {
 
   it("save creates the file; @efs/sdk and the contract's own load read the same bytes", async () => {
     const hello = text("hello from a contract\n");
-    const before = await nameOccurrences("hello.txt");
+    const before = await nameOccurrences(HELLO);
     expect(before).toBe(0n);
-    expect((await save("hello.txt", hello)).status).toBe("success");
+    expect((await save(HELLO, hello)).status).toBe("success");
     // the name was new, so the box published its files-name/3 record once
-    expect(await nameOccurrences("hello.txt")).toBe(1n);
+    expect(await nameOccurrences(HELLO)).toBe(1n);
 
-    const r = await sdkRead("hello.txt");
+    const r = await sdkRead(HELLO);
     expect(r.bytes).toEqual(hello);
     expect(r.path.chain).toHaveLength(1);
     expect(r.path.chain[0]?.author).toBe(P);
-    expect(await load("hello.txt")).toEqual([true, hello]);
+    expect(await load(HELLO)).toEqual([true, hello]);
 
     // the home lists it, and its owner is the box's contract principal
     const page = await listFolder(efs, home(), { lens: [P] });
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.folder).toMatchObject({ kind: "home", address: box, owner: P });
-    expect(page.rows.map((row) => row.name)).toContain("hello.txt");
+    expect(page.rows.map((row) => row.name)).toContain(HELLO);
   });
 
   it("binary bytes at an odd length round-trip both ways", async () => {
@@ -193,22 +199,22 @@ describe("@efs/solidity FileBox on a fixture chain", () => {
   });
 
   it("a second save edits the file: a new revision, read back both ways", async () => {
-    expect(await readPath(efs, ["note.txt"], { from: home(), lens: [P] })).toMatchObject({
+    expect(await readPath(efs, [NOTE], { from: home(), lens: [P] })).toMatchObject({
       stage: "path",
       status: "ABSENT_PROVEN",
     });
-    expect((await save("note.txt", text("one"))).status).toBe("success");
-    const r1 = await sdkRead("note.txt");
-    expect((await save("note.txt", text("two, longer than the first"))).status).toBe("success");
-    const r2 = await sdkRead("note.txt");
+    expect((await save(NOTE, text("one"))).status).toBe("success");
+    const r1 = await sdkRead(NOTE);
+    expect((await save(NOTE, text("two, longer than the first"))).status).toBe("success");
+    const r2 = await sdkRead(NOTE);
     expect(r2.bytes).toEqual(text("two, longer than the first"));
     expect(r2.file.file).toBe(r1.file.file);
     expect(r2.file.revision).not.toBe(r1.file.revision);
     expect(r2.file.parent).toBe(r1.file.revision); // a files-child/1 edit of the first revision
     expect(r2.file.author).toBe(P);
-    expect(await load("note.txt")).toEqual([true, text("two, longer than the first")]);
+    expect(await load(NOTE)).toEqual([true, text("two, longer than the first")]);
     // an edit publishes no name record
-    expect(await nameOccurrences("note.txt")).toBe(1n);
+    expect(await nameOccurrences(NOTE)).toBe(1n);
     // the box created two files so far plus this one; the edit created none
     expect(await pub.readContract({ address: box, abi, functionName: "created" })).toBe(3n);
   });
