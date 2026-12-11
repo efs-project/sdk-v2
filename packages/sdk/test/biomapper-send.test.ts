@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MIT
+// One plain call sent through the app's wallet (PM follow-up from #49): sendVote and sendTestAllow share
+// integrations/biomapper/send.ts, which asks the wallet its chain and account, sends, and reads the receipt on the
+// plan's chain until `waitMs` runs out. COMMITTED and REVERTED from a receipt, SUBMITTED with none in the wait,
+// AMBIGUOUS when the wallet may have sent it, NOT_SENT when it surely did not. No chain here: a fake endpoint answers
+// the receipt reads, a fake wallet the rest. The same calls run on the fixture chain in test/integration/biomapper-*.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { createEfs } from "../src/client.ts";
+import type { Address, Hex } from "../src/core/hex.ts";
+import { sendPlainCall } from "../src/integrations/biomapper/send.ts";
+import { sendTestAllow, type TestAllowPlan } from "../src/integrations/biomapper/testing/allow.ts";
+import { sendVote, type VotePlan } from "../src/integrations/biomapper/vote.ts";
+
+const VOTER = "0x1111111111111111111111111111111111111111" as Address;
+const OTHER = "0x2222222222222222222222222222222222222222" as Address;
+const TO = "0x00000000000000000000000000000000000c0de0" as Address;
+const TX = `0x${"d".repeat(64)}` as Hex;
+const MINED = { status: "0x1", blockNumber: "0x11", gasUsed: "0xa000" };
+const FAILED = { status: "0x0", blockNumber: "0x12", gasUsed: "0xb000" };
+
+type Answer = object | null | "error";
+
+/** An Efs on chain 31337 whose one endpoint answers receipt reads from `receipts` in turn (the last one repeats). */
+function endpoint(receipts: Answer[] = [MINED]) {
+  const deployment = {
+    ...JSON.parse(
+      readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
+    ),
+    chainId: 31337,
+  };
+  const reads: unknown[][] = [];
+  const answer = (m: { id: number; method: string; params: unknown[] }) => {
+    const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
+    const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
+    if (m.method === "eth_chainId") return ok("0x7a69");
+    if (m.method === "eth_getTransactionReceipt") {
+      reads.push(m.params);
+      const a = receipts[Math.min(reads.length - 1, receipts.length - 1)];
+      return a === "error" ? no : ok(a);
+    }
+    return no;
+  };
+  const fetch = async (_url: string, init: { body?: string }) => {
+    const body = JSON.parse(init.body ?? "null");
+    const out = Array.isArray(body) ? body.map(answer) : answer(body);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => null },
+      text: async () => JSON.stringify(out),
+      json: async () => out,
+      arrayBuffer: async () => new TextEncoder().encode(JSON.stringify(out)).buffer,
+    };
+  };
+  return {
+    efs: createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch: fetch as never }),
+    reads,
+  };
+}
+
+/** An EIP-1193 wallet on `chainId` for `account`. `send` answers eth_sendTransaction: a value, or an error thrown. */
+function wallet(
+  o: { account?: Address; chainId?: number; send?: () => unknown; accounts?: () => unknown } = {},
+) {
+  const asked: string[] = [];
+  const sent: unknown[] = [];
+  return {
+    asked,
+    sent,
+    request: async ({ method, params }: { method: string; params?: unknown }) => {
+      asked.push(method);
+      if (method === "eth_chainId") return `0x${(o.chainId ?? 31337).toString(16)}`;
+      if (method === "eth_accounts") return o.accounts ? o.accounts() : [o.account ?? VOTER];
+      if (method === "eth_sendTransaction") {
+        sent.push(params);
+        return o.send ? o.send() : TX.toUpperCase().replace("0X", "0x");
+      }
+      throw new Error(method);
+    },
+  };
+}
+
+const fields = {
+  chainId: 31337,
+  account: VOTER,
+  to: TO,
+  data: "0xabcdef01" as Hex,
+  gas: 0xd200n,
+  maxFeePerGas: 3_000_000_000n,
+  maxPriorityFeePerGas: 1_000_000_000n,
+};
+const votePlan: VotePlan = {
+  kind: "biomapper.vote",
+  action: "vote",
+  ...fields,
+  pollId: `0x${"a".repeat(64)}` as Hex,
+  choice: 1,
+};
+const allowPlan: TestAllowPlan = {
+  kind: "biomapper.testAllow",
+  ...fields,
+  allows: VOTER,
+  scope: `0x${"e".repeat(64)}` as Hex,
+};
+const rejected = () => {
+  throw Object.assign(new Error("User rejected the request."), { code: 4001 });
+};
+const hungUp = () => {
+  throw new Error("socket hang up");
+};
+
+describe("sendPlainCall: the one send both biomapper calls share", () => {
+  it("COMMITTED: the receipt's block and gas, the hash lowercased; the wallet asked for exactly the plan's call", async () => {
+    const { efs, reads } = endpoint([MINED]);
+    const w = wallet();
+    expect(await sendPlainCall(efs, w, fields, "sendX", { pollMs: 1 })).toEqual({
+      status: "COMMITTED",
+      txHash: TX,
+      blockNumber: 0x11n,
+      gasUsed: 0xa000n,
+    });
+    expect(w.asked).toEqual(["eth_chainId", "eth_accounts", "eth_sendTransaction"]);
+    expect(w.sent).toEqual([
+      [
+        {
+          from: VOTER,
+          to: TO,
+          data: "0xabcdef01",
+          value: "0x0",
+          gas: "0xd200",
+          maxFeePerGas: "0xb2d05e00",
+          maxPriorityFeePerGas: "0x3b9aca00",
+        },
+      ],
+    ]);
+    expect(reads).toEqual([[TX]]);
+  });
+
+  it("REVERTED: a receipt whose status is not 0x1, with its block and no gas", async () => {
+    const { efs } = endpoint([FAILED]);
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1 })).toEqual({
+      status: "REVERTED",
+      txHash: TX,
+      blockNumber: 0x12n,
+    });
+  });
+
+  it("waits through reads with no receipt and failed reads, then takes the receipt that comes", async () => {
+    const { efs, reads } = endpoint([null, "error", null, FAILED]);
+    expect(
+      await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1, waitMs: 10_000 }),
+    ).toEqual({ status: "REVERTED", txHash: TX, blockNumber: 0x12n });
+    expect(reads).toHaveLength(4);
+  });
+
+  it("SUBMITTED: no receipt within waitMs, whether the reads answer none or fail", async () => {
+    for (const none of [null, "error"] as const) {
+      const { efs, reads } = endpoint([none]);
+      expect(
+        await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 5, waitMs: 30 }),
+      ).toEqual({ status: "SUBMITTED", txHash: TX });
+      expect(reads.length).toBeGreaterThan(1);
+    }
+    const { efs, reads } = endpoint([null]);
+    expect(await sendPlainCall(efs, wallet(), fields, "sendX", { waitMs: 0 })).toEqual({
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("AMBIGUOUS: the wallet's send failed without saying it was refused, or answered no hash; no receipt is read", async () => {
+    const lost = endpoint();
+    expect(
+      await sendPlainCall(lost.efs, wallet({ send: hungUp }), fields, "sendX", { pollMs: 1 }),
+    ).toEqual({
+      status: "AMBIGUOUS",
+      reason: expect.objectContaining({ code: "RESPONSE_LOST", detail: "socket hang up" }),
+    });
+    expect(lost.reads).toEqual([]);
+    for (const answer of ["0x1234", undefined, `0x${"g".repeat(64)}`]) {
+      const odd = endpoint();
+      expect(await sendPlainCall(odd.efs, wallet({ send: () => answer }), fields, "sendX")).toEqual(
+        {
+          status: "AMBIGUOUS",
+          reason: expect.objectContaining({
+            code: "RPC_ERROR",
+            detail: "the wallet answered no transaction hash",
+          }),
+        },
+      );
+      expect(odd.reads).toEqual([]);
+    }
+  });
+
+  it("NOT_SENT: refused by the user, a wallet on another chain or account (asked nothing), or one that can't say", async () => {
+    const { efs, reads } = endpoint();
+    expect(await sendPlainCall(efs, wallet({ send: rejected }), fields, "sendX")).toEqual({
+      status: "NOT_SENT",
+      reason: expect.objectContaining({ code: "USER_REJECTED" }),
+    });
+    for (const w of [wallet({ account: OTHER }), wallet({ chainId: 5 })]) {
+      expect(await sendPlainCall(efs, w, fields, "sendX")).toEqual({
+        status: "NOT_SENT",
+        reason: expect.objectContaining({ code: "WALLET_MISMATCH" }),
+      });
+      expect(w.sent).toEqual([]);
+    }
+    const mute = wallet({ accounts: hungUp });
+    expect(await sendPlainCall(efs, mute, fields, "sendX")).toEqual({
+      status: "NOT_SENT",
+      reason: expect.objectContaining({
+        code: "RPC_UNAVAILABLE",
+        detail: "the wallet did not say its chain and account: socket hang up",
+      }),
+    });
+    expect(mute.sent).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+
+  it("a plan for another chain without a reader for it: MISUSE naming the entry, the wallet asked nothing", async () => {
+    const { efs } = endpoint();
+    const w = wallet({ chainId: 5 });
+    await expect(
+      sendPlainCall(efs, w, { ...fields, chainId: 5 }, "sendX", {}),
+    ).rejects.toMatchObject({ code: "MISUSE", message: expect.stringContaining("sendX:") });
+    expect(w.asked).toEqual([]);
+  });
+});
+
+// The two public sends, pinned result by result: the same outcomes under their own kind, nothing added or dropped.
+const callers = [
+  {
+    name: "sendVote",
+    kind: "biomapper.voteSend",
+    send: (efs: ReturnType<typeof endpoint>["efs"], w: ReturnType<typeof wallet>, o = {}) =>
+      sendVote(efs, w, votePlan, o),
+    misuse: (efs: ReturnType<typeof endpoint>["efs"]) =>
+      sendVote(efs, wallet(), allowPlan as never),
+    words: "plan must be a planned vote (planVote or planRetract)",
+    other: (efs: ReturnType<typeof endpoint>["efs"]) =>
+      sendVote(efs, wallet(), { ...votePlan, chainId: 5 }),
+  },
+  {
+    name: "sendTestAllow",
+    kind: "biomapper.testAllowSend",
+    send: (efs: ReturnType<typeof endpoint>["efs"], w: ReturnType<typeof wallet>, o = {}) =>
+      sendTestAllow(efs, w, allowPlan, o),
+    misuse: (efs: ReturnType<typeof endpoint>["efs"]) =>
+      sendTestAllow(efs, wallet(), votePlan as never),
+    words: "sendTestAllow: plan must be a planned allow (planTestAllow)",
+    other: (efs: ReturnType<typeof endpoint>["efs"]) =>
+      sendTestAllow(efs, wallet(), { ...allowPlan, chainId: 5 }),
+  },
+] as const;
+
+describe.each(callers)("$name: the shared send under its own kind", (c) => {
+  it("COMMITTED, REVERTED and SUBMITTED, exactly", async () => {
+    expect(await c.send(endpoint([MINED]).efs, wallet(), { pollMs: 1 })).toEqual({
+      kind: c.kind,
+      status: "COMMITTED",
+      txHash: TX,
+      blockNumber: 0x11n,
+      gasUsed: 0xa000n,
+    });
+    expect(await c.send(endpoint([FAILED]).efs, wallet(), { pollMs: 1 })).toEqual({
+      kind: c.kind,
+      status: "REVERTED",
+      txHash: TX,
+      blockNumber: 0x12n,
+    });
+    expect(await c.send(endpoint([null]).efs, wallet(), { pollMs: 1, waitMs: 5 })).toEqual({
+      kind: c.kind,
+      status: "SUBMITTED",
+      txHash: TX,
+    });
+  });
+
+  it("AMBIGUOUS and NOT_SENT, exactly", async () => {
+    const { efs } = endpoint();
+    expect(await c.send(efs, wallet({ send: hungUp }))).toEqual({
+      kind: c.kind,
+      status: "AMBIGUOUS",
+      reason: expect.objectContaining({ code: "RESPONSE_LOST" }),
+    });
+    expect(await c.send(efs, wallet({ send: () => "0x12" }))).toEqual({
+      kind: c.kind,
+      status: "AMBIGUOUS",
+      reason: expect.objectContaining({ code: "RPC_ERROR" }),
+    });
+    expect(await c.send(efs, wallet({ send: rejected }))).toEqual({
+      kind: c.kind,
+      status: "NOT_SENT",
+      reason: expect.objectContaining({ code: "USER_REJECTED" }),
+    });
+    expect(await c.send(efs, wallet({ account: OTHER }))).toEqual({
+      kind: c.kind,
+      status: "NOT_SENT",
+      reason: expect.objectContaining({ code: "WALLET_MISMATCH" }),
+    });
+  });
+
+  it("MISUSE for another plan, and for another chain without a reader, in its own words", async () => {
+    const { efs } = endpoint();
+    await expect(c.misuse(efs)).rejects.toMatchObject({ code: "MISUSE", message: c.words });
+    await expect(c.other(efs)).rejects.toMatchObject({
+      code: "MISUSE",
+      message: expect.stringContaining(`${c.name}: the poll is counted on chain 5`),
+    });
+  });
+});

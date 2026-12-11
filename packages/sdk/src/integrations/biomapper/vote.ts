@@ -9,20 +9,21 @@
 // chain and account. A vote is not journaled: a page should not send twice while one is in flight (a second vote for
 // the same choice reverts, its fee spent). Nothing is retried on its own.
 import { decodeErrorResult, decodeFunctionResult, encodeFunctionData } from "viem";
-import { classifyWalletError, feesOf, TIP_CEILING, walletMismatch } from "../../actions/send.js";
+import { feesOf, TIP_CEILING } from "../../actions/send.js";
 import { callsAt } from "../../chain/basis.js";
 import { type Basis, onEndpoint } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, isAddress, lower, quantityOf } from "../../core/hex.js";
-import { setTimer } from "../../core/platform.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { gatedPollAbi } from "./abi.js";
 import { KNOWN_COUNTERS } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
+import type { PollChoice } from "./poll.js";
 import { pollTuple } from "./result.js";
+import { sendPlainCall } from "./send.js";
 
 /** The gas limit asked for: the estimate and a fifth more (a vote's cost moves a little with the counts it rewrites). */
 const HEADROOM_NUM = 6n;
@@ -54,8 +55,8 @@ export interface VoteReview {
   /** The chain the vote is sent on (the poll's count chain), with its name where this SDK lists it. */
   countChain: CountChain;
   question: string;
-  /** For a vote: the choice, its label and the revision it stands for. */
-  choice?: { index: number; label: string; target: Hex };
+  /** For a vote: the choice, its label and the revision it stands for (absent for a text-only choice). */
+  choice?: { index: number; label: string; target?: Hex };
   /** The account's vote before this one (null: none). */
   previous: { index: number; label: string } | null;
   account: Address;
@@ -361,13 +362,14 @@ async function planCall(
   const fixedFee = side.fixedFeeAt(got.baseFee);
   const fees = feesOf({ baseFee: got.baseFee, priority: got.priority, fixed: fixedFee });
   const choices = poll.poll.choices;
+  const c = choice === undefined ? undefined : (choices[choice] as PollChoice);
   const picked =
-    choice === undefined
+    choice === undefined || c === undefined
       ? undefined
       : {
           index: choice,
-          label: (choices[choice] as { label: string }).label,
-          target: (choices[choice] as { target: Hex }).target,
+          label: c.label,
+          ...(c.target !== undefined ? { target: c.target } : {}),
         };
   const previous =
     got.previous === null
@@ -418,8 +420,6 @@ async function planCall(
   return { kind, status: "PLANNED", plan, review, basis, evidence };
 }
 
-const wait = (ms: number) => new Promise<void>((res) => setTimer(res, ms));
-
 /**
  * Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the
  * endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without
@@ -431,92 +431,7 @@ export async function sendVote(
   plan: VotePlan,
   o: CallOpts & { waitMs?: number; pollMs?: number; count?: CountReader } = {},
 ): Promise<VoteSendResult> {
-  const kind = "biomapper.voteSend" as const;
   if (plan?.kind !== "biomapper.vote")
     throw misuse("plan must be a planned vote (planVote or planRetract)");
-  const side = sideOf(efs, plan.chainId, o.count, "sendVote");
-  let chainId: number;
-  let accounts: string[];
-  try {
-    chainId = Number(BigInt(String(await wallet.request({ method: "eth_chainId" }))));
-    accounts = ((await wallet.request({ method: "eth_accounts" })) as unknown[]).map((a) =>
-      String(a).toLowerCase(),
-    );
-  } catch (e) {
-    return {
-      kind,
-      status: "NOT_SENT",
-      reason: reason(
-        "RPC_UNAVAILABLE",
-        "transient",
-        `the wallet did not say its chain and account: ${String((e as Error)?.message ?? e)}`,
-      ),
-    };
-  }
-  const mismatch = walletMismatch(plan, chainId, accounts);
-  if (mismatch) return { kind, status: "NOT_SENT", reason: mismatch };
-  let txHash: Hex;
-  try {
-    txHash = String(
-      await wallet.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: plan.account,
-            to: plan.to,
-            data: plan.data,
-            value: "0x0",
-            gas: `0x${plan.gas.toString(16)}`,
-            maxFeePerGas: `0x${plan.maxFeePerGas.toString(16)}`,
-            maxPriorityFeePerGas: `0x${plan.maxPriorityFeePerGas.toString(16)}`,
-          },
-        ],
-      }),
-    ).toLowerCase() as Hex;
-  } catch (e) {
-    const how = classifyWalletError(e, "eth_sendTransaction", plan.gas);
-    return "notSent" in how
-      ? { kind, status: "NOT_SENT", reason: how.notSent }
-      : { kind, status: "AMBIGUOUS", reason: how.ambiguous };
-  }
-  if (!/^0x[0-9a-f]{64}$/.test(txHash))
-    return {
-      kind,
-      status: "AMBIGUOUS",
-      reason: reason("RPC_ERROR", "transient", "the wallet answered no transaction hash"),
-    };
-  const deadline = Date.now() + (o.waitMs ?? 120_000);
-  for (;;) {
-    const got = await onEndpoint(
-      side.pool,
-      async (s) => {
-        const out = await s.request("eth_getTransactionReceipt", [txHash]);
-        return out.ok
-          ? {
-              ok: true as const,
-              value: out.result as {
-                status?: string;
-                blockNumber?: string;
-                gasUsed?: string;
-              } | null,
-            }
-          : { ok: false as const, retryElsewhere: true, reason: out.reason };
-      },
-      o,
-    );
-    if (got.ok && got.value) {
-      const blockNumber = quantityOf(got.value.blockNumber) ?? 0n;
-      return got.value.status === "0x1"
-        ? {
-            kind,
-            status: "COMMITTED",
-            txHash,
-            blockNumber,
-            gasUsed: quantityOf(got.value.gasUsed) ?? 0n,
-          }
-        : { kind, status: "REVERTED", txHash, blockNumber };
-    }
-    if (Date.now() >= deadline) return { kind, status: "SUBMITTED", txHash };
-    await wait(o.pollMs ?? 1_000);
-  }
+  return { kind: "biomapper.voteSend", ...(await sendPlainCall(efs, wallet, plan, "sendVote", o)) };
 }
