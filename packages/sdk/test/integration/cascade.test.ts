@@ -113,22 +113,45 @@ function seriesShape(parts: readonly unknown[]) {
     if (named.length) expect(named).toHaveLength(marks.length);
   }
 }
+type CascadeLike = {
+  continues: readonly { words: readonly string[] }[];
+  remaining: { releases: number; steps: number | null };
+} | null;
+/** Every level of `words` shows in its parent for ann (her Lens). */
+async function pathShows(words: readonly string[]): Promise<boolean> {
+  for (let k = 0; k < words.length; k++)
+    if (!(await shown(A, words.slice(0, k))).has(words[k] as string)) return false;
+  return true;
+}
 /**
- * Finish a cascade that continues: planRepair at each level it names, again and again from fresh reads, one
- * publication each, until nothing is left (UNCHANGED or NOTHING_TO_REPAIR). Returns the repairs sent.
+ * Finish a cascade that continues, the way a client does: planRepair at each level it names, each step from a fresh
+ * read and one publication, passing the step before (`after`), until nothing continues. Every step's review says how
+ * much is left; the last says none. Bounded: a loop that does not end fails. Returns the steps sent.
  */
-async function finish(c: { continues: readonly { words: readonly string[] }[] }): Promise<number> {
-  const todo = c.continues.map((x) => [...x.words]);
+async function finish(
+  c: NonNullable<CascadeLike>,
+  after: Parameters<typeof planRepair>[2]["after"] = {
+    marks: [],
+    cascade: c as NonNullable<Parameters<typeof planRepair>[2]["after"]>["cascade"],
+  },
+): Promise<number> {
+  const todo = c.continues.map((x) => ({ words: [...x.words], after }));
   let sent = 0;
-  while (todo.length) {
-    const words = todo.shift() as string[];
-    const r = await planRepair(efs, wa, { path: words });
-    if (r.status === "REFUSED") continue;
+  for (let guard = 0; todo.length; guard++) {
+    if (guard > 100) throw new Error("planRepair did not end");
+    const { words, after: prev } = todo.shift() as (typeof todo)[number];
+    const r = await planRepair(efs, wa, { path: words, ...(prev ? { after: prev } : {}) });
+    if (r.status === "REFUSED" && r.code === "NOTHING_TO_REPAIR") continue;
     if (r.status !== "PLANNED") throw new Error(toJson(r));
     expect(r.parts).toHaveLength(1);
+    const rc = r.review.cascade;
+    if (rc) {
+      if (rc.continues.length) expect(rc.remaining.releases).toBeGreaterThan(0);
+      else expect(rc.remaining).toEqual({ releases: 0, steps: 0 });
+    }
     expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
     sent++;
-    for (const x of r.review.cascade?.continues ?? []) todo.push([...x.words]);
+    for (const x of rc?.continues ?? []) todo.push({ words: [...x.words], after: r.review });
   }
   return sent;
 }
@@ -194,51 +217,73 @@ describe("the cascade on removal (fixture)", () => {
     expect((await shown(A, [])).has("cr1")).toBe(false);
   });
 
-  it("a path deeper than one publication's room: the releases are an ordered series of parts, deepest first; it lands, every level released", async () => {
+  it("a path deeper than one publication's room: one publication with the deepest releases, the rest continues; planRepair from fresh reads finishes it, never the same step twice", async () => {
     // 72 levels: more releases than one publication holds (64 actions, 64 binds), and depth never refuses.
     const deep = Array.from({ length: 72 }, (_, k) => `ctd${k}`);
     await file(wa, deep, "deep.txt");
-    const p = await planned(
+    const p = planned(
       await planRemoveEntries(efs, wa, {
         entries: [{ folder: path(...deep), name: "deep.txt" }],
       }),
     );
+    // One publication: the removal and the deepest releases in its group. Nothing is stored for later.
+    expect(p.parts).toHaveLength(1);
     const c = p.review.cascade as NonNullable<typeof p.review.cascade>;
-    expect(released(c)).toEqual(deep.map((_, k) => deep.slice(0, deep.length - k).join("/")));
-    expect(stops(c)).toEqual([["", "ROOT"]]);
-    expect(p.parts.length).toBeGreaterThan(1);
-    // The removal rides in the first part with the deepest releases; the later parts hold releases only, in order.
-    const actionsOf = p.parts as unknown as { actions: ActionData[] }[];
-    const roles = actionsOf.map((x) =>
-      x.actions
-        .filter((a) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase())
-        .map((a) => a.role),
+    const n = released(c).length;
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThan(72);
+    expect(released(c)).toEqual(
+      deep.map((_, k) => deep.slice(0, deep.length - k).join("/")).slice(0, n),
     );
-    expect(roles.flat()).toEqual(deep.map((_, k) => id(deep.slice(0, deep.length - k))));
-    expect(
-      actionsOf
-        .slice(1)
-        .every((x) =>
-          x.actions.every(
-            (a) => a.kind === ACTION.RELEASE && a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
-          ),
-        ),
-    ).toBe(true);
+    const cont = deep.slice(0, 72 - n);
+    expect(c.continues.map((x) => x.words.join("/"))).toEqual([cont.join("/")]);
+    expect(stops(c)).toEqual([]);
+    // How much is left, as this read sees it: the person approves each step, so they are told before the first.
+    expect(c.remaining.releases).toBe(72 - n);
+    expect(c.remaining.steps).toBeGreaterThanOrEqual(1);
     expect(sequenceEffect(p.parts)).toMatchObject({ kind: "files.remove" });
     seriesShape(p.parts);
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    // The next step, from a fresh read: one publication. Planned again before it is sent, with `after`, it is refused
+    // (PREVIOUS_NOT_ON_CHAIN), never the same step planned forever.
+    const first = planned(
+      await planRepair(efs, wa, { path: cont, after: { marks: [], cascade: c } }),
+    );
+    expect(first.parts).toHaveLength(1);
+    const fc = first.review.cascade as NonNullable<typeof first.review.cascade>;
+    expect(released(fc)[0]).toBe(cont.join("/"));
+    expect(await planRepair(efs, wa, { path: cont, after: first.review })).toMatchObject({
+      status: "REFUSED",
+      code: "PREVIOUS_NOT_ON_CHAIN",
+      pending: fc.releases.map((x) => ({ words: x.child.words, id: x.child.id })),
+    });
+    expect((await wa.runSequence(first.parts)).state).toBe("COMPLETE");
+    const steps = 1 + (await finish(fc, first.review));
+    expect(steps).toBeLessThanOrEqual(c.remaining.steps as number);
     const after = await folderChain(efs, deep, { me: ann.address });
     if (after.status !== "PRESENT") throw new Error(toJson(after));
     expect(after.levels.every((l) => l.mine === "released")).toBe(true);
     expect((await shown(A, [])).has("ctd0")).toBe(false);
+    // Nothing left: NOTHING_TO_REPAIR, no walk mark to start from.
+    expect(await planRepair(efs, wa, { path: deep })).toMatchObject({
+      status: "REFUSED",
+      code: "NOTHING_TO_REPAIR",
+      stops: [],
+    });
   }, 300_000);
 
-  it("every other cascade at 72 levels plans as a series and lands, every level released: untag, unpin, remove-mine", async () => {
+  it("every other cascade at 72 levels plans one publication and continues; planRepair finishes it, every level released: untag, unpin, remove-mine", async () => {
     const chainOf = (w: string) => Array.from({ length: 72 }, (_, k) => `${w}${k}`);
     const allReleased = async (words: readonly string[]) => {
       const c = await folderChain(efs, words, { me: ann.address });
       if (c.status !== "PRESENT") throw new Error(toJson(c));
       expect(c.levels.map((l) => l.mine)).toEqual(words.map(() => "released"));
+    };
+    const continuing = (c: unknown) => {
+      const x = c as NonNullable<CascadeLike>;
+      expect(x.continues.length).toBe(1);
+      expect(x.remaining.releases).toBeGreaterThan(0);
+      return x;
     };
     // untag of the last tag at a 72-level topic (its tag save walked every level).
     const tw = chainOf("cdt");
@@ -251,71 +296,75 @@ describe("the cascade on removal (fixture)", () => {
     const u = planned(
       await planUntag(efs, wa, { topic: tw, targets: [{ kind: "address", address: ben.address }] }),
     );
-    expect(u.parts.length).toBeGreaterThan(1);
-    expect(released(u.review.cascade as never)).toHaveLength(72);
+    expect(u.parts).toHaveLength(1);
+    const uc = continuing(u.review.cascade);
     expect(sequenceEffect(u.parts)).toMatchObject({ kind: "tags.untag" });
     seriesShape(u.parts);
     expect((await wa.runSequence(u.parts)).state).toBe("COMPLETE");
+    await finish(uc);
     await allReleased(tw);
     // unpin of a 72-level New folder: its own release, then the cascade from its parent.
     const pw = chainOf("cdp");
     await run(wa, planNewFolder(efs, wa, { path: pw }));
     const q = planned(await planFolderMark(efs, wa, { path: pw, act: "unmark" }));
-    expect(q.parts.length).toBeGreaterThan(1);
-    expect(released(q.review.cascade as never)).toHaveLength(71);
+    expect(q.parts).toHaveLength(1);
+    const qc = continuing(q.review.cascade);
     seriesShape(q.parts);
     expect((await wa.runSequence(q.parts)).state).toBe("COMPLETE");
+    await finish(qc);
     await allReleased(pw);
-    // remove-mine at a 72-level folder: the file, the folder's own mark, the cascade.
+    // remove-mine at a 72-level folder: the file, the folder's own mark, the cascade's deepest releases.
     const mw = chainOf("cdm");
     await file(wa, mw, "m.txt");
     const m = planned(await planRemoveMine(efs, wa, { path: mw }));
-    expect(m.parts.length).toBeGreaterThan(1);
-    expect(m.review).toMatchObject({ more: false, kept: [] });
-    expect(released(m.review.cascade as never)).toHaveLength(71);
+    expect(m.parts).toHaveLength(1);
+    expect(m.review).toMatchObject({ more: false, kept: [], ownMark: { child: { words: mw } } });
+    const mc = continuing(m.review.cascade);
     seriesShape(m.parts);
     expect((await wa.runSequence(m.parts)).state).toBe("COMPLETE");
+    await finish(mc);
     await allReleased(mw);
   }, 300_000);
 
-  it("a series cut after its first part: the readers accept the state, and planRepair finishes it from what the chain holds", async () => {
-    const deep = Array.from({ length: 72 }, (_, k) => `ctc${k}`);
-    await file(wa, deep, "cut.txt");
-    const p = await planned(
-      await planRemoveEntries(efs, wa, { entries: [{ folder: path(...deep), name: "cut.txt" }] }),
+  it("the race the re-plan closes: a save of the same author into a level the cascade has not reached; the next step stops there and says why", async () => {
+    const deep = Array.from({ length: 72 }, (_, k) => `ctr${k}`);
+    await file(wa, deep, "r.txt");
+    const p = planned(
+      await planRemoveEntries(efs, wa, { entries: [{ folder: path(...deep), name: "r.txt" }] }),
     );
-    expect(p.parts.length).toBeGreaterThan(1);
-    const n = (p.parts as unknown as { actions: ActionData[] }[])[0]?.actions.filter(
-      (a) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
-    ).length as number;
-    expect(n).toBeGreaterThan(0);
-    // Only the first part lands.
-    expect((await wa.runSequence([p.parts[0]] as never)).state).toBe("COMPLETE");
-    // Every mark released is deeper than every mark standing: the deepest one standing shows an empty folder.
-    const cut = await folderChain(efs, deep, { me: ann.address });
-    if (cut.status !== "PRESENT") throw new Error(toJson(cut));
-    expect(cut.levels.map((l) => l.mine)).toEqual(
-      deep.map((_, k) => (k < deep.length - n ? "walk" : "released")),
+    expect(p.parts).toHaveLength(1);
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    const c = p.review.cascade as NonNullable<typeof p.review.cascade>;
+    const cont = [...(c.continues[0]?.words ?? [])];
+    // The author's other tab (a second writer session, its own journal) saves x.txt three levels above where the
+    // cascade goes on: its walk relies on the standing marks and writes none.
+    const tab = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const L = cont.slice(0, -3);
+    const saved = planned(
+      await planCreateFile(efs, tab, { folder: path(...L), name: "x.txt", content: text("x\n") }),
     );
-    expect(cut).toMatchObject({ dataAt: false, repair: false });
-    const top = deep.slice(0, deep.length - n);
-    expect((await shown(A, top.slice(0, -1))).get(top.at(-1) as string)).toBe(0);
-    // Planned again from the chain: planRepair at the place takes back the rest, the cascade from the deepest level
-    // still marked.
-    const rest = planned(await planRepair(efs, wa, { path: deep }));
-    expect(rest.review).toMatchObject({ kind: "efs.folderRepairReview", walk: "NONE", marks: [] });
-    const rc = rest.review.cascade as NonNullable<typeof rest.review.cascade>;
-    expect(released(rc)).toEqual(top.map((_, k) => top.slice(0, top.length - k).join("/")));
-    expect(stops(rc)).toEqual([["", "ROOT"]]);
-    expect((await wa.runSequence(rest.parts)).state).toBe("COMPLETE");
-    const done = await folderChain(efs, deep, { me: ann.address });
-    if (done.status !== "PRESENT") throw new Error(toJson(done));
-    expect(done.levels.every((l) => l.mine === "released")).toBe(true);
-    expect((await shown(A, [])).has("ctc0")).toBe(false);
-    // Nothing left: NOTHING_TO_REPAIR.
-    expect(await planRepair(efs, wa, { path: deep })).toMatchObject({
+    expect(saved.review).toMatchObject({ marks: [] });
+    expect((await tab.runSequence(saved.parts)).state).toBe("COMPLETE");
+    // The next step reads again: it releases the three empty levels below L and stops at L, typed (DATA).
+    const r = planned(await planRepair(efs, wa, { path: cont, after: { marks: [], cascade: c } }));
+    const rc = r.review.cascade as NonNullable<typeof r.review.cascade>;
+    expect(released(rc)).toEqual(
+      [cont, cont.slice(0, -1), cont.slice(0, -2)].map((w) => w.join("/")),
+    );
+    expect(stops(rc)).toEqual([[L.join("/"), "DATA"]]);
+    expect(rc.continues).toEqual([]);
+    expect(rc.remaining).toEqual({ releases: 0, steps: 0 });
+    expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
+    // x.txt still shows: every level down to L.
+    expect(await pathShows(L)).toBe(true);
+    // And again: nothing to release, and why: the cascade stops at once at L's data.
+    expect(await planRepair(efs, wa, { path: cont, after: r.review })).toMatchObject({
       status: "REFUSED",
       code: "NOTHING_TO_REPAIR",
+      stops: [{ words: L, why: "DATA" }],
     });
   }, 300_000);
 
@@ -407,6 +456,70 @@ describe("the cascade on a move and an untag (fixture)", () => {
     const c = await folderChain(efs, src, { me: ann.address });
     if (c.status !== "PRESENT") throw new Error(toJson(c));
     expect(c.levels.every((l) => l.mine === "released")).toBe(true);
+  }, 300_000);
+
+  it("between any two sends of any plan, no entry sits in a folder that does not show because of that plan", async () => {
+    // A move of more than one publication: two files out of /cim-s0/cim-s1 (walk-marked by their saves) into a
+    // 12-level folder registered but never marked, at a gas cap that cuts the walk's marks over several parts.
+    const src = ["cim-s0", "cim-s1"];
+    const dst = Array.from({ length: 12 }, (_, k) => `cim-d${k}`);
+    await file(wa, src, "a.txt");
+    await file(wa, src, "b.txt");
+    await file(wa, dst, "tmp.txt", false);
+    await run(
+      wa,
+      planRemoveEntries(efs, wa, { entries: [{ folder: path(...dst), name: "tmp.txt" }] }),
+    );
+    expect(await pathShows(dst)).toBe(false);
+    const p = planned(
+      await planMoveEntries(
+        efs,
+        wa,
+        {
+          moves: ["a.txt", "b.txt"].map((name) => ({
+            from: { folder: path(...src), name },
+            to: { folder: path(...dst) },
+          })),
+        },
+        { txGasCap: 1_500_000n },
+      ),
+    );
+    expect(p.parts.length).toBeGreaterThan(1);
+    const all = (p.parts as unknown as { actions: ActionData[] }[]).flatMap((x) => x.actions);
+    const isMark = (a: ActionData) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase();
+    // Marks no later than the first entry that needs them: every mark of the destination's chain comes before the
+    // first file bound there.
+    const firstEntry = all.findIndex(
+      (a) => a.kind === ACTION.BIND && !isMark(a) && a.subject.toLowerCase() === id(dst),
+    );
+    const lastMark = all.findLastIndex((a) => isMark(a) && a.kind === ACTION.BIND);
+    expect(firstEntry).toBeGreaterThan(lastMark);
+    // The source's release never rides in a stored part: no part releases a mark; the cascade continues instead.
+    expect(all.some((a) => isMark(a) && a.kind === ACTION.RELEASE)).toBe(false);
+    const c = p.review.cascade as NonNullable<typeof p.review.cascade>;
+    expect(c.releases).toEqual([]);
+    expect(c.continues.map((x) => x.words)).toEqual([src]);
+    expect(c.remaining).toEqual({ releases: 2, steps: null });
+    // Send one part at a time, and after each: a folder that holds ann's entries shows for her.
+    const holds = async (words: readonly string[]) => {
+      const l = await listFolder(efs, path(...words), { lens: { principals: [A] } });
+      if (l.status !== "PRESENT") throw new Error(toJson(l));
+      return l.rows.length > 0;
+    };
+    const invariant = async () => {
+      for (const w of [src, dst]) if (await holds(w)) expect(await pathShows(w)).toBe(true);
+    };
+    await invariant();
+    for (const part of p.parts) {
+      expect((await wa.runSequence([part])).state).toBe("COMPLETE");
+      await invariant();
+    }
+    expect(await holds(dst)).toBe(true);
+    // The emptied source still shows (empty), until planRepair takes it back from a fresh read.
+    expect(await pathShows(src)).toBe(true);
+    await finish(c);
+    await invariant();
+    expect((await shown(A, [])).has("cim-s0")).toBe(false);
   }, 300_000);
 
   it("a move out of a folder releases its mark; the destination's level stops it", async () => {
@@ -629,6 +742,37 @@ describe("remove what is mine in a folder (fixture)", () => {
     expect((await shown(A, ["rmi"])).has("rmj")).toBe(false);
     expect((await shown(A, [])).has("rmi")).toBe(false);
   });
+
+  it("more than one publication: the folder's own mark waits for the next plan (PLAN_AGAIN); a maxParts cut says TRUNCATED; the review describes only the parts returned", async () => {
+    const Y = ["rmc", "rmd"];
+    await run(wa, planNewFolder(efs, wa, { path: Y }));
+    for (const k of [1, 2, 3]) await file(wa, [...Y, `rme${k}`], `f${k}.txt`);
+    const isOwn = (a: ActionData) =>
+      a.purpose === SUBFOLDER && a.subject === id(["rmc"]) && a.role === id(Y);
+    // A cut at one part: nothing of the folder's own mark or cascade is in it, and the review says so.
+    const cut = planned(
+      await planRemoveMine(efs, wa, { path: Y }, { txGasCap: 1_200_000n, maxParts: 1 }),
+    );
+    expect(cut.parts).toHaveLength(1);
+    expect(cut.review).toMatchObject({ more: true, ownMark: null, cascade: null });
+    expect(cut.review.kept).toContainEqual({ words: Y, id: id(Y), why: "TRUNCATED" });
+    expect(actionsOf(cut as never).some(isOwn)).toBe(false);
+    // Uncut but more than one publication: the inside goes, the folder's mark waits (never in a stored part).
+    const p = planned(await planRemoveMine(efs, wa, { path: Y }, { txGasCap: 1_200_000n }));
+    expect(p.parts.length).toBeGreaterThan(1);
+    expect(p.review).toMatchObject({ more: false, ownMark: null, cascade: null });
+    expect(p.review.kept).toEqual([{ words: Y, id: id(Y), why: "PLAN_AGAIN" }]);
+    expect(actionsOf(p as never).some(isOwn)).toBe(false);
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect(await pathShows(Y)).toBe(true);
+    // Planned again from a fresh read: the folder's own mark and the cascade, in one publication.
+    const again = planned(await planRemoveMine(efs, wa, { path: Y }));
+    expect(again.parts).toHaveLength(1);
+    expect(again.review).toMatchObject({ ownMark: { child: { words: Y }, before: 1 }, kept: [] });
+    expect(actionsOf(again as never).some(isOwn)).toBe(true);
+    expect((await wa.runSequence(again.parts)).state).toBe("COMPLETE");
+    expect((await shown(A, [])).has("rmc")).toBe(false);
+  }, 300_000);
 
   it("an unknown count keeps the folder's mark (and every level up to it): never data inside a folder that no longer shows", async () => {
     const Z = ["rmu"];
@@ -854,6 +998,38 @@ describe("folderChain: the repair's read (fixture)", () => {
       status: "REFUSED",
       code: "NOTHING_TO_REPAIR",
     });
+  });
+
+  it("planRepair finds both directions and takes the dangerous one first: data in a folder that does not show, then the empty folders", async () => {
+    const P = ["frpb1", "frpb2", "frpb3"];
+    // frpb2 and frpb3 are empty walk marks; frpb1 holds keep.txt, but its own mark was taken back.
+    await file(wa, P, "gone.txt", false);
+    await run(
+      wa,
+      planRemoveEntries(efs, wa, { entries: [{ folder: path(...P), name: "gone.txt" }] }),
+    );
+    await state(wa, walkMarks(P));
+    await file(wa, ["frpb1"], "keep.txt");
+    await state(wa, [unmarkAction(ROOT_PLACE, id(["frpb1"]), 1n)]);
+    expect(await pathShows(["frpb1"])).toBe(false);
+    // First the data: the walk at the deepest level holding data that does not show (frpb2 holds frpb3's mark).
+    const one = planned(await planRepair(efs, wa, { path: P }));
+    expect(one.review).toMatchObject({
+      walk: "WALKED",
+      cascade: null,
+      place: { words: ["frpb1", "frpb2"] },
+    });
+    expect(one.review.marks.map((m) => m.child.words)).toEqual([["frpb1"]]);
+    expect((await wa.runSequence(one.parts)).state).toBe("COMPLETE");
+    expect(await pathShows(["frpb1"])).toBe(true);
+    // Then the empty folders, stopping at frpb1's data.
+    const two = planned(await planRepair(efs, wa, { path: P, after: one.review }));
+    const c = two.review.cascade as NonNullable<typeof two.review.cascade>;
+    expect(released(c)).toEqual(["frpb1/frpb2/frpb3", "frpb1/frpb2"]);
+    expect(stops(c)).toEqual([["frpb1", "DATA"]]);
+    expect((await wa.runSequence(two.parts)).state).toBe("COMPLETE");
+    expect(await pathShows(["frpb1"])).toBe(true);
+    expect((await shown(A, ["frpb1"])).has("frpb2")).toBe(false);
   });
 
   it("planRepair never releases on an unknown count: a COUNT_UNKNOWN stop is UNKNOWN, not NOTHING_TO_REPAIR", async () => {
