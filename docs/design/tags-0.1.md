@@ -810,7 +810,8 @@ a client never composes it:
 ### 5.11 The cascade, remove-mine and the repair's read
 
 ```ts
-cascadeSteps(levels, { starts, removed?, placed? }, tagsAreData?)     // the pure step logic, for tests and twins
+cascadeSteps(levels, { starts, delta?, stated? }, tagsAreData?, maxReleases?) // the pure step, for tests and twins
+publicationDelta(actions, yesBefore) / statedMarks(actions)            // what a publication's own actions count
 planRemoveMine(efs, writer, { path }, opts)                            // "Remove what is mine in it" (§7.6)
 folderChain(efs, path, { me })                                         // the repair's read (§7.2)
 planRepair(efs, writer, { path, after? }, opts)                         // the repair's write: one step, either direction
@@ -827,6 +828,8 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    publication: it rides in the group of the removal that empties the folder, in a plan of one publication sent from
    that read; never as a stored action in a later part. What one publication has no room for is not stored: the
    review says the cascade `continues`, and `planRepair` plans the next step from a fresh read once this one lands.
+   The same holds for remove-mine's marks inside X: a child's mark goes only in the publication that removes
+   everything of the author's inside that child, else it waits (`PLAN_AGAIN`).
 
 - **The cascade** (§7.5) rides in the publication of every planner that makes one of the author's statements at a
   shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of
@@ -902,9 +905,13 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
   (a contradiction, as the cascade reads it), or above it (`kept`: `COUNT_UNKNOWN`, `NOT_ALL_FOUND`, `INSIDE_KEPT`), and so does every level up to X: the plan never leaves
   data inside a folder that no longer shows. Another author's statements are never touched, and the author's own "not
   this" statements inside are left (they are not data). Progress: post-order, so a run cut anywhere leaves every folder
-  that holds data shown; planning again goes on from what is left. X's own mark and the cascade ride only when the
-  whole plan is one publication (their room measured beside the removals inside): otherwise the inside goes and X's
-  mark waits for the next plan, from a fresh read (`kept`: `PLAN_AGAIN`). More than `maxParts` publications: the
+  that holds data shown; planning again goes on from what is left. A child's mark inside X rides only in the
+  publication that also removes everything of the author's inside that child (its whole subtree in one part):
+  released in a later part, it would hide whatever the author saved into the child between the two (that save's walk
+  sees the mark standing and writes none, so no guard notices). When the split puts them apart, the mark is left out,
+  and so is every mark above it that relied on it, each `kept` `PLAN_AGAIN`. X's own mark and the cascade ride only
+  when the whole plan is one publication (their room measured beside the removals inside): otherwise the inside goes
+  and X's mark waits for the next plan, from a fresh read (`kept`: `PLAN_AGAIN`). More than `maxParts` publications: the
   first `maxParts` are planned, `more: true` (`TRUNCATED`). `ownMark` and `cascade` describe the parts returned: null
   when X's mark is not in them. REFUSED `NOT_STATED` with nothing of yours
   inside and no yes mark of X. Parts carry `folders.removeMine` effects.
@@ -922,7 +929,9 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
   3. Data at the place: the walk (§5.10) for it, alone: it marks with 0 every level of the place's chain, the root's
      included, that is not a mark of its own place, top level down; a level the author hides is left; the levels it
      relies on ride as guarded heads on its last mark, within the read set's room. REFUSED `UNCHANGED` when every
-     level already shows it (nothing to release either: every level above holds the place).
+     level already shows it (nothing to release either: every level above holds the place); with `after` (a step
+     that continues a cascade, whose place is where data was saved meanwhile) REFUSED `NOTHING_TO_REPAIR` instead,
+     `stops: [{ place, "DATA" }]`: the cascade it continues ends there, typed, and the client's loop stops.
   4. The dangerous direction first: data of the author's in a folder of the chain that does not show (a level at or
      above it not a mark of its own place, not one the author hides): the walk for the deepest such level
      (`review.place` is that level).
@@ -1127,17 +1136,20 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   the batch (two when the page lists only addresses; one more list call each time a call meets only repeats or rows
   that don't show, as topicItems reads on to fill a page; up to three more in Everyone for a text with no yes among
   its newest 64 authors).
-- **Gas** (fixture, 2026-12-11; the planner's figure prices every calldata byte at 16, so compare execution only:
-  plan less 21,000 and 16 a byte, against gasUsed less 21,000 and the real calldata at 4/16). A first post at a
-  thread of three new words: plan 2,537,833, gasUsed 2,577,826, execution 2,462,497 planned against 2,532,034 used
-  (69,537 under, 2.75%). A later post (words exist): plan 1,223,098, gasUsed 1,224,020, execution 1,179,506 against
-  1,192,428 (12,922 under, 1.08%). The extra undercount comes with registering new words and paths in the same
+- **Gas** (fixture, 2026-12-11, with the walk on save: a first post also writes the three walk marks of the
+  thread's chain; the planner's figure prices every calldata byte at 16, so compare execution only: plan less 21,000
+  and 16 a byte, against gasUsed less 21,000 and the real calldata at 4/16). A first post at a thread of three new
+  words: plan 3,575,770, gasUsed 3,630,066, execution 3,480,466 planned against 3,572,346 used (91,880 under, 2.57%).
+  A later post (words exist, the marks standing: none written): plan 1,250,178, gasUsed 1,248,006, execution
+  1,203,514 against 1,213,354 (9,840 under, 0.81%). Before the walk (main, the same day): first post 2,537,833
+  planned, 2,577,826 used; later post 1,223,098 and 1,224,020. The extra undercount comes with registering new words and paths in the same
   publication (`publishNew` of topic/1 and topic-word/1 are flat); the send's own estimate covers it. Not changed
   here: a gas-model question for the contracts. Counted as `test/gas-headroom.test.ts` counts a part (intrinsic
-  21,000 + 16 a calldata byte, plus E × (1 + the schedule's under-prediction), over the 2^24 cap), the first post is
-  0.1559 of the cap on prague/prague (0.1563 prague/amsterdam, 0.1557 shanghai/shanghai), against the worst part's
-  0.9154 and the 0.98 tripwire; its E is 0.173 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). The measured
-  undercount (2.75% of execution) is inside prague's stated 3.14%.
+  21,000 + 16 a calldata byte, plus E × (1 + the schedule's under-prediction), over the 2^24 cap), the first post
+  with its walk is 0.2196 of the cap on prague/prague, against the worst part's 0.9154 and the 0.98 tripwire; its E is
+  0.244 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). (Before the walk: 0.1559 prague/prague, 0.1563
+  prague/amsterdam, 0.1557 shanghai/shanghai, E 0.173; the amsterdam and shanghai figures were not measured again
+  with the walk.) The measured undercount (2.57% of execution) is inside prague's stated 3.14%.
 
 | Part | On chain? | Chain test |
 | --- | --- | --- |

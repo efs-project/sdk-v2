@@ -242,13 +242,16 @@ export type FolderRepairPlanResult =
    * NOTHING_TO_REPAIR: you have no live data at the place (entries, tags or marks), so a mark would show an empty
    * folder; no folder of its chain hides data of yours; and no walk mark of yours on it is left to take back. `stops`
    * says why: where the cascade stopped at once (`DATA`: data of yours arrived there, a pin, a hide...), or empty
-   * when no level is a walk mark of yours.
+   * when no level is a walk mark of yours. A step that follows another (`after`) whose place now holds data of
+   * yours, every level showing it (or hidden by you: `hiddenAbove`), answers this too, with the stop `DATA` at the
+   * place: the cascade it continues ends there (never UNCHANGED, which is for a repair asked on its own).
    */
   | {
       kind: "efs.folderRepairPlan";
       status: "REFUSED";
       code: "NOTHING_TO_REPAIR";
       stops: readonly CascadeStop[];
+      hiddenAbove?: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
   /**
@@ -528,6 +531,17 @@ export async function planRepair(
   if ("release" in r.value) return releasePlan(efs, me, place, r.value.release, o, basis);
   const walk = r.value.walk;
   const at = r.value.at;
+  // A step that continues a cascade (`after`) and finds data at its place, every level showing it: the cascade ends
+  // there, typed (DATA), as the release direction would say. Never UNCHANGED: the loop reads it as "done, and why".
+  if (walk.actions.length === 0 && input.after)
+    return {
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "NOTHING_TO_REPAIR",
+      stops: [{ words: at.words, id: at.id, why: "DATA" }],
+      ...(walk.hiddenAbove.length ? { hiddenAbove: walk.hiddenAbove } : {}),
+      basis,
+    };
   if (walk.actions.length === 0)
     return {
       kind: "efs.folderRepairPlan",

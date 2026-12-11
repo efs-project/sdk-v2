@@ -96,7 +96,9 @@ export interface RemoveMinePlace {
  * INSIDE_KEPT: a folder inside it keeps its mark. TRUNCATED: the plan stops before this place's mark (review.more).
  * PLAN_AGAIN: the folder's own mark (and the cascade above it) is not in these parts, because they are more than one
  * publication and a release never rides in a stored part (it would rely on a read from before the removals inside
- * landed): once they land, planRemoveMine again releases it from a fresh read, in one publication.
+ * landed): once they land, planRemoveMine again releases it from a fresh read, in one publication. For a folder
+ * inside: its mark is not in these parts because the split put it apart from some of what is inside it (or a mark
+ * below it was), and a mark goes only in the publication that removes all of that.
  */
 export type RemoveMineKept =
   | "COUNT_UNKNOWN"
@@ -420,13 +422,19 @@ export async function planRemoveMine(
     };
   };
   const emptied = new Map<Hex, boolean>();
+  // Each child's mark release with the releases of everything inside that child (its subtree, in post-order): the
+  // mark may ride only in the publication that holds all of them (below).
+  const childMarks: { a: PlannedAction; child: Place; place: Hex; inside: PlannedAction[] }[] = [];
   const visit = (p: Place): void => {
     let marks = 0;
     for (const c of p.children) {
+      const from = actions.length;
       visit(c);
       const f = p.marks.find((m) => m.role === c.id) as Found;
       if (emptied.get(c.id) && isYes(f)) {
-        actions.push(release(f, "releaseProperty"));
+        const a = release(f, "releaseProperty");
+        childMarks.push({ a, child: c, place: p.id, inside: actions.slice(from) });
+        actions.push(a);
         marks++;
       }
     }
@@ -557,6 +565,38 @@ export async function planRemoveMine(
   if (split.ok && split.parts.length > 1 && tail.length && inside > 0) {
     tail = [];
     split = splitPublications(actions, splitOpts);
+  }
+  // A child's mark goes only in the publication that removes everything of the author's inside it: a mark released
+  // in a later part than some of its contents would hide whatever the author saved into the child between the two
+  // (the save's walk sees the mark standing and writes none, so no guard notices). Such a mark is left out, and so is
+  // every mark above it that relied on it, each kept PLAN_AGAIN: planned again from a fresh read once these land.
+  const left = new Set<PlannedAction>();
+  const leaveOut = (m: (typeof childMarks)[number]): void => {
+    if (left.has(m.a)) return;
+    left.add(m.a);
+    kept2.push({ words: m.child.words, id: m.child.id as TopicId, why: "PLAN_AGAIN" });
+    const at = reviewPlaces.findIndex((x) => lower(x.id) === lower(m.place));
+    const rp = reviewPlaces[at];
+    if (rp) {
+      if (rp.entries + rp.tags + rp.marks <= 1) reviewPlaces.splice(at, 1);
+      else reviewPlaces[at] = { ...rp, marks: rp.marks - 1 };
+    }
+    const up = childMarks.find((x) => lower(x.child.id) === lower(m.place));
+    if (up) leaveOut(up);
+  };
+  while (split.ok && split.parts.length > 1) {
+    const partOf = new Map<PlannedAction, number>();
+    for (const [k, pt] of split.parts.entries()) for (const a of pt.actions) partOf.set(a, k);
+    const apart = childMarks.filter(
+      (m) =>
+        !left.has(m.a) && m.inside.some((x) => !left.has(x) && partOf.get(x) !== partOf.get(m.a)),
+    );
+    if (apart.length === 0) break;
+    for (const m of apart) leaveOut(m);
+    split = splitPublications(
+      actions.filter((a) => !left.has(a)),
+      splitOpts,
+    );
   }
   if (!split.ok) return { kind: "efs.removeMinePlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;

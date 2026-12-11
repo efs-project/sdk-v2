@@ -365,6 +365,37 @@ describe("the cascade on removal (fixture)", () => {
     });
   }, 300_000);
 
+  it("the race at the level the next step starts from: a save into the continues level itself stops it there (DATA), never UNCHANGED", async () => {
+    const deep = Array.from({ length: 72 }, (_, k) => `ctc${k}`);
+    await file(wa, deep, "r.txt");
+    const p = planned(
+      await planRemoveEntries(efs, wa, { entries: [{ folder: path(...deep), name: "r.txt" }] }),
+    );
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    const c = p.review.cascade as NonNullable<typeof p.review.cascade>;
+    const C = [...(c.continues[0]?.words ?? [])];
+    expect(C.length).toBeGreaterThan(0);
+    // The other tab saves y.txt into C itself: its walk relies on the standing marks and writes none.
+    const tab = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const saved = planned(
+      await planCreateFile(efs, tab, { folder: path(...C), name: "y.txt", content: text("y\n") }),
+    );
+    expect(saved.review).toMatchObject({ marks: [] });
+    expect((await tab.runSequence(saved.parts)).state).toBe("COMPLETE");
+    // The next step reads again: data at C, every level marked: a typed stop, never UNCHANGED.
+    expect(await planRepair(efs, wa, { path: C, after: { marks: [], cascade: c } })).toMatchObject({
+      status: "REFUSED",
+      code: "NOTHING_TO_REPAIR",
+      stops: [{ words: C, id: id(C), why: "DATA" }],
+    });
+    // The client's loop ends there; y.txt still shows.
+    expect(await finish(c)).toBe(0);
+    expect(await pathShows(C)).toBe(true);
+  }, 300_000);
+
   it("a pinned folder stays: the cascade stops there, and the pin is guarded as a head it decided on", async () => {
     // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked by its file's save.
     await run(wa, planNewFolder(efs, wa, { path: ["cp1", "cp2"] }));
@@ -827,6 +858,47 @@ describe("remove what is mine in a folder (fixture)", () => {
     expect((await shown(A, [])).has("rmc")).toBe(false);
   }, 300_000);
 
+  it("more than one publication: a child's mark never goes in a later part than its contents (the race: a save into it between parts)", async () => {
+    const Y = ["rmr", "rms"];
+    const C = [...Y, "rme"];
+    await run(wa, planNewFolder(efs, wa, { path: Y }));
+    for (const k of [1, 2, 3, 4, 5, 6, 7, 8]) await file(wa, C, `f${k}.txt`);
+    const p = planned(await planRemoveMine(efs, wa, { path: Y }, { txGasCap: 1_200_000n }));
+    expect(p.parts.length).toBeGreaterThan(1);
+    const inC = (a: ActionData) =>
+      a.kind === ACTION.RELEASE && a.purpose === PURPOSES.folder && a.subject === id(C);
+    const isMarkC = (a: ActionData) =>
+      a.kind === ACTION.RELEASE &&
+      a.purpose === SUBFOLDER &&
+      a.subject === id(Y) &&
+      a.role === id(C);
+    const partsOf = (f: (a: ActionData) => boolean) =>
+      p.parts.flatMap((x, k) => (x.actions.some(f) ? [k] : []));
+    expect(partsOf(inC).length).toBeGreaterThan(1);
+    // C's contents span publications: its mark is left for a plan from a fresh read (PLAN_AGAIN), not stored.
+    expect(partsOf(isMarkC)).toEqual([]);
+    expect(p.review.kept).toContainEqual({ words: C, id: id(C), why: "PLAN_AGAIN" });
+    expect(p.review.places.find((x) => x.words.join("/") === Y.join("/"))?.marks ?? 0).toBe(0);
+    // The race: the first part lands, the author's other tab saves into C (its walk writes nothing), the rest lands.
+    expect((await wa.runSequence(p.parts.slice(0, 1))).state).toBe("COMPLETE");
+    const tab = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const saved = planned(
+      await planCreateFile(efs, tab, {
+        folder: path(...C),
+        name: "late.txt",
+        content: text("l\n"),
+      }),
+    );
+    expect(saved.review).toMatchObject({ marks: [] });
+    expect((await tab.runSequence(saved.parts)).state).toBe("COMPLETE");
+    expect((await wa.runSequence(p.parts.slice(1))).state).toBe("COMPLETE");
+    // late.txt shows: C and every level above it.
+    expect(await pathShows(C)).toBe(true);
+  }, 300_000);
+
   it("an unknown count keeps the folder's mark (and every level up to it): never data inside a folder that no longer shows", async () => {
     const Z = ["rmu"];
     await run(wa, planNewFolder(efs, wa, { path: Z }));
@@ -1022,6 +1094,32 @@ describe("folderChain: the repair's read (fixture)", () => {
       kind: "efs.folderRepairPlan",
       status: "REFUSED",
       code: "UNCHANGED",
+    });
+  });
+
+  it("a mark step that never landed: planned again with `after`, PREVIOUS_NOT_ON_CHAIN, never the same marks again", async () => {
+    const P = ["frpw1", "frpw2"];
+    await file(wa, P, "w.txt", false);
+    const first = planned(await planRepair(efs, wa, { path: P }));
+    expect(first.review.marks.map((m) => m.child.words.join("/"))).toEqual([
+      "frpw1",
+      "frpw1/frpw2",
+    ]);
+    // Not sent: the next step refuses, naming what has not landed.
+    expect(await planRepair(efs, wa, { path: P, after: first.review })).toMatchObject({
+      status: "REFUSED",
+      code: "PREVIOUS_NOT_ON_CHAIN",
+      pending: [
+        { words: ["frpw1"], id: id(["frpw1"]) },
+        { words: P, id: id(P) },
+      ],
+    });
+    // Sent, then the next step: data at the place and every level marked: nothing to repair.
+    expect((await wa.runSequence(first.parts)).state).toBe("COMPLETE");
+    expect(await planRepair(efs, wa, { path: P, after: first.review })).toMatchObject({
+      status: "REFUSED",
+      code: "NOTHING_TO_REPAIR",
+      stops: [{ words: P, why: "DATA" }],
     });
   });
 
