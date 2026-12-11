@@ -1224,6 +1224,7 @@ export interface Plan {
   effects: readonly Effect[];             // human-readable, for review and reconcile
   preconditions: readonly Precondition[]; // e.g. head revision at the basis
   basis: Basis;
+  reads?: readonly GuardHead[];           // heads its guard has no room for, read at the send (not in the digest)
 }
 export interface PlanSet {
   kind: "efs.planSet"; atomic: false; plans: readonly Plan[];
@@ -1265,8 +1266,9 @@ export type SendResult =
   | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason; notices?: readonly Reason[] }
                                   // lost response or timeout; notices: as on SUBMITTED, since it may still land
                                   // (sent again while it may: ALREADY_ATTEMPTED, with the journaled notices)
-  | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo }
-                                                                                   // the ledger refuses the plan (e.g. E_CAS)
+  | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo; moved?: readonly Hex[] }
+                                                                                   // the ledger refuses the plan (e.g. E_CAS);
+                                  // moved: positions of plan.reads not the heads planned on, read before the estimate
   | { kind: "efs.send"; status: "BUSY"; planId: Hex; holder?: Hex };              // the lock is held (another tab)
 
 export interface ReconcileResult {
@@ -1380,8 +1382,11 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     rules are safe under either.
   - **The planner's figures:** a plan carries them as `plan.plannedGas` `{ execution, total }` (from
     `PlanInput.gas` / `.total`, which every planner's parts set; `total − execution` is the state gas; not part of
-    the plan's id). A plan without them (`planActions` on bare actions) gets the estimate × 1.25 under the same
-    ceiling and is not refused for size: a node estimates only a limit that runs.
+    the plan's id). Beside them, `plan.reads` (from `PlanInput.reads`): heads the plan was decided from that its guard
+    has no room for, each `{ principal, position, expected, term }`; read at the send before the estimate, and a
+    changed one sends nothing (`STALE`, `moved`); not part of the id, checked for shape only (`RECORD_DAMAGED`). A
+    plan without gas figures (`planActions` on bare actions) gets the estimate × 1.25 under the same ceiling and is
+    not refused for size: a node estimates only a limit that runs.
   - **Funds:** the account must hold limit × maxFeePerGas up front. A large-state save asks for a limit well over
     2^24 (about 33M for the deep first tag), though only the gas used is paid.
   - **Fees a local account signs with:** twice the latest base fee plus the node's tip (`eth_maxPriorityFeePerGas`, 1

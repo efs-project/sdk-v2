@@ -858,7 +858,9 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    just read (computed from the head read, never a copied hash; recorded per attempt as `SequencePart.priorGuard`, so
    a funds resend signs the same guard), and the kernel refuses a move between that read and admission
    (`E_READSET_STALE`: a node that lies the head is unmoved is refused the same way; tested). One head per earlier
-   part that marked, never one per level (tested at 101 levels). Why each part's: a tidy-up releases a folder's mark
+   part that marked on a chain, never one per level (tested at 101 levels); where a level that stood before the save
+   splits an earlier part's marks (a gap), `guarded` keeps the deepest on each side: more heads, safe, and they cost
+   room. Why each part's: a tidy-up releases a folder's mark
    only where the author has no data, and a mark below counts as data at the level above (the cascade, Unpin,
    remove-mine and the repair alike; the contracts' folder library refuses it, `E_FOLDERS_HAS_DATA`), so it releases
    bottom-up from the deepest mark it saw. A repair planned after part k landed saw part k's deepest as the bottom of
@@ -871,10 +873,24 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
 
    Room and cost. In the read set the part's own writes come first, then the earlier parts' marks (they cover every
    level the save marked), then the part's decision heads (levels that stood before the save; those nearest the data
-   kept). What is left out is fixed before anything is read (`priorRoom`), and every decision head left out is read
-   in the same request as the marks: one that is not the head the part was planned on refuses the part unsent
-   (`STALE`, retry `after-replan`, the positions in `detail`; tested with a two-path part whose pre-existing chain
-   is pinned from another device between parts). The planners price stand-in heads for the marks earlier parts will
+   kept). What is left out is fixed before anything is read (`priorRoom`).
+
+   One rule for every head a part relies on and does not write: it is guarded, or read at the send with the part
+   refused unsent if it moved. Heads left out of the guard, at the plan (the planner's `capDecisions` and the
+   cascade's stops, when the chain's read set has no room: `PlannedAction.reads`, kept on the part as
+   `SequencePart.reads`, in `partsHash`, on every piece of a re-split) or at the send (`priorRoom`'s dropped heads),
+   ride on the plan as `Plan.reads`, each with the snapshot it was planned on. `sendPlan` (and `sendPlansAsBatch`,
+   for every plan of the request) reads them at the latest block before the estimate, whether or not the part relies
+   on earlier marks: one that changed refuses the send unsent (`STALE` with `moved`, retry `after-replan`, the
+   positions in the reasons; tested: a plan-time drop on a 135-level chain moved before a one-part save, before the
+   same plan sent alone, and between the parts of a split save; a two-path part whose pre-existing chain is pinned
+   from another device between parts). A one-part save is a plan like any other: `writer.planActions` plus `send`,
+   or a one-part `runSequence`, reads the same `Plan.reads` at its send. A funds resend signs the stored plan, so it
+   reads exactly that plan's reads against their planned snapshots, whatever the resuming writer's guard or document
+   (tested with the guard off and with room for every head), and refuses unsent (`STALE`) when a mark of an earlier
+   part that its stored guard holds is no longer the head named there (a pin since: the kernel would refuse it after
+   the send; tested). The window between the read and admission stays open for these heads, which is why they are
+   named (`unguarded`, `UNGUARDED_HEADS`). The planners price stand-in heads for the marks earlier parts will
    write (`reservePriorHeads`, over the whole save, also after a planner prices its parts again: each split part's
    `gas` and `total`, so the review's per-part gas and fees and `packBatches` include them; the send prices what it
    adds against them, execution terms for `gas`, the whole gas's for `total`, both from `(model.total ?? model)`). A
@@ -885,7 +901,8 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    on the part (`unguarded`, `guardDropped`) and told once the part is submitted (a send the wallet refuses
    announces nothing): the notice `UNGUARDED_HEADS` with `{ index, planId, positions }`, once per part and attempt.
    A writer whose guard is off on the chain is told once per save (`unguarded.off`, no positions): the earlier parts'
-   marks are read before each send, and nothing is guarded.
+   marks are read before each send, and nothing is guarded. That read covers earlier parts' marks only: levels that
+   stood before the save are then neither guarded nor read (its planner's own `Plan.reads` are still read).
 
    The contracts' design §7.5 offers the other closure: the data part states the marks again, expecting the revisions
    the earlier part left, so a release in between fails `E_CAS`. Both close the window. The SDK takes the guard: it

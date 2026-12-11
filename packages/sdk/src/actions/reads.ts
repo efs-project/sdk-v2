@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // The heads a publication was decided from that its read-set guard has no room for (Plan.reads): each is read at the
 // latest block just before the send, and the send is refused unsent when one is not the head the plan was decided on.
 // The rule: a head a part relies on and does not write is either guarded (the kernel refuses a move up to admission)
