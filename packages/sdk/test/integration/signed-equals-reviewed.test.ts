@@ -47,7 +47,7 @@ import {
 import type { ParentRef } from "../../src/files/folders.ts";
 import { planAddLocation, planWithdrawLocation } from "../../src/files/location.ts";
 import { ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
-import { PURPOSES } from "../../src/generated/constants.ts";
+import { FILES, PURPOSES } from "../../src/generated/constants.ts";
 import {
   bindingKey,
   keyPrincipal,
@@ -66,6 +66,9 @@ import {
   planUntag,
   topicTypesOf,
 } from "../../src/tags/index.ts";
+import { markAction, planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
+import { planRemoveMine } from "../../src/tags/removemine.ts";
+import { planRepair } from "../../src/tags/repair.ts";
 import { ROOT_PLACE, SUBFOLDER } from "../../src/tags/subfolders.ts";
 import { wordPageId } from "../../src/tags/topics.ts";
 
@@ -116,7 +119,7 @@ const BIND_KINDS: readonly number[] = [ACTION.BIND, ACTION.UNBIND, ACTION.RELEAS
 
 // ---- the wallet: what it is asked to sign, and the heads just before
 
-type Head = { state: number; revision: bigint; target: Hex; targetKind: number };
+type Head = { state: number; revision: bigint; target: Hex; targetKind: number; strength: number };
 interface Asked {
   /** The `data` of the wallet request, exactly as asked (eth_sendTransaction, or one wallet_sendCalls call). */
   data: Hex;
@@ -204,6 +207,7 @@ async function headsBefore(data: Hex): Promise<Map<Hex, Head>> {
         revision: BigInt(h.revision),
         target: lower(h.target),
         targetKind: Number(h.targetKind),
+        strength: Number(h.strength),
       });
     });
   }
@@ -379,12 +383,19 @@ interface Known {
    * else, each expected value the node's own snapshot just before; "none", no guard (a planner not guarded yet).
    */
   guard?: "written" | "none";
-  /**
-   * Heads a plan decided on without writing them (the cascade's stops, folder-marks.md §7.5): guarded as read heads
-   * beside the written ones, by position.
-   */
-  read?: readonly Hex[];
+  /** An unpin's folder (planFolderMark "unmark"): its own mark's release, whatever its number, is the unpin's. */
+  unpin?: Hex;
+  /** A remove-mine's folder, by its words: every release of the writer's is the remove-mine's (§7.6). */
+  removeMine?: { words: readonly string[] };
 }
+
+/** Whether a head, as read just before a request, was the writer's walk mark of `child`: a yes of 0 naming it. */
+const wasWalkMark = (h: Head | undefined, child: Hex): boolean =>
+  !!h &&
+  h.state === 1 &&
+  h.strength === 0 &&
+  h.targetKind === FILES.targetKind.RECORD &&
+  lower(h.target) === lower(child);
 
 interface Tx {
   actions: ReturnType<typeof execute>["actions"];
@@ -624,6 +635,34 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
         stage: "finish",
       });
     });
+    // Remove what is mine in a folder X (folder-marks §7.6): every RELEASE of a yes of the writer's, each named by its
+    // place. Inside X (its entries, tags and marks, X's own mark) any yes; above X (the cascade) only a walk mark.
+    if (k.removeMine) {
+      const rm = k.removeMine;
+      const ids = pathIds(topics, rm.words).map((x) => lower(x));
+      const x = ids.at(-1) as Hex;
+      const above = new Set(ids.slice(0, -1));
+      for (let i = 0; i < actions.length; i++) {
+        const a = at(i);
+        if (p.used.has(i) || a.kind !== ACTION.RELEASE) continue;
+        const was = p.tx.pre.get(lower(bindingKey(ME, positionKey(a.purpose, a.subject, a.role))));
+        if (was?.state !== 1) continue;
+        const mark = a.purpose === lower(SUBFOLDER);
+        if (mark && above.has(lower(a.role)) && !wasWalkMark(was, a.role)) continue;
+        use(i);
+        p.did.push({
+          code: "folders.removeMine",
+          args: {
+            folder: x,
+            what:
+              a.purpose === PURPOSES.folder ? "entry" : a.purpose === PURPOSES.tag ? "tag" : "mark",
+            place: a.subject,
+            role: a.role,
+          },
+          stage: "",
+        });
+      }
+    }
     // Folder entries left: moves (a release followed by a bind), restores, removes, hides and unhides.
     const mine = (a: Tx["actions"][number]) =>
       p.tx.pre.get(lower(bindingKey(ME, positionKey(a.purpose, a.subject, a.role)))) as Head;
@@ -722,11 +761,31 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
         stage: "folders",
       });
     }
-    // The cascade (folder-marks §7.5): a RELEASE at the mark purpose, on a level of the test's own word lists.
+    // The cascade (folder-marks §7.5): a RELEASE at the mark purpose, on a level of the test's own word lists, of a head
+    // that was, just before the request, the writer's walk mark of that level: a yes of number 0 whose target is the
+    // child's own record. A pin, another number, a hide or a yes for another target is never the cascade's to release.
     for (let i = 0; i < actions.length; i++) {
       const a = at(i);
       if (p.used.has(i) || a.purpose !== lower(SUBFOLDER) || a.kind !== ACTION.RELEASE) continue;
       if (!levels.has(lower(positionKey(a.purpose, a.subject, a.role)))) continue;
+      if (k.unpin && lower(a.role) === lower(k.unpin)) continue;
+      const was = p.tx.pre.get(lower(bindingKey(ME, positionKey(a.purpose, a.subject, a.role))));
+      if (!wasWalkMark(was, a.role)) continue;
+      use(i);
+      p.did.push({
+        code: "folders.mark",
+        args: { parent: a.subject, child: a.role, kind: String(a.kind) },
+        stage: "",
+      });
+    }
+    // An unpin (planFolderMark "unmark"): the release of the folder's own mark, a yes naming it, whatever its number.
+    for (let i = 0; i < actions.length; i++) {
+      const a = at(i);
+      if (p.used.has(i) || !k.unpin || a.purpose !== lower(SUBFOLDER) || a.kind !== ACTION.RELEASE)
+        continue;
+      if (lower(a.role) !== lower(k.unpin)) continue;
+      const was = p.tx.pre.get(lower(bindingKey(ME, positionKey(a.purpose, a.subject, a.role))));
+      if (was?.state !== 1 || lower(was.target) !== lower(a.role)) continue;
       use(i);
       p.did.push({
         code: "folders.mark",
@@ -846,8 +905,6 @@ const levelsOf = (k: Known): Set<Hex> => {
       out.add(lower(positionKey(SUBFOLDER, i === 0 ? ROOT_PLACE : (ids[i - 1] as Hex), child)));
     });
   }
-  // and the heads the plan names as decided on (the cascade's stops), each a level of one of these chains
-  for (const r of k.read ?? []) out.add(lower(r));
   return out;
 };
 
@@ -1005,23 +1062,6 @@ const named = (n: string): string => {
 };
 const home: ParentRef = { kind: "home", address: W };
 const lensWO = { principals: [ME, OTHER] };
-/** The mark positions a review's cascade stopped on (the read heads its publication guards). */
-const cascadeReads = (r: {
-  cascade?: { stops: readonly { words: readonly string[]; id: Hex; why: string }[] };
-}): Hex[] =>
-  (r.cascade?.stops ?? [])
-    .filter((x) => x.words.length > 0 && !["DATA", "DATA_PLACED", "COUNT_UNKNOWN"].includes(x.why))
-    .map((x) =>
-      lower(
-        positionKey(
-          SUBFOLDER,
-          x.words.length > 1
-            ? (pathIds(topicTypesOf(d), x.words.slice(0, -1)).at(-1) as Hex)
-            : ROOT_PLACE,
-          x.id,
-        ),
-      ),
-    );
 const known = (extra: Partial<Known> = {}): Known => ({
   names,
   words: [],
@@ -1343,8 +1383,9 @@ describe("topics and homes: every planner, signed as reviewed", () => {
       ),
     );
     out = await run(n.parts);
-    // A "not this" over a yes takes data away: the cascade decides on the folder's mark (never set here) and guards it.
-    signedIsReviewed(n.parts, out.asked, known({ words: [deep], read: cascadeReads(n.review) }));
+    // A "not this" over a yes takes one of two tags away: the topic still has data, so the cascade stops there (DATA),
+    // writing and guarding nothing of its own.
+    signedIsReviewed(n.parts, out.asked, known({ words: [deep] }));
     expect(out.progress.state).toBe("COMPLETE");
     const u = planned(
       await planUntag(
@@ -1354,7 +1395,9 @@ describe("topics and homes: every planner, signed as reviewed", () => {
       ),
     );
     out = await run(u.parts);
-    signedIsReviewed(u.parts, out.asked, known({ words: [deep], read: cascadeReads(u.review) }));
+    // The last tag goes: the cascade releases the walk marks of the levels it empties (each checked against the head
+    // before), and its stops' heads are levels of the same chain.
+    signedIsReviewed(u.parts, out.asked, known({ words: [deep] }));
     expect(out.progress.state).toBe("COMPLETE");
     // A home is a place too.
     const h = planned(
@@ -1388,6 +1431,105 @@ describe("topics and homes: every planner, signed as reviewed", () => {
       signedIsReviewed(r.parts, out.asked, known({ words, langs: ["en"] }));
       expect(out.progress.state).toBe("COMPLETE");
     }
+  });
+});
+
+describe("the cascade, remove-mine, unpin and the repair: signed as reviewed", () => {
+  const idOf = (words: readonly string[]) =>
+    words.length ? (lower(pathIds(topics, words).at(-1) as Hex) as Hex) : lower(ROOT_PLACE);
+  const fileAt = async (words: string[], name: string, walk = true) => {
+    const r = planned(
+      await planCreateFile(
+        efs,
+        { principal: ME },
+        { folder: { kind: "path", words }, name: named(name), content: utf8Encode(name) },
+        walk ? {} : { walk: false },
+      ),
+    );
+    expect((await run(r.parts)).progress.state).toBe("COMPLETE");
+  };
+
+  it("a remove out of a shared path: the cascade releases each walk mark it empties, and stops at a pin", async () => {
+    // rc0 pinned (a New folder), rc0/rc1/in walk-marked by the file's save: the cascade releases in and rc1, never rc0.
+    const words = [`${tag}-rc0`, "rc1", "in"];
+    const nf = planned(await planNewFolder(efs, { principal: ME }, { path: words.slice(0, 1) }));
+    expect((await run(nf.parts)).progress.state).toBe("COMPLETE");
+    await fileAt(words, "gone.txt");
+    const r = planned(
+      await planRemoveEntries(
+        efs,
+        { principal: ME },
+        { entries: [{ folder: { kind: "path", words }, name: "gone.txt" }] },
+      ),
+    );
+    expect(r.review.cascade?.releases).toHaveLength(2);
+    expect(r.review.cascade?.stops.map((x) => x.why)).toEqual(["PINNED"]);
+    const { progress, asked } = await run(r.parts);
+    signedIsReviewed(r.parts, asked, known({ words: [words] }));
+    expect(progress.state).toBe("COMPLETE");
+  });
+
+  it("an unpin: the folder's own mark (a pin), then the cascade from its parent", async () => {
+    const words = [`${tag}-up`, "pinned"];
+    const nf = planned(await planNewFolder(efs, { principal: ME }, { path: words }));
+    expect((await run(nf.parts)).progress.state).toBe("COMPLETE");
+    const r = planned(await planFolderMark(efs, { principal: ME }, { path: words, act: "unmark" }));
+    expect(r.review.cascade?.releases).toHaveLength(1);
+    const { progress, asked } = await run(r.parts);
+    signedIsReviewed(r.parts, asked, known({ words: [words], unpin: idOf(words) }));
+    expect(progress.state).toBe("COMPLETE");
+  });
+
+  it("remove what is mine: the entry, the folder's own mark, the cascade above it", async () => {
+    const words = [`${tag}-rm`, "in"];
+    await fileAt(words, "mine.txt");
+    const r = planned(await planRemoveMine(efs, { principal: ME }, { path: words }));
+    expect(r.review.cascade?.releases).toHaveLength(1);
+    const { progress, asked } = await run(r.parts);
+    signedIsReviewed(r.parts, asked, known({ words: [words], removeMine: { words } }));
+    expect(progress.state).toBe("COMPLETE");
+  });
+
+  it("planRepair: marks a place with data whose levels don't show; with no data, takes back walk marks left", async () => {
+    // Data, no marks: a save without the walk.
+    const words = [`${tag}-rp`, "in"];
+    await fileAt(words, "kept.txt", false);
+    const m = planned(await planRepair(efs, { principal: ME }, { path: words }));
+    expect(m.review.marks).toHaveLength(2);
+    let out = await run(m.parts);
+    signedIsReviewed(m.parts, out.asked, known({ words: [words] }));
+    expect(out.progress.state).toBe("COMPLETE");
+    // Walk marks, no data: a path registered by a save without the walk, its file removed, then marked by hand.
+    const empty = [`${tag}-rr`, "in"];
+    await fileAt(empty, "brief.txt", false);
+    const rm = planned(
+      await planRemoveEntries(
+        efs,
+        { principal: ME },
+        { entries: [{ folder: { kind: "path", words: empty }, name: "brief.txt" }] },
+      ),
+    );
+    expect((await run(rm.parts)).progress.state).toBe("COMPLETE");
+    const hand = [
+      markAction(idOf([]), idOf(empty.slice(0, 1)), 0n, 0),
+      markAction(idOf(empty.slice(0, 1)), idOf(empty), 0n, 0),
+    ];
+    expect(
+      (
+        await run([
+          {
+            actions: hand,
+            bodies: hand.map(() => "0x" as Hex),
+            effects: [{ code: "test.marks", args: {} }],
+          },
+        ])
+      ).progress.state,
+    ).toBe("COMPLETE");
+    const u = planned(await planRepair(efs, { principal: ME }, { path: empty }));
+    expect(u.review.cascade?.releases).toHaveLength(2);
+    out = await run(u.parts);
+    signedIsReviewed(u.parts, out.asked, known({ words: [empty] }));
+    expect(out.progress.state).toBe("COMPLETE");
   });
 });
 
