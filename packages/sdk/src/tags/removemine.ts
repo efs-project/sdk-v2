@@ -568,8 +568,9 @@ export async function planRemoveMine(
   }
   // A child's mark goes only in the publication that removes everything of the author's inside it: a mark released
   // in a later part than some of its contents would hide whatever the author saved into the child between the two
-  // (the save's walk sees the mark standing and writes none, so no guard notices). Such a mark is left out, and so is
-  // every mark above it that relied on it, each kept PLAN_AGAIN: planned again from a fresh read once these land.
+  // (the save's walk sees the mark standing and writes none, so no guard notices). Such a mark is left out, kept
+  // PLAN_AGAIN: planned again from a fresh read once these land. Every mark above it that relied on it is apart too
+  // (its inside holds the same contents, in more than one part), so it is left out in the same pass.
   const left = new Set<PlannedAction>();
   const leaveOut = (m: (typeof childMarks)[number]): void => {
     if (left.has(m.a)) return;
@@ -581,8 +582,6 @@ export async function planRemoveMine(
       if (rp.entries + rp.tags + rp.marks <= 1) reviewPlaces.splice(at, 1);
       else reviewPlaces[at] = { ...rp, marks: rp.marks - 1 };
     }
-    const up = childMarks.find((x) => lower(x.child.id) === lower(m.place));
-    if (up) leaveOut(up);
   };
   while (split.ok && split.parts.length > 1) {
     const partOf = new Map<PlannedAction, number>();

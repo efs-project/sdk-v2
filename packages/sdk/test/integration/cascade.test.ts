@@ -878,7 +878,8 @@ describe("remove what is mine in a folder (fixture)", () => {
     // C's contents span publications: its mark is left for a plan from a fresh read (PLAN_AGAIN), not stored.
     expect(partsOf(isMarkC)).toEqual([]);
     expect(p.review.kept).toContainEqual({ words: C, id: id(C), why: "PLAN_AGAIN" });
-    expect(p.review.places.find((x) => x.words.join("/") === Y.join("/"))?.marks ?? 0).toBe(0);
+    // The review names only what the parts release: Y releases nothing of its own here.
+    expect(p.review.places.map((x) => x.words.join("/"))).toEqual([C.join("/")]);
     // The race: the first part lands, the author's other tab saves into C (its walk writes nothing), the rest lands.
     expect((await wa.runSequence(p.parts.slice(0, 1))).state).toBe("COMPLETE");
     const tab = await createWriter(efs, {
