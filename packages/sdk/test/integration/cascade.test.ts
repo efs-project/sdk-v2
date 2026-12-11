@@ -1509,6 +1509,39 @@ describe("the cascade on removal (fixture)", () => {
     expect(wallet.sends).toBe(before);
   }, 600_000);
 
+  // The atomic-batch send reads every plan's reads too, before the wallet is asked for the request.
+  it("an atomic batch whose part carries plan-time reads: a moved one refuses its request unsent (STALE)", async () => {
+    const D = Array.from({ length: 135 }, (_, k) => `crw${k}`);
+    await file(wa, D, "crw.txt");
+    const top = positionKey(SUBFOLDER, ROOT_PLACE, id(D.slice(0, 1))).toLowerCase();
+    const P = [...D, ...Array.from({ length: 9 }, (_, k) => `crwn${k}`)];
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "crw-2.txt", content: text("crw-2\n") },
+        { txGasCap: 6_000_000n },
+      ),
+    );
+    expect(p.parts).toHaveLength(3); // two walk parts, then the data part
+    expect(readsOf(p.parts.at(-1))).toContain(top);
+    wallet.refuse = (k) => k === 2;
+    const first = await w.runSequence(p.parts);
+    expect(first).toMatchObject({ state: "PARTIAL", committed: 1 });
+    await pinAt(D.slice(0, 1));
+    const atomic = annWallet({ atomic: true });
+    const again = await (await annWriter(atomic, j)).resume(first.sequenceId);
+    expect(again.reason).toMatchObject({ code: "STALE", retry: "after-replan" });
+    expect(again.reason?.detail).toContain(top);
+    // the second walk part and the data part go in one request: it was never made
+    expect(again.committed).toBe(1);
+    expect(atomic.batches).toEqual([]);
+    expect(atomic.sends).toBe(0);
+  }, 600_000);
+
   // Must-fix 2: a funds resend reads exactly what its stored plan left out, whatever the writer resuming it.
   it("a part refused for funds after leaving a head out for room: resumed with the guard off, or with room, a moved one refuses it unsent", async () => {
     const old = ["crq0", "crq1"];

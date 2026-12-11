@@ -880,7 +880,7 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    cascade's stops, when the chain's read set has no room: `PlannedAction.reads`, kept on the part as
    `SequencePart.reads`, in `partsHash`, on every piece of a re-split) or at the send (`priorRoom`'s dropped heads),
    ride on the plan as `Plan.reads`, each with the snapshot it was planned on. `sendPlan` (and `sendPlansAsBatch`,
-   for every plan of the request) reads them at the latest block before the estimate, whether or not the part relies
+   for every plan of the request, which is then not made: tested) reads them at the latest block before the estimate, whether or not the part relies
    on earlier marks: one that changed refuses the send unsent (`STALE` with `moved`, retry `after-replan`, the
    positions in the reasons; tested: a plan-time drop on a 135-level chain moved before a one-part save, before the
    same plan sent alone, and between the parts of a split save; a two-path part whose pre-existing chain is pinned
