@@ -61,7 +61,7 @@ import {
   type CascadeReview,
   cascadePlan,
   cascadeRoom,
-  publicationDelta,
+  publicationOwn,
   readCascade,
   withCascade,
   yesFrom,
@@ -785,7 +785,7 @@ async function plan(
       {
         starts: [placeId],
         // What this publication adds and takes away (the contracts' count): its statements and the walk's marks.
-        delta: publicationDelta(
+        ...publicationOwn(
           [...walk.actions, ...data].map((a) => a.action),
           yesFrom([
             ...things.map(

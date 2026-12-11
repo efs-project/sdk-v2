@@ -56,7 +56,7 @@ import {
   type CascadeReview,
   cascadeAt,
   cascadeRoom,
-  publicationDelta,
+  publicationOwn,
   withCascade,
   yesFrom,
 } from "./cascade.js";
@@ -641,7 +641,7 @@ async function plan(
       {
         starts: [up],
         // What this publication adds and takes away (the contracts' count): the unpin's release, and any walk mark.
-        delta: publicationDelta(
+        ...publicationOwn(
           planned.map((a) => a.action),
           yesFrom(
             levels.flatMap((_, k) => {

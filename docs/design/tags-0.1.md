@@ -792,6 +792,11 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
   walk's new marks above it, a tag. The only file moved from /a/b to /a/x: at /a, live 1, the release of (a, b) -1
   and the walk's new mark (a, x) +1: /a stays. A rename in place is -1 and +1 at the same folder. (This replaced the
   SDK's own `DATA_PLACED` stop, a special case of it; the stop is `DATA`.)
+- **A mark the publication states** (the contracts' twin's stop, `statedMarks`): the cascade also stops at a level
+  whose mark (CHILD_MARK, parent(X), X) the publication's own actions state (a BIND, UNBIND or RELEASE there): the
+  head on the chain is not the one a release would meet (`STATED`). The SDK's planners do not produce this case today
+  (a walk writes only levels that are not walk marks, and those already stop the cascade; no planner pins and
+  cascades in one publication); `publicationOwn` passes it anyway, so the two twins decide the same.
 - **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
   latest block immediately before the plan is built. Several places are one tree, decided bottom-up, so a shared
   parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last

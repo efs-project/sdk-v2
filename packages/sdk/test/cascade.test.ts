@@ -11,6 +11,7 @@ import {
   cascadeSteps,
   markStop,
   publicationDelta,
+  publicationOwn,
   withCascade,
 } from "../src/tags/cascade.ts";
 import { ROOT_PLACE, SUBFOLDER } from "../src/tags/subfolders.ts";
@@ -397,17 +398,50 @@ describe("publicationDelta: what a publication adds and takes away, by place (th
   });
 
   it("'before it' is what an earlier action of the same publication left at the position", () => {
-    // Released then bound again in one publication: -1 then +1. Bound twice: +1 then 0.
+    // At X: released then bound again in one publication, -1 then +1. At Y: bound twice, +1 then 0.
     const d = publicationDelta(
       [
         act(ACTION.RELEASE, PURPOSES.folder, X, r1),
         act(ACTION.BIND, PURPOSES.folder, X, r1),
-        act(ACTION.BIND, PURPOSES.folder, X, r2),
-        act(ACTION.BIND, PURPOSES.folder, X, r2),
+        act(ACTION.BIND, PURPOSES.folder, Y, r2),
+        act(ACTION.BIND, PURPOSES.folder, Y, r2),
       ],
       yesAt(pos(PURPOSES.folder, X, r1)),
     );
-    expect(d.get(X.toLowerCase() as Hex)).toEqual({ entries: 1 });
+    expect(d.get(X.toLowerCase() as Hex)).toEqual({ entries: 0 });
+    expect(d.get(Y.toLowerCase() as Hex)).toEqual({ entries: 1 });
+  });
+
+  it("a mark the publication itself states stops the cascade there (STATED): the same publication pins /e/g", () => {
+    // /e/g emptied (its last file removed) while the same publication pins it: g is not released.
+    const lg = level({
+      id: B,
+      parent: A,
+      words: ["e", "g"],
+      live: { entries: 1n, tags: 0n, marks: 0n },
+    });
+    const le = level({
+      id: A,
+      parent: ROOT_PLACE,
+      words: ["e"],
+      live: { entries: 0n, tags: 0n, marks: 1n },
+    });
+    const pin = { ...act(ACTION.BIND, SUBFOLDER, A, B) };
+    const own = publicationOwn([act(ACTION.RELEASE, PURPOSES.folder, B, r1), pin], (p) =>
+      [pos(PURPOSES.folder, B, r1), pos(SUBFOLDER, A, B)].some(
+        (q) => q.toLowerCase() === p.toLowerCase(),
+      ),
+    );
+    expect(own.stated).toEqual(new Set([pos(SUBFOLDER, A, B).toLowerCase()]));
+    expect(cascadeSteps([le, lg], { starts: [B], ...own })).toEqual({
+      releases: [],
+      stops: [{ id: B, why: "STATED" }],
+      continues: [],
+    });
+    // Without the pin in the publication: released, then /e too.
+    expect(
+      cascadeSteps([le, lg], { starts: [B], delta: new Map([[B, { entries: -1 }]]) }).releases,
+    ).toEqual([B, A]);
   });
 
   it("the contracts' failing case: the only file moves /a/b to /a/x; /a stays (the new mark (a, x) counts)", () => {

@@ -54,6 +54,8 @@ import { pathIds, releaseAction, type TopicId, topicTypesOf } from "./topics.js"
  *   and takes away there (`publicationDelta`): a move's destination, a tag or a walk mark in the same publication.
  * - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or below what this publication takes away there): treated as
  *   data.
+ * - STATED: this publication itself states the author's mark of the place (a BIND, UNBIND or RELEASE at
+ *   (CHILD_MARK, parent, place) among its own actions): the head on the chain is not the one a release would meet.
  * - PINNED: the author's mark there has bit 0 set (made on purpose): only their own act removes it.
  * - OTHER_NUMBER: a yes with a number other than 0 and bit 0 clear (a client that knows another bit).
  * - HIDDEN: the author says "not this" there. RELEASED / NEVER_MARKED: the author has no mark there to release.
@@ -64,6 +66,7 @@ export type CascadeStopWhy =
   | "ROOT"
   | "DATA"
   | "COUNT_UNKNOWN"
+  | "STATED"
   | "PINNED"
   | "OTHER_NUMBER"
   | "HIDDEN"
@@ -94,6 +97,21 @@ export interface CascadeOwn {
   starts: readonly Hex[];
   /** What the publication's own actions change at each place (publicationDelta), not the cascade's own releases. */
   delta?: ReadonlyMap<Hex, CountDelta>;
+  /** The mark positions (CHILD_MARK, parent, place) the publication's own actions state (statedMarks): a stop. */
+  stated?: ReadonlySet<Hex>;
+}
+/** The mark positions a publication's own actions state: every BIND, UNBIND or RELEASE at the mark purpose. */
+export function statedMarks(
+  actions: readonly { kind: number; purpose: Hex; subject: Hex; role: Hex }[],
+): Set<Hex> {
+  const out = new Set<Hex>();
+  for (const a of actions)
+    if (
+      lower(a.purpose) === lower(SUBFOLDER) &&
+      (a.kind === ACTION.BIND || a.kind === ACTION.UNBIND || a.kind === ACTION.RELEASE)
+    )
+      out.add(lower(positionKey(a.purpose, a.subject, a.role)) as Hex);
+  return out;
 }
 
 const LIST_OF: Readonly<Record<string, keyof CountDelta>> = {
@@ -135,6 +153,13 @@ export function publicationDelta(
     out.set(at, { ...x, [list]: (x[list] ?? 0) + d });
   }
   return out;
+}
+/** The cascade's view of one publication's own actions: what they change at each place, and the marks they state. */
+export function publicationOwn(
+  actions: readonly { kind: number; purpose: Hex; subject: Hex; role: Hex }[],
+  yesBefore: (position: Hex) => boolean,
+): Pick<CascadeOwn, "delta" | "stated"> {
+  return { delta: publicationDelta(actions, yesBefore), stated: statedMarks(actions) };
 }
 /** @internal `yesBefore` over the heads a planner read: position to raw state (BOUND is a yes). Unread: INVARIANT. */
 export function yesFrom(heads: Iterable<readonly [Hex, number]>): (position: Hex) => boolean {
@@ -193,6 +218,7 @@ export function cascadeSteps(
   for (const l of levels) byId.set(lower(l.id), l);
   const starts = new Set(own.starts.map((x) => lower(x)));
   const delta = new Map([...(own.delta ?? new Map())].map(([k, v]) => [lower(k), v]));
+  const stated = new Set([...(own.stated ?? [])].map((x) => lower(x)));
   for (const s of starts)
     if (s !== root && !byId.has(s)) throw new Error(`cascade: no level for start ${s}`);
   const releasedBelow = new Map<string, number>();
@@ -229,6 +255,10 @@ export function cascadeSteps(
     }
     if (e > 0n || m > 0n || (tagsAreData && t > 0n)) {
       stop("DATA");
+      continue;
+    }
+    if (stated.has(lower(positionKey(SUBFOLDER, l.parent, l.id)))) {
+      stop("STATED");
       continue;
     }
     const why = markStop(l);

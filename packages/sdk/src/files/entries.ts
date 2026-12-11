@@ -57,7 +57,7 @@ import {
   type CascadeReview,
   cascadePlan,
   cascadeRoom,
-  publicationDelta,
+  publicationOwn,
   readCascade,
   withCascade,
   yesFrom,
@@ -1597,7 +1597,7 @@ async function cascadeOf(
   // What the publication adds and takes away at each place (the walk's marks and the units' entries, in the order
   // they are sent: the walk first), counted as the contracts count it: a destination at or under a source is data.
   const walk = sent.walk;
-  const delta = publicationDelta(
+  const own = publicationOwn(
     [...(walk?.actions ?? []), ...units.flatMap((u) => u.actions)].map((a) => a.action),
     yesFrom([
       ...sent.states,
@@ -1613,7 +1613,7 @@ async function cascadeOf(
     left.map((p) => (p.parent as PathRef).words),
   );
   if (!r.ok) return r;
-  let plan = cascadePlan(r.value, { starts, delta }, me);
+  let plan = cascadePlan(r.value, { starts, ...own }, me);
   // The cascade with no release in this plan (all of it `continues`): what the review says when the plan needs more
   // than one publication (onePublicationOnly).
   const bare = plan.actions.length ? (plan.fewer?.(0).review ?? null) : null;

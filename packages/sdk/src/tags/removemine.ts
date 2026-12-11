@@ -59,7 +59,7 @@ import {
   cascadePlan,
   cascadeRoom,
   namedPositions,
-  publicationDelta,
+  publicationOwn,
   readCascade,
   withCascade,
 } from "./cascade.js";
@@ -522,7 +522,7 @@ export async function planRemoveMine(
       {
         starts: [xParent],
         // What this publication adds and takes away (the contracts' count): every release here is of a yes.
-        delta: publicationDelta(
+        ...publicationOwn(
           [...actions, ownRelease].map((a) => a.action),
           () => true,
         ),
