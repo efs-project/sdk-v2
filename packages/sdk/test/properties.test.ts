@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Properties without a chain: planProperty's input checks (a settings key, in any lane, is planSetting's by its role
 // id; a named label: key is planLabel's), the readers' input in all three key lanes, propertyAuthors' honest
 // UNSUPPORTED, and the save's effect. The key lanes themselves: test/property-keys.test.ts.
