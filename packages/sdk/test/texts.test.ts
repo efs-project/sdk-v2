@@ -430,6 +430,18 @@ describe("the tail on a stub endpoint", () => {
     });
     expect(sent.requests).toBe(2); // the batch, then one more page of authors
   });
+  it("a text with a yes on its first page reads no more (its rows marked: more authors may say yes)", async () => {
+    const { session, sent } = stub((fn) =>
+      fn === "record"
+        ? textReply("hello")
+        : byNamePage([authorRow(S, "PRESENT", 0), ...masked.slice(1)], 2, "0x01"),
+    );
+    const r = await textRowsAt(session, BASIS, ctxOf(), T, LOOKUP, [row(thing)], "everyone", [A]);
+    expect(r.ok && r.value.rows).toEqual([
+      { id: thing, author: S, entry: 9n, text: "hello", authors: "PARTIAL" },
+    ]);
+    expect(sent.requests).toBe(1);
+  });
   it("a text whose bound runs out with no yes found is still a row, its author unknown and marked", async () => {
     let pages = 0;
     const { session } = stub((fn) => {

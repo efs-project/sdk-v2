@@ -841,10 +841,10 @@ property today; the Foundry test contract above is the chain test.
 
 ```ts
 planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
-textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit? }) // a page of them
+textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit?, dedupMemory? }) // a page
 TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
 textBytes(text) // UTF-8 bytes, as the chain counts them
-type TextRow = { id: Hex; author: PrincipalId; entry: bigint; text: string | undefined; unreadable? };
+type TextRow = { id; author: PrincipalId | undefined; entry; text: string | undefined; unreadable?; authors?: "PARTIAL" };
 ```
 
 A short text tagged at a topic, general on purpose: a client may call it a comment on a poll, a note or a reply; the
@@ -864,34 +864,51 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
 - **No folder marks.** planTag writes none (folder marks have their own planners, §5.9), so a text post works on a
   chain that keeps no marks (Testnet 5).
-- **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage; default view Everyone: the
-  Lens's yeses plus the public tier, so a stranger's text shows wherever no Lens author has a stance). Each listed thing
-  is then read in one batched round trip: its record (`LedgerReads.record`) and its authors (`TopicLookupReader.byName`,
-  the position's author list). A record names no author, so a row is one author's yes to one text: Everyone lists every
-  author who says yes, Mine only the Lens's; the row's deciding Lens author is always among them. Rows are newest first
-  by the listing's entry (a text's newest filing), then its authors newest first; one text's rows share its `entry`.
+- **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage, de-duplication; default view
+  Everyone: the Lens's yeses plus the public tier, so a stranger's text shows wherever no Lens author has a stance).
+  Each listed thing is then read in one batched round trip: its record (`LedgerReads.record`) and its authors. A record
+  names no author, so a row is one author's yes to one text (client lead, confirmed 2026-12-11):
+  - *Everyone*: the position's author list (`TopicLookupReader.byName`, newest first), every author who says yes.
+    That list also holds authors who said "not this" or took theirs back, so a text whose newest 64 authors include no
+    yes is read on, a byName page at a time, to its first yes: at most `AUTHOR_PAGES_MORE` (3) more pages, each one
+    more round trip for the page and needed only by such a text. Past them the text is still a row, its author
+    undefined. A text whose author list was not read to its end marks its rows `authors: "PARTIAL"`: it may have more
+    rows than shown. A text is never dropped.
+  - *Mine*: each Lens author's own head at the position (`LedgerViews.headsAt` over the whole Lens), so the yeses are
+    exact and whole: an endpoint can't leave a Lens author out. Rows in Lens order.
+  - Rows are newest first by the listing's entry (a text's newest filing); one text's rows share its `entry`. The row's
+    deciding Lens author is always among them. No row carries a block number: no read on the page returns one.
 - **Row checks.** The text is decoded from the body, and the id is checked as `textRecordId` of that body (whatever
   Type the endpoint names). A body that hashes to the id under neither text/1 nor the named Type is a row with
   `unreadable: { code: "DIGEST_MISMATCH" }`; a text/1 record with no body served is `BODY_UNREADABLE` (with the
   status); neither is dropped. A thing that isn't a text/1 record (a file, a folder, an address, another record) is
   skipped and counted in `other`. With a text's whole author list read, Everyone must list exactly the listing's
-  yes count, and the deciding Lens author must be listed: else the endpoint lies and the read fails over.
-- **Coverage.** COMPLETE only when topicItems' listing is (whole from its origin in one call) and every text's authors
-  were read to the end; a text with more than 64 authors (byName's page) makes the page PARTIAL. A partial page is
-  never a COMPLETE empty.
+  yes count, and the deciding Lens author must say yes (Everyone: listed; Mine: its head BOUND): else the endpoint
+  lies and the read fails over.
+- **Coverage and repeats.** COMPLETE only when topicItems' listing is (whole from its origin in one call) and every
+  text's authors were read to the end. A partial page is never a COMPLETE empty. `finished` and `dedup` are
+  topicItems': past `dedupMemory` (default 256, raisable) a text listed again from an older filing shows again (all
+  its rows), and `dedup.state` is BOUNDED.
 - **Bounds and cost.** `limit` is the things listed a page: default 20 (two calls a thing, so the second read is one
   batch at the default batch size of 40), capped at the gas model's `reads.maxRows`, topicItems' per-call row bound,
   so one list call can fill the page. A page is three round trips: the block pin every read makes, the list call, and
   the batch (two when the page lists only addresses; one more list call each time a call meets only repeats or rows
-  that don't show, as topicItems reads on to fill a page). No row carries a block number: no read on the page returns
-  one.
+  that don't show, as topicItems reads on to fill a page; up to three more in Everyone for a text with no yes among
+  its newest 64 authors).
+- **Gas** (fixture, 2026-12-11; the planner's figure prices every calldata byte at 16, so compare execution only:
+  plan less 21,000 and 16 a byte, against gasUsed less 21,000 and the real calldata at 4/16). A first post at a
+  thread of three new words: plan 2,537,833, gasUsed 2,577,826, execution 2,462,497 planned against 2,532,034 used
+  (69,537 under, 2.75%). A later post (words exist): plan 1,223,098, gasUsed 1,224,020, execution 1,179,506 against
+  1,192,428 (12,922 under, 1.08%). The extra undercount comes with registering new words and paths in the same
+  publication (`publishNew` of topic/1 and topic-word/1 are flat); the send's own estimate covers it. Not changed
+  here: a gas-model question for the contracts.
 
 | Part | On chain? | Chain test |
 | --- | --- | --- |
 | the text record and its tag | contract-capable: EfsTopics' text record and tag builders, the same two actions in one call | contracts `topics.json` vectors (ids and actions) |
 | the refusals | contract-capable: TopicProfile.textRefusal is the rule; the SDK only maps its codes | `test/texts.test.ts` on the vendored vectors |
 | ALREADY_TAGGED, the record-exists skip | contract-capable: `LedgerViews.headsAt` and `records` | `test/integration/texts.test.ts` |
-| the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName per row | |
+| the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
 
 ## 6. What this design guards against
