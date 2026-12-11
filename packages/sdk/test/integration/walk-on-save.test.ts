@@ -254,6 +254,36 @@ describe("the walk in planCreateFile (fixture)", () => {
     expect(p.review.marks.map((m) => m.child.words.join("/"))).toEqual(["wshid/wsin"]);
     expect((await shown([])).has("wshid")).toBe(false);
     expect((await shown(["wshid"])).has("wsin")).toBe(true);
+    // Refused (the name is ann's already): the refusal still says which level above she hides (PM rule 3).
+    expect(
+      await planCreateFile(efs, wa, {
+        folder: path("wshid", "wsin"),
+        name: "d.txt",
+        content: text("d\n"),
+      }),
+    ).toMatchObject({
+      status: "REFUSED",
+      refused: [{ code: "NAME_TAKEN_MINE" }],
+      hiddenAbove: [{ words: ["wshid"], id: id(["wshid"]) }],
+    });
+    // A refused tag there too (nothing new to state).
+    await run(
+      wa,
+      planTag(efs, wa, {
+        topic: ["wshid", "wsin"],
+        targets: [{ kind: "address", address: ben.address }],
+      }),
+    );
+    expect(
+      await planTag(efs, wa, {
+        topic: ["wshid", "wsin"],
+        targets: [{ kind: "address", address: ben.address }],
+      }),
+    ).toMatchObject({
+      status: "REFUSED",
+      refused: [{ code: "UNCHANGED" }],
+      hiddenAbove: [{ words: ["wshid"], id: id(["wshid"]) }],
+    });
   });
 
   it("a save too big for one publication: the walk's own parts first, labelled, top level down; the data last", async () => {
