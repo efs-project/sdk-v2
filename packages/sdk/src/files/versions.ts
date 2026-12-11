@@ -19,7 +19,6 @@ import type { RpcOutcome } from "../chain/rpc.js";
 import {
   checkLensSize,
   type Efs,
-  everyoneNotYet,
   type LensInput,
   type LensSplit,
   lensArg,
@@ -39,8 +38,27 @@ import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generate
 import { PURPOSES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
 import { positionKey } from "../protocol/keys.js";
-import { chainStatus, headState, strictlyIncreasing } from "../protocol/status.js";
-import { type Ctx, decodeHead, type Evidence, type FileRef, headCall } from "./bytes.js";
+import { chainStatus, headState, STATUS_CODES, strictlyIncreasing } from "../protocol/status.js";
+import {
+  type Ctx,
+  decodeHead,
+  type Evidence,
+  type FileRef,
+  type HeadSelection,
+  headCall,
+} from "./bytes.js";
+import {
+  chainSource,
+  checkCursor,
+  type EveryoneOpts,
+  everyoneBasis,
+  everyoneBudget,
+  everyoneQuery,
+  newPickState,
+  pickStateFromWire,
+  runPick,
+  unfinished,
+} from "./everyone.js";
 import { decodeCreator, subjectInfoCall } from "./folders.js";
 import { publishersAt } from "./publisher.js";
 import { fileRefOf } from "./refs.js";
@@ -88,6 +106,10 @@ function decoded<T>(
 /** The most public-tier entries scanned in one call, and the default `limit` (the topic readers' row bound). */
 export const MAX_VERSIONS_PAGE: number = GAS_READS.recommended["prague/prague"].maxRows;
 const COMPLETE = 3; // Coverage.COMPLETE
+/** headsAt's ABSENT_PROVEN status: a Lens of the token alone reads no head. */
+const STATUS_CODES_ABSENT = Number(
+  Object.entries(STATUS_CODES).find(([, v]) => v === "ABSENT_PROVEN")?.[0] ?? 0,
+);
 
 export interface FileVersionsOpts extends CallOpts {
   /**
@@ -99,6 +121,14 @@ export interface FileVersionsOpts extends CallOpts {
   cursor?: FileVersionsCursor;
   /** The most list entries scanned for the public tier in this call (1 to MAX_VERSIONS_PAGE; default the most). */
   limit?: number;
+  /**
+   * Under a Lens ending with the everyone token, the decision's own read: where no Lens author decides, the newest
+   * BOUND head from anyone, found by reading the file's head-authors list to its live count within `budget` entries
+   * (default DEFAULT_EVERYONE_BUDGET). Past it the decision is `unknown` with an UNFINISHED reason whose `next` goes
+   * back here as `cursor` (openFile's cursor for the same file and Lens is the same one). The public tier pages with
+   * `cursor`/`limit` as before.
+   */
+  everyone?: EveryoneOpts;
   /**
    * Also list authors who once had a version and hid it (MASKED) or took it back (RELEASED). Never an author who only
    * said "not this". The public tier then pages to the list's start (no early stop).
@@ -151,7 +181,16 @@ export type LensVersion = FileVersion & { lensIndex: number };
  * a head could not be read; never shown as "none".
  */
 export type VersionsDecision =
-  | { kind: "version"; author: PrincipalId; revision: RecordId; lensIndex: number }
+  | {
+      kind: "version";
+      author: PrincipalId;
+      revision: RecordId;
+      /** The deciding author's place in the Lens; the token's own index (after every author) when `fromEveryone`. */
+      lensIndex: number;
+      /** No Lens author decides, so the everyone token did: the newest save from anyone (`by` "save"). */
+      fromEveryone?: true;
+      by?: "save";
+    }
   | { kind: "hidden"; author: PrincipalId; lensIndex: number }
   | { kind: "none" }
   | { kind: "unknown"; reason: Reason };
@@ -275,14 +314,16 @@ export async function fileVersions(
   checkLensSize(efs, split.authors.length);
   if (!split.everyone && split.authors.length === 0)
     throw misuse("a Lens names at least one principal");
-  if (split.everyone)
-    return {
-      kind: "efs.fileVersions",
-      status: "UNKNOWN",
-      reason: everyoneNotYet("fileVersions", "S4: a file at a path"),
-      evidence: { attempts: [], requests: 0 },
-    };
   const principals = split.authors;
+  // The decision's everyone read continues as openFile's of the same file does: one cursor serves both.
+  const query = everyoneQuery(efs.deployment, "file", [subject], split);
+  if (!split.everyone && o.everyone !== undefined)
+    throw misuse("fileVersions: `everyone` reads on under a Lens ending with everyone");
+  const budget = split.everyone ? everyoneBudget(o.everyone?.budget, "fileVersions") : 0;
+  const pickCursor =
+    split.everyone && o.everyone?.cursor !== undefined
+      ? checkCursor(o.everyone.cursor, query, "fileVersions")
+      : undefined;
   const limit = o.limit ?? MAX_VERSIONS_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VERSIONS_PAGE)
     throw misuse(`limit must be 1 to ${MAX_VERSIONS_PAGE}`);
@@ -299,13 +340,13 @@ export async function fileVersions(
   )
     throw misuse("this cursor is for another file, Lens or includeRemoved setting");
 
-  const pin = await efs.at("latest", o);
+  const pin = await everyoneBasis(efs, pickCursor, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.fileVersions",
       status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence,
     };
   const basis = pin.basis;
@@ -328,10 +369,20 @@ export async function fileVersions(
     async (s: Session) => {
       const at = basis.blockHash;
       // 1. The subject's creator, the Lens walk, each Lens author's head; and the live index and the list's head.
+      // A Lens of the token alone has no author to walk: no Lens reads (two placeholders keep the batch's shape).
+      const listed = principals.length > 0;
       const calls1: CallRequest[] = [
         subjectInfoCall(efs, subject),
-        headCall(efs, { principals }, subject),
-        callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [d.ledger, principals, position]),
+        ...(listed
+          ? [
+              headCall(efs, { principals }, subject),
+              callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
+                d.ledger,
+                principals,
+                position,
+              ]),
+            ]
+          : [subjectInfoCall(efs, subject), subjectInfoCall(efs, subject)]),
         ...(family && indexAddr
           ? [
               callOf(d.ledger, ledgerAbi, "index", []),
@@ -345,13 +396,13 @@ export async function fileVersions(
       if (!cr.ok) return cr;
       if (cr.value === null) return { ok: true, value: { absent: true } };
       const creator = cr.value;
-      const sel = decodeHead(out1[1], { principals });
+      const sel: Step<HeadSelection> = listed
+        ? decodeHead(out1[1], { principals })
+        : { ok: true, value: { status: "ABSENT_PROVEN" } };
       if (!sel.ok) return sel;
-      const lensHeads = decoded<[number, unknown, number, readonly RawHead[]]>(
-        ledgerViewsAbi,
-        "headsAt",
-        out1[2],
-      );
+      const lensHeads: Step<[number, unknown, number, readonly RawHead[]]> = listed
+        ? decoded<[number, unknown, number, readonly RawHead[]]>(ledgerViewsAbi, "headsAt", out1[2])
+        : { ok: true, value: [STATUS_CODES_ABSENT, null, 0, []] };
       if (!lensHeads.ok) return lensHeads;
       if (!headsAtOk(lensHeads.value[0]))
         return badReply(`headsAt (the Lens heads read ${chainStatus(lensHeads.value[0])})`);
@@ -373,7 +424,7 @@ export async function fileVersions(
           : -1;
       if ((h.status === "PRESENT" || h.status === "MASKED") && lensAt < 0)
         return badReply("LensReader.resolve (a decision by an author outside the Lens)");
-      const decision: VersionsDecision =
+      let decision: VersionsDecision =
         h.status === "PRESENT"
           ? {
               kind: "version",
@@ -391,6 +442,36 @@ export async function fileVersions(
                     ("reason" in h ? h.reason : undefined) ??
                     reason("NOT_YET_DECIDABLE", "transient", `the Lens walk reads ${h.status}`),
                 };
+
+      // 1b. No Lens author decides and the Lens ends with the token: the newest save from anyone (files/everyone.ts).
+      if (split.everyone && decision.kind === "none") {
+        const got = await runPick(
+          { at: "file", file: subject, everyone: true },
+          chainSource(ctx, s, basis, principals),
+          { budget },
+          pickCursor ? pickStateFromWire(pickCursor.state) : newPickState(),
+        );
+        if (!got.ok) return got;
+        if (!got.value.done)
+          decision = { kind: "unknown", reason: unfinished(query, basis, got.value.state) };
+        else {
+          const p = got.value.picked;
+          if (p.status !== "VERSION") return badReply(`the everyone pick (${p.status} at a file)`);
+          const v = p.version;
+          // Listed authors were silent here (decision none), so a version can only be anyone's.
+          if (v.status === "MASKED")
+            return badReply("the everyone pick (a Lens mask the Lens walk did not see)");
+          if (v.status === "PRESENT")
+            decision = {
+              kind: "version",
+              author: v.head.author,
+              revision: lower(v.head.target) as RecordId,
+              lensIndex: principals.length,
+              fromEveryone: true,
+              by: "save",
+            };
+        }
+      }
 
       // 2. The creator's head, when the creator is not in the Lens.
       const creatorApart = !principals.includes(creator);

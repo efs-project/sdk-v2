@@ -758,8 +758,23 @@
       }
     },
     {
-      "label": "a path link in any hex case, an encoded name and one trailing slash",
+      "label": "a path link in any hex case, an encoded name and one trailing slash: the last name is a folder",
       "input": "/~efs/o/0xFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFDFD/my%20photos/",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "path",
+          "folder": "0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd",
+          "names": ["my photos"],
+          "trailingSlash": true
+        },
+        "canonical": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/my%20photos/"
+      }
+    },
+    {
+      "label": "a path link with no trailing slash: the last name is a folder or a file",
+      "input": "/~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/my%20photos",
       "fold": "none",
       "expect": {
         "status": "OK",
@@ -769,6 +784,35 @@
           "names": ["my photos"]
         },
         "canonical": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/my%20photos"
+      }
+    },
+    {
+      "label": "a home link with a trailing slash after a name: the last name is a folder",
+      "input": "/0xABABABABABABABABABABABABABABABABABABABAB/photos/",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabababababababababababababababababababab",
+          "names": ["photos"],
+          "trailingSlash": true
+        },
+        "canonical": "0xabababababababababababababababababababab/photos/"
+      }
+    },
+    {
+      "label": "a bare home with a trailing slash: a home is a folder already, so nothing is kept",
+      "input": "/0xabababababababababababababababababababab/",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabababababababababababababababababababab",
+          "names": []
+        },
+        "canonical": "0xabababababababababababababababababababab"
       }
     },
     {

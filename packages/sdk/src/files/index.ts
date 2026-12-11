@@ -8,7 +8,9 @@
  * file: one HEAD bind, nothing published), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
  * Folders, homes (an address as a folder parent, HomeRef) and shared paths (a registered topic, PathRef): listFolder, lookupEntry and resolvePath read one under
- * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link;
+ * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link
+ * (openPlaceLink a shared-path link); a Lens ending with the everyone token reads a file at a path from anyone where the
+ * Lens's authors are silent (EveryoneOpts: a budget, and a cursor to read on);
  * planCreateFile, planCreateFolder, planMoveEntries, planRemoveEntries, planRestoreEntries, planUnhideEntries and
  * planLinkEntries (a hardlink: one more entry for an existing file) plan the writer's own entries, and planHideEntries hides other authors' entries for views that put the writer first, for
  * writer.runSequence.
@@ -92,6 +94,8 @@ export {
   planRestoreEntries,
   planUnhideEntries,
 } from "./entries.js";
+export type { EveryoneCursor, EveryoneOpts } from "./everyone.js";
+export { DEFAULT_EVERYONE_BUDGET } from "./everyone.js";
 export type {
   FolderName,
   FolderNameInput,
@@ -151,6 +155,8 @@ export type {
 export { checkRetrieval, planAddLocation, planWithdrawLocation } from "./location.js";
 export type { MediaTypeCheck } from "./media.js";
 export { MAX_MEDIA_TYPE_BYTES, normalizeMediaType } from "./media.js";
+export type { OpenPlaceOpts, PlaceOpen } from "./places.js";
+export { openPlaceLink } from "./places.js";
 export type { JsonRead, PathInput, PathRead, ReadPathOpts, TextRead } from "./read.js";
 export { readJson, readPath, readText } from "./read.js";
 export type { ReadmeInput } from "./readme.js";

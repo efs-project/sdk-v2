@@ -12,9 +12,9 @@ import {
   chainAuthors,
   checkLensSize,
   type Efs,
-  everyoneNotYet,
   type Lens,
   type LensInput,
+  type LensSplit,
   lensArg,
   splitLens,
 } from "../client.js";
@@ -63,6 +63,19 @@ import { LENS_READER_MAX_PRINCIPALS } from "../deployment/manifest.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
+import {
+  chainSource,
+  checkCursor,
+  type EveryoneCursor,
+  type EveryoneOpts,
+  everyoneBasis,
+  everyoneBudget,
+  everyoneQuery,
+  newPickState,
+  pickStateFromWire,
+  runPick,
+  unfinished,
+} from "./everyone.js";
 import { publishersAt } from "./publisher.js";
 import { openedOf, openTargetOf } from "./refs.js";
 import { digestSiblings, externalLocation, siblingScanOf } from "./siblings.js";
@@ -134,7 +147,10 @@ export type OpenResult =
   | {
       kind: "efs.open";
       status: "PRESENT";
-      /** The file's version came through the EVERYONE token, from no Lens author (set from S4; never set today). */
+      /**
+       * The file's version came through the EVERYONE token, from no Lens author: the newest BOUND head from anyone
+       * (`file.author` is whose).
+       */
       fromEveryone?: true;
       file: OpenedFile;
       basis: Basis;
@@ -610,24 +626,28 @@ export async function resolveRevision(
 /**
  * Resolve a file's HEAD revision under the Lens, then its content layout. `target` is a FileRef (the HEAD under the
  * Lens) or a RevisionRef (that revision, as a revision link opens it); anything else is MISUSE before any read.
+ *
+ * A Lens ending with the everyone token (S4): the Lens's authors' heads first (a mask of theirs answers MASKED), then
+ * the newest BOUND head from anyone (`fromEveryone`). The file's head-authors list is read within `budget` entries;
+ * past it, UNKNOWN UNFINISHED with `next` (pass it back as `cursor`). A RevisionRef names its revision: no Lens
+ * decides it. TypeScript only: no contract reader picks a file's newest head from anyone yet.
  */
 export async function openFile(
   efs: Efs,
   target: FileRef | RevisionRef,
-  o: ReadOpts = {},
+  o: ReadOpts & EveryoneOpts = {},
 ): Promise<OpenResult> {
   const t = openTargetOf(target);
   if (o.lens !== undefined) {
     const split = splitLens(lensArg(efs, o.lens));
     checkLensSize(efs, split.authors.length);
-    if (split.everyone)
-      return {
-        kind: "efs.open",
-        status: "UNKNOWN",
-        reason: everyoneNotYet("openFile", "S4: a file at a path"),
-        evidence: { attempts: [], requests: 0 },
-      };
+    if (split.everyone && t.kind === "file") return openEveryone(efs, t.subject, split, o);
   }
+  if (o.cursor !== undefined)
+    throw new EfsFault(
+      "MISUSE",
+      "openFile: a cursor continues an everyone read (a Lens ending with everyone)",
+    );
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED") {
@@ -658,6 +678,88 @@ export async function openFile(
   };
   if (!r.ok) return { kind: "efs.open", status: "UNKNOWN", reason: r.reason, basis, evidence };
   return openResult(r.value, basis, evidence);
+}
+
+/** openFile of a FileRef under a Lens with the token: the picker at the file (files/everyone.ts). */
+async function openEveryone(
+  efs: Efs,
+  subject: Hex,
+  split: LensSplit,
+  o: ReadOpts & EveryoneOpts,
+): Promise<OpenResult> {
+  const query = everyoneQuery(efs.deployment, "file", [lower(subject)], split);
+  const budget = everyoneBudget(o.budget, "openFile");
+  const cursor = o.cursor !== undefined ? checkCursor(o.cursor, query, "openFile") : undefined;
+  const pin = await everyoneBasis(efs, cursor, o);
+  const ctx: Ctx = { efs, requests: pin.evidence.requests };
+  if (!pin.ok)
+    return { kind: "efs.open", status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
+  const basis = pin.basis;
+  const r = await onEndpoint<EveryoneOpen>(
+    efs._internal.pool,
+    (s) => fileThroughEveryone(ctx, s, basis, subject, split, budget, query, cursor),
+    o,
+  );
+  const evidence: Evidence = {
+    attempts: [...pin.evidence.attempts, ...r.attempts],
+    requests: ctx.requests,
+  };
+  if (!r.ok) return { kind: "efs.open", status: "UNKNOWN", reason: r.reason, basis, evidence };
+  return everyoneResult(r.value, basis, evidence);
+}
+
+/** @internal A file's open under a Lens with the token, and whether its version came from anyone. */
+export type EveryoneOpen = { open: RevisionOpen; fromEveryone: boolean };
+/** @internal EveryoneOpen as an OpenResult. */
+export function everyoneResult(v: EveryoneOpen, basis: Basis, evidence: Evidence): OpenResult {
+  const out = openResult(v.open, basis, evidence);
+  return out.status === "PRESENT" && v.fromEveryone ? { ...out, fromEveryone: true } : out;
+}
+
+/**
+ * @internal A file's version under a Lens ending with the token, opened, on one endpoint at the basis: the picker at
+ * the file (listed authors' heads, then the newest BOUND head from anyone), then openSelected. Past the budget the
+ * open is UNKNOWN UNFINISHED, its `next` continuing `query`.
+ */
+export async function fileThroughEveryone(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  subject: Hex,
+  split: LensSplit,
+  budget: number,
+  query: Hex,
+  cursor: EveryoneCursor | undefined,
+): Promise<Step<EveryoneOpen>> {
+  const got = await runPick(
+    { at: "file", file: lower(subject), everyone: true },
+    chainSource(ctx, s, basis, split.authors),
+    { budget },
+    cursor ? pickStateFromWire(cursor.state) : newPickState(),
+  );
+  if (!got.ok) return got;
+  const done = (open: RevisionOpen, fromEveryone = false): Step<EveryoneOpen> => ({
+    ok: true,
+    value: { open, fromEveryone },
+  });
+  if (!got.value.done)
+    return done({ status: "UNKNOWN", reason: unfinished(query, basis, got.value.state) });
+  const p = got.value.picked;
+  if (p.status !== "VERSION")
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: reason("RPC_ERROR", "transient", `everyone picked ${p.status} at a file`),
+    };
+  const v = p.version;
+  if (v.status !== "PRESENT") return done({ status: v.status });
+  const open = await openSelected(ctx, s, basis, subject, {
+    status: "PRESENT",
+    target: v.head.target,
+    author: v.head.author,
+    admission: v.head.admission,
+  });
+  return open.ok ? done(open.value, v.fromEveryone) : open;
 }
 
 // ---- reading bytes

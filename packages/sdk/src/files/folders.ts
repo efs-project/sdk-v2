@@ -63,14 +63,29 @@ import {
   decodeHead,
   EMPTY_BASIS,
   type Evidence,
+  everyoneResult,
   type FileRef,
+  fileThroughEveryone,
   headCall,
   type OpenResult,
-  openResult,
   openSelected,
   type ReadOpts,
   type RevisionOpen,
 } from "./bytes.js";
+import {
+  chainSource,
+  checkCursor,
+  type EveryoneOpts,
+  everyoneBasis,
+  everyoneBudget,
+  everyoneQuery,
+  newPickState,
+  type PickHead,
+  type PickState,
+  pickStateFromWire,
+  runPick,
+  unfinished,
+} from "./everyone.js";
 
 /**
  * A folder: its files-directory/1 record id, which is also its permanent link (`~efs/o/<directory>`) and the subject
@@ -137,8 +152,14 @@ export type EntryTarget = FileRef | FolderRef;
 export type EntryKind = "folder" | "file" | "other" | "invalid";
 
 export interface FolderRow {
-  /** The entry came through the EVERYONE token, from no Lens author (set from S3a; never set today). */
+  /** The entry came through the EVERYONE token, from no Lens author (S4: a lookup or a walk; S3a: a listing). */
   fromEveryone?: true;
+  /**
+   * How everyone's entry was chosen, where the token answered (`fromEveryone`): "save", the file with the newest save
+   * (the highest admission among its BOUND heads from anyone); "placement", no candidate had a save, so the newest
+   * BOUND entry at the name (a folder, a folder step's pick, or a file with no content).
+   */
+  by?: "save" | "placement";
   name: string;
   /** The entry's FOLDER position: (FOLDER, folder, keccak(name)). */
   position: Hex;
@@ -157,8 +178,11 @@ export interface FolderRow {
   author: PrincipalId;
   /** The admission (ledger order) of the entry's latest change. */
   admission: bigint;
-  /** For file rows: the HEAD revision this Lens shows. */
-  head?: { record: RecordId; revision: bigint };
+  /**
+   * For file rows: the HEAD revision this Lens shows. Under a Lens with the token, the version is the listed authors'
+   * first, then the newest BOUND head from anyone: `fromEveryone` and `author` then say whose.
+   */
+  head?: { record: RecordId; revision: bigint; author?: PrincipalId; fromEveryone?: true };
 }
 
 /**
@@ -175,7 +199,8 @@ export interface SelectedEntry extends FolderRow {
   revision: bigint;
   /**
    * The selected author's position in the Lens the read used (0 = first; each principal once, at its first place), as
-   * the chain's own selection names it.
+   * the chain's own selection names it. An entry the everyone token answered (`fromEveryone`) has the token's own
+   * index: after every author.
    */
   lensIndex: number;
 }
@@ -279,14 +304,17 @@ export type EntryLookup =
   | {
       kind: "efs.entry";
       status: "PRESENT";
-      /** The selected entry came through the EVERYONE token, from no Lens author (set from S4; never set today). */
+      /** The selected entry came through the EVERYONE token, from no Lens author. */
       fromEveryone?: true;
+      /** With `fromEveryone`: how it was chosen (FolderRow.by). */
+      by?: "save" | "placement";
       entry: EntryRef;
       /** The Lens's choice: the first author in Lens order with a bound entry, with its revision and Lens index. */
       selected: SelectedEntry;
       /**
        * Every author in the Lens with a bound entry at this name, in Lens order. Each carries `firstBound`, so an app
-       * that shows same-named entries as a list can order them by when each was first placed.
+       * that shows same-named entries as a list can order them by when each was first placed. The Lens's authors only:
+       * everyone's entries are not listed here (none when the token answered: the authors were silent).
        */
       candidates: readonly EntryCandidate[];
       /** More than one author in the Lens has an entry here. */
@@ -327,6 +355,9 @@ export interface PathStep {
   name: string;
   author: PrincipalId;
   target: EntryTarget;
+  /** The step came through the everyone token (FolderRow.fromEveryone), chosen `by` save or placement. */
+  fromEveryone?: true;
+  by?: "save" | "placement";
 }
 
 export type PathResolution =
@@ -1319,7 +1350,14 @@ export type Looked =
   | { status: "NOT_A_FOLDER" }
   /** No record has the folder's id at this block (a record of another Type is NOT_A_FOLDER). */
   | { status: "NO_RECORD" }
-  | { status: "PRESENT"; selected: SelectedEntry; candidates: EntryCandidate[]; conflict: boolean }
+  | {
+      status: "PRESENT";
+      selected: SelectedEntry;
+      candidates: EntryCandidate[];
+      conflict: boolean;
+      fromEveryone?: true;
+      by?: "save" | "placement";
+    }
   | { status: "MASKED"; by: PrincipalId; candidates: EntryCandidate[]; conflict: boolean }
   | { status: "ABSENT_PROVEN" }
   | { status: "UNKNOWN" | "INVALID"; reason: Reason };
@@ -1533,6 +1571,184 @@ export async function lookupAt(
   return { ok: true, value: { status: "PRESENT", selected, candidates, conflict } };
 }
 
+/** @internal A name's answer under a Lens that may end with the token, or a pick stopped at the budget. */
+export type Stepped = Looked | { status: "UNFINISHED"; state: PickState };
+
+/** A listed author's selected entry as the picker's head: the Lens readers' decision, BOUND. */
+const listedHead = (x: SelectedEntry): PickHead => ({
+  author: x.author,
+  state: "BOUND",
+  targetKind:
+    x.target?.kind === "folder" ? TARGET_RECORD : x.target?.kind === "file" ? TARGET_SUBJECT : 0,
+  target: x.target ? (x.target.kind === "folder" ? x.target.directory : x.target.subject) : ZERO,
+  admission: x.admission,
+  revision: x.revision,
+});
+
+/**
+ * @internal One name under a Lens that may end with the everyone token (S4), on one endpoint at the basis. The
+ * listed authors first, exactly as lookupAt reads them (with no token, this IS lookupAt); a mask of theirs answers.
+ * Where they are silent, everyone: the picker (files/everyone.ts) over the name's all-authors list and each
+ * candidate's head-authors list, within `run.left` entries (spent as read). A listed author's file entry with no
+ * listed version takes its version from anyone too. `folderStep`: pick among folder entries only (8a).
+ */
+export async function stepAt(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  split: LensSplit,
+  folder: ParentRef,
+  nameBytes: Uint8Array,
+  full: boolean,
+  folderStep: boolean,
+  seen: { owner?: PrincipalId },
+  run: { left: number },
+  state: PickState | undefined,
+): Promise<Step<Stepped>> {
+  const authors = split.authors;
+  let nameLens: PickHead[] = [];
+  let listed: Extract<Looked, { status: "PRESENT" }> | undefined;
+  if (authors.length > 0) {
+    const r = await lookupAt(ctx, s, basis, authors, folder, nameBytes, full, true, seen);
+    if (!r.ok || !split.everyone) return r;
+    const v = r.value;
+    if (v.status === "PRESENT") {
+      // Everyone's part here is only a file's version: a listed file entry with no listed version (kind "other").
+      if (!full || folderStep || v.selected.kind !== "other" || v.selected.target?.kind !== "file")
+        return r;
+      listed = v;
+      nameLens = [listedHead(v.selected)];
+    } else if (v.status !== "ABSENT_PROVEN") return r;
+  } else {
+    // The folder itself, as lookupAt checks it in its batch: a name in something that is not a folder is never absent.
+    ctx.requests += 1;
+    const [rec] = await callsAt(s, basis.blockHash, [parentCall(ctx.efs, folder)]);
+    const fr = decodeParent(ctx.efs, folder, rec);
+    if (!fr.ok) return fr;
+    if (fr.value.status === "ABSENT_PROVEN") return { ok: true, value: { status: "NO_RECORD" } };
+    if (fr.value.status !== "PRESENT") return { ok: true, value: { status: "NOT_A_FOLDER" } };
+    if (fr.value.owner) seen.owner = fr.value.owner;
+  }
+  const position = entryPosition(ctx.efs, folder, nameBytes);
+  const got = await runPick(
+    { at: "name", folderStep, everyone: true, nameLens },
+    chainSource(ctx, s, basis, authors, position),
+    { budget: run.left },
+    state ?? newPickState(),
+  );
+  if (!got.ok) return got;
+  run.left -= got.value.read;
+  if (!got.value.done) return { ok: true, value: { status: "UNFINISHED", state: got.value.state } };
+  const p = got.value.picked;
+  if (p.status === "ABSENT_PROVEN") return { ok: true, value: { status: "ABSENT_PROVEN" } };
+  if (p.status !== "PRESENT" && p.status !== "NOT_A_FOLDER")
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: reason(
+        "RPC_ERROR",
+        "transient",
+        `everyone picked ${p.status} where the Lens's authors are silent`,
+      ),
+    };
+  const version = p.status === "PRESENT" ? p.version : null;
+  if (listed) {
+    // The listed authors' entry, its version from anyone (or none: still "other").
+    if (version?.status !== "PRESENT" || !version.fromEveryone) return { ok: true, value: listed };
+    const sel = { ...listed.selected };
+    const v = await versionRow(ctx, s, basis, sel, version.head, true);
+    if (!v.ok) return v;
+    return { ok: true, value: { ...listed, selected: sel } };
+  }
+  const e = p.entry;
+  const target = targetRef(e.head.targetKind, e.head.target);
+  const selected: SelectedEntry = {
+    fromEveryone: true,
+    by: e.by as "save" | "placement",
+    name: decodeScalars(nameBytes)?.text ?? "",
+    position,
+    kind: target?.kind === "folder" ? "folder" : target ? "other" : "invalid",
+    target,
+    author: e.head.author,
+    admission: e.head.admission,
+    revision: e.head.revision,
+    lensIndex: authors.length,
+  };
+  if (full && target?.kind === "folder") {
+    ctx.requests += 1;
+    const [rec] = await callsAt(s, basis.blockHash, [
+      recordCall(ctx.efs.deployment, target.directory),
+    ]);
+    const fr = decodeFolderRecord(ctx.efs, target.directory, rec);
+    if (!fr.ok) return fr;
+    if (fr.value.status === "PRESENT" && fr.value.directory)
+      selected.target = { ...target, owner: fr.value.owner };
+    else selected.kind = "invalid";
+  }
+  if (full && version?.status === "PRESENT") {
+    const v = await versionRow(ctx, s, basis, selected, version.head, version.fromEveryone);
+    if (!v.ok) return v;
+  }
+  return {
+    ok: true,
+    value: {
+      status: "PRESENT",
+      selected,
+      candidates: [],
+      conflict: false,
+      fromEveryone: true,
+      by: e.by as "save" | "placement",
+    },
+  };
+}
+
+/**
+ * A file entry's version as a pick chose it, on its row: kind "file" with its HEAD when the revision is a Files
+ * revision (its record's Type, read at the basis), else "invalid" (a HEAD naming a record of another Type). Mutates.
+ */
+async function versionRow(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  row: SelectedEntry,
+  v: PickHead,
+  fromEveryone: boolean,
+): Promise<Step<null>> {
+  const t = ctx.efs.deployment.typeIds as Record<string, Hex>;
+  ctx.requests += 1;
+  const [out] = await callsAt(s, basis.blockHash, [recordsCall(ctx.efs, [v.target])]);
+  if (!out?.ok) return failed(out);
+  let statuses: readonly number[];
+  let headers: readonly { typeId: Hex }[];
+  try {
+    [statuses, headers] = decodeFunctionResult({
+      abi: ledgerViewsAbi,
+      functionName: "records",
+      data: out.result as Hex,
+    }) as unknown as [number[], { typeId: Hex }[]];
+  } catch {
+    return badReply("records");
+  }
+  // A BOUND HEAD names a record the kernel admitted: absent is this endpoint's fault.
+  if (statuses.length !== 1 || chainStatus(statuses[0] as number) !== "PRESENT" || !headers[0])
+    return badReply("records (a HEAD revision)");
+  const typeId = lower(headers[0].typeId);
+  const files = [lower(t["files-root/1"] as Hex), lower(t["files-child/1"] as Hex)];
+  if (!files.includes(typeId)) {
+    row.kind = "invalid";
+    delete row.head;
+    return { ok: true, value: null };
+  }
+  row.kind = "file";
+  row.head = {
+    record: lower(v.target) as RecordId,
+    revision: v.revision,
+    author: v.author,
+    ...(fromEveryone ? { fromEveryone: true as const } : {}),
+  };
+  return { ok: true, value: null };
+}
+
 const validName = (name: string): Uint8Array => {
   const c = checkName(name);
   if (c.status !== "VALID")
@@ -1551,39 +1767,72 @@ const validName = (name: string): Uint8Array => {
  * entries as a list. An invalid name throws MISUSE (checkName's rule in `details`). A folder id that is not a
  * files-directory/1 record is INVALID: UNSUPPORTED_PROFILE ("never") for a record of another Type, NO_RECORD
  * ("transient") when no record has it at the block read.
+ *
+ * A Lens ending with the everyone token (S4): the Lens's authors first, as above; a mask of theirs answers MASKED.
+ * Where they are silent, the file with the newest save from anyone (or, with no save anywhere, the newest entry),
+ * `fromEveryone` with `by`; its version the authors' first, then the newest from anyone (files/everyone.ts). The
+ * lists are read within `budget` entries (default DEFAULT_EVERYONE_BUDGET); past it the answer is UNKNOWN UNFINISHED
+ * with `next` (pass it back as `cursor`; every call of one read is at the first call's block). TypeScript only: no
+ * contract reader picks this winner yet.
  */
 export async function lookupEntry(
   efs: Efs,
   entry: EntryRef,
-  o: ReadOpts = {},
+  o: ReadOpts & EveryoneOpts = {},
 ): Promise<EntryLookup> {
   const parent = checkParent(entry?.folder);
   const bytes = validName(entry.name);
   const split = lensOf(efs, o.lens, parent, "lookupEntry");
   const e: EntryRef = { folder: parent, name: entry.name };
-  if (split.everyone)
-    return {
-      kind: "efs.entry",
-      status: "UNKNOWN",
-      entry: e,
-      reason: everyoneNotYet("lookupEntry", "S4: a file at a path"),
-      evidence: NONE,
-    };
   const principals = split.authors;
-  const pin = await efs.at("latest", o);
+  const query = everyoneQuery(
+    efs.deployment,
+    "entry",
+    [parentSubject(efs, parent), entry.name],
+    split,
+  );
+  const budget = split.everyone ? everyoneBudget(o.budget, "lookupEntry") : 0;
+  const cursor =
+    split.everyone && o.cursor !== undefined
+      ? checkCursor(o.cursor, query, "lookupEntry")
+      : undefined;
+  if (!split.everyone && o.cursor !== undefined)
+    throw misuse("lookupEntry: a cursor continues an everyone read (a Lens ending with everyone)");
+  const pin = await everyoneBasis(efs, cursor, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.entry",
       status: "UNKNOWN",
       entry: e,
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence,
     };
   const basis = pin.basis;
   const r = await onEndpoint<Looked>(
     efs._internal.pool,
-    (s) => lookupAt(ctx, s, basis, principals, e.folder, bytes, true, true),
+    async (s) => {
+      if (!split.everyone) return lookupAt(ctx, s, basis, principals, e.folder, bytes, true, true);
+      const from = cursor ? pickStateFromWire(cursor.state) : undefined;
+      const st = await stepAt(
+        ctx,
+        s,
+        basis,
+        split,
+        e.folder,
+        bytes,
+        true,
+        false,
+        {},
+        { left: budget },
+        from,
+      );
+      if (!st.ok || st.value.status !== "UNFINISHED") return st as Step<Looked>;
+      return {
+        ok: true,
+        value: { status: "UNKNOWN", reason: unfinished(query, basis, st.value.state) },
+      };
+    },
     o,
   );
   const evidence: Evidence = {
@@ -1619,18 +1868,29 @@ export async function lookupEntry(
   return { kind: "efs.entry", entry: e, ...r.value, basis, evidence } as EntryLookup;
 }
 
-export interface ResolvePathOpts extends ReadOpts {
+export interface ResolvePathOpts extends ReadOpts, EveryoneOpts {
   /**
    * Your own guard on the walk: refuse (INVALID, LIMIT_EXCEEDED) a path longer than this. There is no default limit:
    * a path has exactly as many segments as it was given, one read each.
    */
   maxSegments?: number;
+  /**
+   * The last segment names a folder (a link with a trailing slash): it is a folder step like every segment before it,
+   * so a file there answers NOT_A_FOLDER, and under the everyone token only folder entries compete for it.
+   */
+  folder?: true;
 }
 
 /**
  * Resolve a path of names from a folder the caller names, under a Lens, at one block. Each segment follows the
  * Lens's choice; the last returns its full lookup (every candidate). Rename-proof sharing uses object links: a path
  * is a lookup, and a rename or move can break it.
+ *
+ * A Lens ending with the everyone token (S4): each segment as lookupEntry answers it, with one difference: a folder
+ * step (every segment but the last, and the last with `folder`) is answered among FOLDER entries only, so a stranger's
+ * file named like a folder never takes a walk through it. Steps the token answered carry `fromEveryone` and `by`. The
+ * walk shares one `budget` of list entries; past it, UNKNOWN UNFINISHED with `next` (the walk resumes at that
+ * segment, at the same block).
  */
 export async function resolvePath(
   efs: Efs,
@@ -1642,13 +1902,19 @@ export async function resolvePath(
   const segments = path.segments;
   const none: Evidence = { attempts: [], requests: 0 };
   if (segments.length === 0) throw misuse("a path has at least one segment");
-  if (split.everyone)
-    return {
-      kind: "efs.path",
-      status: "UNKNOWN",
-      reason: everyoneNotYet("resolvePath", "S4: a file at a path"),
-      evidence: none,
-    };
+  const query = everyoneQuery(
+    efs.deployment,
+    "path",
+    [parentSubject(efs, from), segments, o.folder === true],
+    split,
+  );
+  if (!split.everyone && o.cursor !== undefined)
+    throw misuse("resolvePath: a cursor continues an everyone read (a Lens ending with everyone)");
+  const budget = split.everyone ? everyoneBudget(o.budget, "resolvePath") : 0;
+  const cursor =
+    split.everyone && o.cursor !== undefined
+      ? checkCursor(o.cursor, query, "resolvePath")
+      : undefined;
   const principals = split.authors;
   if (o.maxSegments !== undefined && segments.length > o.maxSegments)
     return {
@@ -1675,16 +1941,22 @@ export async function resolvePath(
       };
     names.push(c.bytes);
   }
-  const pin = await efs.at("latest", o);
+  const pin = await everyoneBasis(efs, cursor, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
-  if (pin.status !== "VERIFIED")
-    return {
-      kind: "efs.path",
-      status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
-      evidence: pin.evidence,
-    };
+  if (!pin.ok)
+    return { kind: "efs.path", status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
   const basis = pin.basis;
+  const resume = cursor?.walk as
+    | { segment: number; folder: ParentRef; chain: PathStep[] }
+    | undefined;
+  if (
+    cursor &&
+    (!resume ||
+      !Number.isInteger(resume.segment) ||
+      resume.segment < 0 ||
+      resume.segment >= names.length)
+  )
+    throw misuse("resolvePath: the cursor's walk is not one of this path's segments");
   type Walk =
     | { status: "PRESENT"; last: Extract<Looked, { status: "PRESENT" }>; chain: PathStep[] }
     | { status: "ABSENT_PROVEN" | "MASKED" | "NOT_A_FOLDER"; segment: number; chain: PathStep[] }
@@ -1692,23 +1964,51 @@ export async function resolvePath(
   const r = await onEndpoint<Walk>(
     efs._internal.pool,
     async (s) => {
-      const chain: PathStep[] = [];
-      let folder: ParentRef = from;
-      for (let i = 0; i < names.length; i++) {
+      const chain: PathStep[] = resume ? [...resume.chain] : [];
+      let folder: ParentRef = resume ? resume.folder : from;
+      const run = { left: budget };
+      for (let i = resume ? resume.segment : 0; i < names.length; i++) {
         const last = i === names.length - 1;
+        const folderStep = !last || o.folder === true;
         const seen: { owner?: PrincipalId } = {};
-        const step = await lookupAt(
-          ctx,
-          s,
-          basis,
-          principals,
-          folder,
-          names[i] as Uint8Array,
-          last,
-          true,
-          seen,
-        );
-        if (!step.ok) return step;
+        const stepped = split.everyone
+          ? await stepAt(
+              ctx,
+              s,
+              basis,
+              split,
+              folder,
+              names[i] as Uint8Array,
+              last,
+              folderStep,
+              seen,
+              run,
+              resume && i === resume.segment && cursor
+                ? pickStateFromWire(cursor.state)
+                : undefined,
+            )
+          : await lookupAt(
+              ctx,
+              s,
+              basis,
+              principals,
+              folder,
+              names[i] as Uint8Array,
+              last,
+              true,
+              seen,
+            );
+        if (!stepped.ok) return stepped;
+        if (stepped.value.status === "UNFINISHED")
+          return {
+            ok: true,
+            value: {
+              status: "UNKNOWN",
+              segment: i,
+              reason: unfinished(query, basis, stepped.value.state, { segment: i, folder, chain }),
+            },
+          };
+        const step = stepped as { ok: true; value: Looked };
         // The folder's creator came with the record that proves it is a folder: put it on this step's folder and
         // on the step that pointed here, so every folder on the way carries its owner.
         if (seen.owner !== undefined && folder.kind !== "path") {
@@ -1763,8 +2063,15 @@ export async function resolvePath(
               ),
             },
           };
-        chain.push({ folder, name: segments[i] as string, author: v.selected.author, target });
-        if (last) return { ok: true, value: { status: "PRESENT", last: v, chain } };
+        chain.push({
+          folder,
+          name: segments[i] as string,
+          author: v.selected.author,
+          target,
+          ...(v.fromEveryone ? { fromEveryone: true as const, by: v.by } : {}),
+        });
+        if (last && !(o.folder && target.kind !== "folder"))
+          return { ok: true, value: { status: "PRESENT", last: v, chain } };
         if (target.kind !== "folder")
           return { ok: true, value: { status: "NOT_A_FOLDER", segment: i, chain } };
         folder = target;
@@ -1887,7 +2194,11 @@ function watchCalls(s: Session): { session: Session; callFailed: () => boolean }
  * The kind is fixed by the id itself (a folder's id is its record, which only its creator may publish), so the answer
  * never changes after the fact. INVALID only for input that is not a 32-byte id.
  */
-export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<ObjectOpen> {
+export async function openObject(
+  efs: Efs,
+  id: Hex,
+  o: ReadOpts & EveryoneOpts = {},
+): Promise<ObjectOpen> {
   const none: Evidence = { attempts: [], requests: 0 };
   if (!/^0x[0-9a-fA-F]{64}$/.test(id ?? ""))
     return {
@@ -1897,31 +2208,26 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
       evidence: none,
     };
   const target = lower(id);
-  if (o.lens !== undefined) {
-    const split = splitLens(lensArg(efs, o.lens));
-    checkLensSize(efs, split.authors.length);
-    if (split.everyone)
-      return {
-        kind: "efs.object",
-        status: "UNKNOWN",
-        reason: everyoneNotYet("openObject", "S4: a file at a path"),
-        evidence: none,
-      };
-  }
-  const pin = await efs.at("latest", o);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  // A file under everyone continues as openFile's read of the same file does: one cursor serves both.
+  const query = everyoneQuery(efs.deployment, "file", [target], split);
+  if (!split.everyone && o.cursor !== undefined)
+    throw misuse("openObject: a cursor continues an everyone read (a Lens ending with everyone)");
+  const budget = split.everyone ? everyoneBudget(o.budget, "openObject") : 0;
+  const cursor =
+    split.everyone && o.cursor !== undefined
+      ? checkCursor(o.cursor, query, "openObject")
+      : undefined;
+  const pin = await everyoneBasis(efs, cursor, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
-  if (pin.status !== "VERIFIED")
-    return {
-      kind: "efs.object",
-      status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
-      evidence: pin.evidence,
-    };
+  if (!pin.ok)
+    return { kind: "efs.object", status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
   const basis = pin.basis;
   const lens = lensArg(efs, o.lens);
   type Kind =
     | { kind: "folder"; owner: PrincipalId }
-    | { kind: "file"; creator: PrincipalId; open: RevisionOpen }
+    | { kind: "file"; creator: PrincipalId; open: RevisionOpen; fromEveryone?: boolean }
     | { kind: "absent" }
     | { kind: "other"; typeId: Hex };
   // The file kind as a consistent endpoint read it, kept across failover: when every endpoint then fails the HEAD or
@@ -1937,11 +2243,12 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
     async (s) => {
       // One round trip for the kind and, speculatively, the file's HEAD under the Lens: a file link then costs what
       // openFile does. The HEAD answer is read only when the kind is FILE, and discarded otherwise.
-      ctx.requests += 3;
+      // Under everyone the HEAD is the picker's (fileThroughEveryone), read once the kind is FILE.
+      ctx.requests += split.everyone ? 2 : 3;
       const [rec, sub, head] = await callsAt(s, basis.blockHash, [
         recordCall(efs.deployment, lower(target)),
         subjectInfoCall(efs, target),
-        headCall(efs, lens, target),
+        ...(split.everyone ? [] : [headCall(efs, lens, target)]),
       ]);
       // The record, hash-checked with its own Type: a folder (and its owner) or another record, never from a header.
       const fr = decodeFolderRecord(efs, target, rec);
@@ -1967,6 +2274,21 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
         if (transport || f.reason.code === "BASIS_STALE") keepFile(creator);
         return f;
       };
+      if (split.everyone) {
+        const watched = watchCalls(s);
+        const got = await fileThroughEveryone(
+          ctx,
+          watched.session,
+          basis,
+          target,
+          split,
+          budget,
+          query,
+          cursor,
+        );
+        if (!got.ok) return fail(got, watched.callFailed());
+        return { ok: true, value: { kind: "file", creator, ...got.value } };
+      }
       // A created subject: its file, opened from the batched HEAD at this basis on this endpoint (every openFile check,
       // the HEAD law included, runs in openSelected).
       const sel = decodeHead(head, lens);
@@ -2009,7 +2331,11 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
   if (v.kind === "other")
     return { kind: "efs.object", status: "RECORD", typeId: v.typeId as TypeId, basis, evidence };
   const file: FileRef = { kind: "file", subject: target as SubjectId };
-  const open = openResult(v.open, basis, evidence);
+  const open = everyoneResult(
+    { open: v.open, fromEveryone: v.fromEveryone === true },
+    basis,
+    evidence,
+  );
   return { kind: "efs.object", status: "FILE", file, creator: v.creator, open, basis, evidence };
 }
 
@@ -2160,15 +2486,13 @@ export async function openPath(
   refuseViewLens(baseInput, "openPath base");
   const given = lensInput === undefined ? undefined : lensArg(efs, lensInput, "lens");
   const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
-  // The names are resolved under a Lens with the token (the caller's, or one built on a base that names it): not yet.
-  const chosen = given ?? base;
-  if (chosen && splitLens(chosen).everyone)
-    return {
-      kind: "efs.path",
-      status: "UNKNOWN",
-      reason: everyoneNotYet("openPath", "S4: a file at a path"),
-      evidence: NONE,
-    };
+  // A link with a trailing slash names a folder (8b): its last name is a folder step too.
+  if (link.trailingSlash !== undefined && link.trailingSlash !== true)
+    throw misuse("openPath: link.trailingSlash is true or left out");
+  if (link.trailingSlash) read.folder = true;
+  // The home or folder the link starts from is read with the call's own options; the walk's budget and cursor are
+  // resolvePath's.
+  const { budget: _b, cursor: _c, folder: _f, maxSegments: _m, ...call } = read;
   if (link.kind === "home" && given) {
     // The caller's Lens: no owner to read. resolvePath checks the home itself at its first name.
     const lens = given;
@@ -2180,7 +2504,11 @@ export async function openPath(
     return { ...r, lens };
   }
   if (link.kind === "home") {
-    const h = await openHome(efs, link.address, o);
+    const h = await openHome(efs, link.address, {
+      ...call,
+      ...(reader !== undefined ? { reader } : {}),
+      ...(baseInput !== undefined ? { base: baseInput } : {}),
+    });
     if (h.status !== "PRESENT")
       return {
         kind: "efs.path",
@@ -2197,7 +2525,7 @@ export async function openPath(
     };
     return { ...r, lens, evidence };
   }
-  const obj = await openObject(efs, link.folder, read);
+  const obj = await openObject(efs, link.folder, call);
   if (obj.status === "ABSENT_PROVEN") return obj;
   const at = obj.basis ? { basis: obj.basis } : {};
   if (obj.status === "UNKNOWN")

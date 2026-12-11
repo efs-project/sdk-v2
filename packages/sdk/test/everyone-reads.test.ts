@@ -3,8 +3,8 @@
 //   - NEVER through everyone (rule 4): settings and config, names and labels, properties, hides, anything with an
 //     effect (planners, a poll, a link's suggested view). MISUSE.
 //   - NOT YET: the reads a later slice makes honour the token (S2 tags and texts, S3a files in a folder, S3b sub-folders,
-//     S4 a file at a path). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this SDK), naming the slice: never a Lens-only
-//     answer passed off as everyone's.
+//     S4 a file at a path, served since: test/everyone-s4.test.ts). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this
+//     SDK), naming the slice: never a Lens-only answer passed off as everyone's.
 //   - NO LIST: the chain keeps no all-authors list the read could use (synonyms, LensReader.list). UNKNOWN,
 //     UNSUPPORTED_PROFILE "never".
 // The same calls with the token's authors alone still read as before (UNKNOWN here only because the RPC is unreachable).
@@ -16,20 +16,11 @@ import { createEfs, EVERYONE } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { planAdoptRevision } from "../src/files/adopt.ts";
-import { openFile } from "../src/files/bytes.ts";
 import { planEditFile } from "../src/files/edit.ts";
 import { planCreateFile, planHideEntries } from "../src/files/entries.ts";
 import { folderNames } from "../src/files/foldernames.ts";
-import {
-  listFolder,
-  lookupEntry,
-  openObject,
-  openPath,
-  resolvePath,
-} from "../src/files/folders.ts";
-import { readPath } from "../src/files/read.ts";
+import { listFolder } from "../src/files/folders.ts";
 import { planReadme } from "../src/files/readme.ts";
-import { fileVersions } from "../src/files/versions.ts";
 import { openPoll } from "../src/integrations/biomapper/open.ts";
 import { suggestLens } from "../src/names/links.ts";
 import { tagAt } from "../src/tags/at.ts";
@@ -185,19 +176,6 @@ const notYet: Record<string, [string, (lens: unknown) => Promise<unknown>]> = {
   "subFolders (marked, unmarked)": [
     "S3b",
     (lens) => subFolders(efs, ["a"], { lens, groups: ["marked", "unmarked"] } as never),
-  ],
-  fileVersions: ["S4", (lens) => fileVersions(efs, file, { lens } as never)],
-  lookupEntry: ["S4", (lens) => lookupEntry(efs, { folder, name: "a" }, { lens } as never)],
-  resolvePath: [
-    "S4",
-    (lens) => resolvePath(efs, { from: folder, segments: ["a"] }, { lens } as never),
-  ],
-  openFile: ["S4", (lens) => openFile(efs, file, { lens } as never)],
-  openObject: ["S4", (lens) => openObject(efs, W, { lens } as never)],
-  readPath: ["S4", (lens) => readPath(efs, ["a"], { from: folder, lens } as never)],
-  openPath: [
-    "S4",
-    (lens) => openPath(efs, { kind: "path", folder: W as never, names: ["a"] }, { lens } as never),
   ],
 };
 
