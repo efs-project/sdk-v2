@@ -15,7 +15,7 @@ import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
-import { type PropertyValueRead, valuesAt } from "./properties.js";
+import { type PropertyValueRead, type Stated, valuesAt } from "./properties.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
 import { langTag } from "./statements.js";
 import { checkWord, labelKey, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
@@ -116,10 +116,35 @@ const langsOf = (langs: readonly string[] | undefined): string[] => {
 };
 
 /**
- * @internal Each subject's label under the Lens, in language order, on one endpoint at the basis: the property read
- * (valuesAt) at (subject, label:<lang>) for every pair. Per subject, the first language whose winner is a yes decides:
- * an admitted text/1 record is the label, anything else is "no usable label here"; a language with no winner (none,
- * or an earlier author's MASKED "no label") moves on to the next.
+ * @internal One subject's label from its Lens winner per language (`winners[i]` for `langs[i]`; null or undefined:
+ * no winner), the label rule with no chain. In the reader's order, a winner decides its own language only: an
+ * admitted text/1 record is the label and ends the pick; anything else is an unusable winner, reported in order, and
+ * the next language is tried, as is a language with no winner (none, or an earlier author's MASKED "no label"). A
+ * later author's label for the same language is never asked: the winner is the chain's (LensReader.resolve's).
+ */
+export function pickLabel(
+  langs: readonly string[],
+  winners: readonly (Stated | null | undefined)[],
+): LabelPick {
+  const unusable: UnusableLabel[] = [];
+  for (let li = 0; li < langs.length; li++) {
+    const f = winners[li];
+    if (!f) continue;
+    const lang = langs[li] as string;
+    if (f.value.kind === "text")
+      return {
+        label: { text: f.value.text, lang, author: f.author, record: f.value.record },
+        unusable,
+      };
+    unusable.push({ lang, author: f.author, reason: "NOT_TEXT", value: f.value });
+  }
+  return { label: null, unusable };
+}
+
+/**
+ * @internal Each subject's label under the Lens on one endpoint at the basis: the property read (valuesAt) at
+ * (subject, label:<lang>) for every pair, then pickLabel per subject (each language's winner decides that language
+ * only; an unusable one is reported and the next language tried).
  */
 export async function labelsAt(
   ctx: Ctx,
@@ -133,22 +158,8 @@ export async function labelsAt(
   const cells = subjects.flatMap((subject) => keys.map((key) => ({ subject, key })));
   const r = await valuesAt(ctx, s, basis, principals, cells);
   if (!r.ok) return r;
-  const labels = subjects.map((_, si): LabelPick => {
-    const unusable: UnusableLabel[] = [];
-    for (let li = 0; li < langs.length; li++) {
-      const f = r.value.found[si * langs.length + li];
-      if (!f) continue;
-      const lang = langs[li] as string;
-      // The winner decides its language: a text is the label; anything else ends this language only.
-      if (f.value.kind === "text")
-        return {
-          label: { text: f.value.text, lang, author: f.author, record: f.value.record },
-          unusable,
-        };
-      unusable.push({ lang, author: f.author, reason: "NOT_TEXT", value: f.value });
-    }
-    return { label: null, unusable };
-  });
+  const n = langs.length;
+  const labels = subjects.map((_, si) => pickLabel(langs, r.value.found.slice(si * n, si * n + n)));
   return { ok: true, value: { labels } };
 }
 
