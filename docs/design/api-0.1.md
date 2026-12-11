@@ -32,7 +32,7 @@
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
-| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
+| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
 | `@efs/sdk/node` | `fileJournal`, file-system stores, `serveMockBee` (the mock Bee over HTTP, for tests) (Node condition only) | no |
@@ -2296,6 +2296,32 @@ Biomapper (`test/integrations-boundary.test.ts`).
   endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
   wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
   flight.
+- **Writing a poll** (PM 2026-12-11). Three helpers for a page that writes a poll, and the file's text limits.
+  `MAX_QUESTION` (1,024) and `MAX_LABEL` (256) are the most UTF-8 bytes a question and a choice label take, as
+  `encodePoll` and `parsePoll` check them.
+  - **`pollScopeFor(efs, gate, { scope?, basis?, count? })`** gives the scope a new poll behind `gate` takes. It
+    reads the gate's code hash at one block and recognises it as the label does (`KNOWN_GATES`, by chain, address
+    and code hash where an entry names them). A Biomapper gate (a BiomapperLog, Humanode's mock included, or a
+    BiomapperGate on its listed chain) gives its log's current generation as the scope (`from:
+    "current-generation"`, with `generation` and `log`); a given `scope` is not used there. The test gate gives the
+    caller's `scope`, else `scopeOfGeneration(1n)` (`from: "test-default"`). Any other gate, no code included, gives
+    the caller's `scope` as is (`gateKind: "custom"`); without one it is MISUSE, thrown after the read. A log with no
+    generation yet is ABSENT_PROVEN, and a read that fails is UNKNOWN. `count` reads the gate on a count reader's
+    chain. On chain: a contract can do all of this (EXTCODEHASH against the same hashes, then `generationsHead()`;
+    BiomapperGate also answers `currentScope()`). TypeScript only: the test gate's default scope, a convention.
+  - **`checkPollContracts(efs, count, { basis?, count? })`** reads, at one block of the count chain, the code at a
+    poll's gate and (for a counter poll) its counter, each HAS_CODE with its `codehash` or NO_CODE, and the label the
+    poll would get (`GateLabel`, from the same reads `openPoll` makes). A form can say "no counter at that address
+    on this chain" before anything is published. A read that fails is UNKNOWN with its reason, never NO_CODE. Bad
+    input, and a count chain that is not the client's with no reader for it, are MISUSE before anything is read. On
+    chain: a contract can read the codes (EXTCODEHASH) and match the lists. TypeScript only: the label, which needs
+    the node's `web3_clientVersion` (R1).
+  - **`localTestPoll()`** returns `{ gate, counter, gateCodehash, counterCodehash }`: the CREATE2 addresses of
+    contracts-v2's TestGate and GatedPoll, where a local rehearsal chain puts them, and their code hashes (the ones
+    `KNOWN_GATES` and `KNOWN_COUNTERS` list). It is pure, makes no reads, and is for local rehearsal chains only:
+    the client keeps its own dev config and its "local RPC only" rule. The runtimes (`gateRuntime`,
+    `counterRuntime`) are not on this entry: they would add about 2.2 kB gzipped to every app that imports it. On
+    chain: the same four constants.
 
 ### Records of any Type (`@efs/sdk/records`, 0.1)
 
@@ -3191,6 +3217,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BIOMAPPER_CHAINS` | const | Biomapper on each chain this SDK knows, by chain id (Humanode's published addresses). |
 | `biomapperChain` | function | Biomapper's contracts on `chainId`, or undefined where this SDK lists none. |
 | `biomapperLogAbi` | const | The two BiomapperLog reads (IBiomapperLogRead, |
+| `checkPollContracts` | function | The codes at a poll's gate and counter on its count chain, and the label the poll would get, read at one block. |
 | `createCountReader` | function | A reader for the chain a poll is counted on (its own endpoints, never the client's). |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
 | `eligibilityAbi` | const | The gate seam (IEligibility). |
@@ -3200,8 +3227,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `isUniqueHuman` | function | Is `account` a unique human in `generation`, by Biomapper, at one basis? |
 | `KNOWN_COUNTERS` | const | The counters this SDK vouches for (see KnownCounter): contracts-v2 GatedPoll at its CREATE2 address. |
 | `KNOWN_GATES` | const | The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. |
+| `localTestPoll` | function | Where a local rehearsal chain's TestGate and GatedPoll sit, and their code hashes. |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
+| `MAX_LABEL` | const | The longest choice label a poll file takes, in UTF-8 bytes. |
 | `MAX_POLL_BYTES` | const | The largest poll file read: a poll is a question and a list of ids. |
+| `MAX_QUESTION` | const | The longest question a poll file takes, in UTF-8 bytes. |
 | `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
 | `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why it is not a poll. |
 | `planRetract` | function | Plan taking back the account's vote in a counter poll. |
@@ -3210,10 +3240,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `POLL_FORMAT` | const | The poll file's format word. |
 | `pollIdOf` | function | The poll's id in the counter: keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject)). |
 | `pollResult` | function | The poll's counts, its winner, and (with `voter`) their vote and eligibility, at one basis. |
+| `pollScopeFor` | function | The scope a new poll behind `gate` takes, decided from the gate's code at one block. |
 | `scopeOfGeneration` | function | A Biomapper generation as a poll's scope: the 32-byte big-endian number. |
 | `sendVote` | function | Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without one). |
 | `BiomapperChain` | interface | Biomapper's contracts on one chain. |
 | `BiomapperOpts` | interface |  |
+| `ContractCode` | type | The code at one address, at the read's block. |
 | `CountChain` | interface | The chain a poll is counted on, named where this SDK lists it (BIOMAPPER_CHAINS), so a page can say "Counted on Humanode" as a plain fact. |
 | `CountReader` | interface | A reader for the chain a poll is counted on. |
 | `CountReaderConfig` | interface |  |
@@ -3223,16 +3255,22 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `GenerationResult` | type |  |
 | `KnownCounter` | interface | A counter this SDK vouches for. |
 | `KnownGate` | interface | One gate this SDK knows. |
+| `LocalTestPoll` | interface | The test gate and counter a local rehearsal chain uses, and the code hashes they must have. |
 | `OpenedPoll` | interface | A poll as one read saw it. |
 | `OpenPollOpts` | interface |  |
 | `ParsedPoll` | type |  |
 | `PollChoice` | interface |  |
+| `PollContractsOpts` | interface |  |
+| `PollContractsResult` | type |  |
 | `PollCount` | type |  |
 | `PollFile` | interface |  |
+| `PollGateKind` | type | What a gate is, for its scope: a Biomapper gate, the test gate, or anything else. |
 | `PollKeyFields` | interface | The fields of a poll's on-chain key. |
 | `PollOpenResult` | type |  |
 | `PollResult` | type |  |
 | `PollResultOpts` | interface |  |
+| `PollScopeOpts` | interface |  |
+| `PollScopeResult` | type |  |
 | `UniqueHumanResult` | type |  |
 | `VoteOpts` | interface |  |
 | `VotePlan` | interface | A signed-ready plain call. |
