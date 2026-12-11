@@ -1,25 +1,37 @@
 // SPDX-License-Identifier: MIT
 // The operator's pre-flight check for a new network: does an RPC endpoint answer the reads the SDK makes, as the SDK
 // makes them, the way Geth does? Run it against a network's endpoint before pointing a deployment document at it.
-// READ-ONLY: it sends only reads (eth_getBlockByNumber/ByHash, eth_call, eth_getStorageAt, eth_maxPriorityFeePerGas,
-// eth_feeHistory, eth_gasPrice, eth_getTransactionCount, eth_getTransactionReceipt, eth_getTransactionByHash,
-// eth_estimateGas); never a transaction, never a signature. The probes come from the SDK's own build, so the bytes
-// are exactly what the SDK sends (build first: pnpm --filter @efs/sdk build).
+// READ-ONLY: it sends only reads (eth_getBlockByNumber/ByHash, eth_call, eth_getCode, eth_getStorageAt,
+// eth_maxPriorityFeePerGas, eth_feeHistory, eth_gasPrice, eth_getTransactionCount, eth_getTransactionReceipt,
+// eth_getTransactionByHash, eth_estimateGas, eth_blockNumber); never a transaction, never a signature. The probes and
+// the receipt reader come from the SDK's own build, so the bytes are exactly what the SDK sends and reads (build first:
+// pnpm --filter @efs/sdk build).
 //
-//   node tools/conformance.mjs <rpc-url> [--fixed-base-fee <wei>] [--proxy <address>] [--dist <dir>] [--out <file>]
+//   node tools/conformance.mjs <rpc-url> [--fixed-base-fee <wei>] [--proxy <address>] [--code <address>]
+//                              [--tx <hash>] [--only-tx] [--dist <dir>] [--out <file>]
 //
-//   --fixed-base-fee  the chain's fixed base fee (deployment document chain.baseFee.fixed); the fee check then needs
-//                     the head's baseFeePerGas to equal it. Left out: the base fee must only be readable.
-//   --proxy           an ERC-1967 proxy on this chain (its implementation slot is read by block hash). Left out: that
-//                     check is SKIPPED and the pin-shaped batch reads the slot of Multicall3 (any word passes).
+//   --fixed-base-fee  the chain's fixed base fee (deployment document chain.baseFee.fixed): adds a check that the
+//                     head's baseFeePerGas equals it. Left out, that check is not made (not every chain fixes it).
+//   --proxy           an ERC-1967 proxy on this chain: its implementation slot is read by block hash.
+//   --code            a contract on this chain, for the code-hash probe when Multicall3 and the Safe factory are absent.
+//   --tx              a mined transaction to read through the SDK's receiptOf; without it, the newest one in the 50
+//                     blocks below the head.
+//   --only-tx         run only the transaction check.
 //   --dist            the SDK build to take the probes from (default: packages/sdk/dist in this repository).
 //   --out             write every request and raw reply there (JSON).
 //
-// Each check prints PASS, FAIL or SKIPPED; the exit code is 1 when any check FAILs, 2 for a usage error, else 0.
+// THREE STATES (PM 2026-12-11): each check is PASS, FAIL or NOT CHECKED, and a check not made never counts as a pass.
+// Exit 0 only when every check passed; 1 on any FAIL; 3 when none failed but some were not checked (the last line
+// names each and how to make it); 2 for a usage error.
+// Two measurements of a load-balanced endpoint (Humanode Testnet 5's behaviour): eth_getBlockByNumber("finalized")
+// read 3 times a few seconds apart (its lag behind latest), and 30 eth_blockNumber reads, each on a fresh connection
+// (Connection: close), for answers that step backwards (a balancer's backends at different heights).
 // From the PM's checks of 2026-12-11 (Humanode Testnet 5: the deployless probes, the pin-shaped batch with the pin
-// guard's eth_getBlockByHash, the send path's reads). Node built-ins only.
+// guard's eth_getBlockByHash, the send path's reads). Node built-ins only. Never run it from CI against a network.
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -30,8 +42,13 @@ const MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11";
 const SAFE_FACTORY = "0x914d7fec6aac8cd542e72bca78b30650d45643d7"; // the Safe singleton factory
 const IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"; // ERC-1967
 const EMPTY = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"; // keccak256 of empty code
+const ZERO = `0x${"0".repeat(64)}`;
 const GET_BLOCK_NUMBER = "0x42cbb15c"; // Multicall3.getBlockNumber()
 const GET_TIMESTAMP = "0x0f28c97d"; // Multicall3.getCurrentBlockTimestamp()
+
+export const PASS = "PASS";
+export const FAIL = "FAIL";
+export const NOT_CHECKED = "NOT CHECKED";
 
 /** The SDK exports the checks use, from its build at `dist`. */
 export async function loadSdk(dist = DEFAULT_DIST) {
@@ -58,11 +75,124 @@ export async function loadSdk(dist = DEFAULT_DIST) {
 
 const json = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x));
 const q = (x) => (typeof x === "string" && /^0x[0-9a-f]+$/i.test(x) ? BigInt(x) : undefined);
-const hex = (x) => typeof x === "string" && /^0x[0-9a-f]*$/i.test(x);
+const isQty = (x) => typeof x === "string" && /^0x(0|[1-9a-f][0-9a-f]*)$/i.test(x);
+const isData = (x) => typeof x === "string" && /^0x([0-9a-f]{2})*$/i.test(x);
+const isWord = (x) => typeof x === "string" && /^0x[0-9a-f]{64}$/i.test(x);
+const isAddress = (x) => typeof x === "string" && /^0x[0-9a-f]{40}$/i.test(x);
+const hasCode = (code) => typeof code === "string" && code !== "0x" && code !== "0x0";
+
+/**
+ * The fields of a receipt and its transaction that the SDK reads, each absent, null or mistyped one as a problem
+ * ("receipt.gasUsed absent"). `R` the eth_getTransactionReceipt result, `T` the eth_getTransactionByHash result,
+ * `hash` the transaction's hash.
+ */
+export function receiptProblems(R, T, hash) {
+  const problems = [];
+  const field = (where, obj, key, ok, nullOk = false) => {
+    if (!obj || typeof obj !== "object") return;
+    if (!(key in obj)) problems.push(`${where}.${key} absent`);
+    else if (obj[key] === null && !nullOk) problems.push(`${where}.${key} null`);
+    else if (!(obj[key] === null && nullOk) && !ok(obj[key]))
+      problems.push(`${where}.${key} mistyped (${json(obj[key])})`);
+  };
+  if (!R || typeof R !== "object")
+    problems.push(`receipt ${R === null ? "null" : "not an object"}`);
+  else {
+    field("receipt", R, "type", isQty);
+    field("receipt", R, "status", (x) => x === "0x1" || x === "0x0");
+    field("receipt", R, "blockHash", isWord);
+    field("receipt", R, "blockNumber", isQty);
+    field("receipt", R, "gasUsed", isQty);
+    field("receipt", R, "cumulativeGasUsed", isQty);
+    field("receipt", R, "effectiveGasPrice", isQty);
+    field("receipt", R, "contractAddress", isAddress, true);
+    field("receipt", R, "logs", Array.isArray);
+    if (
+      R.transactionHash !== undefined &&
+      String(R.transactionHash).toLowerCase() !== hash.toLowerCase()
+    )
+      problems.push(`receipt.transactionHash is ${R.transactionHash}, not ${hash}`);
+    if (Array.isArray(R.logs))
+      R.logs.forEach((l, i) => {
+        const at = `receipt.logs[${i}]`;
+        field(at, l, "blockHash", isWord);
+        if (
+          isWord(l?.blockHash) &&
+          isWord(R.blockHash) &&
+          l.blockHash.toLowerCase() !== R.blockHash.toLowerCase()
+        )
+          problems.push(`${at}.blockHash ${l.blockHash} is not the receipt's ${R.blockHash}`);
+        field(at, l, "logIndex", isQty);
+        field(at, l, "transactionIndex", isQty);
+        field(at, l, "transactionHash", isWord);
+        field(at, l, "topics", (x) => Array.isArray(x) && x.every(isWord));
+        field(at, l, "data", isData);
+      });
+  }
+  if (!T || typeof T !== "object")
+    problems.push(`transaction ${T === null ? "null" : "not an object"}`);
+  else {
+    field("tx", T, "type", isQty);
+    const type = q(T.type);
+    // the fee fields by type: legacy (0x0) and access-list (0x1) carry gasPrice; 0x2 and later the 1559 pair
+    if (type === 0n || type === 1n) field("tx", T, "gasPrice", isQty);
+    else if (type !== undefined) {
+      field("tx", T, "maxFeePerGas", isQty);
+      field("tx", T, "maxPriorityFeePerGas", isQty);
+    }
+    if (R && typeof R === "object" && isWord(T.blockHash) && T.blockHash !== R.blockHash)
+      problems.push(`tx.blockHash ${T.blockHash} is not the receipt's ${R.blockHash}`);
+  }
+  return problems;
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * One JSON-RPC request on a connection of its own (no keep-alive agent, Connection: close): a balancer routes each
+ * connection afresh. Resolves to the parsed reply, or { error } when the request failed.
+ */
+export function freshRequest(url, method, params = []) {
+  return new Promise((resolve) => {
+    const u = new URL(url);
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+    const req = (u.protocol === "https:" ? httpsRequest : httpRequest)(
+      u,
+      {
+        method: "POST",
+        agent: false,
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(body),
+          connection: "close",
+          "user-agent": "rpc-check/1.0",
+        },
+        timeout: 15_000,
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => {
+          text += c;
+        });
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(text));
+          } catch {
+            resolve({ error: { code: 0, message: `HTTP ${res.statusCode}: not JSON` } });
+          }
+        });
+      },
+    );
+    req.on("timeout", () => req.destroy(new Error("timed out")));
+    req.on("error", (e) => resolve({ error: { code: 0, message: e.message } }));
+    req.end(body);
+  });
+}
 
 /**
  * Run every check against `url`. `fetch` is the transport (default the global one); `sdk` the SDK's exports (default
- * loadSdk(dist)). Returns { results: [{ name, status: "PASS" | "FAIL" | "SKIPPED", detail }], raw, head }.
+ * loadSdk(dist)). Returns { results: [{ name, status, detail, how? }], raw, head }.
  */
 export async function conformance(o) {
   const url = o.url;
@@ -70,255 +200,392 @@ export async function conformance(o) {
   const sdk = o.sdk ?? (await loadSdk(o.dist));
   const log = o.log ?? ((line) => console.log(line));
   const random = o.random ?? ((n) => `0x${randomBytes(n).toString("hex")}`);
+  const sleep = o.sleep ?? wait;
+  const fresh = o.fresh ?? ((method, params) => freshRequest(url, method, params));
   let id = 0;
   const raw = [];
   const results = [];
   async function batch(calls) {
     const body = calls.map(([method, params]) => ({ jsonrpc: "2.0", id: ++id, method, params }));
-    const res = await fetchImpl(url, {
-      method: "POST",
-      headers: { "content-type": "application/json", "user-agent": "rpc-check/1.0" },
-      body: JSON.stringify(body),
-    });
-    const text = await res.text();
-    let out;
+    let out = [];
     try {
-      out = JSON.parse(text);
-    } catch {
-      out = [];
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "user-agent": "rpc-check/1.0" },
+        body: JSON.stringify(body),
+      });
+      out = JSON.parse(await res.text());
+    } catch (e) {
+      out = { transport: String(e instanceof Error ? e.message : e) };
     }
     raw.push({ request: body, response: out });
     const byId = new Map((Array.isArray(out) ? out : [out]).map((r) => [r?.id, r]));
     return body.map(
-      (b) => byId.get(b.id) ?? { error: { code: 0, message: "no answer in the batch" } },
+      (b) =>
+        byId.get(b.id) ?? {
+          error: { code: 0, message: out?.transport ?? "no answer in the batch" },
+        },
     );
   }
-  const check = (name, ok, detail) => {
-    const status = ok === "skip" ? "SKIPPED" : ok ? "PASS" : "FAIL";
-    results.push({ name, status, detail });
-    log(`${status.padEnd(7)} ${name}: ${detail}`);
+  /** One result: ok true is PASS, false FAIL; `how` given instead makes it NOT CHECKED, with how to make it. */
+  const check = (name, ok, detail, how) => {
+    const status = how !== undefined ? NOT_CHECKED : ok ? PASS : FAIL;
+    results.push({ name, status, detail, ...(how !== undefined ? { how } : {}) });
+    log(`${status.padEnd(11)} ${name}: ${detail}`);
   };
   const UNUSED = random(20);
 
   const [latest] = await batch([["eth_getBlockByNumber", ["latest", false]]]);
   const head = latest?.result;
-  if (!head || typeof head.hash !== "string") {
+  if (!head || !isWord(head.hash) || !isQty(head.number)) {
     check("latest block", false, json(latest?.error ?? latest?.result ?? null));
     return { results, raw, head: undefined };
   }
   const at = { blockHash: head.hash, requireCanonical: true };
   log(`endpoint ${url}\nhead ${BigInt(head.number)} ${head.hash}\nunused address ${UNUSED}`);
 
-  // ---- the read path: deployless probes and pinned reads
+  if (!o.onlyTx) {
+    // ---- the read path: deployless probes and pinned reads, at the head's hash
 
-  // 1. SCHEDULE_PROBE, as the SDK sends it (deployless, gas 2,000,000)
-  const [sch] = await batch([["eth_call", [{ data: sdk.SCHEDULE_PROBE, gas: "0x1e8480" }, at]]]);
-  if (sch.error) check("schedule probe", false, json(sch.error));
-  else {
-    const w = q(sch.result) ?? -1n;
-    const bands = sdk.matchingSchedules(w);
+    // 1. SCHEDULE_PROBE, as the SDK sends it (deployless, gas 2,000,000): one word in a known schedule's band
+    const [sch] = await batch([["eth_call", [{ data: sdk.SCHEDULE_PROBE, gas: "0x1e8480" }, at]]]);
+    if (sch.error) check("schedule probe", false, json(sch.error));
+    else {
+      const w = isWord(sch.result) ? BigInt(sch.result) : undefined;
+      const bands = w === undefined ? [] : sdk.matchingSchedules(w);
+      check(
+        "schedule probe",
+        w !== undefined && bands.length > 0,
+        w === undefined
+          ? `not one word: ${json(sch.result)}`
+          : `reading ${w}, bands ${json(bands)}`,
+      );
+    }
+
+    // 2. codehashProbe: each word agrees with eth_getCode at the same block (code: a hash that is neither 0 nor the
+    //    empty-code hash; no code: 0 or the empty-code hash); an unused address has none. Needs one address with code.
+    const known = [...new Set([MULTICALL3, SAFE_FACTORY, ...(o.code ? [o.code] : [])])];
+    const probed = [...known, UNUSED];
+    const outs = await batch([
+      ["eth_call", [{ data: sdk.codehashProbe(probed) }, at]],
+      ...probed.map((a) => ["eth_getCode", [a, at]]),
+    ]);
+    const [ch, ...codes] = outs;
+    const codeAt = new Map(probed.map((a, i) => [a, codes[i]?.result]));
+    const withCode = known.filter((a) => hasCode(codeAt.get(a)));
+    if (ch.error || codes.some((c) => c.error))
+      check("codehash probe", false, json(ch.error ?? codes.find((c) => c.error)?.error));
+    else {
+      const words = (String(ch.result).slice(2).match(/.{64}/g) ?? []).map((w) => `0x${w}`);
+      const wrong = probed.filter((a, i) => {
+        const w = words[i + 1];
+        return hasCode(codeAt.get(a)) ? w === ZERO || w === EMPTY : w !== ZERO && w !== EMPTY;
+      });
+      const shape = words.length === probed.length + 1 && words[0] === ZERO;
+      const detail = `${words.length} words; ${probed.map((a, i) => `${a} ${hasCode(codeAt.get(a)) ? "code" : "none"} ${words[i + 1]}`).join("; ")}`;
+      if (!shape || wrong.length > 0)
+        check(
+          "codehash probe",
+          false,
+          `${shape ? `disagrees with eth_getCode at ${wrong.join(", ")}` : "wrong shape"}; ${detail}`,
+        );
+      else if (withCode.length === 0)
+        check(
+          "codehash probe",
+          true,
+          `no address with code here, so a code hash was never read; ${detail}`,
+          "rerun with --code <address of a contract on this chain>",
+        );
+      else check("codehash probe", true, detail);
+    }
+
+    // 3. principalProbe of an unused address: three words, the first 0, size 0
+    const [pr] = await batch([["eth_call", [{ data: sdk.principalProbe(UNUSED).data }, at]]]);
+    if (pr.error) check("principal probe", false, json(pr.error));
+    else {
+      const ok = /^0x[0-9a-f]{192}$/i.test(pr.result) && /^0x0{64}/.test(pr.result);
+      const size = ok ? BigInt(`0x${pr.result.slice(66, 130)}`) : -1n;
+      check(
+        "principal probe",
+        ok && size === 0n,
+        `${(String(pr.result).length - 2) / 2} bytes, size ${size}`,
+      );
+    }
+
+    // 4. eth_getStorageAt with the blockHash object (an ERC-1967 proxy's implementation slot, which is set)
+    if (!o.proxy)
+      check(
+        "getStorageAt by hash",
+        false,
+        "no proxy given",
+        "rerun with --proxy <an ERC-1967 proxy on this chain>",
+      );
+    else {
+      const [st] = await batch([["eth_getStorageAt", [o.proxy, IMPL_SLOT, at]]]);
+      check(
+        "getStorageAt by hash",
+        !st.error && isWord(st.result) && st.result !== ZERO,
+        st.error ? json(st.error) : `${o.proxy} implementation slot ${st.result}`,
+      );
+    }
+
+    // 5. the pin step's batch as the SDK sends it: the pin guard's eth_getBlockByHash FIRST, then a to-call, a storage
+    //    slot and a 20-address code-hash probe, all at the head's hash. The guard must name the pin.
+    const slotOf = o.proxy ?? MULTICALL3;
+    const addrs = [
+      MULTICALL3,
+      SAFE_FACTORY,
+      slotOf,
+      ...Array.from({ length: 17 }, () => random(20)),
+    ];
+    const pinAt = { blockHash: head.hash };
+    const shaped = await batch([
+      ["eth_getBlockByHash", [head.hash, false]],
+      ["eth_call", [{ to: MULTICALL3, data: GET_BLOCK_NUMBER }, pinAt]],
+      ["eth_getStorageAt", [slotOf, IMPL_SLOT, pinAt]],
+      ["eth_call", [{ data: sdk.codehashProbe(addrs) }, pinAt]],
+    ]);
+    const errs = shaped.filter((r) => r.error);
+    const words = shaped[3].result ? (String(shaped[3].result).length - 2) / 64 : 0;
+    const guard = shaped[0].result;
     check(
-      "schedule probe",
-      sch.result.length === 66 && bands.length > 0,
-      `${sch.result.length === 66 ? "one word" : `${(sch.result.length - 2) / 2} bytes`}, reading ${w}, bands ${json(bands)}`,
+      "pin-shaped batch",
+      errs.length === 0 &&
+        guard?.hash === head.hash &&
+        q(guard?.number) === q(head.number) &&
+        isData(shaped[1].result) &&
+        isWord(shaped[2].result) &&
+        words === addrs.length + 1,
+      `${shaped.length} answers, errors ${errs.length}${errs.length ? ` ${json(errs.map((e) => e.error))}` : ""}; getBlockByHash ${guard?.hash === head.hash && q(guard?.number) === q(head.number) ? "names the pin" : json(guard ?? null)}; probe words ${words}`,
     );
-  }
 
-  // 2. codehashProbe over Multicall3, the Safe factory and an unused address
-  const [ch] = await batch([
-    ["eth_call", [{ data: sdk.codehashProbe([MULTICALL3, SAFE_FACTORY, UNUSED]) }, at]],
-  ]);
-  if (ch.error) check("codehash probe", false, json(ch.error));
-  else {
-    const w = String(ch.result).slice(2).match(/.{64}/g) ?? [];
-    const word = (i) => `0x${w[i]}`;
-    const code = (i) => !/^0x0{64}$/.test(word(i)) && word(i) !== EMPTY;
-    const u = word(3);
-    const says = /^0x0{64}$/.test(u)
-      ? "zero (no account)"
-      : u === EMPTY
-        ? "empty-code hash (account exists, no code)"
-        : u;
+    // 6. Multicall3 at the pin: getBlockNumber is the pin's number, and a call by hash answers as by number
+    if (!hasCode(codeAt.get(MULTICALL3)))
+      check(
+        "Multicall3 at the pin",
+        false,
+        `no code at ${MULTICALL3}`,
+        "deploy Multicall3 (its presigned deployment), or rerun on a chain that has it",
+      );
+    else {
+      const call = { to: MULTICALL3, data: GET_TIMESTAMP };
+      const [byHash, byNum] = await batch([
+        ["eth_call", [call, at]],
+        ["eth_call", [call, head.number]],
+      ]);
+      check(
+        "Multicall3 at the pin",
+        !byHash.error &&
+          !byNum.error &&
+          byHash.result === byNum.result &&
+          q(shaped[1].result) === q(head.number),
+        `getBlockNumber at the pin ${q(shaped[1].result)} (pin ${BigInt(head.number)}); timestamp by hash ${byHash.result ?? json(byHash.error)}, by number ${byNum.result ?? json(byNum.error)}; header ${BigInt(head.timestamp ?? "0x0")}`,
+      );
+    }
+
+    // ---- a load-balanced endpoint's heads
+
+    // 7. finalized: read with latest 3 times, 3 s apart; its lag behind latest in blocks and seconds, never backwards
+    const fin = [];
+    for (let i = 0; i < 3; i++) {
+      if (i) await sleep(3000);
+      const [l, f] = await batch([
+        ["eth_getBlockByNumber", ["latest", false]],
+        ["eth_getBlockByNumber", ["finalized", false]],
+      ]);
+      fin.push({ l: l.result, f: f.result, error: l.error ?? f.error });
+    }
+    const bad = fin.find((x) => x.error || !isQty(x.f?.number) || !isQty(x.l?.number));
+    const lags = (bad ? [] : fin).map((x) => ({
+      blocks: q(x.l.number) - q(x.f.number),
+      seconds: (q(x.l.timestamp) ?? 0n) - (q(x.f.timestamp) ?? 0n),
+      f: q(x.f.number),
+    }));
+    const finBack = lags.some((x, i) => i > 0 && x.f < lags[i - 1].f);
     check(
-      "codehash probe",
-      w.length === 4 && /^0{64}$/.test(w[0] ?? "") && code(1) && code(2),
-      `zero word ${/^0{64}$/.test(w[0] ?? "")}; multicall3 ${word(1)}; safe factory ${word(2)}; unused ${says}`,
+      "finalized lag",
+      !bad && !finBack && lags.every((x) => x.blocks >= 0n),
+      bad
+        ? `finalized not read: ${json(bad.error ?? bad.f ?? null)}`
+        : `${lags.map((x) => `${x.blocks} blocks / ${x.seconds} s behind latest (finalized ${x.f})`).join("; ")}${finBack ? "; finalized went BACKWARDS" : ""}`,
     );
-  }
 
-  // 3. principalProbe of an unused address: size 0
-  const [pr] = await batch([["eth_call", [{ data: sdk.principalProbe(UNUSED).data }, at]]]);
-  if (pr.error) check("principal probe", false, json(pr.error));
-  else {
-    const ok = /^0x[0-9a-f]{192}$/i.test(pr.result) && /^0x0{64}/.test(pr.result);
-    const size = ok ? BigInt(`0x${pr.result.slice(66, 130)}`) : -1n;
+    // 8. eth_blockNumber 30 times, each on a fresh connection, 200 ms apart: the largest backwards step, and how many
+    //    answers were below one already seen
+    const seen = [];
+    const errors = [];
+    for (let i = 0; i < 30; i++) {
+      if (i) await sleep(200);
+      const r = await fresh("eth_blockNumber", []);
+      if (r?.error || !isQty(r?.result)) errors.push(r?.error ?? r?.result ?? null);
+      else seen.push(BigInt(r.result));
+    }
+    let top = -1n;
+    let below = 0;
+    let step = 0n;
+    for (const n of seen) {
+      if (n < top) {
+        below++;
+        if (top - n > step) step = top - n;
+      } else top = n;
+    }
     check(
-      "principal probe",
-      ok && size === 0n,
-      `${(String(pr.result).length - 2) / 2} bytes, size ${size}`,
+      "eth_blockNumber on fresh connections",
+      errors.length === 0 && below === 0,
+      `${seen.length} answers${errors.length ? `, ${errors.length} errors (${json(errors[0])})` : ""}; ${below} below one already seen; largest backwards step ${step} blocks${below ? " (a balancer's backends at different heights: the SDK's read floor and the estimate gate refuse a backend behind)" : ""}; range ${seen.length ? `${seen.reduce((a, b) => (b < a ? b : a))}..${seen.reduce((a, b) => (b > a ? b : a))}` : "none"}`,
     );
-  }
 
-  // 4. eth_getStorageAt with the blockHash object at a real recent hash (an ERC-1967 proxy's implementation slot)
-  if (!o.proxy) check("getStorageAt by hash object", "skip", "no --proxy given");
-  else {
-    const [st] = await batch([["eth_getStorageAt", [o.proxy, IMPL_SLOT, at]]]);
+    // ---- the send path's reads (never a send)
+
+    // 9. fee reads, as walletFees sends them: eth_getBlockByNumber latest and eth_maxPriorityFeePerGas in one batch
+    const [blk, tip] = await batch([
+      ["eth_getBlockByNumber", ["latest", false]],
+      ["eth_maxPriorityFeePerGas", []],
+    ]);
+    const base = q(blk.result?.baseFeePerGas);
+    const t = tip.error ? undefined : q(tip.result);
+    const priority = t === undefined ? 1_000_000_000n : t > sdk.TIP_CEILING ? sdk.TIP_CEILING : t;
+    const fixed = o.fixedBaseFee;
+    const fees =
+      base === undefined
+        ? undefined
+        : sdk.feesOf({ baseFee: base, priority, fixed: fixed !== undefined });
     check(
-      "getStorageAt by hash object",
-      !st.error && /^0x[0-9a-f]{64}$/i.test(st.result) && !/^0x0{64}$/.test(st.result),
-      st.error ? json(st.error) : `${o.proxy} implementation slot ${st.result}`,
+      "fee reads",
+      base !== undefined && !tip.error,
+      `baseFeePerGas ${base}; eth_maxPriorityFeePerGas ${tip.error ? json(tip.error) : t}; SDK fees maxFeePerGas ${fees?.maxFeePerGas} maxPriorityFeePerGas ${fees?.maxPriorityFeePerGas}`,
+    );
+    if (fixed !== undefined)
+      check(
+        "fixed base fee",
+        base === fixed,
+        `head ${base}, stated ${fixed}${base === fixed ? ", equal" : ", DIFFERS: a send would carry a FIXED_FEE_CHANGED notice"}`,
+      );
+    // The SDK never reads these two; recorded for the operator only.
+    const [fh, gp] = await batch([
+      ["eth_feeHistory", ["0x1", "latest", []]],
+      ["eth_gasPrice", []],
+    ]);
+    const next = fh.result?.baseFeePerGas?.at?.(-1);
+    log(
+      `            (not read by the SDK) eth_feeHistory next base ${q(next)}; eth_gasPrice ${q(gp.result)}`,
+    );
+
+    // 10. eth_getTransactionCount at "pending" for an unused address
+    const [nonce] = await batch([["eth_getTransactionCount", [UNUSED, "pending"]]]);
+    check(
+      "nonce pending (unused)",
+      !nonce.error && q(nonce.result) === 0n,
+      nonce.error ? json(nonce.error) : `${nonce.result}`,
+    );
+
+    // 11. receipt and transaction for a random hash: null, no error
+    const rnd = random(32);
+    const [rc, tx] = await batch([
+      ["eth_getTransactionReceipt", [rnd]],
+      ["eth_getTransactionByHash", [rnd]],
+    ]);
+    const none = sdk.receiptOf(rc.result);
+    check(
+      "random hash: receipt and tx null",
+      !rc.error && !tx.error && rc.result === null && tx.result === null && none?.status === "none",
+      `receipt ${json(rc.error ?? rc.result)}; tx ${json(tx.error ?? tx.result)}; receiptOf ${none?.status}`,
     );
   }
 
-  // 5. the same eth_call at a real hash and at that block's number
-  const call = { to: MULTICALL3, data: GET_TIMESTAMP };
-  const [byHash, byNum] = await batch([
-    ["eth_call", [call, at]],
-    ["eth_call", [call, head.number]],
-  ]);
-  check(
-    "call by hash = by number",
-    !byHash.error && !byNum.error && byHash.result === byNum.result,
-    `hash ${byHash.result ?? json(byHash.error)}; number ${byNum.result ?? json(byNum.error)}; header timestamp ${BigInt(head.timestamp ?? "0x0")}`,
-  );
-
-  // 6. the pin step's batch as the SDK sends it: the pin guard's eth_getBlockByHash FIRST, then a describe-style call,
-  //    a storage slot and a 20-address codehash probe, all at the head's hash
-  const slotOf = o.proxy ?? MULTICALL3;
-  const addrs = [MULTICALL3, SAFE_FACTORY, slotOf, ...Array.from({ length: 17 }, () => random(20))];
-  const pinAt = { blockHash: head.hash };
-  const shaped = await batch([
-    ["eth_getBlockByHash", [head.hash, false]],
-    ["eth_call", [{ to: MULTICALL3, data: GET_BLOCK_NUMBER }, pinAt]],
-    ["eth_getStorageAt", [slotOf, IMPL_SLOT, pinAt]],
-    ["eth_call", [{ data: sdk.codehashProbe(addrs) }, pinAt]],
-  ]);
-  const errs = shaped.filter((r) => !r || r.error);
-  const words = shaped[3]?.result ? (String(shaped[3].result).length - 2) / 64 : 0;
-  const guard = shaped[0]?.result;
-  check(
-    "pin-shaped batch",
-    errs.length === 0 &&
-      guard?.hash === head.hash &&
-      q(guard?.number) === q(head.number) &&
-      q(shaped[1]?.result) === q(head.number) &&
-      /^0x[0-9a-f]{64}$/i.test(shaped[2]?.result ?? "") &&
-      words === addrs.length + 1,
-    `${shaped.length} answers, errors ${errs.length}; getBlockByHash ${guard?.hash === head.hash ? "names the pin" : json(guard ?? null)}; block number ${q(shaped[1]?.result)}; probe words ${words}`,
-  );
-
-  // ---- the send path's reads (never a send)
-
-  // 7. fee reads, as walletFees sends them: eth_getBlockByNumber latest and eth_maxPriorityFeePerGas in one batch
-  const [blk, tip] = await batch([
-    ["eth_getBlockByNumber", ["latest", false]],
-    ["eth_maxPriorityFeePerGas", []],
-  ]);
-  const base = q(blk.result?.baseFeePerGas);
-  const t = tip.error ? undefined : q(tip.result);
-  const priority = t === undefined ? 1_000_000_000n : t > sdk.TIP_CEILING ? sdk.TIP_CEILING : t;
-  const fixed = o.fixedBaseFee;
-  const fees =
-    base === undefined
-      ? undefined
-      : sdk.feesOf({ baseFee: base, priority, fixed: fixed !== undefined });
-  check(
-    "fee reads",
-    base !== undefined && !tip.error && (fixed === undefined || base === fixed),
-    `baseFeePerGas ${base}${fixed === undefined ? "" : ` (stated ${fixed}${base === fixed ? ", equal" : ", DIFFERS: a FIXED_FEE_CHANGED notice"})`}; eth_maxPriorityFeePerGas ${tip.error ? json(tip.error) : t}; SDK fees maxFeePerGas ${fees?.maxFeePerGas} maxPriorityFeePerGas ${fees?.maxPriorityFeePerGas}`,
-  );
-  // The SDK never reads these two; recorded for the operator only.
-  const [fh, gp] = await batch([
-    ["eth_feeHistory", ["0x1", "latest", []]],
-    ["eth_gasPrice", []],
-  ]);
-  const next = fh.result?.baseFeePerGas?.at?.(-1);
-  log(
-    `        (not read by the SDK) eth_feeHistory next base ${q(next)}; eth_gasPrice ${q(gp.result)}`,
-  );
-
-  // 8. eth_getTransactionCount at "pending" for an unused address
-  const [nonce] = await batch([["eth_getTransactionCount", [UNUSED, "pending"]]]);
-  check(
-    "nonce pending (unused)",
-    !nonce.error && q(nonce.result) === 0n,
-    nonce.error ? json(nonce.error) : `${nonce.result}`,
-  );
-
-  // 9. receipt and transaction for a random hash: null, no error
-  const rnd = random(32);
-  const [rc, tx] = await batch([
-    ["eth_getTransactionReceipt", [rnd]],
-    ["eth_getTransactionByHash", [rnd]],
-  ]);
-  const none = sdk.receiptOf(rc.result);
-  check(
-    "random hash: receipt and tx null",
-    !rc.error && !tx.error && rc.result === null && tx.result === null && none?.status === "none",
-    `receipt ${json(rc.error ?? rc.result)}; tx ${json(tx.error ?? tx.result)}; receiptOf ${none?.status}`,
-  );
-
-  // 10. one real transaction from a recent block (walking back at most 50 blocks), read through receiptOf
-  let found;
-  const top = BigInt(head.number);
-  for (let i = 0n; i < 50n && !found && i <= top; i += 10n) {
-    const span = Array.from({ length: 10 }, (_, k) => top - i - BigInt(k)).filter((n) => n >= 0n);
-    const outs = await batch(
-      span.map((n) => ["eth_getBlockByNumber", [`0x${n.toString(16)}`, false]]),
-    );
-    found = outs.find((x) => x?.result?.transactions?.length)?.result;
+  // 12. a mined transaction (--tx, else the newest in the 50 blocks below the head) through the SDK's receiptOf: every
+  //     field the SDK reads present and well typed, and its block holds it
+  let hash = o.tx;
+  let block;
+  if (!hash) {
+    const top = BigInt(head.number);
+    for (let i = 0n; i < 50n && !hash && i <= top; i += 10n) {
+      const span = Array.from({ length: 10 }, (_, k) => top - i - BigInt(k)).filter(
+        (n) => n >= 0n && n > top - 50n,
+      );
+      const found = (
+        await batch(span.map((n) => ["eth_getBlockByNumber", [`0x${n.toString(16)}`, false]]))
+      ).find((x) => x?.result?.transactions?.length)?.result;
+      if (found) [hash, block] = [found.transactions[0], found];
+    }
   }
-  if (!found)
-    check("real tx and receipt", "skip", "no transaction in the 50 blocks below the head");
+  if (!hash)
+    check(
+      "transaction and receipt",
+      false,
+      "no transaction in the 50 blocks below the head",
+      "rerun with --tx <hash> --only-tx",
+    );
   else {
-    const h = found.transactions[0];
     const [r, tr] = await batch([
-      ["eth_getTransactionReceipt", [h]],
-      ["eth_getTransactionByHash", [h]],
+      ["eth_getTransactionReceipt", [hash]],
+      ["eth_getTransactionByHash", [hash]],
     ]);
     const R = r.result;
     const T = tr.result;
-    const s = sdk.receiptOf(R);
-    const shape = {
-      type: hex(R?.type),
-      status: R?.status === "0x1" || R?.status === "0x0",
-      gasUsed: hex(R?.gasUsed),
-      effectiveGasPrice: hex(R?.effectiveGasPrice),
-      blockHash: /^0x[0-9a-f]{64}$/i.test(R?.blockHash ?? ""),
-      blockNumber: hex(R?.blockNumber),
-      logs: Array.isArray(R?.logs),
-      txType: hex(T?.type),
-    };
+    if (!block && isQty(R?.blockNumber))
+      block = (await batch([["eth_getBlockByNumber", [R.blockNumber, false]]]))[0].result;
+    const seen = sdk.receiptOf(R);
+    const problems = [
+      ...(r.error ? [`eth_getTransactionReceipt ${json(r.error)}`] : []),
+      ...(tr.error ? [`eth_getTransactionByHash ${json(tr.error)}`] : []),
+      ...receiptProblems(R, T, hash),
+    ];
+    if (seen?.status !== "success" && seen?.status !== "reverted")
+      problems.push(`receiptOf reads ${seen?.status ?? "nothing it can use"}`);
+    if (R && block && block.hash !== R.blockHash)
+      problems.push(`block ${q(R.blockNumber)} is ${block.hash}, not the receipt's ${R.blockHash}`);
+    if (block && !block.transactions?.some((x) => String(x).toLowerCase() === hash.toLowerCase()))
+      problems.push(`block ${block.hash} does not list ${hash}`);
     check(
-      "real tx and receipt",
-      Object.values(shape).every(Boolean) &&
-        (s?.status === "success" || s?.status === "reverted") &&
-        R.blockHash === found.hash,
-      `block ${BigInt(found.number)} tx ${h}; fields ${json(shape)}; receiptOf ${s?.status}; gasUsed ${q(R?.gasUsed)}; effectiveGasPrice ${q(R?.effectiveGasPrice)}; logs ${R?.logs?.length}; receipt's block is the block's ${R?.blockHash === found.hash}`,
+      "transaction and receipt",
+      problems.length === 0,
+      `tx ${hash}${o.tx ? "" : " (found by the walk)"}; receiptOf ${seen?.status} at ${seen?.at?.blockNumber}; type ${R?.type}; logs ${R?.logs?.length}${problems.length ? `; ${problems.join("; ")}` : "; every field the SDK reads is present and well typed"}`,
     );
   }
 
-  // 11. eth_estimateGas in the SDK's shape ({ from, to, data }: no gas, no fees), an unused account calling Multicall3
-  const [est] = await batch([
-    ["eth_estimateGas", [{ from: UNUSED, to: MULTICALL3, data: GET_BLOCK_NUMBER }]],
-  ]);
-  if (est.error)
-    check(
-      "estimateGas (zero balance)",
-      false,
-      `${json(est.error)}; decodeRevert ${json(sdk.decodeRevert(est.error.data))}; rpcGasCapOf ${sdk.rpcGasCapOf(est.error.message)}`,
-    );
-  else check("estimateGas (zero balance)", q(est.result) !== undefined, `${q(est.result)} gas`);
+  if (!o.onlyTx) {
+    // 13. eth_estimateGas in the SDK's shape ({ from, to, data }: no gas, no fees), an unused account, to Multicall3
+    const [est] = await batch([
+      ["eth_estimateGas", [{ from: UNUSED, to: MULTICALL3, data: GET_BLOCK_NUMBER }]],
+    ]);
+    if (est.error)
+      check(
+        "estimateGas (zero balance)",
+        false,
+        `${json(est.error)}; decodeRevert ${json(sdk.decodeRevert(est.error.data))}; rpcGasCapOf ${sdk.rpcGasCapOf(est.error.message)}`,
+      );
+    else check("estimateGas (zero balance)", q(est.result) !== undefined, `${q(est.result)} gas`);
+  }
 
   return { results, raw, head: { number: head.number, hash: head.hash } };
 }
 
-/** The command line: parse, run, print, write --out, and the exit code (0, 1 on any FAIL, 2 on a usage error). */
+/** The summary line and the exit code: 0 all passed, 1 any FAIL, 3 none failed but some not checked. */
+export function verdict(results) {
+  const failed = results.filter((r) => r.status === FAIL);
+  const unchecked = results.filter((r) => r.status === NOT_CHECKED);
+  const notChecked = `NOT CHECKED: ${unchecked.map((r) => `${r.name} (${r.how})`).join("; ")}`;
+  if (failed.length)
+    return {
+      code: 1,
+      line: `FAILED: ${failed.map((r) => r.name).join(", ")}${unchecked.length ? `\n${notChecked}` : ""}`,
+    };
+  if (unchecked.length) return { code: 3, line: notChecked };
+  return { code: 0, line: "ALL CHECKED, ALL PASSED" };
+}
+
+/** The command line: parse, run, print, write --out, and the exit code (verdict's, or 2 for a usage error). */
 export async function main(argv, o = {}) {
   const usage =
-    "usage: node tools/conformance.mjs <rpc-url> [--fixed-base-fee <wei>] [--proxy <address>] [--dist <dir>] [--out <file>]";
+    "usage: node tools/conformance.mjs <rpc-url> [--fixed-base-fee <wei>] [--proxy <address>] [--code <address>] [--tx <hash>] [--only-tx] [--dist <dir>] [--out <file>]";
   const err = o.error ?? ((line) => console.error(line));
+  const log = o.log ?? ((line) => console.log(line));
   const args = { url: undefined };
+  const address = (v, flag) => {
+    if (!isAddress(v)) throw new Error(`${flag} must be an address`);
+    return v.toLowerCase();
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const value = () => {
@@ -328,7 +595,12 @@ export async function main(argv, o = {}) {
     };
     try {
       if (a === "--fixed-base-fee") args.fixedBaseFee = BigInt(value());
-      else if (a === "--proxy") args.proxy = value().toLowerCase();
+      else if (a === "--proxy") args.proxy = address(value(), a);
+      else if (a === "--code") args.code = address(value(), a);
+      else if (a === "--tx") {
+        args.tx = value();
+        if (!isWord(args.tx)) throw new Error("--tx must be a transaction hash");
+      } else if (a === "--only-tx") args.onlyTx = true;
       else if (a === "--dist") args.dist = resolve(value());
       else if (a === "--out") args.out = value();
       else if (!a.startsWith("--") && args.url === undefined) args.url = a;
@@ -340,10 +612,6 @@ export async function main(argv, o = {}) {
   }
   if (!args.url || !/^https?:\/\//i.test(args.url)) {
     err(usage);
-    return 2;
-  }
-  if (args.proxy !== undefined && !/^0x[0-9a-f]{40}$/.test(args.proxy)) {
-    err(`--proxy must be an address\n${usage}`);
     return 2;
   }
   const r = await conformance({ ...args, ...o });
@@ -358,9 +626,11 @@ export async function main(argv, o = {}) {
         raw: r.raw,
       }),
     );
-    (o.log ?? console.log)(`raw replies: ${args.out}`);
+    log(`raw replies: ${args.out}`);
   }
-  return r.results.some((x) => x.status === "FAIL") || r.head === undefined ? 1 : 0;
+  const v = verdict(r.results);
+  log(v.line);
+  return v.code;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))

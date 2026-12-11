@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
-// tools/conformance.mjs against a transport double (no network): a Geth-like endpoint passes every check; a
-// Frontier-like one that does not hold its own head by hash FAILs the pin-shaped batch; checks it cannot make are
-// SKIPPED, never PASS; any FAIL is exit code 1. The probes are the SDK's own build: these tests need
-// packages/sdk/dist (pnpm --filter @efs/sdk build) and are skipped without it, except the usage checks.
+// tools/conformance.mjs against a transport double (no network): a Geth-like endpoint with everything the checks need
+// passes them all (exit 0); a check it cannot make is NOT CHECKED, never PASS (exit 3, the last line saying how to make
+// it); any FAIL is exit 1. The probes are the SDK's own build: those tests need packages/sdk/dist
+// (pnpm --filter @efs/sdk build) and are skipped without it; the usage and field checks are not.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { DEFAULT_DIST, loadSdk, main } from "./conformance.mjs";
+import { DEFAULT_DIST, loadSdk, main, receiptProblems, verdict } from "./conformance.mjs";
 
 const built = existsSync(resolve(DEFAULT_DIST, "deployment/pin.js"));
+const needsDist = { skip: !built && "no packages/sdk/dist" };
 const word = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
 const hashOf = (n) => `0x${BigInt(n).toString(16).padStart(64, "a")}`;
 const HEAD = 100;
@@ -18,39 +19,73 @@ const MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11";
 const SAFE_FACTORY = "0x914d7fec6aac8cd542e72bca78b30650d45643d7";
 const PROXY = "0x82309c161ed219a0f36c5915a4a3e710b1141c7c";
 
+const receipt = () => ({
+  type: "0x2",
+  status: "0x1",
+  transactionHash: TX,
+  blockHash: hashOf(HEAD - 2),
+  blockNumber: `0x${(HEAD - 2).toString(16)}`,
+  gasUsed: "0x5208",
+  cumulativeGasUsed: "0x5208",
+  effectiveGasPrice: "0x1",
+  contractAddress: null,
+  logs: [
+    {
+      blockHash: hashOf(HEAD - 2),
+      logIndex: "0x0",
+      transactionIndex: "0x0",
+      transactionHash: TX,
+      topics: [word(1)],
+      data: "0x",
+    },
+  ],
+});
+const transaction = () => ({
+  type: "0x2",
+  hash: TX,
+  blockHash: hashOf(HEAD - 2),
+  maxFeePerGas: "0x2",
+  maxPriorityFeePerGas: "0x1",
+});
+
 /**
- * A chain of blocks 0..100, a transaction in block 98 unless `noTx`, Multicall3 and the Safe factory with code, and a
- * proxy whose implementation slot is set. `byHash(hash)` overrides eth_getBlockByHash.
+ * A chain of blocks 0..100 with finalized at 98, a transaction in block 98 unless `noTx`, Multicall3 and the Safe
+ * factory with code (Multicall3 not with `noMulticall`), and a proxy whose implementation slot is set. `byHash(hash)`
+ * overrides eth_getBlockByHash; `receipt` is the transaction's receipt; `heights` the fresh-connection block numbers.
  */
 function node(sdk, o = {}) {
   const block = (n) => ({
     number: `0x${n.toString(16)}`,
     hash: hashOf(n),
-    timestamp: `0x${(1_700_000_000 + n).toString(16)}`,
+    timestamp: `0x${(1_700_000_000 + n * 6).toString(16)}`,
     baseFeePerGas: `0x${(o.baseFee ?? 715_000_000_000_000n).toString(16)}`,
     transactions: n === HEAD - 2 && !o.noTx ? [TX] : [],
   });
-  const numberAt = (b) => (typeof b === "string" ? Number(BigInt(b)) : HEAD); // a hash: the head's
+  const code = (a) =>
+    (a === MULTICALL3 && !o.noMulticall) || a === SAFE_FACTORY || a === PROXY ? "0x6080" : "0x";
   const answer = (m) => {
     const p = m.params;
     switch (m.method) {
       case "eth_getBlockByNumber":
-        return block(p[0] === "latest" ? HEAD : Number(BigInt(p[0])));
+        return block(
+          p[0] === "latest" ? HEAD : p[0] === "finalized" ? HEAD - 2 : Number(BigInt(p[0])),
+        );
       case "eth_getBlockByHash":
         if (o.byHash) return o.byHash(p[0]);
         return p[0] === hashOf(HEAD) ? block(HEAD) : null;
+      case "eth_getCode":
+        return code(p[0]);
       case "eth_call": {
-        const [c, b] = p;
-        if (c.to === MULTICALL3)
-          return c.data === "0x42cbb15c" ? word(numberAt(b)) : word(1_700_000_000 + HEAD);
+        const [c] = p;
+        if (c.to === MULTICALL3) {
+          if (o.noMulticall) return "0x";
+          return c.data === "0x42cbb15c" ? word(HEAD) : word(1_700_000_000 + HEAD * 6);
+        }
         if (c.data === sdk.SCHEDULE_PROBE) return word(22_108);
         if (/^0x(73[0-9a-f]{40}3f61[0-9a-f]{4}52)+61[0-9a-f]{4}6000f3$/.test(c.data)) {
-          // the codehash probe (deployment/pin.ts): a code hash for the known contracts, 0 for the rest
-          const known = [MULTICALL3, SAFE_FACTORY, PROXY];
+          // the codehash probe (deployment/pin.ts): a code hash where there is code, 0 elsewhere
           const addrs = [...c.data.matchAll(/73([0-9a-f]{40})3f/g)].map((x) => `0x${x[1]}`);
-          return `0x${"0".repeat(64)}${addrs
-            .map((a, i) => (known.includes(a) ? word(i + 1).slice(2) : "0".repeat(64)))
-            .join("")}`;
+          return `0x${"0".repeat(64)}${addrs.map((a, i) => (code(a) !== "0x" ? word(i + 1).slice(2) : "0".repeat(64))).join("")}`;
         }
         return `0x${"0".repeat(192)}`; // the principal probe of an unused address
       }
@@ -65,83 +100,165 @@ function node(sdk, o = {}) {
       case "eth_getTransactionCount":
         return "0x0";
       case "eth_getTransactionReceipt":
-        return p[0] === TX
-          ? {
-              type: "0x2",
-              status: "0x1",
-              gasUsed: "0x5208",
-              effectiveGasPrice: "0x1",
-              blockHash: hashOf(HEAD - 2),
-              blockNumber: `0x${(HEAD - 2).toString(16)}`,
-              transactionHash: TX,
-              logs: [],
-            }
-          : null;
+        return p[0] === TX && !o.noTx ? (o.receipt ?? receipt()) : null;
       case "eth_getTransactionByHash":
-        return p[0] === TX ? { type: "0x2", hash: TX } : null;
+        return p[0] === TX && !o.noTx ? transaction() : null;
       case "eth_estimateGas":
         return "0x5a3c";
       default:
         throw new Error(`the double does not know ${m.method}`);
     }
   };
-  return async (_url, init) => {
+  const fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     const out = body.map((m) => ({ jsonrpc: "2.0", id: m.id, result: answer(m) }));
     return { ok: true, status: 200, text: async () => JSON.stringify(out) };
   };
+  let n = 0;
+  const heights = o.heights ?? [HEAD];
+  const fresh = async () => ({ result: `0x${heights[n++ % heights.length].toString(16)}` });
+  return { fetch, fresh };
 }
 
-const run = async (args, fetch) => {
+const run = async (args, double) => {
   const lines = [];
-  const code = await main(args, { fetch, log: (l) => lines.push(l), error: (l) => lines.push(l) });
+  const code = await main(args, {
+    ...double,
+    sleep: async () => {},
+    log: (l) => lines.push(l),
+    error: (l) => lines.push(l),
+  });
   return { code, lines, of: (name) => lines.find((l) => l.includes(` ${name}:`)) ?? "" };
 };
+const ALL = ["https://rpc.example", "--proxy", PROXY, "--fixed-base-fee", "715000000000000"];
 
-test("usage: no endpoint, or an unknown argument, is exit code 2", async () => {
-  assert.equal((await run([], undefined)).code, 2);
-  assert.equal((await run(["https://rpc.example", "--nope"], undefined)).code, 2);
-  assert.equal((await run(["https://rpc.example", "--proxy", "0x12"], undefined)).code, 2);
+test("usage errors are exit code 2", async () => {
+  assert.equal((await run([], {})).code, 2);
+  assert.equal((await run(["https://rpc.example", "--nope"], {})).code, 2);
+  assert.equal((await run(["https://rpc.example", "--proxy", "0x12"], {})).code, 2);
+  assert.equal((await run(["https://rpc.example", "--tx", "0x12"], {})).code, 2);
 });
 
-test("a Geth-like endpoint passes every check; the fixed fee checked when stated", {
-  skip: !built && "no packages/sdk/dist",
-}, async () => {
-  const sdk = await loadSdk();
-  const r = await run(
-    ["https://rpc.example", "--proxy", PROXY, "--fixed-base-fee", "715000000000000"],
-    node(sdk),
-  );
+test("verdict: 0 only when all passed; 1 on any FAIL; 3 when none failed and some were not checked", () => {
+  const p = { name: "a", status: "PASS" };
+  const f = { name: "b", status: "FAIL" };
+  const n = { name: "c", status: "NOT CHECKED", how: "rerun with --x" };
+  assert.deepEqual(verdict([p]), { code: 0, line: "ALL CHECKED, ALL PASSED" });
+  assert.equal(verdict([p, n]).code, 3);
+  assert.equal(verdict([p, n]).line, "NOT CHECKED: c (rerun with --x)");
+  assert.equal(verdict([p, n, f]).code, 1);
+  assert.match(verdict([p, n, f]).line, /^FAILED: b\nNOT CHECKED: c/);
+});
+
+test("receiptProblems names each field the SDK reads that is absent, null or mistyped", () => {
+  assert.deepEqual(receiptProblems(receipt(), transaction(), TX), []);
+  const r = receipt();
+  delete r.cumulativeGasUsed;
+  r.effectiveGasPrice = null;
+  r.logs[0].blockHash = hashOf(1);
+  r.logs[0].topics = ["0x12"];
+  const t = { ...transaction(), type: "0x0" }; // legacy: gasPrice, which it lacks
+  assert.deepEqual(receiptProblems(r, t, TX), [
+    "receipt.cumulativeGasUsed absent",
+    "receipt.effectiveGasPrice null",
+    `receipt.logs[0].blockHash ${hashOf(1)} is not the receipt's ${hashOf(HEAD - 2)}`,
+    'receipt.logs[0].topics mistyped (["0x12"])',
+    "tx.gasPrice absent",
+  ]);
+  assert.deepEqual(receiptProblems({ ...receipt(), contractAddress: "0x1" }, transaction(), TX), [
+    'receipt.contractAddress mistyped ("0x1")',
+  ]);
+});
+
+test("an endpoint with everything the checks need: all PASS, exit 0", needsDist, async () => {
+  const r = await run(ALL, node(await loadSdk()));
   assert.equal(r.code, 0, r.lines.join("\n"));
-  assert.ok(!r.lines.some((l) => /^(FAIL|SKIPPED)/.test(l)), r.lines.join("\n"));
-  assert.match(r.of("pin-shaped batch"), /^PASS.*names the pin/);
-  assert.match(r.of("real tx and receipt"), /^PASS/);
+  assert.ok(!r.lines.some((l) => /^(FAIL|NOT CHECKED) /.test(l)), r.lines.join("\n"));
+  assert.match(r.of("pin-shaped batch"), /^PASS .*names the pin/);
+  assert.match(r.of("transaction and receipt"), /^PASS .*every field the SDK reads/);
+  assert.match(r.of("finalized lag"), /^PASS .*2 blocks \/ 12 s behind latest/);
+  assert.equal(r.lines.at(-1), "ALL CHECKED, ALL PASSED");
 });
 
-test("a stated fixed fee the head does not carry FAILs the fee check (exit 1)", {
-  skip: !built && "no packages/sdk/dist",
-}, async () => {
-  const sdk = await loadSdk();
-  const r = await run(["https://rpc.example", "--fixed-base-fee", "1"], node(sdk));
-  assert.equal(r.code, 1);
-  assert.match(r.of("fee reads"), /^FAIL.*DIFFERS/);
+test(
+  "one check it cannot make (no transaction in 50 blocks): NOT CHECKED, exit 3, the last line says how",
+  needsDist,
+  async () => {
+    const r = await run(ALL, node(await loadSdk(), { noTx: true }));
+    assert.equal(r.code, 3, r.lines.join("\n"));
+    assert.match(r.of("transaction and receipt"), /^NOT CHECKED /);
+    assert.equal(
+      r.lines.at(-1),
+      "NOT CHECKED: transaction and receipt (rerun with --tx <hash> --only-tx)",
+    );
+  },
+);
+
+test("no --proxy and no Multicall3: each NOT CHECKED, never PASS", needsDist, async () => {
+  const r = await run(["https://rpc.example"], node(await loadSdk(), { noMulticall: true }));
+  assert.equal(r.code, 3, r.lines.join("\n"));
+  assert.match(r.of("getStorageAt by hash"), /^NOT CHECKED /);
+  assert.match(r.of("Multicall3 at the pin"), /^NOT CHECKED /);
+  assert.match(r.lines.at(-1), /--proxy <an ERC-1967 proxy on this chain>/);
 });
 
-test("Frontier at its own head before mapping (getBlockByHash null): the pin-shaped batch FAILs (exit 1)", {
-  skip: !built && "no packages/sdk/dist",
-}, async () => {
-  const sdk = await loadSdk();
-  const r = await run(["https://rpc.example", "--proxy", PROXY], node(sdk, { byHash: () => null }));
-  assert.equal(r.code, 1);
-  assert.match(r.of("pin-shaped batch"), /^FAIL/);
-});
+test(
+  "one failure (Frontier at its own head before mapping: getBlockByHash null) is exit 1",
+  needsDist,
+  async () => {
+    const r = await run(ALL, node(await loadSdk(), { byHash: () => null }));
+    assert.equal(r.code, 1);
+    assert.match(r.of("pin-shaped batch"), /^FAIL /);
+    assert.equal(r.lines.at(-1), "FAILED: pin-shaped batch");
+  },
+);
 
-test("checks it cannot make are SKIPPED, not PASS, and do not fail the run", {
-  skip: !built && "no packages/sdk/dist",
-}, async () => {
-  const sdk = await loadSdk();
-  const r = await run(["https://rpc.example"], node(sdk, { noTx: true }));
-  assert.equal(r.code, 0, r.lines.join("\n"));
-  assert.match(r.of("getStorageAt by hash object"), /^SKIPPED/);
-  assert.match(r.of("real tx and receipt"), /^SKIPPED/);
-});
+test(
+  "a stated fixed fee the head does not carry FAILs (exit 1); without one, that check is not made",
+  needsDist,
+  async () => {
+    const sdk = await loadSdk();
+    const r = await run(
+      ["https://rpc.example", "--proxy", PROXY, "--fixed-base-fee", "1"],
+      node(sdk),
+    );
+    assert.equal(r.code, 1);
+    assert.match(r.of("fixed base fee"), /^FAIL .*DIFFERS/);
+    const without = await run(["https://rpc.example", "--proxy", PROXY], node(sdk));
+    assert.equal(without.code, 0, without.lines.join("\n"));
+    assert.equal(without.of("fixed base fee"), "");
+  },
+);
+
+test(
+  "eth_blockNumber stepping backwards on fresh connections FAILs with the largest step and the count",
+  needsDist,
+  async () => {
+    const r = await run(ALL, node(await loadSdk(), { heights: [100, 98, 100] }));
+    assert.equal(r.code, 1);
+    assert.match(
+      r.of("eth_blockNumber on fresh connections"),
+      /^FAIL .*30 answers; 10 below one already seen; largest backwards step 2 blocks/,
+    );
+  },
+);
+
+test(
+  "--tx --only-tx reads that transaction through receiptOf and runs nothing else",
+  needsDist,
+  async () => {
+    const bad = receipt();
+    delete bad.logs[0].logIndex;
+    const r = await run(
+      ["https://rpc.example", "--tx", TX, "--only-tx"],
+      node(await loadSdk(), { receipt: bad }),
+    );
+    assert.equal(r.code, 1);
+    const checks = r.lines.filter((l) => /^(PASS|FAIL|NOT CHECKED) /.test(l));
+    assert.equal(checks.length, 1, checks.join("\n"));
+    assert.match(
+      checks[0],
+      /^FAIL +transaction and receipt: .*receipt\.logs\[0\]\.logIndex absent/,
+    );
+  },
+);

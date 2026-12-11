@@ -126,6 +126,12 @@ depend on anything in this repository yet.
 - **A fixed-fee notice can be lost.** FIXED_FEE_CHANGED (the chain's base fee is not the document's) rides on a send's
   progress; when the wallet then rejects the request, the result carries the rejection and the notice is dropped. A
   follow-up (PM ruling, 2026-12-04).
+- **A "fixed" base fee is never a constant.** Humanode's fixed base fee is a runtime parameter, and it has moved: a
+  Testnet 5 transaction at block 8,367,467 paid 10,000 gwei, against 715,000 gwei now (×71.5). A send signs with the
+  node's own `baseFeePerGas` from the latest block, read at send time (actions/send.ts `feesFrom`). The deployment
+  document's `chain.fixedBaseFee` only adds the FIXED_FEE_CHANGED notice when the block's differs, and decides "don't
+  double the base fee for headroom" (a vote's reader decides it with integrations/biomapper/count.ts `fixedFeeAt`,
+  which trusts a stated fee only when the block shows it); it never lowers a fee and is never signed.
 - **An underpriced refusal reads as AMBIGUOUS.** When a node refuses a single send with a plain "transaction
   underpriced" or "priority fee below minimum" (a tip under a chain's minimum), the result is AMBIGUOUS (RESPONSE_LOST
   for a local account) and reconcile decides, though such a refusal may be a definite NOT_SENT. A follow-up, not built
