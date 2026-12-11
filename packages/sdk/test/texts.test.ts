@@ -13,7 +13,7 @@ import type { RpcOutcome } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../src/generated/abis.ts";
-import { STATUS_CODES } from "../src/generated/constants.ts";
+import { ACTION, STATUS_CODES } from "../src/generated/constants.ts";
 import type { BareRow, LookupCursor } from "../src/tags/read.ts";
 import { lookupQuery } from "../src/tags/read.ts";
 import {
@@ -278,8 +278,8 @@ describe("textRows: a page's rows", () => {
       asked,
       [text("one"), { kind: "other" }],
       [
-        { yes: [B, S], complete: true },
-        { yes: [], complete: true },
+        { yes: [B, S], complete: true, at: new Map() },
+        { yes: [], complete: true, at: new Map() },
       ],
       "everyone",
       [A],
@@ -303,7 +303,7 @@ describe("textRows: a page's rows", () => {
       bare,
       bare,
       [{ kind: "unreadable", unreadable: { code: "DIGEST_MISMATCH" } }],
-      [{ yes: [A], complete: true }],
+      [{ yes: [A], complete: true, at: new Map() }],
       "everyone",
       [A],
       cursorOf,
@@ -318,7 +318,7 @@ describe("textRows: a page's rows", () => {
       bare,
       bare,
       [text("one")],
-      [{ yes: [S, A, B], complete: true }],
+      [{ yes: [S, A, B], complete: true, at: new Map() }],
       "mine",
       [A, B],
       cursorOf,
@@ -329,7 +329,7 @@ describe("textRows: a page's rows", () => {
       bare,
       bare,
       [text("one")],
-      [{ yes: [S], complete: false, next: "0x07" }],
+      [{ yes: [S], complete: false, next: "0x07", at: new Map() }],
       "mine",
       [A],
       cursorOf,
@@ -342,7 +342,7 @@ describe("textRows: a page's rows", () => {
       bare,
       bare,
       [text("one")],
-      [{ yes: [], complete: false, next: "0x07" }],
+      [{ yes: [], complete: false, next: "0x07", at: new Map() }],
       "everyone",
       [A],
       cursorOf,
@@ -359,20 +359,41 @@ describe("textRows: a page's rows", () => {
     ]);
     // an author list that isn't whole and gives no resume point would be a dead end: the endpoint's fault
     expect(
-      textRows(bare, bare, [text("one")], [{ yes: [], complete: false }], "everyone", [A], cursorOf)
-        .ok,
+      textRows(
+        bare,
+        bare,
+        [text("one")],
+        [{ yes: [], complete: false, at: new Map() }],
+        "everyone",
+        [A],
+        cursorOf,
+      ).ok,
     ).toBe(false);
   });
   it("authors that contradict the listing fail over: Everyone's yes count, a deciding author not listed", () => {
     const bare = [row(t1, { yes: 2n })];
     expect(
-      textRows(bare, bare, [text("one")], [{ yes: [A], complete: true }], "everyone", [], cursorOf)
-        .ok,
+      textRows(
+        bare,
+        bare,
+        [text("one")],
+        [{ yes: [A], complete: true, at: new Map() }],
+        "everyone",
+        [],
+        cursorOf,
+      ).ok,
     ).toBe(false);
     const lens = [row(t1, { decider: { kind: "lens", index: 0, author: A, number: 0 } })];
     expect(
-      textRows(lens, lens, [text("one")], [{ yes: [B], complete: true }], "everyone", [A], cursorOf)
-        .ok,
+      textRows(
+        lens,
+        lens,
+        [text("one")],
+        [{ yes: [B], complete: true, at: new Map() }],
+        "everyone",
+        [A],
+        cursorOf,
+      ).ok,
     ).toBe(false);
   });
 });
@@ -382,10 +403,12 @@ describe("decodeAuthors: a byName reply", () => {
     q: { status: code(status) },
     scanStatus: scan,
   });
-  const author = (p: Hex, status: string, number: number) => ({
+  const author = (p: Hex, status: string, number: number, admission = 5n, firstAdmission = 2n) => ({
     principalId: p,
     status: code(status),
     number,
+    admission,
+    firstAdmission,
   });
   const byName = (i: unknown, rows: unknown[]) =>
     reply(topicLookupReaderAbi, "byName", [
@@ -403,10 +426,22 @@ describe("decodeAuthors: a byName reply", () => {
       byName(info("PRESENT", 1), [
         author(A, "PRESENT", 0),
         author(B, "MASKED", -1),
-        author(S, "PRESENT", 3),
+        author(S, "PRESENT", 3, 9n, 7n),
       ]),
     );
-    expect(r).toEqual({ ok: true, value: { yes: [A, S], complete: true, next: "0x" } });
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        yes: [A, S],
+        complete: true,
+        next: "0x",
+        // each yes's admission (its current head's) and its first statement there, as served
+        at: new Map([
+          [A, { admission: 5n, firstAdmission: 2n }],
+          [S, { admission: 9n, firstAdmission: 7n }],
+        ]),
+      },
+    });
     expect(
       decodeAuthors(byName({ ...info("PRESENT", 2), next: "0x07" }, [author(A, "PRESENT", 0)])),
     ).toMatchObject({ value: { complete: false, next: "0x07" } });
@@ -416,6 +451,87 @@ describe("decodeAuthors: a byName reply", () => {
   it("a refused list or a bound author with a negative number fails over", () => {
     expect(decodeAuthors(byName(info("UNKNOWN", 1), [])).ok).toBe(false);
     expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", -1)])).ok).toBe(false);
+  });
+  it("a yes with no admission, or a first statement after it, fails over (0 < firstAdmission <= admission)", () => {
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 0n)])).ok).toBe(false);
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 5n, 0n)])).ok).toBe(
+      false,
+    );
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 5n, 6n)])).ok).toBe(
+      false,
+    );
+    expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", 0, 5n, 5n)])).ok).toBe(
+      true,
+    );
+  });
+});
+
+describe("a row's admission: when this author's yes was posted, at no extra read", () => {
+  const posted = (admission: bigint, firstAdmission?: bigint) =>
+    firstAdmission === undefined ? { admission } : { admission, firstAdmission };
+  it("Everyone rows carry the author's admission and firstAdmission; admissions sort rows by post", () => {
+    const bare = [row(t1, { yes: 2n, entry: 9n }), row(t2, { yes: 1n, entry: 7n })];
+    const r = textRows(
+      bare,
+      bare,
+      [text("one"), text("two")],
+      [
+        {
+          yes: [B, S],
+          complete: true,
+          at: new Map([
+            [B, posted(30n, 12n)],
+            [S, posted(20n, 20n)],
+          ]),
+        },
+        { yes: [A], complete: true, at: new Map([[A, posted(25n, 25n)]]) },
+      ],
+      "everyone",
+      [],
+      cursorOf,
+    );
+    if (!r.ok) throw new Error("not ok");
+    expect(r.value.rows).toStrictEqual([
+      { id: t1, author: B, entry: 9n, text: "one", admission: 30n, firstAdmission: 12n },
+      { id: t1, author: S, entry: 9n, text: "one", admission: 20n, firstAdmission: 20n },
+      { id: t2, author: A, entry: 7n, text: "two", admission: 25n, firstAdmission: 25n },
+    ]);
+    // Admission ordinals are global and increasing: sorting by them is the order the yeses were posted.
+    const byPost = [...r.value.rows].sort((x, y) =>
+      (x.admission as bigint) < (y.admission as bigint) ? -1 : 1,
+    );
+    expect(byPost.map((x) => x.author)).toEqual([S, A, B]);
+  });
+  it("Mine rows carry the head's admission (no firstAdmission: heads don't serve it)", () => {
+    const bare = [row(t1, { decider: { kind: "lens", index: 0, author: A, number: 0 } })];
+    const r = textRows(
+      bare,
+      bare,
+      [text("one")],
+      [{ yes: [A], complete: true, at: new Map([[A, posted(41n)]]) }],
+      "mine",
+      [A],
+      cursorOf,
+    );
+    expect(r.ok && r.value.rows).toStrictEqual([
+      { id: t1, author: A, entry: 9n, text: "one", admission: 41n },
+    ]);
+  });
+  it("a row whose author wasn't among the authors read has no admission (it is PARTIAL)", () => {
+    const bare = [row(t1, { decider: { kind: "lens", index: 0, author: A, number: 0 } })];
+    const r = textRows(
+      bare,
+      bare,
+      [text("one")],
+      [{ yes: [S], complete: false, next: "0x07", at: new Map([[S, posted(3n, 3n)]]) }],
+      "everyone",
+      [A],
+      cursorOf,
+    );
+    expect(r.ok && r.value.rows.map((x) => [x.author, x.admission])).toEqual([
+      [S, 3n],
+      [A, undefined],
+    ]);
   });
 });
 
@@ -432,6 +548,10 @@ const stub = (answer: Answer) => {
     send: async (reqs: { method: string; params: [{ data: Hex }] }[]) => {
       sent.requests++;
       return reqs.map((r) => {
+        if (r.method !== "eth_call") {
+          sent.calls.push(r.method);
+          return answer(r.method, r.params);
+        }
         for (const abi of abis) {
           let call: { functionName: string; args?: readonly unknown[] } | undefined;
           try {
@@ -451,10 +571,12 @@ const stub = (answer: Answer) => {
 const ctxOf = () => ({ efs, requests: 0 });
 const BASIS = { blockHash: `0x${"00".repeat(32)}` } as unknown as Basis;
 const LOOKUP = (deployment as { readers: { topicLookup: Hex } }).readers.topicLookup;
-const authorRow = (p: Hex, status: string, number: number) => ({
+const authorRow = (p: Hex, status: string, number: number, admission = 5n) => ({
   principalId: p,
   status: code(status),
   number,
+  admission,
+  firstAdmission: 2n,
 });
 const byNamePage = (rows: unknown[], scan: number, next: Hex) =>
   reply(topicLookupReaderAbi, "byName", [
@@ -485,7 +607,9 @@ describe("the tail on a stub endpoint", () => {
     expect(r).toEqual({
       ok: true,
       value: {
-        rows: [{ id: thing, author: S, entry: 9n, text: "hello" }],
+        rows: [
+          { id: thing, author: S, entry: 9n, text: "hello", admission: 5n, firstAdmission: 2n },
+        ],
         other: 0,
         partial: false, // page 2 ended the list: every author was read
       },
@@ -507,6 +631,8 @@ describe("the tail on a stub endpoint", () => {
         text: "hello",
         authors: "PARTIAL",
         authorsNext: { v: 1, query: QUERY, next: "0x01" },
+        admission: 5n,
+        firstAdmission: 2n,
       },
     ]);
     expect(sent.requests).toBe(1);
@@ -541,7 +667,12 @@ describe("the tail on a stub endpoint", () => {
   });
   it("Mine reads the Lens's own heads (no byName): each Lens author bound there is a row, in Lens order", async () => {
     const C = X(99);
-    const head = (state: number) => ({ state, revision: state ? 1n : 0n, strength: 0 });
+    const head = (state: number) => ({
+      state,
+      revision: state ? 1n : 0n,
+      admission: state ? 4n : 0n,
+      strength: 0,
+    });
     const { session, sent } = stub((fn, args) => {
       if (fn === "record") return textReply("hello");
       if (fn === "headsAt") {
@@ -574,5 +705,124 @@ describe("the tail on a stub endpoint", () => {
     expect(
       (await textRowsAt(liar.session, BASIS, ctxOf(), T, LOOKUP, [decided], "mine", [A, B, C])).ok,
     ).toBe(false);
+  });
+});
+
+describe("withBlock and withTime on a stub endpoint", () => {
+  const one = textRecordId(T, enc("one"));
+  const two = textRecordId(T, enc("two"));
+  const AT = { ...BASIS, blockNumber: 100n } as Basis;
+  const P1 = `0x${"b1".repeat(32)}` as Hex;
+  const P2 = `0x${"b2".repeat(32)}` as Hex;
+  const FILE_SAVE = `0x${"f5".repeat(32)}` as Hex; // another of S's admissions: a HEAD bind to a file revision
+  type Over = {
+    principal?: Hex;
+    block?: bigint;
+    number?: string;
+    kind?: number;
+    a?: Hex;
+    second?: bigint;
+    first?: bigint;
+  };
+  // S posted both texts in one publication (5: admissions 11 and 12, admitted in block 77, nonce 3).
+  const endpoint = (over: Over = {}) =>
+    stub((fn, args) => {
+      if (fn === "record") return textReply(args[1] === one ? "one" : "two");
+      if (fn === "byName")
+        return byNamePage(
+          [authorRow(S, "PRESENT", 0, args[0] === P1 ? 11n : (over.second ?? 12n))],
+          1,
+          "0x",
+        );
+      if (fn === "admission")
+        return reply(ledgerReadsAbi, "admission", [
+          code("PRESENT"),
+          {
+            kind: over.kind ?? ACTION.BIND,
+            publication: 5n,
+            a: over.a ?? (args[1] === 11n ? one : two),
+          },
+        ]);
+      if (fn === "evidence")
+        return reply(ledgerReadsAbi, "evidence", [
+          code("PRESENT"),
+          {
+            principalId: over.principal ?? S,
+            nonce: 3n,
+            basisBlock: over.block ?? 77n,
+            firstAdmission: over.first ?? 11n,
+            leafCount: 2,
+          },
+        ]);
+      if (fn === "eth_getBlockByNumber")
+        return {
+          ok: true,
+          result: {
+            number: over.number ?? args[0],
+            hash: `0x${"ab".repeat(32)}`,
+            timestamp: "0x6567",
+          },
+        } as RpcOutcome;
+      throw new Error(fn);
+    });
+  const rows = [row(one, { position: P1 }), row(two, { position: P2 })];
+  it("by default: the admission only, and no request more than the batch", async () => {
+    const { session, sent } = endpoint();
+    const r = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", []);
+    expect(r.ok && r.value.rows.map((x) => [x.admission, "block" in x, "timestamp" in x])).toEqual([
+      [11n, false, false],
+      [12n, false, false],
+    ]);
+    expect(sent.requests).toBe(1);
+  });
+  it("withBlock: admission → its publication → that publication's evidence (author, nonce, block): two rounds", async () => {
+    const { session, sent } = endpoint();
+    const r = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
+      block: true,
+    });
+    expect(r.ok && r.value.rows.map((x) => [x.admission, x.block, "timestamp" in x])).toEqual([
+      [11n, 77n, false],
+      [12n, 77n, false],
+    ]);
+    // two admissions, one publication: one call per distinct admission, then per distinct publication
+    expect(sent.requests).toBe(3);
+    expect(sent.calls.filter((c) => c === "admission")).toHaveLength(2);
+    expect(sent.calls.filter((c) => c === "evidence")).toHaveLength(1);
+    expect(sent.calls).not.toContain("publication"); // the publication view rebuilds every leaf: never read
+  });
+  it("withTime: the block's timestamp too, one eth_getBlockByNumber per distinct block; nothing kept across calls", async () => {
+    const { session, sent } = endpoint();
+    const timed = () =>
+      textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
+        block: true,
+        time: true,
+      });
+    const r = await timed();
+    expect(r.ok && r.value.rows.map((x) => [x.block, x.timestamp])).toEqual([
+      [77n, 0x6567],
+      [77n, 0x6567],
+    ]);
+    expect(sent.requests).toBe(4);
+    expect(sent.calls.filter((c) => c === "eth_getBlockByNumber")).toHaveLength(1);
+    // a later call (or a failed-over attempt) reads and checks again: no answer is carried over
+    await timed();
+    expect(sent.requests).toBe(8);
+  });
+  it.each([
+    ["a publication by another author", { principal: B }, false],
+    ["a block past the page's", { block: 101n }, false],
+    ["no block", { block: 0n }, false],
+    ["a header for another block", { number: "0x4e" }, true],
+    ["an admission that isn't a BIND", { kind: ACTION.UNBIND }, false],
+    ["another of the author's admissions (a file save)", { a: FILE_SAVE }, false],
+    ["two rows given one admission", { second: 11n }, false],
+    ["an admission outside its publication's leaves", { first: 12n }, false],
+  ] as const)("lies fail over: %s", async (_what, over, time) => {
+    const { session } = endpoint(over as Over);
+    const r = await textRowsAt(session, AT, ctxOf(), T, LOOKUP, rows, "everyone", [], {
+      block: true,
+      time,
+    });
+    expect(r.ok).toBe(false);
   });
 });

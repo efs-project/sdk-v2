@@ -841,13 +841,16 @@ property today; the Foundry test contract above is the chain test.
 
 ```ts
 planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
-textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit?, dedupMemory? }) // a page
+textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit?, dedupMemory?, withBlock?, withTime? })
 textAuthorsAt(efs, topic: TopicPlace, id, { cursor?: LookupCursor, limit? }) // a text's yes authors, a page at a time
 TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
 textBytes(text) // UTF-8 bytes, as the chain counts them
 type TextRow = {
   id; author: PrincipalId | undefined; entry; text: string | undefined; unreadable?;
   authors?: "PARTIAL"; authorsNext?: LookupCursor; // where its authors read stopped: textAuthorsAt reads on
+  admission: bigint | undefined; firstAdmission?: bigint; // when this author's yes was posted (no extra read)
+  block?: bigint;     // withBlock: the block that admitted it
+  timestamp?: number; // withTime: that block's timestamp (unix seconds)
 };
 ```
 
@@ -884,7 +887,36 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   - *Mine*: each Lens author's own head at the position (`LedgerViews.headsAt` over the whole Lens), so the yeses are
     exact and whole: an endpoint can't leave a Lens author out. Rows in Lens order.
   - Rows are newest first by the listing's entry (a text's newest filing); one text's rows share its `entry`. The row's
-    deciding Lens author is always among them. No row carries a block number: no read on the page returns one.
+    deciding Lens author is always among them. A row carries a block only with `withBlock` (below).
+- **When each comment was posted.** Every row carries `admission`, the admission ordinal of this author's current yes
+  for this text here, read with the authors at no extra request: byName's row in Everyone, the Lens head in Mine.
+  - `admission` is the author's latest statement there, not the first post: a repost after "not this" gives the
+    repost's, and so does a change of the yes's number (strength), which moves the comment in a sort by admission.
+  - `firstAdmission` is the first post: the admission of the author's first statement at this text here, whatever
+    came after. Everyone only: byName's rows serve it, and the Lens heads Mine reads don't (a head carries its own
+    admission and the one before it, never the first).
+  - Admission ordinals are global and increasing, so rows sort by post with no read.
+  - `admission` is undefined only where `author` is, or for a deciding Lens author not among the authors read (a
+    PARTIAL row).
+  - Read by default, `admission` is the reader's answer, checked only for `0 < firstAdmission <= admission`. withBlock
+    checks it against the ledger.
+  - `withBlock: true` adds `block`, the block that admitted it. Two reads at the page's block, each one batched call
+    per distinct item:
+    - `LedgerReads.admission(ordinal)` gives the admission row, which must be a BIND whose target (`a`) is the row's
+      text, and its publication;
+    - `LedgerReads.evidence(publication)` gives the publication's author (the row's), its admissions (the ordinal
+      must be among them) and `basisBlock`, which the ledger sets to the admitting block's number at admission
+      (`LedgerViews.publication` returns the same word as `admissionBlock`, but rebuilds every leaf of the
+      publication, so a large batch's would run out of gas: it is never read).
+
+    A block of 0 or past the page's fails over, and so do two rows given one admission. Nothing is kept across calls
+    or attempts, so a failed-over endpoint's answers never reach the next one.
+  - `withTime: true` (implies withBlock) adds `timestamp`, one `eth_getBlockByNumber` per distinct block, by number,
+    batched; a header for another number fails over. It is display only.
+  - The admission and the block are the order and the block a contract can read; the timestamp is the node's block
+    header, for display, and decides nothing.
+  - The default adds no request (a page stays three round trips); withBlock adds two, withTime three, when each round
+    fits one batch.
 - **Row checks.** The text is decoded from the body, and the id is checked as `textRecordId` of that body (whatever
   Type the endpoint names). A body that hashes to the id under neither text/1 nor the named Type is a row with
   `unreadable: { code: "DIGEST_MISMATCH" }`; a text/1 record with no body served is `BODY_UNREADABLE` (with the
@@ -921,7 +953,75 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | ALREADY_TAGGED, the record-exists skip | contract-capable: `LedgerViews.headsAt` and `records` | `test/integration/texts.test.ts` |
 | the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
 | reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
+| a row's `admission` and `firstAdmission` | contract-capable: the head's admission (LedgerViews.headsAt) or byName's row | `test/integration/texts.test.ts` |
+| a row's `block` (`withBlock`) | contract-capable: LedgerReads.admission, then LedgerReads.evidence's `basisBlock` | `test/integration/texts.test.ts` (the receipt's block) |
+| a row's `timestamp` (`withTime`) | TypeScript only: the node's block header, for display; decides nothing | `test/integration/texts.test.ts` (the header) |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
+
+### 5.12 A file's comment thread (`fileThread`)
+
+```ts
+FILE_THREAD_WORD // "talk"
+fileThread(file: SubjectId): readonly ["talk", Hex] // a TopicPlace: [talk, "0x" + 64 lowercase hex digits]
+planTextTag(efs, w, { topic: fileThread(file.subject), text }) // a comment on the file
+textsAt(efs, fileThread(file.subject), { lens })                // its comments
+```
+
+A comment thread keyed on a file, so comments follow the file wherever it lives. A topic path is shared only where
+people share a path; a file in a home or a created folder has none, so it gets its thread from its own id. Graph layer
+(`@efs/sdk/tags`), pure and synchronous: no read.
+
+- **The shape.** Two words: `talk`, then `0x` and the 64 hex digits of the file's subject id, lowercased (66 ASCII
+  bytes). The chain refuses uppercase ASCII in a word (code 3), so the lowercase spelling is the only one; the input
+  is lowercased. Anything that isn't 32 bytes of hex is MISUSE (pass a FileRef's `subject`). The id word passes the
+  word grammar: only `0x` with exactly 40 hex digits is refused (code 6, an address), so a 64-digit id never shadows a
+  home.
+- **Why the thread follows the file.** The subject is the id of (creator, salt) (Keys.subject), made once by the
+  file's CREATE (`planCreateFile`). Everything else about a file is a binding to that subject, never a new one:
+  - a **rename** releases the old FOLDER entry and binds the new name to the same subject (`planMoveEntries`);
+  - a **move** does the same into another folder;
+  - a **second link** (`planLinkEntries`) binds one more name, in any folder, to the same subject;
+  - a **new revision** (`planEditFile`) is a new files-child/1 record naming the subject, and HEAD at (HEAD, subject)
+    moves to it.
+
+  So `fileThread` of the file opened through any of its paths, before or after any of these, is the same thread.
+  `test/integration/file-thread.test.ts` opens the file through each path after each step (the SDK's own `openPath`
+  result, never the create call's) and reads the first comment back each time.
+- **Who registers what, and who pays.** The thread is an ordinary two-word topic, registered by planTag's rules. The
+  word page `talk` is registered once per chain, by the first commenter ever (on any file). The id word's page and the
+  path record `[talk, id]` are registered by each file's first commenter, in the same publication as the comment.
+  Every later comment, by anyone, registers nothing.
+- **When a file gets a new subject, and so a new thread.** Only a CREATE makes a subject, so:
+  - removing a file and creating one at the same name (`planRemoveEntries`, then `planCreateFile`) makes a new file
+    with a new subject: its thread starts empty, and the old file's comments stay on the old subject's thread, which
+    that name no longer reaches;
+  - a client's "upload over" done that way orphans the comments in the same way. To replace a file's content and keep
+    its thread, the client saves a new revision of the same file (`planEditFile`);
+  - two authors' files at one path are two subjects (each author's entry names their own file), so two readers whose
+    Lenses pick different authors there see different threads for the same path. The thread follows the file a
+    reader opened, never the path.
+- **Anywhere.** The same for a file in a home, a created folder or a shared place, since it depends on the file alone.
+- **Open to anyone.** Anyone can comment on any subject id, as anyone can tag at any topic: the thread is a shared
+  place, read through a Lens like every other (`textsAt`, §5.11). A file's owner has no say over who posts there;
+  which comments show is the reader's Lens.
+- **Gas** (fixture, prague, 2026-12-11; main's planTextTag, which writes no folder marks). Plan on this deployment's
+  pair (prague/prague) and on the shanghai/shanghai pair (planned only: the fixture runs the prague build), and the
+  receipt's gasUsed. The plan prices every calldata byte at 16, so it sits above the receipt.
+
+  | Comment | File thread: plan / shanghai plan / gasUsed | Shared place `[talk, <word>]`: plan / shanghai plan / gasUsed |
+  | --- | --- | --- |
+  | first on the chain (`talk` new; 4 records) | | 1,976,190 / 2,032,760 / 1,896,821 |
+  | first on a new thread, `talk` exists (3 records) | 1,836,053 / 1,885,987 / 1,781,466 | 1,741,751 / 1,791,499 / 1,562,866 |
+  | a later author's first (1 record) | 1,126,036 / 1,161,942 / 1,087,104 | 1,137,804 / 1,173,710 / 1,131,712 |
+  | the same author's second (1 record) | 1,114,251 / 1,150,157 / 1,034,507 | 1,114,286 / 1,150,192 / 1,052,117 |
+
+  A file thread's first comment plans about 94,000 more gas than a shared place's with a short word (it used about
+  219,000 more here), for the id word's 66 bytes; later comments cost about the same.
+
+| Part | On chain? | Chain test |
+| --- | --- | --- |
+| the thread's topic id | contract-capable: `EfsTopics.pathId(t, [bytes("talk"), the subject's lowercase hex])`. EfsTopics has no lowercase-hex helper: a contract needs a ten-line hexWord helper (as in `packages/solidity/test/FileThread.t.sol`) | `packages/solidity/test/FileThread.t.sol` and `test/file-thread.test.ts`, one vector |
+| registering and posting | contract-capable: `EfsTopics.registerPath`, then the text record and its tag (§5.11) | |
 
 ## 6. What this design guards against
 
