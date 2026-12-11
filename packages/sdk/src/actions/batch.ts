@@ -145,6 +145,19 @@ export async function sendPlansAsBatch(
         const earliest = plans.reduce((m, p) => (p.deadline < m ? p.deadline : m), first.deadline);
         const expired = await expiryRefusal(efs, earliest, o);
         if (expired) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: expired };
+        // Every part's reads (Plan.reads), before the estimate as a single send reads them: one that changed sends nothing.
+        const heads = plans.flatMap((p) => p.reads ?? []);
+        if (heads.length) {
+          const reads = await readsMoved(efs, heads, o);
+          if (!reads.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: reads.reason };
+          if (reads.moved.length)
+            return {
+              kind: "efs.sendBatch",
+              status: "STALE",
+              reasons: readsReasons(reads.moved),
+              moved: reads.moved,
+            };
+        }
         // Only the first part can be simulated now: later parts need the earlier nonces used first. The split
         // planned every part under the gas budget.
         const est = await estimate(efs, first, o);
@@ -175,19 +188,6 @@ export async function sendPlansAsBatch(
               gas: { estimate: est.gas, cap, suggestedParts: limit.suggestedParts },
             },
           };
-        // Every part's reads (Plan.reads), last before the wallet is asked: one that changed sends nothing.
-        const heads = plans.flatMap((p) => p.reads ?? []);
-        if (heads.length) {
-          const reads = await readsMoved(efs, heads, o);
-          if (!reads.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: reads.reason };
-          if (reads.moved.length)
-            return {
-              kind: "efs.sendBatch",
-              status: "STALE",
-              reasons: readsReasons(reads.moved),
-              moved: reads.moved,
-            };
-        }
         let chainId: number;
         let accounts: string[];
         try {

@@ -1118,13 +1118,14 @@ export function sequenceOps(d: Deps) {
 
   /**
    * The marks earlier parts of the save wrote that part `i` relies on (actions/prior.ts), read at the latest block just
-   * before it is planned for its send, with every decision head its guard will leave out for room (priorRoom: what is
-   * left out depends on no head's value): one request, none when it relies on no earlier mark. A mark that no longer
-   * shows its folder refuses the part unsent (PRIOR_PART_MOVED, naming the earlier part and the place); a decision head
-   * left out that is not the head it was planned on refuses it too (STALE, after-replan, naming the positions);
-   * otherwise the part is sent with priorDecision's guard (the deepest mark of each earlier part, with the snapshot
-   * just read, when this writer guards). `bare`: the read is the only check (the part alone is over the cap with the
-   * added heads): none are added, none of its own left out.
+   * before it is planned for its send: one request, none when it relies on no earlier mark. A mark that no longer
+   * shows its folder refuses the part unsent (PRIOR_PART_MOVED, naming the earlier part and the place); otherwise the
+   * part is sent with priorDecision's guard (the deepest mark of each earlier part, with the snapshot just read, when
+   * this writer guards). The decision heads its guard leaves out for room (priorRoom: what is left out depends on no
+   * head's value) are not read here: withPrior puts them in the plan's reads, which the send reads (sendPlan).
+   * `bare`: the read is the only check (the part alone is over the cap with the added heads): none are added, none of
+   * its own left out. `stored` (a funds resend of a stored plan): the earlier parts' marks its guard holds, refused
+   * unsent (STALE) when one is not the head that guard names.
    */
   const priorCheck = async (
     r: SequenceRecord,

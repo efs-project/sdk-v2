@@ -918,6 +918,23 @@ export async function sendPlan(
       const expired = await expiryRefusal(efs, plan.deadline, o);
       if (expired)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: expired };
+      // The heads it was decided from that its guard has no room for are read before the estimate (a resend after a
+      // funds refusal reads exactly the stored plan's): one that changed sends nothing (STALE, naming it). Before the
+      // estimate, so the refusal names the head even where the move also made the plan stale another way (a stored
+      // plan's nonce, after the account's own write moved it).
+      if (plan.reads?.length) {
+        const reads = await readsMoved(efs, plan.reads, o);
+        if (!reads.ok)
+          return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: reads.reason };
+        if (reads.moved.length)
+          return {
+            kind: "efs.send",
+            status: "STALE",
+            planId: plan.id,
+            reasons: readsReasons(reads.moved),
+            moved: reads.moved,
+          };
+      }
       const est = await estimate(efs, plan, o);
       if ("revert" in est) {
         guardBuiltWrong(plan, est.revert);
@@ -951,21 +968,6 @@ export async function sendPlan(
           },
           gas: { estimate: est.gas, cap, suggestedParts },
         };
-      }
-      // The heads it was decided from that its guard has no room for are read last before anything is signed (a
-      // resend after a funds refusal reads exactly the stored plan's): one that changed sends nothing (STALE).
-      if (plan.reads?.length) {
-        const reads = await readsMoved(efs, plan.reads, o);
-        if (!reads.ok)
-          return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: reads.reason };
-        if (reads.moved.length)
-          return {
-            kind: "efs.send",
-            status: "STALE",
-            planId: plan.id,
-            reasons: readsReasons(reads.moved),
-            moved: reads.moved,
-          };
       }
       const gas = limit?.ok ? limit.gas : undefined;
       // No estimate: nothing is sent, the journal untouched, and a wallet is never handed a send without a gas limit

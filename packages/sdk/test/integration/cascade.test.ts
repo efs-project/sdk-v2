@@ -1484,14 +1484,14 @@ describe("the cascade on removal (fixture)", () => {
       }),
     );
     expect((await w.runSequence(again.parts)).state).toBe("COMPLETE");
-    // Split: the deep chain and 30 new levels; the data part's plan-time reads are read after the walk's parts landed.
-    const P = [...D, ...Array.from({ length: 30 }, (_, k) => `crpn${k}`)];
+    // Split: the deep chain and 60 new levels; the data part's plan-time reads are read after the walk's parts landed.
+    const P = [...D, ...Array.from({ length: 60 }, (_, k) => `crpn${k}`)];
     const p = planned(
       await planCreateFile(
         efs,
         w,
         { folder: path(...P), name: "crp-2.txt", content: text("crp-2\n") },
-        { txGasCap: 3_000_000n },
+        { txGasCap: 6_000_000n },
       ),
     );
     expect(p.parts.length).toBeGreaterThan(1);
