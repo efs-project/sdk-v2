@@ -2911,6 +2911,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `FILE_THREAD_WORD` | const | The root word of every file thread: `talk`. |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
+| `fileOfThread` | function | The way back from a thread to its file: the subject id for exactly `[talk, "0x" + 64 lowercase hex digits]` (what fileThread gives), else undefined: another root word, uppercase hex, another length (a 40-digit id included), more or fewer words, a topic by id or a home. |
 | `fileThread` | function | A file's comment thread: the topic `[talk, "0x" + the 64 lowercase hex digits of the file's subject id]`, a place planTextTag posts to and textsAt reads, like any other. |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |

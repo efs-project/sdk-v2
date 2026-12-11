@@ -963,6 +963,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 ```ts
 FILE_THREAD_WORD // "talk"
 fileThread(file: SubjectId): readonly ["talk", Hex] // a TopicPlace: [talk, "0x" + 64 lowercase hex digits]
+fileOfThread(place: TopicPlace): SubjectId | undefined // the way back: the file a thread place names
 planTextTag(efs, w, { topic: fileThread(file.subject), text }) // a comment on the file
 textsAt(efs, fileThread(file.subject), { lens })                // its comments
 ```
@@ -1000,6 +1001,11 @@ people share a path; a file in a home or a created folder has none, so it gets i
   - two authors' files at one path are two subjects (each author's entry names their own file), so two readers whose
     Lenses pick different authors there see different threads for the same path. The thread follows the file a
     reader opened, never the path.
+- **The way back.** Everything important links both ways: `fileOfThread(place)` gives the subject for exactly
+  `[talk, "0x" + 64 lowercase hex digits]`, and undefined for any other place (another root word, uppercase hex,
+  another length, a 40-digit id, more or fewer words, a topic by id or a home). Pure, with no fold and no read, so
+  `fileOfThread(fileThread(x))` is x in lowercase. It says the place is shaped like a file's thread, not that a file
+  with that subject exists (open it to find out).
 - **Anywhere.** The same for a file in a home, a created folder or a shared place, since it depends on the file alone.
 - **Open to anyone.** Anyone can comment on any subject id, as anyone can tag at any topic: the thread is a shared
   place, read through a Lens like every other (`textsAt`, §5.11). A file's owner has no say over who posts there;

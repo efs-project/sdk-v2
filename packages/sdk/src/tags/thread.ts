@@ -2,9 +2,10 @@
 // A file's comment thread: the shared place [talk, <the file's subject id in lowercase hex>], pure and with no reads.
 // The subject is the id a file is created with (subjectId(creator, salt)) and keeps through a rename, a move, a second
 // link and a new revision: those rebind names and HEAD, never the subject. So comments filed there follow the file
-// wherever it lives. See docs/design/tags-0.1.md §5.12.
+// wherever it lives; fileOfThread is the way back, from the place to the file. See docs/design/tags-0.1.md §5.12.
 import { misuse } from "../core/errors.js";
 import type { Hex, SubjectId } from "../core/hex.js";
+import type { TopicPlace } from "./read.js";
 
 /** The root word of every file thread: `talk`. Registered once on a chain, by its first commenter ever. */
 export const FILE_THREAD_WORD = "talk";
@@ -23,4 +24,18 @@ export function fileThread(file: SubjectId): readonly [typeof FILE_THREAD_WORD, 
       "fileThread: a file's subject id is 32 bytes of hex (for a FileRef, pass its `subject`)",
     );
   return Object.freeze([FILE_THREAD_WORD, `0x${file.slice(2).toLowerCase()}` as Hex] as const);
+}
+
+/**
+ * The way back from a thread to its file: the subject id for exactly `[talk, "0x" + 64 lowercase hex digits]` (what
+ * fileThread gives), else undefined: another root word, uppercase hex, another length (a 40-digit id included), more
+ * or fewer words, a topic by id or a home. Pure: no fold and no read, so `fileOfThread(fileThread(x))` is x in
+ * lowercase. It says the place is shaped like a file's thread, not that any file has that subject.
+ */
+export function fileOfThread(place: TopicPlace): SubjectId | undefined {
+  if (!Array.isArray(place) || place.length !== 2) return undefined;
+  const [root, id] = place as readonly unknown[];
+  if (root !== FILE_THREAD_WORD || typeof id !== "string" || !/^0x[0-9a-f]{64}$/.test(id))
+    return undefined;
+  return id as SubjectId;
 }

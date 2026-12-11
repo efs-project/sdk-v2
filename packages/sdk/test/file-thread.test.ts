@@ -11,6 +11,7 @@ import { recordId } from "../src/protocol/keys.ts";
 import {
   checkWord,
   FILE_THREAD_WORD,
+  fileOfThread,
   fileThread,
   pathId,
   placeId,
@@ -99,6 +100,39 @@ describe("fileThread", () => {
     expect(sol).toContain(T.word);
     expect(sol).toContain(T.path);
     expect(sol).toContain(SUBJECT);
+  });
+
+  it("fileOfThread is the way back: fileOfThread(fileThread(x)) === x, in lowercase", () => {
+    expect(fileOfThread(fileThread(SUBJECT as never))).toBe(SUBJECT);
+    const upper = `0x${SUBJECT.slice(2).toUpperCase()}` as Hex;
+    expect(fileOfThread(fileThread(upper as never))).toBe(SUBJECT);
+    for (let i = 0; i < 20; i++) {
+      const x = `0x${Array.from({ length: 64 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("")}`;
+      expect(fileOfThread(fileThread(x as never))).toBe(x);
+    }
+  });
+
+  it("fileOfThread is undefined for every other place", () => {
+    const hex = SUBJECT.slice(2);
+    for (const place of [
+      ["talk", `0x${hex.toUpperCase()}`], // uppercase: not a word, never a thread
+      ["talk", `0x${hex.slice(0, 4).toUpperCase()}${hex.slice(4)}`],
+      ["talk", `0x${hex.slice(0, 40)}`], // a 40-digit id (an address-shaped word)
+      ["talk", `0x${hex.slice(0, 63)}`],
+      ["talk", `0x${hex}0`],
+      ["talk", hex], // no 0x
+      ["talk", `0X${hex}`],
+      ["Talk", SUBJECT], // another root word (no fold: exactly "talk")
+      ["chat", SUBJECT],
+      [SUBJECT],
+      ["talk"],
+      ["talk", SUBJECT, "replies"], // extra words
+      ["x", "talk", SUBJECT],
+      [],
+      { kind: "topic", id: SUBJECT },
+      { kind: "home", address: "0x1111111111111111111111111111111111111111" },
+    ])
+      expect(fileOfThread(place as never), JSON.stringify(place)).toBeUndefined();
   });
 
   it("is a place the readers and planners take as words (placeId folds nothing away)", () => {

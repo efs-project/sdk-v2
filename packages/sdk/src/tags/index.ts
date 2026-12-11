@@ -10,7 +10,8 @@
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
  * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext). A file's comment thread:
- * fileThread (the place [talk, the file's subject id], which follows the file through renames, moves, links and edits).
+ * fileThread (the place [talk, the file's subject id], which follows the file through renames, moves, links and edits)
+ * and fileOfThread (the way back: the file a thread place names).
  * See docs/design/tags-0.1.md.
  */
 
@@ -220,7 +221,7 @@ export type {
   UnreadableText,
 } from "./texts.js";
 export { planTextTag, TEXT_MAX_BYTES, textAuthorsAt, textBytes, textsAt } from "./texts.js";
-export { FILE_THREAD_WORD, fileThread } from "./thread.js";
+export { FILE_THREAD_WORD, fileOfThread, fileThread } from "./thread.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
   blockAction,
