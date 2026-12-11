@@ -141,11 +141,11 @@ const code = (name: string): number =>
   Number(Object.entries(STATUS_CODES).find(([, v]) => v === name)?.[0]);
 type Param = { type: string; name?: string; components?: readonly Param[] };
 /** A value of an ABI parameter: zero everywhere, with `over`'s fields (by name) laid on top, at any depth. */
-const valueOf = (p: Param, over?: unknown): unknown => {
+const abiValue = (p: Param, over?: unknown): unknown => {
   if (p.type === "tuple") {
     const o = (over ?? {}) as Record<string, unknown>;
     return Object.fromEntries(
-      (p.components ?? []).map((c) => [c.name, valueOf(c, o[c.name as string])]),
+      (p.components ?? []).map((c) => [c.name, abiValue(c, o[c.name as string])]),
     );
   }
   if (over !== undefined) return over;
@@ -162,7 +162,7 @@ const reply = (abi: readonly unknown[], fn: string, over: readonly unknown[]): R
   const item = (abi as { name?: string; type: string; outputs?: Param[] }[]).find(
     (x) => x.type === "function" && x.name === fn,
   );
-  const outs = (item?.outputs ?? []).map((o, i) => valueOf(o, over[i]));
+  const outs = (item?.outputs ?? []).map((o, i) => abiValue(o, over[i]));
   return {
     ok: true,
     result: encodeFunctionResult({ abi: abi as never, functionName: fn, result: outs as never }),
@@ -329,7 +329,7 @@ describe("decodeAuthors: a byName reply", () => {
           topicLookupReaderAbi as unknown as { name?: string; outputs?: Param[] }[]
         ).find((x) => x.name === "byName");
         const row = item?.outputs?.[1] as Param;
-        return valueOf({ type: "tuple", components: row.components ?? [] }, r);
+        return abiValue({ type: "tuple", components: row.components ?? [] }, r);
       }),
     ]);
   it("yes = BOUND authors, newest first as served; complete only at EXHAUSTED", () => {
