@@ -368,9 +368,12 @@ describe("tags (fixture)", () => {
     expect(p.parts.length).toBeGreaterThan(1);
     const last = p.parts[p.parts.length - 1];
     expect(last?.effects.map((e) => e.code)).toContain("tags.tag");
+    // The registration rides with the walk (tags-0.1 §5.10): the folder marks of all 64 levels, top down, in the
+    // earlier parts, labelled as the walk's own; the tag last.
     expect(
-      p.parts.slice(0, -1).every((x) => x.effects.every((e) => e.code === "tags.register")),
+      p.parts.slice(0, -1).every((x) => x.effects.every((e) => e.code.startsWith("folders."))),
     ).toBe(true);
+    expect(p.review.marks.length).toBe(64);
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
     const mine = await topicItems(efs, words, { view: "mine", lens: { principals: [A] } });
     expect(mine.status === "PRESENT" && mine.rows.map((r) => r.thing)).toEqual([files[0]?.subject]);

@@ -40,6 +40,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   writtenTerm,
 } from "./guardheads.js";
 import { blank, checkedGasSetup } from "./plan.js";
@@ -375,6 +376,7 @@ export async function planAdoptRevision(
       effects: [adoptEffect(review)],
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(partGuardOf(p.actions).length ? { guard: partGuardOf(p.actions) } : {}),
+      ...(partReadsOf(p.actions).length ? { reads: partReadsOf(p.actions) } : {}),
       ...batchGasOf(p),
     }),
   );

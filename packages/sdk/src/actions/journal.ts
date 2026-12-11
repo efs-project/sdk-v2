@@ -5,7 +5,8 @@ import { misuse, type Reason } from "../core/errors.js";
 import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
-import type { PartGuardHead } from "./guard.js";
+import type { GuardHead, PartGuardHead } from "./guard.js";
+import type { PlaceLink } from "./prior.js";
 import type { ActionData, EffectView, Plan } from "./types.js";
 
 export type AttemptStage =
@@ -232,13 +233,72 @@ export interface SequencePart {
    * on records from SDKs before it.
    */
   notices?: readonly Reason[];
+  /**
+   * The read-set heads this part's current plan added at its send for the marks earlier parts of the save wrote and
+   * it relies on (actions/prior.ts), each with the snapshot read just before the send: per attempt, like `planId`, so
+   * a funds resend signs the same guard. Absent when it relies on none, and on records from SDKs before it.
+   */
+  priorGuard?: readonly PartGuardHead[];
+  /**
+   * Positions of this part's own decision heads its current attempt left out of its guard for room (the earlier parts'
+   * marks come first): per attempt, like `priorGuard`. Absent when none.
+   */
+  guardDropped?: readonly Hex[];
+  /**
+   * Positions of heads this part relies on that its current attempt's guard does not carry (earlier parts' marks with
+   * no room, or with the part over the cap with them; decision heads left out; `off`: this writer adds no heads on this
+   * chain): each read just before the send, not refused by the kernel after it. The save's notices name them
+   * (UNGUARDED_HEADS). Absent when none.
+   */
+  unguarded?: { positions: readonly Hex[]; off?: true };
+  /**
+   * Links of the save's paths (the walk's levels: a place and the place above it), on one part of the save: how a part
+   * climbs past a level that stood before the save to the marks earlier parts wrote above it (actions/prior.ts).
+   */
+  levels?: readonly PlaceLink[];
+  /**
+   * Heads the part was decided from that its read set had no room to guard, each with its planned snapshot: read
+   * just before every send of the part (Plan.reads), and the part refused unsent when one changed. Absent when none.
+   */
+  reads?: readonly GuardHead[];
+  /**
+   * The stand-in heads its planner priced into `gas` and `total` for earlier parts' marks (split.ts reservePriorHeads):
+   * the send prices what it adds against these. Absent: none.
+   */
+  priorHeads?: number;
+}
+
+/** One folder mark a save writes: the statement at `place` (the parent's path id) about `child` (the folder's). */
+export interface FolderMarkTouch {
+  place: Hex;
+  child: Hex;
 }
 
 /**
  * What a save is for, so a UI can name it and hold new saves per file. Display and blocking data only: it never
  * changes what is planned or sent. Set when runSequence starts; records written before it have none.
+ *
+ * Any kind may carry `marks`: the folder marks the save also writes, each once (a cascade's releases riding a
+ * removal, a move, an untag or a "not this"; the walk's marks riding a save). Absent when it writes none.
  */
 export type SequenceEffect =
+  | (SequenceEffectOf & { marks?: readonly FolderMarkTouch[] })
+  /** Folder marks only (planNewFolder, planFolderMark): every mark written, the walk's and the cascade's included. */
+  | { kind: "folders.mark"; marks: readonly FolderMarkTouch[] }
+  /**
+   * Remove what is mine in `folder` (planRemoveMine): every statement it releases, by its place. Entries by their
+   * name's role (the chain's key for the name), tags by the thing, marks (the cascade's included) by the child.
+   */
+  | {
+      kind: "folders.removeMine";
+      folder: Hex;
+      entries: readonly { place: Hex; role: Hex }[];
+      tags: readonly { topic: Hex; thing: Hex }[];
+      marks: readonly FolderMarkTouch[];
+    };
+
+/** The kinds of SequenceEffect other than the folder-mark ones, before any `marks`. */
+type SequenceEffectOf =
   | {
       kind: "files.edit";
       /** The file (subject) being edited. */

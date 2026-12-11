@@ -11,6 +11,7 @@ export type {
   AttemptRecord,
   AttemptStage,
   BlockRef,
+  FolderMarkTouch,
   Journal,
   PartUnit,
   SequenceEffect,
@@ -68,6 +69,8 @@ export {
   TX_GAS_CAP,
   txGasCapOf,
 } from "./split.js";
+export type { PartStage } from "./stage.js";
+export { partStage } from "./stage.js";
 export type {
   ActionData,
   EffectView,

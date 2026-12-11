@@ -53,6 +53,7 @@ import {
   textRecordId,
   topicTypesOf,
 } from "./topics.js";
+import type { WalkLevelRef, WalkReview } from "./walk.js";
 
 // ---- the text's size and grammar
 
@@ -156,7 +157,11 @@ export interface TextTagInput {
   text: string | Uint8Array;
 }
 
-export interface TextTagReview {
+/**
+ * planTextTag's review: planTag's walk on save (tags-0.1 §5.10) is the same save's, so its walk fields (`walk`, `marks`,
+ * `hiddenAbove`, `unguarded`) and `stages` are planTag's, as they are.
+ */
+export interface TextTagReview extends WalkReview {
   kind: "efs.textTagReview";
   author: PrincipalId;
   place: TagReview["place"];
@@ -171,6 +176,8 @@ export interface TextTagReview {
   /** Records the save publishes: word pages, path records and the text. */
   records: number;
   parts: number;
+  /** What each part does, for its progress line (partStage): the walk's own parts first ("folders"). */
+  stages: TagReview["stages"];
   prompts: TagReview["prompts"];
   gas: TagReview["gas"];
 }
@@ -183,8 +190,16 @@ export type TextTagPlanResult =
       review: TextTagReview;
       basis: Basis;
     }
-  /** Refused before signing; the text's own refusals need no read (no basis). */
-  | ({ kind: "efs.textTagPlan"; status: "REFUSED"; basis?: Basis } & TextRefusal)
+  /**
+   * Refused before signing; the text's own refusals need no read (no basis). `hiddenAbove`: as planTag's, the levels
+   * above the topic the author hides, when the save walks.
+   */
+  | ({
+      kind: "efs.textTagPlan";
+      status: "REFUSED";
+      basis?: Basis;
+      hiddenAbove?: readonly WalkLevelRef[];
+    } & TextRefusal)
   | { kind: "efs.textTagPlan"; status: "TOO_LARGE"; reason: Reason }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.textTagPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
@@ -251,6 +266,7 @@ export async function planTextTag(
       code: "ALREADY_TAGGED",
       bytes,
       max: TEXT_MAX_BYTES,
+      ...(r.hiddenAbove ? { hiddenAbove: r.hiddenAbove } : {}),
       basis: r.basis,
     };
   }
@@ -269,8 +285,13 @@ export async function planTextTag(
     newTopics: r.review.newTopics,
     records: r.review.records + (publishes ? 1 : 0),
     parts: r.review.parts,
+    stages: r.review.stages,
     prompts: r.review.prompts,
     gas: r.review.gas,
+    walk: r.review.walk,
+    marks: r.review.marks,
+    hiddenAbove: r.review.hiddenAbove,
+    unguarded: r.review.unguarded,
   };
   return { kind: "efs.textTagPlan", status: "PLANNED", parts: r.parts, review, basis: r.basis };
 }

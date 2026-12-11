@@ -21,9 +21,11 @@ import { PURPOSES } from "../../src/generated/constants.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
 import {
   pathId,
+  pathIds,
   planDeny,
   planTag,
   planTextTag,
+  ROOT_PLACE,
   type TextsPage,
   type TopicCursor,
   textAuthorsAt,
@@ -157,16 +159,31 @@ describe("texts at a topic (fixture)", () => {
       THREAD.slice(0, 2),
       THREAD,
     ]);
-    // The save's effect is a tag, naming the topic and the record.
+    // The save's effect is a tag, naming the topic and the record, and the walk's marks of the thread's chain
+    // (planTag's walk on save, tags-0.1 §5.10: the root's level down to the thread).
+    const ids = pathIds(T, THREAD);
+    const chain = ids.map((child, k) => ({
+      place: k === 0 ? ROOT_PLACE : (ids[k - 1] as Hex),
+      child,
+    }));
     expect(sequenceEffect(plan.parts)).toEqual({
       kind: "tags.tag",
       topic: topic(),
       number: 0,
       targets: [first()],
+      marks: chain,
     });
-    // Re-splittable only between units: the registration run, then the text with its tag (never apart).
+    expect(plan.review).toMatchObject({ walk: "WALKED", hiddenAbove: [], unguarded: [] });
+    expect(plan.review.marks.map((m) => m.child.words)).toEqual(
+      ids.map((_, k) => THREAD.slice(0, k + 1)),
+    );
+    // Re-splittable only between units: the registration run, each walk mark, then the text with its tag (never
+    // apart).
     expect(plan.parts[0]?.units?.map((u) => [u.actions, u.effect.code])).toEqual([
-      [5, "tags.register"],
+      [5, "folders.register"],
+      [1, "folders.mark"],
+      [1, "folders.mark"],
+      [1, "folders.mark"],
       [2, "tags.tag"],
     ]);
     compare("first post (3 new words):", plan.review.gas.perPart[0] as number, used);

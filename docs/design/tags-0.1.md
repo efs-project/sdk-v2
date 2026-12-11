@@ -60,9 +60,9 @@
 >   in the reader's order, the first Lens author with a label decides, and an earlier one's "no label" (MASKED) stops
 >   that language. A label is used only when its target really is an admitted text/1 record (its id recomputed from
 >   the body read back); a winning yes that is not one is "no usable label here" for that language (reported in the
->   `unusable` list, with its author), never a later author's label, and the next language is tried (section 5.10).
+>   `unusable` list, with its author), never a later author's label, and the next language is tried (section 5.12).
 >   A failed read is UNKNOWN, never "no name";
-> - properties (section 5.10): `planProperty` sets or takes back any key on any node (a place, a home, a file, a folder
+> - properties (section 5.12): `planProperty` sets or takes back any key on any node (a place, a home, a file, a folder
 >   or a record) to a text, a record, a file or an address; `propertyOf` reads one key and `propertiesAt` a subject's
 >   keys under a Lens (the first author who has spoken decides); a label is the property `label:<lang>`, and
 >   `planLabel` and `labelsAt` go through the same code. A key comes in three lanes, each its own input: a named key
@@ -687,6 +687,14 @@ The rules are contracts `docs/design/folder-marks.md` §7 (cb35766); the stateme
 against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the builders `markAction`, `notThisAction`,
 `unmarkAction` and `markRow`.
 
+- **The result's kind** is `"efs.folderMarkPlan"` in every status (PLANNED, REFUSED, TOO_LARGE, UNKNOWN): the files
+  folder plans keep `"efs.folderPlan"`, so the two are told apart by kind (renamed 2026-12-10, before the client
+  consumed it).
+- **The save's effect** (SequenceEffect, what a client's save hold keys on) is `{ kind: "folders.mark", marks }`: each
+  mark the save writes as (place, child), the walk's levels, the folder's own and the cascade's releases, once each;
+  a registration-only save folds into `tags.register`. A cascade riding another save adds `marks` to that save's own
+  effect; planRemoveMine's is `folders.removeMine` (§5.11).
+
 - **Raw heads only.** Every head a writer writes is the author's own, read with `LedgerViews.headsAt` at the latest
   block, with its revision. A Lens reader gives no revision for a released head, and a BIND written from it fails the
   whole publication (E_CAS); re-marking a released level is tested. A head state above 3 stops the plan (UNKNOWN).
@@ -704,12 +712,19 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   the folder top down (never set or released: a mark of number 0; a yes: nothing; the author's own "not this":
   nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits
   over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write; it still carries `hiddenAbove`, so the
-  caller can say why a folder that is already pinned does not show (§7.2 rule 4). The walk in the other write planners (files,
-  tags) is the next slice.
+  caller can say why a folder that is already pinned does not show (§7.2 rule 4). The walk above the folder is the
+  shared helper of §5.10, over the heads this planner reads at its block (with `walk: false`, none: the review says
+  `walk: "OFF"`).
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
-  change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
-  `cascade: "not run"`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number.
+  change of number to s; else a RELEASE, and the cascade from the parent in the same publication (§5.11): the review's
+  `cascade`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number and not 0, and
+  `HAS_DATA` (with `place`) when it is 0 and you have data inside: the mark of 0 is all that shows your data there,
+  and it can't go while the data is there (the contracts' folder library refuses a release of a folder's own mark with data there,
+  E_FOLDERS_HAS_DATA, counting the publication's own actions). Hide is the way to stop showing a full folder. No SDK
+  plan releases a folder's own mark with data at it: Unpin keeps a mark of 0 instead, remove-mine keeps a child's
+  mark while anything of yours is inside it (`INSIDE_KEPT`, `PLAN_AGAIN`), and the cascade and the repair release
+  only where data(X) = 0 counting the publication's own actions.
 - **notThis** (Hide, §7.6): UNBIND strength 0 (number −1), registering the path if needed; it may be said of a folder
   never marked. **unhide**: a RELEASE of your own "not this" (REFUSED `NOT_STATED` without one).
 - **Pricing**, from the head written (§8): a first statement of either sign `bindPropertyFresh` (first); a change of
@@ -742,7 +757,317 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   their Solidity twins are asked of the contracts dev (a New folder that walks, a sub-folders read that filters).
   The outcomes, `unpin`, `mine`, the tally and `folderRefusal` are presentation.
 
-### 5.10 Properties (`planProperty`, `propertyOf`, `propertiesAt`)
+### 5.10 The walk on save (`tags/walk.ts`, in every planner that places data)
+
+```ts
+planCreateFile(efs, writer, input, { walk?: boolean })   // and planCreateFolder, planMoveEntries (destinations),
+planTag(efs, writer, input, { walk?: boolean })          // planRestoreEntries, planLinkEntries, planNewFolder (above it)
+```
+
+The rules are contracts `docs/design/folder-marks.md` §7.1, §7.2 and §7.7 (cb35766). When a save puts the author's
+data at a shared path P, every level of P's chain must show for the author by their own folder mark: the levels
+(parent(P), P), (parent(parent(P)), parent(P)) and so on, and last (`ROOT_PLACE`, the top-level place), which no
+record leads to and the walk adds itself. The planners the client already calls carry the walk in the same save, so
+a client never composes it:
+
+- **Which saves walk.** A named entry at a shared path (`{ kind: "path", words }`): `planCreateFile` (and so
+  `planReadme`), `planCreateFolder`, `planLinkEntries`, `planRestoreEntries` (data in its place again), the
+  destinations of `planMoveEntries`, and the test tools `planOtherEntry` and `planFolderEntry`. A tag: `planTag` at a
+  topic. **A tag counts as data inside** until James rules (`TAGS_ARE_DATA_INSIDE`, folder-marks.md §9): a tag at
+  `/cats/` makes `/cats/` show for its author. Not walked: a folder or a home parent (they have no marks), a home tag,
+  `planDeny` and every hide ("not this" is not data, §7.1), and the removals (`planRemoveEntries`, `planUntag`, the
+  source of a move: the cascade's, folder-marks.md §7.5). `planEditFile`, `planAdoptRevision` and `planAddLocation`
+  write a file's HEAD or a record, never an entry at a path, so they do not walk.
+- **The reads.** The author's own heads at every level, the root's included, read raw at the plan's block with
+  `LedgerViews.heads(ledger, keys)` and `key = Keys.binding(author, position)`, in calls of at most the deployment's
+  `limits.maxReadIds` keys (read from the document, never assumed). Never through a Lens reader: it gives no revision
+  for a released head. A head state above 3 stops the plan (`UNKNOWN`, `NOT_YET_DECIDABLE`), writing nothing.
+  `planNewFolder` walks the heads it already reads for every level of the folder's chain (one `headsAt` batch at its
+  block, with their snapshots), through the same pure step (`planWalk`). The walk is read before any refusal, so a
+  REFUSED file, folder or tag save that walks still carries `hiddenAbove` (absent when the save does not walk; a pure
+  input MISUSE is thrown before any read and carries none).
+- **Each level.** Never set or released: a folder mark of number 0 (BIND, strength 0) expecting the head's revision.
+  A yes for the child (target kind record, target the child): nothing, whatever its number. A yes for anything else
+  is no folder mark of the child: re-bound with 0 at its own revision. That test is one rule for every folder-mark
+  writer, the walk and the cascade (`isMarkOf`, `src/tags/markOf.ts`). The author's own "not this": nothing, listed in
+  `review.hiddenAbove` (only the person may unhide). The walk never stops at the first level already shown.
+- **Guards.** A guarded plan guards each head it writes (written term) and each level it relied on without writing
+  (a yes, a "not this") as a decision head (read term), so the data lands only while those levels still show it.
+  Where they ride:
+  - A folder save (file, folder, move, link, restore): on each part that places data, on that part's first entry
+    bind, the levels above that part's own entries. A later part of a multi-part move is guarded as the first is; a
+    part its new guard no longer fits is cut again at planning, each piece with its own.
+  - A tag: on its first statement only. A tag planned in several parts, and any part the save cuts again at send time
+    (sequence `resplit`), keeps them on the piece with that statement; later pieces carry none and rely on the earlier
+    piece having landed (the levels were shown when it did).
+  - `planNewFolder`: with its own relied-on heads, on its last statement.
+  - **Never a refusal for depth.** One publication's read set holds at most the deployment's `maxReadSetPositions`
+    (and `maxReadCount` for one principal; 128 in the vendored release). A carrier takes as many decision heads as fit
+    beside the heads its publication already guards, the levels nearest the data first; the rest are listed in
+    `review.unguarded`, as an unguarded plan lists all of them. A save 130 levels deep plans and lands, with its top
+    few levels unguarded.
+- **Order (§7.7, §7.2 steps 5 and 6).** The path's registration first, then the folder marks top level down, then the
+  data, in one publication when it fits one. When it does not, the walk goes first in parts of its own (the
+  registration moves with it) and the data last, so a save that stops halfway leaves shown folders with nothing in
+  them yet, never data in a folder that does not show. Parts carry `folders.mark` effects (parent, child, kind, stage
+  `folders`) for every position the walk writes, and `folders.register` for a walk part that carries only the
+  registration.
+- **Labels.** `partStage(part)` (`@efs/sdk/actions`) reads a part's effects: `folders` (the walk's own parts, or a
+  folder-mark write), `register`, `content` or `finish` (the part that places the data). Every folder and tag review
+  carries `stages`, one per part, so a progress line says "showing the folders" before "saving the file". The label
+  rides in the effects, so a part resumed from the journal or cut again at send time keeps it.
+- **The review** (`WalkReview`, in each review above): `walk` is `WALKED` (it ran; `marks` may be empty when every
+  level shows), `OFF` (the caller passed `walk: false`) or `NONE` (nothing at a shared path); `marks` lists each
+  folder mark in publication order (`{ parent, child, before, after, first }`, the shape of §5.9); `hiddenAbove`;
+  `unguarded`. Pricing is §5.9's (`markRow`): a first folder mark `bindPropertyFresh` (first), a re-mark of a
+  released level `restoreProperty` (or `bindPropertyAfterNo` where the author only ever said "not this" and then
+  released it), a re-bind of a yes of another target `bindPropertyRebind`.
+- **The opt-out.** `walk: false` in the plan options (`FolderPlanOpts`, `TagPlanOpts`): no level is read or marked,
+  for a caller that must not walk (a bulk seeder that marks its folders itself). The review says `walk: "OFF"`. No
+  such switch existed before.
+- **The helper**, for the repair (§7.2 "the walk also repairs") and any later planner: `walkLevels` (every level of each
+  path's chain, each once, top level down), `readWalk` (the raw heads and, guarded, their checked snapshots),
+  `planWalk` (pure, from the author, the levels, the heads and the snapshots: the folder marks as priced, guarded actions, their review
+  rows, `hiddenAbove`, the decision heads, the unguarded levels), `walkAt` (both), `carryDecisions` and
+  `splitWalkFirst`. Internal to the SDK (`src/tags/walk.ts`), not an entry-point export.
+- **On chain or TypeScript.** The walk is TypeScript only: nothing on chain judges a folder mark or requires one
+  (folder-marks.md §5), so a contract that places data at a path writes no folder marks today. Its on-chain twin would
+  be a library that, given (author, path ids), reads the same heads with `LedgerViews.heads` and returns the same
+  BINDs; the rule that decides meaning here is "a tag is data inside", one switch, with James.
+
+### 5.11 The cascade, remove-mine and the repair's read
+
+```ts
+cascadeSteps(levels, { starts, delta?, stated? }, tagsAreData?, maxReleases?) // the pure step, for tests and twins
+publicationDelta(actions, yesBefore) / statedMarks(actions)            // what a publication's own actions count
+planRemoveMine(efs, writer, { path }, opts)                            // "Remove what is mine in it" (§7.6)
+folderChain(efs, path, { me })                                         // the repair's read (§7.2)
+planRepair(efs, writer, { path, after? }, opts)                         // the repair's write: one step, either direction
+```
+
+The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
+
+**The invariant** (PM 2026-12-10), tested by name in `test/integration/cascade.test.ts`: *between any two sends of
+any plan, no entry sits in a folder that does not show because of that plan.* Two rules keep it:
+
+1. A mark is written no later than the first entry that needs it: the walk's marks go first (§7.7, `splitWalkFirst`),
+   in the same part as that entry or an earlier one.
+2. A release is planned only from a read that saw what it releases empty, counting only removals in its own
+   publication: it rides in the group of the removal that empties the folder, in a plan of one publication sent from
+   that read; never as a stored action in a later part. What one publication has no room for is not stored: the
+   review says the cascade `continues`, and `planRepair` plans the next step from a fresh read once this one lands.
+   The same holds for remove-mine's marks inside X: a child's mark goes only in the publication that removes
+   everything of the author's inside that child, else it waits (`PLAN_AGAIN`).
+
+   **The split-save window, closed by the sequence** (PM 2026-12-10; review of 3f17ecd). Rule 1 lets a save's walk
+   take parts of its own before the data's part (§7.2 step 6), and a New folder's marks may take several parts too
+   (registration, then the marks top down, the folder's own last). A later part relies on marks it does not write,
+   and a mark written by an earlier part has no snapshot at plan time (its admission is known only once it lands), so
+   no planner can name it in a guard. A repair (or any cascade) by the same author from another device, between the
+   parts, sees empty walk-marked folders and releases them. So at each part's send (and on resume, and before a funds
+   resend) the sequence reads, at the latest block, the folder marks its committed earlier parts wrote on the chain
+   above a place the part writes at: its entries' folders, its tags' topics, its own marks' parents
+   (`actions/prior.ts`). The climb goes by the save's paths (the walk's levels, carried on the save's first part as
+   `SequencePart.levels`), so it passes a level that stood before the save to the marks earlier parts wrote above it
+   (re-review of 29f5ed5, item C; tested). Every part after one that wrote marks is read, a part of marks alone too (the New folder's
+   last part); a part that relies on none makes no extra request; otherwise one request, in `limits.maxReadIds`
+   chunks. A mark that no longer shows its folder (not BOUND, or naming another child) refuses the part unsent:
+   reason `PRIOR_PART_MOVED`, retry `after-replan`, with `prior` naming the part, the earlier part, the mark (`parent`
+   shows `child`) and the head found; the save stops `PARTIAL` there (earlier parts stay saved) and is planned again,
+   which walks again. A change of number or revision that still shows it (a pin from another device) is not a move.
+
+   Otherwise the deepest mark EACH earlier part wrote on each chain joins the part's read-set guard with the snapshot
+   just read (computed from the head read, never a copied hash; recorded per attempt as `SequencePart.priorGuard`, so
+   a funds resend signs the same guard), and the kernel refuses a move between that read and admission
+   (`E_READSET_STALE`: a node that lies the head is unmoved is refused the same way; tested). One head per earlier
+   part that marked on a chain, never one per level (tested at 101 levels); where a level that stood before the save
+   splits an earlier part's marks (a gap), `guarded` keeps the deepest on each side: more heads, safe, and they cost
+   room. Why each part's: a tidy-up releases a folder's mark
+   only where the author has no data, and a mark below counts as data at the level above (the cascade, Unpin,
+   remove-mine and the repair alike; the contracts' folder library refuses it, `E_FOLDERS_HAS_DATA`), so it releases
+   bottom-up from the deepest mark it saw. A repair planned after part k landed saw part k's deepest as the bottom of
+   what it releases, so whatever it releases moves that head first, even when its count is stale because part k+1
+   then landed below it. A guard on the last part's deepest alone misses that (tested: a release planned between two
+   walk parts and landed after the second). The STATED stop and a pin above only release less. The kernel guard
+   covers tidy-ups; the read covers every move up to the send, including an explicit Unpin or Hide of a middle level
+   from another device, which only the read sees. In an atomic batch, only marks of parts committed before the request
+   count: a part in the same request lands with it or not at all.
+
+   Room and cost. In the read set the part's own writes come first, then the earlier parts' marks (they cover every
+   level the save marked), then the part's decision heads (levels that stood before the save; those nearest the data
+   kept). What is left out is fixed before anything is read (`priorRoom`).
+
+   One rule for every head a part relies on and does not write: it is guarded, or read at the send with the part
+   refused unsent if it moved. Heads left out of the guard, at the plan (the planner's `capDecisions` and the
+   cascade's stops, when the chain's read set has no room: `PlannedAction.reads`, kept on the part as
+   `SequencePart.reads`, in `partsHash`, on every piece of a re-split) or at the send (`priorRoom`'s dropped heads),
+   ride on the plan as `Plan.reads`, each with the snapshot it was planned on. `sendPlan` (and `sendPlansAsBatch`,
+   for every plan of the request, which is then not made: tested) reads them at the latest block before the estimate,
+   whether or not the part relies on earlier marks: one that changed refuses the send unsent (`STALE` with `moved`,
+   retry `after-replan`, the positions in the reasons and on the sequence's `Reason.moved`; a read that fails or
+   answers short sends nothing, `NOT_SENT`, the wallet never asked; tested: a plan-time drop on a 135-level chain
+   moved before a one-part save, before the same plan sent alone, and between the parts of a split save; the tag
+   planner's drops on a 135-level topic; a cascade stop with no room beside a deep destination's levels; a two-path
+   part whose pre-existing chain is pinned from another device between parts). A one-part save is a plan like any
+   other: `writer.planActions` plus `send`, or a one-part `runSequence`, reads the same `Plan.reads` at its send. A
+   plan's reads are outside its id: when an attempt is already recorded for the id, the send reads the stored plan's
+   reads as well as the given one's (tested: the same plan handed in without them). A funds resend signs the stored
+   plan, so it is refused `RECORD_DAMAGED`, nothing sent, unless that plan's reads still hold every head the part
+   left out (its planner's reads, and its own heads at the positions its attempt dropped, each with the same
+   snapshot; tested with them stripped); it then reads exactly them against their planned snapshots, whatever the
+   resuming writer's guard or document (tested with the guard off and with room for every head), and refuses unsent
+   (`STALE`, `moved`) when a head its stored guard holds, an earlier part's mark or its own, is no longer the head
+   named there (a pin since: the kernel would refuse it after the send), whether or not the part relies on earlier
+   marks (tested both ways). The window between the read and admission stays open for these heads, which is why they
+   are named: a planner's drops on the review's `unguarded`, an attempt's in `UNGUARDED_HEADS`. The planners price
+   stand-in heads for the marks earlier parts will write (`reservePriorHeads`, over the whole save, also after a
+   planner prices its parts again: each split part's `gas` and `total`, so the review's per-part gas and fees and
+   `packBatches` include them; the send prices what it adds against them, execution terms for `gas`, the whole gas's
+   for `total`, both from `(model.total ?? model)`). A part cut again for the cap is priced bare: the heads its send
+   added come out of the chain's estimate before the pieces share it, the stand-ins out of its figures, and each
+   piece's own send adds what it adds. Whatever a part's guard does not carry, for room, for another principal's
+   grid, or because a part of one unit is over the cap only with the added heads (then it is sent with the read as
+   the only check there, never refused for good), is recorded on the part (`unguarded`, `guardDropped`) and told once
+   the part is submitted (a send the wallet refuses announces nothing): the notice `UNGUARDED_HEADS` with `{ index,
+   planId, positions }`, once per part and attempt. A writer whose guard is off on the chain is told once per save
+   (`unguarded.off`, no positions): the earlier parts' marks are read before each send, and nothing is guarded. That
+   read covers earlier parts' marks only: levels that stood before the save are then neither guarded nor read (its
+   planner's own `Plan.reads` are still read).
+
+   What the rule does not cover: a part cut again for the cap (a re-split) becomes pieces sent in order, each after
+   the one before it committed. A later piece relies on the earlier pieces having landed: their marks then count as
+   earlier parts' marks (read, and guarded at their deepest, as above), and each piece reads the whole part's reads;
+   anything else an earlier piece wrote that a later one relies on is neither guarded nor read, and only the order of
+   the sends stands for it.
+
+   The contracts' design §7.5 offers the other closure: the data part states the marks again, expecting the revisions
+   the earlier part left, so a release in between fails `E_CAS`. Both close the window. The SDK takes the guard: it
+   writes nothing more (a re-statement is a write per level, and one per chain still writes), it works for marks the
+   data part does not write, and a refusal is named before the wallet is asked rather than found as a revert.
+
+- **The cascade** (§7.5) rides in the publication of every planner that makes one of the author's statements at a
+  shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of
+  `planMoveEntries`, `planUntag` and `planDeny` over a yes (a tag is data inside: `TAGS_ARE_DATA_INSIDE`), and Unpin
+  (`planFolderMark` "unmark" that releases, from the parent). Only at a shared path: a home or a created folder is
+  no place in a chain of marks, so a removal or an untag there plans no cascade and no release (the contract's twin
+  returns none; tested). From each such place X, up: stop at the root, or when
+  the author has data at X counting this publication's own actions; release the author's mark (parent(X), X) when it is a yes of number
+  exactly 0 whose target is X; stop at anything else (`PINNED`, `OTHER_NUMBER`, `HIDDEN`, `RELEASED`,
+  `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`). A count that is not PRESENT and
+  COMPLETE, or below what the plan itself removes, stops it (`COUNT_UNKNOWN`): never release on unknown.
+- **The count** (the contracts' EfsFolders rule, one arithmetic for both twins; `publicationDelta`, the one helper
+  every planner uses). data(X) = live(X) + delta(X) > 0. live(X) is the three `TopicLookupReader.entryCount(author,
+  purpose, X, false).live` for named entries, tags and marks, each PRESENT and COMPLETE (else unknown: a stop).
+  delta(X) runs over every action of the publication whose subject is X at one of those three purposes, in order: +1
+  for a BIND where the author's head is not a yes before it, -1 for an UNBIND or RELEASE of a yes, 0 otherwise (a
+  re-bind of a yes, a change of number). "Before it" is the chain's head as the planner read it, or what an earlier
+  action of the same publication left there. The cascade's own releases count as they are added (releasing (X,
+  child) is -1 at X). So whatever the publication adds is data: the entry a move binds at its destination, the
+  walk's new marks above it, a tag. The only file moved from /a/b to /a/x: at /a, live 1, the release of (a, b) -1
+  and the walk's new mark (a, x) +1: /a stays. A rename in place is -1 and +1 at the same folder. (This replaced the
+  SDK's own `DATA_PLACED` stop, a special case of it; the stop is `DATA`.)
+- **A mark the publication states** (the contracts' twin's stop, `statedMarks`): the cascade also stops at a level
+  whose mark (CHILD_MARK, parent(X), X) the publication's own actions state (a BIND, UNBIND or RELEASE there): the
+  head on the chain is not the one a release would meet (`STATED`). The SDK's planners do not produce this case today
+  (a walk writes only levels that are not walk marks, and those already stop the cascade; no planner pins and
+  cascades in one publication); `publicationOwn` passes it anyway, so the two twins decide the same.
+- **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
+  latest block immediately before the plan is built. Several places are one tree, decided bottom-up, so a shared
+  parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last
+  removal in one group, so they ride in that publication and a re-split never parts them. The group's room is
+  measured with what it will really carry: the written heads' guards and the walk's decision heads on its entry
+  bind are attached before the releases are fitted (the data's levels first; the cascade takes what is left).
+- **Depth never refuses: steps from fresh reads** (PM 2026-12-10, re-plan ruling). A group never splits, and each
+  release is one more bind, action and read-set position, so a deep enough path has more releases than one
+  publication holds (64 binds, 64 actions). The deepest releases that fit the removal's group (its binds, actions,
+  read set and gas, measured with the plan's own split options) ride in it; the rest are not planned. The review's
+  `cascade.continues` names where the next step starts (the contracts' `next`: the first level reached past the
+  bound, not examined; one per chain), and `cascade.remaining` says how much
+  this read sees left: `releases` (exact) and `steps`, the publications that takes at this one's room (null when the
+  plan carries no release). Each step is one more approval, so a client says so before the first. The client finishes
+  it with `planRepair` at each `continues` path, passing the step before as `after`, each step one publication from
+  its own fresh read, until nothing continues: data saved meanwhile stops it there (`DATA`), never hidden. A plan
+  that needs more than one publication for its own work (a move whose walk takes parts of its own, many removals, a
+  remove-mine with much inside) carries no release at all: every release `continues` (its review's cascade has
+  `releases: []`), because a release in a later part would rely on a read taken before the earlier parts landed.
+  The journal may keep the path of an unfinished cascade as a hint ("finish tidying"), never actions.
+- **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
+  guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
+  counts are index reads, not heads: no guard covers them. These read guards join any the planner already carries
+  (Unpin's own relied-on heads, §5.9), never replace them, and share the publication's read-set room with the heads
+  the group writes, by the walk's rule (§5.10): never a refusal for depth; the deepest stops (nearest the data) are
+  kept, and any that do not fit are named in `cascade.unguarded`. With the guard off, the review's `cascade.unguarded` lists
+  the heads the cascade relied on; the folder review's own `unguarded` lists only the planner's, so no head is named
+  twice. The cascade's `NOT_A_MARK` and the folder planners' "a yes is a mark only when it points at the child" are one
+  rule, one internal helper.
+- **The race** (§7.5). Another client of the same author saving into a folder between this plan's reads and its
+  publication is not seen: the folder may stop showing for its author with data inside. With no stored release the
+  window is one publication's, from its reads to its admission. Nothing on the chain can refuse it today, and the
+  guard set cannot express a refusal: a guard names ledger heads only (principals × positions, each expected as
+  keccak(state, revision, admission, target)). The other tab's save writes one head, at the position of a name this
+  plan cannot know; the counts the cascade decides on are index reads (`TopicLookupReader.entryCount`), not
+  positions; and the ledger has no per-author head that every save changes (no publication counter a guard could
+  name). So no head the release could guard on changes when the same author saves into the folder, in one tab or
+  two. A contract that builds and sends the cascade in one transaction (contracts `EfsFolders.cascade`, reading the
+  counts at execution) has no window at all. `folderChain` finds the gap, and `planRepair` repairs it first (below).
+- **The review**: `cascade` on `RemoveReview`, `MoveReview`, `TagReview` and the folder review: `releases` (deepest
+  first, each `before: 0, after: null`: only those in the parts returned), `stops` (every level reached and not
+  released, with why), `continues` and `remaining` (above), and `unguarded`.
+- **planRemoveMine** (§7.6) finds the author's own yes entries, tags and marks inside X through their own lists (the
+  author alone as the Lens: `positionsAt`, and `subFolders` for the marks, whose rows passed the child check), reads
+  every head and count again at one basis, and releases deepest first: inside each place, every child's subtree and
+  then its mark, then the place's entries and tags; X's own mark last whatever its number, then the cascade from
+  parent(X) in the same group. A place keeps its mark when its counts are unknown, below what the plan releases there
+  (a contradiction, as the cascade reads it), or above it (`kept`: `COUNT_UNKNOWN`, `NOT_ALL_FOUND`, `INSIDE_KEPT`), and so does every level up to X: the plan never leaves
+  data inside a folder that no longer shows. Another author's statements are never touched, and the author's own "not
+  this" statements inside are left (they are not data). Progress: post-order, so a run cut anywhere leaves every folder
+  that holds data shown; planning again goes on from what is left. A child's mark inside X rides only in the
+  publication that also removes everything of the author's inside that child (its whole subtree in one part):
+  released in a later part, it would hide whatever the author saved into the child between the two (that save's walk
+  sees the mark standing and writes none, so no guard notices). When the split puts them apart, the mark is left out,
+  and so is every mark above it that relied on it, each `kept` `PLAN_AGAIN`. X's own mark and the cascade ride only
+  when the whole plan is one publication (their room measured beside the removals inside): otherwise the inside goes
+  and X's mark waits for the next plan, from a fresh read (`kept`: `PLAN_AGAIN`). More than `maxParts` publications: the
+  first `maxParts` are planned, `more: true` (`TRUNCATED`). `ownMark` and `cascade` describe the parts returned: null
+  when X's mark is not in them. REFUSED `NOT_STATED` with nothing of yours
+  inside and no yes mark of X. Parts carry `folders.removeMine` effects.
+- **folderChain** reads, raw at one basis, the author's mark at every level of a place's chain and their counts at the
+  place: `levels` (each `mine` as `subFolders` names it), `unmarked` (never set, released, or a yes naming another
+  target: the levels the walk marks, by the walk's own rule), `hidden`, `dataAt` (null when a count is unknown) and
+  `repair` (data and an unmarked level).
+- **planRepair** is the repair's write, one step at a time, either direction, from its own fresh read at one basis:
+  every level's path record, the author's live data at the place (the three `entryCount` counts), and the author's
+  mark and counts at every level of the chain (`readCascade`). In order:
+  1. REFUSED `PATH_ABSENT` (with `absent`: a typo, or a path never registered; the walk registers none, and the
+     kernel would refuse the mark `E_TARGET_MISSING`). UNKNOWN when a count it needs is not PRESENT and COMPLETE.
+  2. `after` given (the previous step's review): when what it wrote is not on the chain at this read, REFUSED
+     `PREVIOUS_NOT_ON_CHAIN` (`pending`: those levels): never the same step planned again.
+  3. Data at the place: the walk (§5.10) for it, alone: it marks with 0 every level of the place's chain, the root's
+     included, that is not a mark of its own place, top level down; a level the author hides is left; the levels it
+     relies on ride as guarded heads on its last mark, within the read set's room. REFUSED `UNCHANGED` when every
+     level already shows it (nothing to release either: every level above holds the place); with `after` (a step
+     that continues a cascade, whose place is where data was saved meanwhile) REFUSED `NOTHING_TO_REPAIR` instead,
+     `stops: [{ place, "DATA" }]`: the cascade it continues ends there, typed, and the client's loop stops.
+  4. The dangerous direction first: data of the author's in a folder of the chain that does not show (a level at or
+     above it not a mark of its own place, not one the author hides): the walk for the deepest such level
+     (`review.place` is that level).
+  5. Then the empty folders that still show: the cascade (§5.11) from the deepest level that is still a walk mark of
+     0, never stepping past a head state this SDK does not know (UNKNOWN), one publication's worth deepest first
+     (`cascade` in the review, `walk: "NONE"`, no `marks`; `continues` and `remaining` when more is left). A
+     `COUNT_UNKNOWN` stop is UNKNOWN, never "nothing to repair". When it releases nothing, REFUSED
+     `NOTHING_TO_REPAIR` with `stops` (why it stopped at once: `DATA`, a pin, a hide; empty when no level is a walk
+     mark of the author's).
+
+  The answers are a closed list: PLANNED (one direction, one step), REFUSED `PATH_ABSENT`, `PREVIOUS_NOT_ON_CHAIN`,
+  `UNCHANGED`, `NOTHING_TO_REPAIR`, TOO_LARGE (not one release fits a publication: never for depth), UNKNOWN. Kind
+  `"efs.folderRepairPlan"`, review `"efs.folderRepairReview"`; effects `folders.mark`. **The loop ends.** With no
+  other writer, each PLANNED release step releases at least one of the author's walk marks on the chain and never
+  writes one, and a mark step marks only levels above data, which the cascade never releases while the data stays
+  (it stops at data); so a chain of n levels takes at most n release steps after at most one mark step. A step that
+  never lands is refused (`PREVIOUS_NOT_ON_CHAIN`) when the client passes `after`, not planned again; the client stops
+  there. Another writer's saves can only add stops (data), never a release.
+
+### 5.12 Properties (`planProperty`, `propertyOf`, `propertiesAt`)
 
 ```ts
 planProperty(efs, w, { subject, key, value } | { subject, key, remove: true }, opts) // set or take back one key
@@ -859,7 +1184,7 @@ What a contract can do (James's north star: vital things work on chain):
 No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
 property today; the Foundry test contract above is the chain test.
 
-### 5.11 Texts at a topic (`planTextTag`, `textsAt`, `textAuthorsAt`)
+### 5.13 Texts at a topic (`planTextTag`, `textsAt`, `textAuthorsAt`)
 
 ```ts
 planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
@@ -890,6 +1215,11 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 - **Duplicates never revert.** The same text by another author is the same record: the save only tags it
   (`publishes: false`). Your own text at the same topic again, when you already say yes there, is REFUSED
   `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
+- **The walk on save** (§5.10) is planTag's, so a text post at a topic walks it: it marks every level of the topic's
+  chain the author does not show yet, in the same save (the walk's parts first when the save does not fit one
+  publication), and its review carries planTag's walk fields (`walk`, `marks`, `hiddenAbove`, `unguarded`) and
+  `stages`; an ALREADY_TAGGED refusal names `hiddenAbove`. `walk: false` turns it off, as for planTag (the review says
+  `walk: "OFF"`). The recipe gate, when it comes, is planTag's too.
 - **Fitting a text** (`fitText`): the longest prefix of a string whose UTF-8 size (as `textBytes` counts it) is at
   most `maxBytes`, cut only at an extended grapheme cluster boundary (`Intl.Segmenter`, granularity "grapheme"), so
   an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. `cut` is
@@ -899,8 +1229,6 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   `planTextTag` (a tag character, say). `maxBytes` is a non-negative integer, else MISUSE; a runtime with no
   `Intl.Segmenter` is MISUSE ("needs Intl.Segmenter"), never a cut by code point. TypeScript only, and decides no
   meaning.
-- **No folder marks.** planTag writes none (folder marks have their own planners, §5.9), so a text post works on a
-  chain that keeps no marks (Testnet 5).
 - **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage, de-duplication; default view
   Everyone: the Lens's yeses plus the public tier, so a stranger's text shows wherever no Lens author has a stance).
   Each listed thing is then read in one batched round trip: its record (`LedgerReads.record`) and its authors. A record
@@ -935,17 +1263,20 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   the batch (two when the page lists only addresses; one more list call each time a call meets only repeats or rows
   that don't show, as topicItems reads on to fill a page; up to three more in Everyone for a text with no yes among
   its newest 64 authors).
-- **Gas** (fixture, 2026-12-11; the planner's figure prices every calldata byte at 16, so compare execution only:
-  plan less 21,000 and 16 a byte, against gasUsed less 21,000 and the real calldata at 4/16). A first post at a
-  thread of three new words: plan 2,537,833, gasUsed 2,577,826, execution 2,462,497 planned against 2,532,034 used
-  (69,537 under, 2.75%). A later post (words exist): plan 1,223,098, gasUsed 1,224,020, execution 1,179,506 against
-  1,192,428 (12,922 under, 1.08%). The extra undercount comes with registering new words and paths in the same
+- **Gas** (fixture, 2026-12-11, with the walk on save: a first post also writes the three walk marks of the
+  thread's chain; the planner's figure prices every calldata byte at 16, so compare execution only: plan less 21,000
+  and 16 a byte, against gasUsed less 21,000 and the real calldata at 4/16). A first post at a thread of three new
+  words: plan 3,575,770, gasUsed 3,630,066, execution 3,480,466 planned against 3,572,346 used (91,880 under, 2.57%).
+  A later post (words exist, the marks standing: none written): plan 1,250,178, gasUsed 1,248,006, execution
+  1,203,514 against 1,213,354 (9,840 under, 0.81%). Before the walk (main, the same day): first post 2,537,833
+  planned, 2,577,826 used; later post 1,223,098 and 1,224,020. The extra undercount comes with registering new words and paths in the same
   publication (`publishNew` of topic/1 and topic-word/1 are flat); the send's own estimate covers it. Not changed
   here: a gas-model question for the contracts. Counted as `test/gas-headroom.test.ts` counts a part (intrinsic
-  21,000 + 16 a calldata byte, plus E × (1 + the schedule's under-prediction), over the 2^24 cap), the first post is
-  0.1559 of the cap on prague/prague (0.1563 prague/amsterdam, 0.1557 shanghai/shanghai), against the worst part's
-  0.9154 and the 0.98 tripwire; its E is 0.173 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). The measured
-  undercount (2.75% of execution) is inside prague's stated 3.14%.
+  21,000 + 16 a calldata byte, plus E × (1 + the schedule's under-prediction), over the 2^24 cap), the first post
+  with its walk is 0.2196 of the cap on prague/prague, against the worst part's 0.9154 and the 0.98 tripwire; its E is
+  0.244 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). (Before the walk: 0.1559 prague/prague, 0.1563
+  prague/amsterdam, 0.1557 shanghai/shanghai, E 0.173; the amsterdam and shanghai figures were not measured again
+  with the walk.) The measured undercount (2.57% of execution) is inside prague's stated 3.14%.
 - **Reading by id** (`textsOf(efs, ids)`): **a text read by id is not filtered by any Lens**, so a caller can show an
   author's text that the reader's view would not have listed (a stranger's comment, one a Lens author said "not this"
   to). A thread that keeps its comments' ids, a link to one comment or a notification naming a text reads it here, and
@@ -1131,4 +1462,4 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 - **Built first, once confirmed:** `fold` and the link grammar with vectors, then the planners, then the reads.
 - **Statement planners:** label, "same as" and "broader" are built (`planLabel`, `planSame`, `planBroader`).
   "Definition" and "moved to" are property keys (`propertyKey("definition")`, `propertyKey("moved-to")`), set and read
-  with the general property surface (section 5.10).
+  with the general property surface (section 5.12).

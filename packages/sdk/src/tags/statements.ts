@@ -37,6 +37,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   type Snapshot,
   writtenTerm,
 } from "../files/guardheads.js";
@@ -1089,12 +1090,14 @@ async function plan(
               },
     ];
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
     };
   });

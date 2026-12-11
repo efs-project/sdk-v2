@@ -6,20 +6,25 @@
 //     reported. Marks go top down, the folder's own last (§7.2 step 6). It is also "show this folder here".
 //   planFolderMark, act:
 //     "unmark" (§7.4 Unpin): s = the strength with bit 0 cleared; if the author has data inside or s is not 0, a
-//       change of number to s; else a RELEASE. (The cascade from the parent that follows a RELEASE is the next slice:
-//       the review says `cascade: "not run"`.)
+//       change of number to s; else a RELEASE, and the cascade from the parent in the same publication (§7.5,
+//       cascade.ts): the author's walk marks of the levels above, left empty, are released too.
 //     "notThis" (§7.6 Hide): UNBIND strength 0, number −1. It may be said of a folder the author never marked.
 //     "unhide": a RELEASE of the author's own "not this".
 // Every head is the author's own, read raw at the latest block (LedgerViews.headsAt, with its revision): never through
 // a Lens reader, which gives no revision for a released head (a BIND from it fails E_CAS). A head state this SDK does
 // not know stops the plan. Each statement is priced by the row the contracts' vectors name (`pricing`), from the head.
+
 import type { GuardMode } from "../actions/guard.js";
+import type { PlaceLink } from "../actions/prior.js";
+import { mergeReads } from "../actions/reads.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  reservePriorHeads,
+  type SplitOptions,
   splitPublications,
 } from "../actions/split.js";
 import { ACTION, type ActionData, type EffectView } from "../actions/types.js";
@@ -36,13 +41,14 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   readTerm,
   type Snapshot,
   writtenTerm,
 } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { FILES, PURPOSES } from "../generated/constants.js";
+import { PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -51,6 +57,15 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
+import {
+  type CascadeReview,
+  cascadeAt,
+  cascadeRoom,
+  publicationOwn,
+  withCascade,
+  yesFrom,
+} from "./cascade.js";
+import { isMarkOf } from "./markOf.js";
 import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
@@ -61,6 +76,15 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
+import {
+  capDecisions,
+  NO_WALK,
+  planWalk,
+  readSetRoom,
+  type Walk,
+  type WalkLevel,
+  type WalkState,
+} from "./walk.js";
 
 const word32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const mark = (
@@ -130,11 +154,17 @@ export interface FolderReview {
    */
   unguarded: readonly { words: readonly string[]; id: TopicId }[];
   /**
-   * unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). A
-   * RELEASE also says `cascade: "not run"`: the walk's marks of the levels above, now perhaps empty, stay.
+   * The walk above the folder (newFolder, walk.ts): WALKED, or OFF with `walk: false`; NONE for the other acts and for
+   * a top-level folder (no level above it).
    */
+  walk: WalkState;
+  /** unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). */
   dataInside?: boolean | null;
-  cascade?: "not run";
+  /**
+   * unmark that RELEASEs: the cascade from the parent in the same publication (folder-marks.md §7.4, §7.5): the
+   * author's walk marks of the levels above that the release leaves empty, released too, and where it stopped.
+   */
+  cascade?: CascadeReview;
   /**
    * newFolder: what the save does to the folder's own place in its parent, for the reader. NEW_FOLDER: its path is
    * registered by this save (public and permanent, owned by nobody) and pinned. PINNED: registered, not marked by the
@@ -156,23 +186,30 @@ export interface FolderReview {
 }
 export type FolderPlanResult =
   | {
-      kind: "efs.folderPlan";
+      kind: "efs.folderMarkPlan";
       status: "PLANNED";
       parts: SequencePartInput[];
       review: FolderReview;
       basis: Basis;
     }
   | {
-      kind: "efs.folderPlan";
+      kind: "efs.folderMarkPlan";
       status: "REFUSED";
-      /** UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours. */
-      code: "UNCHANGED" | "NOT_STATED";
+      /**
+       * UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours.
+       * HAS_DATA: unmark of a folder your mark of 0 shows while you have data in it (`place`; a count that could not
+       * be read counts as data): the mark can't go while the data is there (the contracts' folder library refuses E_FOLDERS_HAS_DATA).
+       * To stop showing a full folder, Hide it ("notThis").
+       */
+      code: "UNCHANGED" | "NOT_STATED" | "HAS_DATA";
+      /** HAS_DATA: the folder that holds your data. */
+      place?: { words: readonly string[]; id: TopicId };
       /** newFolder: the levels above the author hides (§7.2 rule 4), so the caller can say why the folder doesn't show. */
       hiddenAbove?: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
-  | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
-  | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
+  | { kind: "efs.folderMarkPlan"; status: "TOO_LARGE"; reason: Reason }
+  | { kind: "efs.folderMarkPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
 type Writer = { readonly principal: PrincipalId; readonly guard?: GuardMode };
 type Head = {
@@ -247,15 +284,17 @@ async function plan(
   const X = levels.length - 1;
   // The levels whose heads this plan reads: the folder's own, and for a new folder every level above.
   const read = act === "newFolder" ? levels.map((_, k) => k) : [X];
+  const walkState: WalkState =
+    act !== "newFolder" || X === 0 ? "NONE" : o.walk === false ? "OFF" : "WALKED";
   const positions = levels.map((l) => lower(positionKey(SUBFOLDER, l.parent, l.child)));
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
 
   const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
+  if (!guard.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: guard.reason };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
-      kind: "efs.folderPlan",
+      kind: "efs.folderMarkPlan",
       status: "UNKNOWN",
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
@@ -403,49 +442,64 @@ async function plan(
     },
     o,
   );
-  if (!r.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: r.reason, basis };
+  if (!r.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: r.reason, basis };
   const seen = r.value;
   const hiddenAbove: { words: readonly string[]; id: TopicId }[] = [];
-  const refused = (code: "UNCHANGED" | "NOT_STATED"): FolderPlanResult => ({
-    kind: "efs.folderPlan",
+  const refused = (code: "UNCHANGED" | "NOT_STATED" | "HAS_DATA"): FolderPlanResult => ({
+    kind: "efs.folderMarkPlan",
     status: "REFUSED",
     code,
     ...(act === "newFolder" ? { hiddenAbove } : {}),
+    ...(code === "HAS_DATA"
+      ? { place: { words: levels[X]?.words ?? [], id: levels[X]?.child as TopicId } }
+      : {}),
     basis,
   });
   // A yes is the author's mark of this child only when it points at the child's record (§5.2: the reader hides any
   // other yes). One that doesn't is not a mark: the writer binds it again, at its own revision (PM ruling, 2026-12-10).
-  const marks = (k: number): boolean => {
-    const a = seen.heads.get(k) as Head;
-    return (
-      headState(a.state) === "BOUND" &&
-      a.targetKind === FILES.targetKind.RECORD &&
-      a.target === (levels[k]?.child as string)
-    );
-  };
+  const marks = (k: number): boolean =>
+    isMarkOf(seen.heads.get(k) as Head, levels[k]?.child as Hex);
 
   // ---- the statements
   const statements: { k: number; action: ActionData; after: number | null }[] = [];
   // Levels the plan decides on without writing: each is guarded (a read term), or named in `unguarded`.
   const relied: number[] = [];
+  let walk: Walk = NO_WALK;
   const h = seen.heads.get(X) as Head;
   const st = headState(h.state);
   let dataInside: boolean | null | undefined;
   if (act === "newFolder") {
     // The walk above the folder (§7.2), top down: never set, released, or a yes that is not a mark of this child → a
     // mark of 0; a mark → nothing; the author's own "not this" → nothing, reported. Both are relied on.
-    for (let k = 0; k < X; k++) {
-      const a = seen.heads.get(k) as Head;
-      if (headState(a.state) === "MASKED") {
-        hiddenAbove.push({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId });
-        relied.push(k);
-      } else if (marks(k)) relied.push(k);
-      else
-        statements.push({
-          k,
-          action: markAction(levels[k]?.parent as Hex, levels[k]?.child as Hex, a.revision, 0),
-          after: 0,
-        });
+    // The walk is walk.ts's (planWalk), over the heads read above at the plan's block; it guards what it relied on.
+    if (walkState === "WALKED") {
+      const above: WalkLevel[] = levels.slice(0, X).map((l, k) => ({
+        parent: l.parent as Hex,
+        child: l.child,
+        words: l.words,
+        position: positions[k] as Hex,
+      }));
+      const headOf = (k: number) => seen.heads.get(k) as Head;
+      const snaps = guard.on
+        ? new Map(
+            above.map((l, k) => {
+              const snap = seen.snapshots.get(k);
+              if (!snap)
+                throw new EfsFault(
+                  "INVARIANT",
+                  "a head this plan relies on was not read for its guard",
+                );
+              return [l.position, { ...snap, head: headOf(k) }] as const;
+            }),
+          )
+        : null;
+      walk = planWalk(
+        me,
+        above,
+        above.map((_, k) => headOf(k)),
+        snaps,
+      );
+      hiddenAbove.push(...walk.hiddenAbove);
     }
     // The folder's own mark with bit 0 set; a yes's other bits are carried over (§3), a yes that is not a mark too.
     const strength = st === "BOUND" ? h.strength | PINNED_BIT : PINNED_BIT;
@@ -468,7 +522,8 @@ async function plan(
           0n;
     const s = h.strength & ~PINNED_BIT;
     if (dataInside !== false || s !== 0) {
-      if (s === h.strength) return refused("UNCHANGED");
+      // A mark of 0 is all that shows the author's data there: it can't go while the data is there (Hide can).
+      if (s === h.strength) return refused(s === 0 ? "HAS_DATA" : "UNCHANGED");
       statements.push({
         k: X,
         action: markAction(levels[X]?.parent as Hex, levels[X]?.child as Hex, h.revision, s),
@@ -495,7 +550,7 @@ async function plan(
       after: null,
     });
   }
-  if (statements.length === 0) return refused("UNCHANGED");
+  if (statements.length + walk.actions.length === 0) return refused("UNCHANGED");
 
   // ---- registration (a new folder, or a "not this" of a path not yet registered): pages, then path records
   const registration: PlannedAction[] = [];
@@ -546,20 +601,43 @@ async function plan(
         return guardHead(me, positions[k] as Hex, snap, readTerm(seen.heads.get(k) as Head));
       })
     : [];
-  const planned: PlannedAction[] = plannedStatements.map((p, i) =>
-    i === plannedStatements.length - 1 && reliedGuard.length
-      ? { ...p, guard: [...(p.guard ?? []), ...reliedGuard] }
+  // The walk's marks first, top down; the levels it relied on join the folder's on the last statement.
+  const all: PlannedAction[] = [...walk.actions, ...plannedStatements];
+  // As many as the last statement's read set has room for beside its own head, nearest the folder first: never a
+  // refusal for depth (no artificial limits); the rest are named in `unguarded`.
+  const depthAt = new Map(levels.map((l, k) => [positions[k] as string, l.words.length]));
+  const last = all[all.length - 1];
+  const capped = capDecisions(
+    [...walk.decisions, ...reliedGuard],
+    (h) => depthAt.get(lower(h.position)) ?? 0,
+    readSetRoom(d.limits) - new Set((last?.guard ?? []).map((h) => lower(h.position))).size,
+  );
+  const lastGuard = capped.kept;
+  // ...and those with no room are read at the send (PlannedAction.reads), on the same statement
+  const planned: PlannedAction[] = all.map((p, i) =>
+    i === all.length - 1 && (lastGuard.length || capped.dropped.length)
+      ? {
+          ...p,
+          ...(lastGuard.length ? { guard: [...(p.guard ?? []), ...lastGuard] } : {}),
+          ...(capped.dropped.length ? { reads: mergeReads(p.reads, capped.dropped) } : {}),
+        }
       : p,
   );
+  const off = new Set<string>(capped.dropped.map((h) => lower(h.position)));
+  const refAt = (k: number) => ({
+    words: levels[k]?.words as string[],
+    id: levels[k]?.child as TopicId,
+  });
   const unguarded = guard.on
-    ? []
-    : relied.map((k) => ({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId }));
+    ? levels.flatMap((_, k) => (off.has(positions[k] as string) ? [refAt(k)] : []))
+    : [...walk.unguarded, ...relied.map(refAt)];
 
-  // ---- parts: registration first, then the marks top down (the folder's own last)
+  // ---- unpin's cascade (§7.4): a RELEASE of the folder's mark is one fewer live mark at its parent; the cascade from
+  // there rides in the same publication, read at this plan's basis.
   const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
+  if (!g.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const split = splitPublications([...registration, ...planned], {
+  const splitOpts: SplitOptions = {
     model: gas.model,
     limits: d.limits,
     txGasCap: gas.txGasCap,
@@ -567,12 +645,61 @@ async function plan(
     ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
     typeNames: gas.typeNames,
     firstWrite: true,
-  });
-  if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
+  };
+  let cascade: CascadeReview | undefined;
+  // The statements without the cascade, and its review with every release left to continue: a plan that needs more
+  // than one publication carries no release (planRepair takes them from a fresh read once it lands).
+  const plain = [...planned];
+  let bare: CascadeReview | null = null;
+  if (act === "unmark" && statements[0]?.after === null) {
+    const up = levels[X]?.parent as Hex;
+    const c = await cascadeAt(
+      efs,
+      basis,
+      me,
+      guard.on,
+      X > 0 ? [words.slice(0, X)] : [],
+      {
+        starts: [up],
+        // What this publication adds and takes away (the contracts' count): the unpin's release, and any walk mark.
+        ...publicationOwn(
+          planned.map((a) => a.action),
+          yesFrom(
+            levels.flatMap((_, k) => {
+              const h = seen.heads.get(k);
+              return h ? [[positions[k] as Hex, h.state] as const] : [];
+            }),
+          ),
+        ),
+      },
+      o,
+    );
+    if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };
+    if (c.value.actions.length) bare = c.value.fewer?.(0).review ?? null;
+    const withC = withCascade(planned, c.value, 1, cascadeRoom(splitOpts));
+    cascade = withC.review;
+    // What has no room is the review's `continues` (planRepair finishes it from a fresh read).
+    planned.splice(0, planned.length, ...withC.actions);
+  }
+
+  // ---- parts: registration first, then the marks top down (the folder's own last)
+  let split = splitPublications([...registration, ...planned], splitOpts);
+  if (bare && split.ok && split.parts.length > 1) {
+    planned.splice(0, planned.length, ...plain);
+    cascade = bare;
+    split = splitPublications([...registration, ...planned], splitOpts);
+  }
+  if (!split.ok) return { kind: "efs.folderMarkPlan", status: "TOO_LARGE", reason: split.reason };
+  // the path's links: a part climbs past a level that stood before the save to the marks earlier parts wrote above it
+  const links: PlaceLink[] = levels.map((l) => ({
+    parent: l.parent as Hex,
+    child: l.child as Hex,
+  }));
+  const priced = reservePriorHeads(split.parts, splitOpts, links);
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
-      kind: "efs.folderPlan",
+      kind: "efs.folderMarkPlan",
       status: "TOO_LARGE",
       reason: {
         ...reason(
@@ -588,7 +715,7 @@ async function plan(
   const total = split.parts.length;
   const folder = levels[X] as (typeof levels)[number];
   const parentWords = words.slice(0, X);
-  const parts = split.parts.map((part, k): SequencePartInput => {
+  const parts = priced.map((part, k): SequencePartInput => {
     const stmts = part.actions.filter((a) => !regSet.has(a));
     const effects: EffectView[] = stmts.length
       ? stmts.map((a) => ({
@@ -610,13 +737,16 @@ async function plan(
           },
         ];
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
+      ...(k === 0 && links.length > 1 ? { levels: links } : {}),
     };
   });
   const before = (k: number): number | null => {
@@ -654,24 +784,28 @@ async function plan(
     parent: { words: parentWords, id: folder.parent },
     newTopics,
     records: registration.length,
-    marks: statements.map((x) => ({
-      parent: { words: words.slice(0, x.k), id: levels[x.k]?.parent as Hex },
-      child: { words: levels[x.k]?.words as string[], id: levels[x.k]?.child as TopicId },
-      before: before(x.k),
-      after: x.after,
-      first: markRow(x.action.kind, seen.heads.get(x.k) as Head).first,
-    })),
+    marks: [
+      ...walk.marks,
+      ...statements.map((x) => ({
+        parent: { words: words.slice(0, x.k), id: levels[x.k]?.parent as Hex },
+        child: { words: levels[x.k]?.words as string[], id: levels[x.k]?.child as TopicId },
+        before: before(x.k),
+        after: x.after,
+        first: markRow(x.action.kind, seen.heads.get(x.k) as Head).first,
+      })),
+    ],
     hiddenAbove,
     unguarded,
+    walk: walkState,
     ...(dataInside !== undefined ? { dataInside } : {}),
-    ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
+    ...(cascade ? { cascade } : {}),
     ...(outcome ? { outcome } : {}),
     ...(unpin ? { unpin } : {}),
     parts: total,
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
-    gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+    gas: { perPart: priced.map((p) => p.gas), schedule: gas.model.schedule },
   };
-  return { kind: "efs.folderPlan", status: "PLANNED", parts, review, basis };
+  return { kind: "efs.folderMarkPlan", status: "PLANNED", parts, review, basis };
 }
 
 /**

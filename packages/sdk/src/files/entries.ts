@@ -16,17 +16,24 @@
 //                  mask: nothing shows there for a reader who ranks you above the entry's author
 //   restore        BIND(FOLDER, at → the target it had before it was removed), read from the binding's history
 //   link           the name record if new, BIND(FOLDER, at → an existing file): a hardlink, with no RELEASE anywhere
+
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
-import type { GuardMode } from "../actions/guard.js";
+import type { GuardHead, GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
+import type { PlaceLink } from "../actions/prior.js";
+import { mergeReads } from "../actions/reads.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  reservePriorHeads,
+  type SplitOptions,
+  type SplitPart,
   splitPublications,
 } from "../actions/split.js";
+import { type PartStage, partStage } from "../actions/stage.js";
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -56,12 +63,42 @@ import { checkName, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, recordId, subjectId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, neverBoundHead } from "../protocol/status.js";
 import {
+  type CascadePlan,
+  type CascadeReview,
+  cascadePlan,
+  cascadeRoom,
+  publicationOwn,
+  readCascade,
+  withCascade,
+  yesFrom,
+} from "../tags/cascade.js";
+import { SUBFOLDER } from "../tags/subfolders.js";
+import {
   pathIds,
   pathRecordAction,
   topicTypesOf,
   wordPageAction,
   wordPageId,
 } from "../tags/topics.js";
+import {
+  capDecisions,
+  isWalkMark,
+  NO_WALK,
+  readSetRoom,
+  splitWalkFirst,
+  unguardedAt,
+  type Walk,
+  type WalkLevelRef,
+  type WalkReview,
+  type WalkState,
+  walkAt,
+  walkLevelAt,
+  walkLinks,
+  walkMarkEffect,
+  walkRegisterEffect,
+  walkReview,
+  wordsByChild,
+} from "../tags/walk.js";
 import { type Ctx, decodeHead, type FileRef, headCall } from "./bytes.js";
 import {
   checkParent,
@@ -84,6 +121,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   snapshotChunk,
   withGuard,
 } from "./guardheads.js";
@@ -97,6 +135,8 @@ import {
   type ExternalContent,
   type FilesTypes,
   type GasOpts,
+  type GasSetup,
+  gasSetup,
   plain,
   publish,
   randomSalt,
@@ -176,7 +216,17 @@ export type FolderPlanResult<R> =
       review: R;
       basis: Basis;
     }
-  | { kind: "efs.folderPlan"; status: "REFUSED"; refused: readonly EntryRefusal[]; basis: Basis }
+  | {
+      kind: "efs.folderPlan";
+      status: "REFUSED";
+      refused: readonly EntryRefusal[];
+      /**
+       * A save that walks (tags-0.1 §5.10): the levels above its place the author hides ("not this"), read before the
+       * refusal, so the caller can say why the place doesn't show for them. Absent when the save does not walk.
+       */
+      hiddenAbove?: readonly WalkLevelRef[];
+      basis: Basis;
+    }
   | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
@@ -206,6 +256,13 @@ export interface FolderPlanOpts extends CallOpts, GasOpts {
   maxParts?: number;
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;
+  /**
+   * The walk on save (contracts folder-marks.md §7.2; default true): a planner that puts your entry in a shared path
+   * also marks, in the same save, every level of the path's chain you do not show yet (the root's level included), so
+   * the folder shows for you. false: no level is read or marked (a bulk seeder that marks its folders itself); the
+   * review says `walk: "OFF"`. A folder or a home parent has no marks: `walk: "NONE"`.
+   */
+  walk?: boolean;
 }
 
 /** What every folder review carries (prompts, gas and records as in EditReview). */
@@ -224,6 +281,11 @@ export interface FolderReviewBase {
   gas: { perPart: readonly number[]; schedule: string };
   /** Records published (chunks, spans, descriptor, revision, folder, names). */
   records: number;
+  /**
+   * What each part does, for its progress line (partStage): "folders" for the walk's own parts (they come first),
+   * "content" for a file's content, "finish" for the part that places the entry.
+   */
+  stages: readonly (PartStage | null)[];
 }
 
 // ---- reading at one basis
@@ -645,6 +707,8 @@ const parentExists = (p: Place, folders: ReadonlyMap<Hex, boolean>): boolean =>
 const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
   const done = new Set<Hex>();
   const topics: Hex[] = [];
+  /** Every registration action taken, so a walk can carry them ahead of its marks (§7.7). */
+  const made = new Set<PlannedAction>();
   const take = (p: Place): PlannedAction[] => {
     if (p.parent.kind !== "path") return [];
     const { t, pages, ids } = pathTopics(efs, p.parent);
@@ -675,9 +739,10 @@ const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
         shape: "topic/1",
       });
     });
+    for (const a of out) made.add(a);
     return out;
   };
-  return { take, topics };
+  return { take, topics, made };
 };
 const nameRecord = (types: Types, p: Place): Hex => lower(recordFromHash(types.name, p.role));
 const TARGET_RECORD = FILES.targetKind.RECORD;
@@ -745,6 +810,29 @@ const notMine = (
 
 // ---- splitting into parts
 
+/**
+ * A `folders.mark` effect for each folder mark among `actions` that no walk unit names (the cascade's releases): what
+ * sequenceEffect lists in `marks`.
+ */
+const markEffects = (
+  actions: readonly PlannedAction[],
+  part: number,
+  parts: number,
+): EffectView[] =>
+  actions
+    .filter((a) => lower(a.action.purpose) === lower(SUBFOLDER) && !isWalkMark(a))
+    .map((a) => ({
+      code: "folders.mark",
+      args: {
+        parent: lower(a.action.subject),
+        child: lower(a.action.role),
+        kind: String(a.action.kind),
+        part: String(part),
+        parts: String(parts),
+      },
+      text: a.action.kind === ACTION.RELEASE ? "Stop showing an empty folder" : "Show a folder",
+    }));
+
 interface Unit {
   /** The entry the actions serve, for the part's effects. */
   effect: (stage: "content" | "finish", part: number, parts: number) => EffectView;
@@ -753,42 +841,127 @@ interface Unit {
   finishes: boolean;
 }
 
+/** The walk on save a plan carries (walkPlaces), and the registration actions its marks need first. */
+interface Walked {
+  state: WalkState;
+  walk: Walk;
+  /** The plan's registration actions (registrations().made): with marks, they move ahead of them, in their unit. */
+  registration: ReadonlySet<PlannedAction>;
+}
+
+/**
+ * The walk on save (tags/walk.ts) for the places a plan puts your entries in: the chain of each shared-path parent,
+ * the root's level included, read raw at the basis. NONE when no place is in a shared path (a folder or a home has no
+ * marks), OFF with `walk: false`.
+ */
+async function walkPlaces(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  me: PrincipalId,
+  places: readonly Place[],
+  o: FolderPlanOpts,
+  guard: boolean,
+): Promise<Step<{ state: WalkState; walk: Walk }>> {
+  const paths = places.flatMap((p) => (p.parent.kind === "path" ? [p.parent.words] : []));
+  if (paths.length === 0) return { ok: true, value: { state: "NONE", walk: NO_WALK } };
+  if (o.walk === false) return { ok: true, value: { state: "OFF", walk: NO_WALK } };
+  const w = await walkAt(ctx.efs, s, basis, me, topicTypesOf(ctx.efs.deployment), paths, {
+    guard,
+    ctx,
+  });
+  if (!w.ok) return w;
+  return { ok: true, value: { state: "WALKED", walk: w.value } };
+}
+
+/** The options a folder plan splits its parts with (the cascade's room is measured with the same). */
+const splitOptsOf = (d: Efs["deployment"], gas: GasSetup): SplitOptions => ({
+  model: gas.model,
+  limits: d.limits,
+  txGasCap: gas.txGasCap,
+  headroom: gas.headroom,
+  ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+  typeNames: gas.typeNames,
+  firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
+});
+
 async function toParts<R extends FolderReviewBase>(
   efs: Efs,
   o: FolderPlanOpts,
   units: readonly Unit[],
-  review: (base: FolderReviewBase) => R,
+  review: (base: FolderReviewBase, walk: WalkReview) => R,
   me: PrincipalId,
   basis: Basis,
   recordsCount: number,
   guarded: ReadonlyMap<Hex, GuardedHead> | null = null,
+  walked: Walked | null = null,
 ): Promise<FolderPlanResult<R>> {
   const d = efs.deployment;
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
+  const walk = walked?.walk ?? NO_WALK;
+  // The walk's units (§7.2 step 5, §7.7): the path's registration, moved out of the entries' units, then each mark,
+  // top level down, all ahead of the data. Without marks the registration stays where the entry put it.
+  const walkUnits: Unit[] = [];
+  if (walk.actions.length > 0) {
+    const reg = walked?.registration ?? new Set<PlannedAction>();
+    const regActions = units.flatMap((u) => u.actions.filter((a) => reg.has(a)));
+    units = units.map((u) => ({ ...u, actions: u.actions.filter((a) => !reg.has(a)) }));
+    const words = wordsByChild(walk);
+    const deepest = walk.levels[walk.levels.length - 1];
+    if (regActions.length)
+      walkUnits.push({
+        effect: (_stage, part, parts) =>
+          walkRegisterEffect(deepest?.child ?? ZERO_WORD, deepest?.words ?? [], part, parts),
+        actions: regActions,
+        finishes: false,
+      });
+    for (const a of walk.actions)
+      walkUnits.push({
+        effect: (_stage, part, parts) => walkMarkEffect(a, words, part, parts),
+        actions: [a],
+        finishes: false,
+      });
+  }
   // A guarded plan guards every head it writes: each BIND, UNBIND and RELEASE carries its head's expected snapshot,
-  // as readSeen computed it. A written head that was not read for its guard is the planner's error, never sent bare.
-  if (guarded)
-    units = units.map((u) => ({ ...u, actions: u.actions.map((a) => withGuard(a, me, guarded)) }));
+  // as readSeen (and the walk) computed it. A written head that was not read for its guard is the planner's error
+  // (INVARIANT), never sent bare.
+  if (guarded) {
+    const heads = new Map<Hex, GuardedHead>(guarded);
+    for (const [k, v] of walk.guarded) heads.set(k, v as unknown as GuardedHead);
+    const guard = (u: Unit): Unit => ({
+      ...u,
+      actions: u.actions.map((a) => withGuard(a, me, heads)),
+    });
+    units = units.map(guard);
+    walkUnits.splice(0, walkUnits.length, ...walkUnits.map(guard));
+  }
   // Tag each action with its unit so the parts' effects can say what each part carries.
+  const all = [...walkUnits, ...units];
   const owner = new Map<PlannedAction, number>();
-  const all: PlannedAction[] = [];
-  units.forEach((u, i) => {
-    for (const a of u.actions) {
-      owner.set(a, i);
-      all.push(a);
-    }
+  all.forEach((u, i) => {
+    for (const a of u.actions) owner.set(a, i);
   });
-  const split = splitPublications(all, {
-    model: gas.model,
-    limits: d.limits,
-    txGasCap: gas.txGasCap,
-    headroom: gas.headroom,
-    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-    typeNames: gas.typeNames,
-    firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
-  });
+  const splitOpts = splitOptsOf(d, gas);
+  const links = walkLinks(walk);
+  const first = splitWalkFirst(
+    walkUnits.flatMap((u) => u.actions),
+    units.flatMap((u) => u.actions),
+    splitOpts,
+    links,
+  );
+  if (!first.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: first.reason };
+  // The levels the walk relied on without a statement: each part that places data carries those its own entries rely
+  // on, on its first entry bind, so every part lands only while its levels still show it.
+  // The carrier is swapped for a new object in its unit too, so "the unit's last action" (its finish) still finds it.
+  const swap = (old: PlannedAction, next: PlannedAction) => {
+    const u = owner.get(old) as number;
+    owner.set(next, u);
+    const unit = all[u] as Unit;
+    all[u] = { ...unit, actions: unit.actions.map((a) => (a === old ? next : a)) };
+  };
+  const split = withOwnDecisions(first.parts, walk, swap, splitOpts, links);
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -809,12 +982,12 @@ async function toParts<R extends FolderReviewBase>(
     const touched = new Map<number, boolean>();
     for (const a of part.actions) {
       const u = owner.get(a) as number;
-      const unit = units[u] as Unit;
+      const unit = all[u] as Unit;
       const last = unit.actions[unit.actions.length - 1];
       touched.set(u, (touched.get(u) ?? false) || (unit.finishes && a === last));
     }
     const effectOf = (u: number) =>
-      (units[u] as Unit).effect(touched.get(u) ? "finish" : "content", i + 1, n);
+      (all[u] as Unit).effect(touched.get(u) ? "finish" : "content", i + 1, n);
     // Each entry's actions in this part are one run: a re-split cuts only between entries (never inside a move).
     const runs: PartUnit[] = [];
     let at = -1;
@@ -826,28 +999,148 @@ async function toParts<R extends FolderReviewBase>(
       at = u;
     }
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
+    // The walk's registration says itself only in a part that carries nothing else.
+    const effects = [...touched].map(([u]) => effectOf(u));
+    const said = effects.filter((e) => e.code !== "folders.register");
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
-      effects: [...touched].map(([u]) => effectOf(u)),
+      // ...and each folder mark of the cascade the part carries (the walk's say themselves in their own units), so the
+      // save's effect names every mark it writes (holds).
+      effects: [...(said.length ? said : effects), ...markEffects(part.actions, i + 1, n)],
       units: runs,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
+      ...(i === 0 && links.length ? { levels: links } : {}),
     };
   });
   return {
     kind: "efs.folderPlan",
     status: "PLANNED",
     parts,
-    review: review({
-      author: me,
-      parts: n,
-      prompts: { sequential: n, atomicBatch: atomicApprovals(d, parts, gas) },
-      gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
-      records: recordsCount,
-    }),
+    review: review(
+      {
+        author: me,
+        parts: n,
+        stages: parts.map(partStage),
+        prompts: { sequential: n, atomicBatch: atomicApprovals(d, parts, gas) },
+        gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+        records: recordsCount,
+      },
+      walkReview(walked?.state ?? "NONE", {
+        ...walk,
+        unguarded: [...walk.unguarded, ...split.unguarded],
+      }),
+    ),
     basis,
+  };
+}
+
+/** A BIND of a named entry (the action that places the data). */
+const isEntryBind = (a: PlannedAction): boolean =>
+  a.action.kind === ACTION.BIND && lower(a.action.purpose) === lower(PURPOSES.folder);
+
+/** The walk's decision heads of the levels above (and at) a folder, top level down. */
+const walkReliedBy = (walk: Walk): ((folder: Hex) => GuardHead[]) => {
+  const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
+  const levelOf = new Map(walk.levels.map((l) => [lower(l.child), l]));
+  return (folder) => {
+    const out: GuardHead[] = [];
+    for (let l = levelOf.get(lower(folder)); l; l = levelOf.get(lower(l.parent))) {
+      const g = decisionAt.get(lower(l.position));
+      if (g) out.unshift(g);
+    }
+    return out;
+  };
+};
+
+/**
+ * The walk's decision heads (levels relied on without a statement), each on the parts that place data under it: a
+ * part's first entry bind carries the decision heads of every level above its entries' folders, once. A part they no
+ * longer fit is cut again (alone), and each piece carries its own. INVARIANT when a decision head rides on no part.
+ */
+function withOwnDecisions(
+  parts: readonly SplitPart[],
+  walk: Walk,
+  swap: (old: PlannedAction, next: PlannedAction) => void,
+  o: SplitOptions,
+  links: readonly PlaceLink[],
+): { ok: true; parts: SplitPart[]; unguarded: WalkLevelRef[] } | { ok: false; reason: Reason } {
+  if (walk.decisions.length === 0) return { ok: true, parts: [...parts], unguarded: [] };
+  const room = readSetRoom(o.limits);
+  const depth = (g: GuardHead) => walkLevelAt(walk, g.position)?.words.length ?? 0;
+  const dropped = new Set<string>();
+  const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
+  const reliedBy = walkReliedBy(walk);
+  const carried = new Set<string>();
+  const own = (
+    list: readonly PlannedAction[],
+  ): PlannedAction[] | { inPlace: PlannedAction[] } | null => {
+    const at = list.findIndex(isEntryBind);
+    if (at < 0) return null;
+    const have = new Set(list.flatMap((a) => (a.guard ?? []).map((g) => lower(g.position))));
+    const need = new Map<string, GuardHead>();
+    for (const a of list)
+      if (isEntryBind(a))
+        for (const g of reliedBy(a.action.subject))
+          if (!have.has(lower(g.position))) need.set(lower(g.position), g);
+    for (const a of list)
+      for (const g of a.guard ?? [])
+        if (decisionAt.has(lower(g.position))) carried.add(lower(g.position));
+    if (need.size === 0) return null;
+    for (const k of need.keys()) carried.add(k);
+    // Never refused for depth: as many as the read set has room for beside what the part guards already, nearest the
+    // data first; the rest are named in the review and read at the send (PlannedAction.reads), never unchecked.
+    const { kept, dropped: off } = capDecisions([...need.values()], depth, room - have.size);
+    for (const g of off) dropped.add(lower(g.position));
+    const carrier = list[at] as PlannedAction;
+    if (kept.length === 0) {
+      if (off.length === 0) return null;
+      // nothing more to guard, so nothing to price again: the reads ride on the carrier in place
+      const next: PlannedAction = { ...carrier, reads: mergeReads(carrier.reads, off) };
+      swap(carrier, next);
+      return { inPlace: list.map((a, i) => (i === at ? next : a)) };
+    }
+    const next: PlannedAction = {
+      ...carrier,
+      guard: [...(carrier.guard ?? []), ...kept],
+      ...(off.length ? { reads: mergeReads(carrier.reads, off) } : {}),
+    };
+    swap(carrier, next);
+    return list.map((a, i) => (i === at ? next : a));
+  };
+  const out: SplitPart[] = [];
+  const queue: SplitPart[] = [...parts];
+  while (queue.length) {
+    const p = queue.shift() as SplitPart;
+    const list = own(p.actions);
+    if (!list) {
+      out.push(p);
+      continue;
+    }
+    if (!Array.isArray(list)) {
+      out.push({ ...p, actions: list.inPlace });
+      continue;
+    }
+    // Priced again with its new guard: still one part, or cut, each piece then given its own.
+    const r = splitPublications(list, {
+      ...o,
+      firstWrite: out.length === 0 && o.firstWrite === true,
+    });
+    if (!r.ok) return { ok: false, reason: r.reason };
+    out.push(r.parts[0] as SplitPart);
+    queue.unshift(...r.parts.slice(1));
+  }
+  if (carried.size !== decisionAt.size)
+    throw new EfsFault("INVARIANT", "a walk's decision heads with no entry to ride on");
+  // a part priced again on its own sees no earlier part: the stand-in heads are priced over the whole save again
+  return {
+    ok: true,
+    parts: reservePriorHeads(out, o, links),
+    unguarded: unguardedAt(walk, dropped),
   };
 }
 
@@ -870,10 +1163,19 @@ async function atOneBasis<R>(
   if (!r.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: r.reason, basis };
   return r.value();
 }
-const refusedResult = <R>(refused: EntryRefusal[], basis: Basis): FolderPlanResult<R> => ({
+/**
+ * A refused plan. With the walk (read before refusing, rule 3 of the PM's review of slice b), it says which levels above
+ * the author hides, so the caller can say why the place doesn't show for them.
+ */
+const refusedResult = <R>(
+  refused: EntryRefusal[],
+  basis: Basis,
+  walked?: { state: WalkState; walk: Walk },
+): FolderPlanResult<R> => ({
   kind: "efs.folderPlan",
   status: "REFUSED",
   refused,
+  ...(walked?.state === "WALKED" ? { hiddenAbove: walked.walk.hiddenAbove } : {}),
   basis,
 });
 const effectArgs = (p: Place, extra: Record<string, string>): Record<string, string> => ({
@@ -902,7 +1204,7 @@ export interface CreateFileInput {
   salt?: Hex;
 }
 
-export interface CreateFileReview extends FolderReviewBase, LensView {
+export interface CreateFileReview extends FolderReviewBase, LensView, WalkReview {
   kind: "efs.createFileReview";
   folder: ParentRef;
   name: string;
@@ -990,7 +1292,10 @@ export async function planCreateFile(
     if (!parentExists(place, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(place) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, place, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const FINISH = 1;
     const reg = registrations(efs, seen.records);
@@ -1061,9 +1366,10 @@ export async function planCreateFile(
           efs,
           o,
           units,
-          (base) => ({
+          (base, walk) => ({
             kind: "efs.createFileReview",
             ...base,
+            ...walk,
             folder: entryOf(place).folder,
             name: place.name,
             file: { kind: "file", subject: file },
@@ -1081,6 +1387,7 @@ export async function planCreateFile(
           basis,
           published,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: reg.made },
         ),
     };
   });
@@ -1096,7 +1403,7 @@ export interface CreateFolderInput {
   /** The folder record's salt (default: 32 random bytes, never zero); its id is recordId(files-directory/1, (writer, salt)). */
   salt?: Hex;
 }
-export interface CreateFolderReview extends FolderReviewBase, LensView {
+export interface CreateFolderReview extends FolderReviewBase, LensView, WalkReview {
   kind: "efs.createFolderReview";
   /** The parent. */
   folder: ParentRef;
@@ -1144,10 +1451,14 @@ export async function planCreateFolder(
     if (!parentExists(place, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(place) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, place, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
-    const reg = registrations(efs, seen.records).take(place);
+    const regs = registrations(efs, seen.records);
+    const reg = regs.take(place);
     const actions: PlannedAction[] = [
       ...reg,
       publish(types.directory, dirBody, "files-directory/1", 1),
@@ -1187,9 +1498,10 @@ export async function planCreateFolder(
           efs,
           o,
           units,
-          (base) => ({
+          (base, walk) => ({
             kind: "efs.createFolderReview",
             ...base,
+            ...walk,
             folder: entryOf(place).folder,
             name: place.name,
             created: { kind: "folder", directory, owner: me },
@@ -1199,6 +1511,7 @@ export async function planCreateFolder(
           basis,
           (nameExists ? 1 : 2) + reg.length,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: regs.made },
         ),
     };
   });
@@ -1294,6 +1607,139 @@ function refuseCycles(
   }
 }
 
+// ---- the cascade (folder-marks.md §7.5) in a removal or a move
+
+/**
+ * The cascade for a plan whose units remove the writer's own entries at `from` (every one a live yes, so one fewer live
+ * named entry there) and put them at `to`: read at the plan's basis on its endpoint, decided counting all of them, and
+ * attached to the last unit in one group (the group the last unit already has, else a new one), so the releases ride
+ * in the same publication as the last removal and a re-split never cuts them from it. Earlier units' removals land in
+ * earlier or the same publications (a sequence runs in order). Null when no entry leaves a shared path.
+ */
+async function cascadeOf(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  me: PrincipalId,
+  guardOn: boolean,
+  units: readonly Unit[],
+  from: readonly Place[],
+  o: GasOpts,
+  sent: {
+    heads: ReadonlyMap<Hex, GuardedHead> | null;
+    walk: Walk | null;
+    /** The author's raw head state at each entry position the units write, as read. */
+    states: Iterable<readonly [Hex, number]>;
+  },
+): Promise<Step<{ plan: CascadePlan; units: Unit[]; bare: CascadeReview | null } | null>> {
+  const left = from.filter((p) => p.parent.kind === "path");
+  if (left.length === 0 || units.length === 0) return { ok: true, value: null };
+  const starts = [...new Set(left.map((p) => lower(p.folder) as Hex))];
+  // What the publication adds and takes away at each place (the walk's marks and the units' entries, in the order
+  // they are sent: the walk first), counted as the contracts count it: a destination at or under a source is data.
+  const walk = sent.walk;
+  const own = publicationOwn(
+    [...(walk?.actions ?? []), ...units.flatMap((u) => u.actions)].map((a) => a.action),
+    yesFrom([
+      ...sent.states,
+      ...(walk?.levels.map((l, i) => [l.position, walk.heads[i]?.state ?? 0] as const) ?? []),
+    ]),
+  );
+  const r = await readCascade(
+    ctx,
+    s,
+    basis,
+    me,
+    guardOn,
+    left.map((p) => (p.parent as PathRef).words),
+  );
+  if (!r.ok) return r;
+  let plan = cascadePlan(r.value, { starts, ...own }, me);
+  // The cascade with no release in this plan (all of it `continues`): what the review says when the plan needs more
+  // than one publication (onePublicationOnly).
+  const bare = plan.actions.length ? (plan.fewer?.(0).review ?? null) : null;
+  const out = [...units];
+  if (plan.actions.length || plan.decisions.length) {
+    const last = out[out.length - 1] as Unit;
+    const d = ctx.efs.deployment;
+    // The last unit as it will be sent, so the room is measured with what will really be there: its written heads'
+    // guards (toParts' guard pass, the same heads: withGuard is idempotent), then the walk's decision heads its entry
+    // binds rely on, on the first of them (withOwnDecisions' rule; it finds them carried and adds none twice). The
+    // data's levels come first: the cascade takes what room is left.
+    let lastActions = sent.heads
+      ? last.actions.map((a) => withGuard(a, me, sent.heads as ReadonlyMap<Hex, GuardedHead>))
+      : [...last.actions];
+    const walk = sent.walk;
+    const at = lastActions.findIndex(isEntryBind);
+    if (walk?.decisions.length && at >= 0) {
+      const have = new Set(
+        lastActions.flatMap((a) => (a.guard ?? []).map((h) => lower(h.position))),
+      );
+      const need = new Map<string, GuardHead>();
+      const reliedBy = walkReliedBy(walk);
+      for (const a of lastActions)
+        if (isEntryBind(a))
+          for (const h of reliedBy(a.action.subject))
+            if (!have.has(lower(h.position))) need.set(lower(h.position), h);
+      const { kept, dropped } = capDecisions(
+        [...need.values()],
+        (h) => walkLevelAt(walk, h.position)?.words.length ?? 0,
+        readSetRoom(d.limits) - have.size,
+      );
+      // the rest are read at the send (PlannedAction.reads), never unchecked
+      if (kept.length || dropped.length) {
+        const carrier = lastActions[at] as PlannedAction;
+        lastActions = lastActions.map((a, i) =>
+          i === at
+            ? {
+                ...carrier,
+                ...(kept.length ? { guard: [...(carrier.guard ?? []), ...kept] } : {}),
+                ...(dropped.length ? { reads: mergeReads(carrier.reads, dropped) } : {}),
+              }
+            : a,
+        );
+      }
+    }
+    // The last unit's own group (a move's), else a new one (a removal's units carry none). Its releases and decision
+    // heads take the room one publication has beside what the group already holds (never a refusal for depth),
+    // measured with the split options the plan's parts are cut with (without a gas setup, toParts refuses anyway).
+    // What has no room is the review's `continues`: planRepair finishes it from fresh reads.
+    const g = gasSetup(d, o);
+    const c = withCascade(
+      lastActions,
+      plan,
+      lastActions[lastActions.length - 1]?.group ?? out.length + 1,
+      g.ok ? cascadeRoom(splitOptsOf(d, g.gas)) : { positions: readSetRoom(d.limits) },
+    );
+    out[out.length - 1] = { ...last, actions: c.actions };
+    plan = c.plan;
+  }
+  return { ok: true, value: { plan, units: out, bare } };
+}
+/**
+ * The rule that keeps the cascade from relying on an old read (PM 2026-12-10): a release rides only in a plan of one
+ * publication, beside every removal it counts, sent from the read it was planned from. When the plan with its
+ * releases needs more than one publication, it is planned again without them (`without`), and its review's cascade
+ * is `bare`: every release `continues`, for planRepair to take from a fresh read once these parts land. So no
+ * release is ever a stored action, and between any two sends no entry sits in a folder that does not show because of
+ * this plan.
+ */
+async function onePublicationOnly<R>(
+  cascade: { plan: CascadePlan; bare: CascadeReview | null } | null,
+  withReleases: () => Promise<FolderPlanResult<R>>,
+  without: () => Promise<FolderPlanResult<R>>,
+): Promise<FolderPlanResult<R>> {
+  const r = await withReleases();
+  if (!cascade?.bare || r.status !== "PLANNED" || r.parts.length <= 1) return r;
+  return without();
+}
+/** The written heads' guard map, with the cascade's released marks beside the plan's own heads. */
+const withCascadeHeads = (
+  heads: ReadonlyMap<Hex, GuardedHead>,
+  plan: CascadePlan | undefined,
+): ReadonlyMap<Hex, GuardedHead> =>
+  plan ? new Map([...heads, ...(plan.snapshots as ReadonlyMap<Hex, GuardedHead>)]) : heads;
+
 // ---- move and rename
 
 export interface MoveInput {
@@ -1322,9 +1768,15 @@ export interface MoveReviewItem extends LensView {
   /** What this Lens shows at the old place afterwards: the next author's entry there, or nothing (null). */
   shownAfter: { author: PrincipalId } | null;
 }
-export interface MoveReview extends FolderReviewBase {
+/** A move's review: the walk is the destinations' (the source side's cascade is not this review's). */
+export interface MoveReview extends FolderReviewBase, WalkReview {
   kind: "efs.moveReview";
   moves: readonly MoveReviewItem[];
+  /**
+   * When an entry leaves a shared path: the cascade this publication carries (folder-marks.md §7.5), as for a removal.
+   * A destination at a shared path, and every level above it, counts as data, so the cascade stops there.
+   */
+  cascade?: CascadeReview;
 }
 
 /**
@@ -1475,19 +1927,67 @@ export async function planMoveEntries(
     // Within one batch, a folder's new place can sit below another folder the same batch moves (a into b and b into
     // a would leave both reachable only by link): refuseCycles follows each destination through the others.
     refuseCycles(folderMoves);
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // The walk for each destination (the data placed); the sources are the cascade's.
+    const w = await walkPlaces(
+      ctx,
+      s,
+      basis,
+      me,
+      moves.map((m) => m.to),
+      o,
+      guard.on,
+    );
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
+    const c = await cascadeOf(
+      ctx,
+      s,
+      basis,
+      me,
+      guard.on,
+      units,
+      moves.map((m) => m.from),
+      o,
+      {
+        heads: guard.on ? seen.snapshots : null,
+        walk: w.value?.walk ?? null,
+        states: moves.flatMap((m) =>
+          [m.from, m.to].map(
+            (p) => [p.position, (seen.places.get(p.position) as PlaceState).mine.state] as const,
+          ),
+        ),
+      },
+    );
+    if (!c.ok) return c;
+    const cascade = c.value;
+    const moveParts = (
+      c: { units: Unit[]; review: CascadeReview; plan?: CascadePlan } | null,
+    ): Promise<FolderPlanResult<MoveReview>> =>
+      toParts(
+        efs,
+        o,
+        c ? c.units : units,
+        (base, walk) => ({
+          kind: "efs.moveReview",
+          ...base,
+          ...walk,
+          moves: items,
+          ...(c ? { cascade: c.review } : {}),
+        }),
+        me,
+        basis,
+        records,
+        guard.on ? withCascadeHeads(seen.snapshots, c?.plan) : null,
+        { ...w.value, registration: reg.made },
+      );
     return {
       ok: true,
       value: () =>
-        toParts(
-          efs,
-          o,
-          units,
-          (base) => ({ kind: "efs.moveReview", ...base, moves: items }),
-          me,
-          basis,
-          records,
-          guard.on ? seen.snapshots : null,
+        onePublicationOnly(
+          cascade,
+          () => moveParts(cascade && { ...cascade, review: cascade.plan.review }),
+          () => moveParts(cascade?.bare ? { units, review: cascade.bare } : null),
         ),
     };
   });
@@ -1604,6 +2104,11 @@ export interface RemoveReview extends FolderReviewBase {
   kind: "efs.removeReview";
   hide: boolean;
   entries: readonly RemoveReviewItem[];
+  /**
+   * When an entry is at a shared path: the cascade this publication carries (folder-marks.md §7.5), the author's walk
+   * marks of folders it leaves empty, released level by level in the same publication as the last removal.
+   */
+  cascade?: CascadeReview;
 }
 
 /**
@@ -1670,18 +2175,42 @@ export async function planRemoveEntries(
       });
     }
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // The cascade (§7.5) from each shared path an entry leaves, counting every removal of this plan, read at its basis.
+    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, o, {
+      heads: guard.on ? seen.snapshots : null,
+      walk: null,
+      states: places.map(
+        (p) => [p.position, (seen.places.get(p.position) as PlaceState).mine.state] as const,
+      ),
+    });
+    if (!c.ok) return c;
+    const cascade = c.value;
+    const removeParts = (
+      c: { units: Unit[]; review: CascadeReview; plan?: CascadePlan } | null,
+    ): Promise<FolderPlanResult<RemoveReview>> =>
+      toParts(
+        efs,
+        o,
+        c ? c.units : units,
+        (base) => ({
+          kind: "efs.removeReview",
+          ...base,
+          hide,
+          entries: items,
+          ...(c ? { cascade: c.review } : {}),
+        }),
+        me,
+        basis,
+        0,
+        guard.on ? withCascadeHeads(seen.snapshots, c?.plan) : null,
+      );
     return {
       ok: true,
       value: () =>
-        toParts(
-          efs,
-          o,
-          units,
-          (base) => ({ kind: "efs.removeReview", ...base, hide, entries: items }),
-          me,
-          basis,
-          0,
-          guard.on ? seen.snapshots : null,
+        onePublicationOnly(
+          cascade,
+          () => removeParts(cascade && { ...cascade, review: cascade.plan.review }),
+          () => removeParts(cascade?.bare ? { units, review: cascade.bare } : null),
         ),
     };
   });
@@ -1929,7 +2458,7 @@ export interface OtherEntryInput {
   salt?: Hex;
   lens?: LensInput;
 }
-export interface OtherEntryReview extends FolderReviewBase {
+export interface OtherEntryReview extends FolderReviewBase, WalkReview {
   kind: "efs.otherEntryReview";
   entry: EntryRef;
   /** The new subject: created, and never given a file version (no HEAD), so a listing shows it as kind "other". */
@@ -1978,10 +2507,14 @@ export async function planOtherEntry(
     if (!parentExists(p, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(p) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, p, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, false);
-    const reg = registrations(efs, seen.records).take(p);
+    const regs = registrations(efs, seen.records);
+    const reg = regs.take(p);
     const actions: PlannedAction[] = [
       ...reg,
       plain({ kind: ACTION.CREATE, saltOrStrength: salt }, { group: 1 }),
@@ -2021,11 +2554,18 @@ export async function planOtherEntry(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.otherEntryReview", ...base, entry: entryOf(p), subject }),
+          (base, walk) => ({
+            kind: "efs.otherEntryReview",
+            ...base,
+            ...walk,
+            entry: entryOf(p),
+            subject,
+          }),
           me,
           basis,
           (needName ? 1 : 0) + reg.length,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: regs.made },
         ),
     };
   });
@@ -2041,7 +2581,7 @@ export interface FolderEntryInput {
   target: FolderRef;
   lens?: LensInput;
 }
-export interface FolderEntryReview extends FolderReviewBase, LensView {
+export interface FolderEntryReview extends FolderReviewBase, LensView, WalkReview {
   kind: "efs.folderEntryReview";
   entry: EntryRef;
   target: FolderRef;
@@ -2101,10 +2641,14 @@ export async function planFolderEntry(
     if (!parentExists(p, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(p) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, p, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
-    const reg = registrations(efs, seen.records).take(p);
+    const regs = registrations(efs, seen.records);
+    const reg = regs.take(p);
     const actions: PlannedAction[] = [
       ...reg,
       ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, 1)] : []),
@@ -2139,9 +2683,10 @@ export async function planFolderEntry(
           efs,
           o,
           units,
-          (base) => ({
+          (base, walk) => ({
             kind: "efs.folderEntryReview",
             ...base,
+            ...walk,
             entry: entryOf(p),
             target: { kind: "folder", directory: target },
             ...viewAfterBind(principals, st, me),
@@ -2150,6 +2695,7 @@ export async function planFolderEntry(
           basis,
           (needName ? 1 : 0) + reg.length,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: regs.made },
         ),
     };
   });
@@ -2438,7 +2984,7 @@ export interface RestoreReviewItem extends LensView {
    */
   alsoPlaced: number | null;
 }
-export interface RestoreReview extends FolderReviewBase {
+export interface RestoreReview extends FolderReviewBase, WalkReview {
   kind: "efs.restoreReview";
   entries: readonly RestoreReviewItem[];
 }
@@ -2584,7 +3130,11 @@ export async function planRestoreEntries(
       });
     }
     refuseCycles(restoredFolders);
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // A restored entry is data in its place again: the walk for each restored place.
+    const w = await walkPlaces(ctx, s, basis, me, places, o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     // Where else each target is placed now: the backlink list's live count, from the live index generation.
     const counted = await placements(
       ctx,
@@ -2603,11 +3153,12 @@ export async function planRestoreEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.restoreReview", ...base, entries: items }),
+          (base, walk) => ({ kind: "efs.restoreReview", ...base, ...walk, entries: items }),
           me,
           basis,
           0,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: new Set() },
         ),
     };
   });
@@ -2633,7 +3184,7 @@ export interface LinkReviewItem extends LensView {
    */
   alsoPlaced: number | null;
 }
-export interface LinkReview extends FolderReviewBase {
+export interface LinkReview extends FolderReviewBase, WalkReview {
   kind: "efs.linkReview";
   entries: readonly LinkReviewItem[];
 }
@@ -2790,7 +3341,18 @@ export async function planLinkEntries(
         ...viewAfterBind(principals, st, me),
       });
     }
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(
+      ctx,
+      s,
+      basis,
+      me,
+      links.map((l) => l.place),
+      o,
+      guard.on,
+    );
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     // Where else each file is placed now: the backlink list's live count, from the live index generation.
     const counted = await placements(
       ctx,
@@ -2809,11 +3371,12 @@ export async function planLinkEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.linkReview", ...base, entries: items }),
+          (base, walk) => ({ kind: "efs.linkReview", ...base, ...walk, entries: items }),
           me,
           basis,
           records,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: reg.made },
         ),
     };
   });

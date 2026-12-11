@@ -94,12 +94,17 @@ const on = (n: number, number?: number) => ({
   targets: [{ kind: "address" as const, address: addr(n) }],
   ...(number !== undefined ? { number } : {}),
 });
+/**
+ * Each tag statement here is priced alone: no walk on save (it would mark the topic's levels in the same plan when no
+ * yes of yours stands there), so no cascade has a walk mark to take back either.
+ */
+const single = { walk: false } as const;
 /** A yes at a head that bound before and opens no history word (a yes, a mask, restored: revision 2), both ways. */
 let control = { real: 0, e: 0 };
 /** A planned yes's gas both ways, less the control's; then it is sent. */
 const yesExtra = async (n: number) => {
-  const real = await planned(planTag(efs, w, on(n)));
-  const e = gasOf(await planned(planTag(efs, w, on(n), { gasModel: eVisible() })));
+  const real = await planned(planTag(efs, w, on(n), single));
+  const e = gasOf(await planned(planTag(efs, w, on(n), { ...single, gasModel: eVisible() })));
   const out = { real: gasOf(real) - control.real, e: e - control.e };
   await send(real);
   return out;
@@ -124,11 +129,11 @@ beforeAll(async () => {
   if (!g.ok) throw new Error(g.reason.code);
   E = g.model;
   K = (g.model.floor as NonNullable<GasModel["floor"]>).kernel;
-  await run(planTag(efs, w, on(100)));
-  await run(planDeny(efs, w, on(100)));
+  await run(planTag(efs, w, on(100), single));
+  await run(planDeny(efs, w, on(100), single));
   control = {
-    real: gasOf(await planned(planTag(efs, w, on(100)))),
-    e: gasOf(await planned(planTag(efs, w, on(100), { gasModel: eVisible() }))),
+    real: gasOf(await planned(planTag(efs, w, on(100), single))),
+    e: gasOf(await planned(planTag(efs, w, on(100), { ...single, gasModel: eVisible() }))),
   };
 });
 
@@ -138,7 +143,7 @@ describe("later statements priced by the list release's rows (fixture)", () => {
   });
 
   it("a yes after a lone no: bindTagAfterNo, against a restore", async () => {
-    await run(planDeny(efs, w, on(1)));
+    await run(planDeny(efs, w, on(1), single));
     expect(await yesExtra(1)).toEqual({
       real: rowDiff(K, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace"),
       e: rowDiff(E, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace"),
@@ -146,8 +151,8 @@ describe("later statements priced by the list release's rows (fixture)", () => {
   });
 
   it("a no, its release, then a yes: the same row less the history word (revision 2 opens none)", async () => {
-    await run(planDeny(efs, w, on(2)));
-    await run(planUntag(efs, w, on(2)));
+    await run(planDeny(efs, w, on(2), single));
+    await run(planUntag(efs, w, on(2), single));
     expect(await yesExtra(2)).toEqual({
       real: rowDiff(K, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace"),
       e: rowDiff(E, "bindTagAfterNoLongNewPlace", "restoreTagLongNewPlace") - E.historyWordOpen,
@@ -155,16 +160,16 @@ describe("later statements priced by the list release's rows (fixture)", () => {
   });
 
   it("a restore that is the binding's 6th statement: the history word, in E only; as the 5th, nothing", async () => {
-    await run(planTag(efs, w, on(3))); // 1
-    await run(planDeny(efs, w, on(3))); // 2
-    await run(planTag(efs, w, on(3))); // 3: a restore
-    await run(planTag(efs, w, on(3, 7))); // 4: a number change
-    await run(planDeny(efs, w, on(3))); // 5: a mask
+    await run(planTag(efs, w, on(3), single)); // 1
+    await run(planDeny(efs, w, on(3), single)); // 2
+    await run(planTag(efs, w, on(3), single)); // 3: a restore
+    await run(planTag(efs, w, on(3, 7), single)); // 4: a number change
+    await run(planDeny(efs, w, on(3), single)); // 5: a mask
     expect(await yesExtra(3)).toEqual({ real: 0, e: E.historyWordOpen });
-    await run(planTag(efs, w, on(4))); // 1
-    await run(planDeny(efs, w, on(4))); // 2
-    await run(planTag(efs, w, on(4))); // 3
-    await run(planDeny(efs, w, on(4))); // 4
+    await run(planTag(efs, w, on(4), single)); // 1
+    await run(planDeny(efs, w, on(4), single)); // 2
+    await run(planTag(efs, w, on(4), single)); // 3
+    await run(planDeny(efs, w, on(4), single)); // 4
     expect(await yesExtra(4)).toEqual({ real: 0, e: 0 });
   });
 

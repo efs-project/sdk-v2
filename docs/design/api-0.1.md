@@ -533,11 +533,20 @@ export interface Reason {
   rpcGasCap?: bigint;   // on RPC_ERROR from a send: every endpoint that answered caps eth_estimateGas (--rpc.gascap,
                         // 50M by default) below what the part needs; the lowest cap seen. Add an uncapped endpoint.
   prompts?: { before: number; now: number }; // on RESPLIT: wallet approvals before the cut and now
+  prior?: {                                  // on PRIOR_PART_MOVED: the part not sent, the earlier part, the mark
+    index: number; part: number; parent: Hex; child: Hex; position: Hex; // 0-based parts; parent shows child
+    revision: bigint; found: { state: number; revision: bigint };       // the head that part wrote, and now
+  };
   parts?:                                    // on a planner's TOO_LARGE for maxParts: the limit and what it needs
     | { maxParts: number; partsNeeded: number }        // exact: the save was split; with that limit it plans that many
     | { maxParts: number; partsNeededAtLeast: number }; // a floor: a file's bytes alone are over, refused unsplit
   funds?: { gasLimit: bigint };   // on INSUFFICIENT_FUNDS for a single send: the limit the wallet must cover
   tip?: { suggested: bigint; ceiling: bigint; used: bigint }; // on TIP_OVER_CEILING: node's ask, ceiling, ceiling
+  unguarded?: { index?: number; planId?: Hex; positions: readonly Hex[]; off?: true };
+                                  // on UNGUARDED_HEADS: the part, its attempt and the positions read before the send
+                                  // but not in its guard; `off`: this writer adds no heads on this chain (no positions)
+  moved?: readonly Hex[];         // on STALE: positions of heads read before the send (Plan.reads, or a funds
+                                  // resend's stored guard) that changed since the plan, lowercase
   twin?: {                        // on ALREADY_ATTEMPTED for a held-back repeat: the open attempt that holds it
     planId: Hex;
     stage: "SUBMISSION_POSSIBLE" | "SUBMITTED" | "COMMITTED";
@@ -574,6 +583,7 @@ export type ReasonCode =
   | "BEHIND"                    // every endpoint behind the read floor or atLeast (floor, served)
   | "CHAIN_STALLED"             // NOT_SENT: no block since before the plan's deadline (stall: how long since the last)
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
+  | "PRIOR_PART_MOVED"          // a split save: a folder mark an earlier part wrote moved; this part not sent (prior)
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
@@ -584,6 +594,7 @@ export type ReasonCode =
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
+  | "UNGUARDED_HEADS"           // a notice, never a stop: a part sent with heads it relies on not in its guard (unguarded)
   | "EVERYONE_NOT_YET"          // UNKNOWN, never (this SDK): the Lens names everyone and this read doesn't yet (detail: the slice)
   | "UNFINISHED"                // UNKNOWN, transient: an all-authors list read stopped at the budget; read on from `next`
   | "CURSOR_REFUSED"            // UNKNOWN, after-replan: an everyone cursor failed its seal (changed, or another client's)
@@ -1425,6 +1436,7 @@ export interface Plan {
   effects: readonly Effect[];             // human-readable, for review and reconcile
   preconditions: readonly Precondition[]; // e.g. head revision at the basis
   basis: Basis;
+  reads?: readonly GuardHead[];           // heads its guard has no room for, read at the send (not in the digest)
 }
 export interface PlanSet {
   kind: "efs.planSet"; atomic: false; plans: readonly Plan[];
@@ -1466,8 +1478,9 @@ export type SendResult =
   | { kind: "efs.send"; status: "AMBIGUOUS"; planId: Hex; reason: Reason; notices?: readonly Reason[] }
                                   // lost response or timeout; notices: as on SUBMITTED, since it may still land
                                   // (sent again while it may: ALREADY_ATTEMPTED, with the journaled notices)
-  | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo }
-                                                                                   // the ledger refuses the plan (e.g. E_CAS)
+  | { kind: "efs.send"; status: "STALE"; planId: Hex; reasons: readonly string[]; revert?: RevertInfo; moved?: readonly Hex[] }
+                                                                                   // the ledger refuses the plan (e.g. E_CAS);
+                                  // moved: positions of plan.reads not the heads planned on, read before the estimate
   | { kind: "efs.send"; status: "BUSY"; planId: Hex; holder?: Hex };              // the lock is held (another tab)
 
 export interface ReconcileResult {
@@ -1581,8 +1594,11 @@ and the deployment's fee profile (`gasLimitOf`). A size refusal is NOT_SENT `OVE
     rules are safe under either.
   - **The planner's figures:** a plan carries them as `plan.plannedGas` `{ execution, total }` (from
     `PlanInput.gas` / `.total`, which every planner's parts set; `total − execution` is the state gas; not part of
-    the plan's id). A plan without them (`planActions` on bare actions) gets the estimate × 1.25 under the same
-    ceiling and is not refused for size: a node estimates only a limit that runs.
+    the plan's id). Beside them, `plan.reads` (from `PlanInput.reads`): heads the plan was decided from that its guard
+    has no room for, each `{ principal, position, expected, term }`; read at the send before the estimate, and a
+    changed one sends nothing (`STALE`, `moved`); not part of the id, checked for shape only (`RECORD_DAMAGED`). A
+    plan without gas figures (`planActions` on bare actions) gets the estimate × 1.25 under the same ceiling and is
+    not refused for size: a node estimates only a limit that runs.
   - **Funds:** the account must hold limit × maxFeePerGas up front. A large-state save asks for a limit well over
     2^24 (about 33M for the deep first tag), though only the gas used is paid.
   - **Fees a local account signs with:** twice the latest base fee plus the node's tip (`eth_maxPriorityFeePerGas`, 1
@@ -1885,12 +1901,17 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   cover the gas limit" at once while the save checks the ledger for its settle window; also WALLET_DISCONNECTED,
   WALLET_CHAIN_DISCONNECTED and RESPONSE_LOST, and only these: `WALLET_ANSWER_CODES`, an allow-list, so a new
   AMBIGUOUS code reports nothing until someone decides it should; `reason.code` is typed `WalletAnswerCode`),
-  `{ kind: "notice"; parts; reason }` once per save and code (for TIP_OVER_CEILING, and figures) on the writer, on the
+  `{ kind: "notice"; parts; reason }` once per save and code (UNGUARDED_HEADS: once per part and attempt; for
+  TIP_OVER_CEILING, and figures) on the writer, on the
   first part whose send came back SUBMITTED, or AMBIGUOUS (it may still land), with that notice (FIXED_FEE_CHANGED:
   the chain's base fee is not the one its deployment document states, above or below; the save went on at the chain's.
   Say "This network's fee changed. Writes still work; the app's network settings need updating."; wei figures only in
   `reason.detail`. TIP_OVER_CEILING: the node's tip was over the ceiling and the save offered the ceiling; show
-  `reason.detail`, figures in `reason.tip`), or `{ kind: "committed"; index }` as each part commits. Narrow on `kind`
+  `reason.detail`, figures in `reason.tip`; UNGUARDED_HEADS, told once the part is submitted, once per part and
+  attempt: heads it relies on, folder marks an earlier part wrote or levels its planner read, were read just before
+  the send but are not in its guard, for room, for another principal's grid, or because the part alone is over the
+  cap with them; `reason.unguarded` names the part, attempt and positions; with the writer's guard off on the chain,
+  told once per save with `unguarded.off`), or `{ kind: "committed"; index }` as each part commits. Narrow on `kind`
   for each: a handler written as "wallet-request, else a part index" must handle the new kind. It is advisory: not
   awaited, anything it throws is ignored, and a missed or extra event changes nothing. The returned
   `SequenceProgress`, the journal and reconcile stay the truth about what was sent.
@@ -2085,6 +2106,16 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   `pendingSequences` names the file after a reload ("readme.txt: Partially saved") and a client can hold new saves
   per file. Display and blocking data only: it never changes what resume sends. Saves started before it have none
   (hold account-wide for those).
+- **Folder marks in the effect:** any kind may carry `marks: { place, child }[]` (`FolderMarkTouch`): each folder mark
+  the save also writes, once (a cascade's releases riding a removal, a move, an untag or a "not this"; later the
+  walk's marks riding a save). A save that writes only marks (planNewFolder, planFolderMark) is `{ kind:
+  "folders.mark", marks }`; planRemoveMine's is `{ kind: "folders.removeMine", folder, entries: { place, role }[],
+  tags: { topic, thing }[], marks }`. A malformed mark makes the whole effect undefined (hold account-wide). A hold
+  keys a mark on (place, child): the head the statement writes.
+- **Two folder plan kinds:** the files folder plans (planCreateFolder, planMoveEntries, planRemoveEntries and the rest
+  in `@efs/sdk/files`) answer `kind: "efs.folderPlan"`; the folder-mark plans (planNewFolder, planFolderMark in
+  `@efs/sdk/tags`) answer `kind: "efs.folderMarkPlan"` in every status (PLANNED, REFUSED, TOO_LARGE, UNKNOWN), so the
+  two are told apart by kind, never by code.
 - **The other calls:** `pendingSequences()` lists open saves (the "2 of 5 saved — Continue" state).
   `reconcileSequence(id)` settles from the ledger and never prompts, so it is safe on every app start.
   `resume(id)` continues, and is the only sequence call that may prompt. `abandon(id)` stops offering to continue:
@@ -2387,6 +2418,11 @@ is never a filter that matches nothing, which a scan from the start would report
   back is `NOT_YET_DECIDABLE`. A target is never guessed.
 
 **Writes** (each `PLANNED { parts, review }` for `runSequence` | `REFUSED { refused }` | `TOO_LARGE` | `UNKNOWN`):
+- **The walk on save** (tags-0.1 §5.10): every planner that puts your entry in a shared path (create file or folder,
+  link, restore, a move's destination) also writes, in the same save, a folder mark of 0 at each level of the path's
+  chain you do not show yet, the root's included; its review says `walk`, `marks`, `hiddenAbove` and `unguarded`, and
+  every folder review says `stages` (partStage, one per part: the walk's own parts first when the save does not fit one
+  publication). `walk: false` in the options writes none.
 - `planCreateFile(efs, w, { folder, name, content, mediaType?, lens?, salt? })`: CREATE, the root revision (inline,
   or chunks under a descriptor; a declared type means a descriptor), the name record if new, BIND(HEAD), BIND(FOLDER).
 - `planCreateFolder(efs, w, { folder, name, lens?, salt? })`: PUBLISH(files-directory/1 (writer, salt)), the name
@@ -3114,7 +3150,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MediaTypeCheck` | type |  |
 | `MoveEntriesInput` | interface |  |
 | `MoveInput` | interface |  |
-| `MoveReview` | interface |  |
+| `MoveReview` | interface | A move's review: the walk is the destinations' (the source side's cascade is not this review's). |
 | `MoveReviewItem` | interface |  |
 | `ObjectOpen` | type |  |
 | `OpenedFile` | interface |  |
@@ -3197,6 +3233,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_SPLIT_DEPTH` | const | How many times a planned part may be re-split, at most (each level at least doubles its pieces). |
 | `memoryJournal` | function | In-memory journal with an in-process lock. |
 | `openJournal` | function | Open a journal without a writer: what an app shows after a reload, before the person reconnects ("Partially saved (2 of 5) — Continue"). |
+| `partStage` | function | The stage of a part from its effects; null when no effect says (a part an app planned by hand). |
 | `planPublication` | function | Plan one publication from its actions and bodies, without a wallet (what `writer.planActions` runs): limits checked, the nonce and acceptance profile read at a pinned basis, the calldata encoded. |
 | `publicationGas` | function | The planning estimate shown to people: the model plus intrinsic gas and the calldata of the encoded call (every byte priced as non-zero), plus the first-write surcharge when `firstWrite`. |
 | `reconcileAttempt` | function | Settle one journaled attempt from the ledger, by plan id, without a wallet (what `writer.reconcile` runs): COMMITTED, NOT_COMMITTED_PROVEN or UNKNOWN, with `final`. |
@@ -3218,6 +3255,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `EffectView` | interface | Stable codes for the client's message catalog. |
 | `EfsWriter` | interface |  |
 | `FloorModel` | interface | The kernel's floor, per schedule (gas/model.json profiles.<schedule>.floor). |
+| `FolderMarkTouch` | interface | One folder mark a save writes: the statement at `place` (the parent's path id) about `child` (the folder's). |
 | `GasConstants` | interface | One fee schedule's fitted constants (release.json gasModel.schedules[name]; generated as GAS_SCHEDULES). |
 | `GasLimit` | type |  |
 | `GasLimitInput` | interface |  |
@@ -3232,6 +3270,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `KernelQuote` | interface | The kernel's own quote of a publication's floor (LedgerIngress.indexFloor's four numbers). |
 | `LocalAccountLike` | interface | A viem LocalAccount satisfies this structurally; the SDK holds no private-key code. |
 | `PartGuardHead` | interface | A guarded head in a sequence part: a GuardHead and the index, in the part's actions, of the action it belongs to (the action that writes it, or the one it decided). |
+| `PartStage` | type | folders: only the walk's folder marks (and the path's registration they need), or a folder-mark write (planNewFolder, planFolderMark). register: only a shared path's registration (a tag or setting save's first part). content: a file's content records, before its finish. finish: the part that places the data (an entry, a tag, a setting), with whatever else it carries. |
 | `PartUnit` | interface | A run of a part's actions that must stay in one publication (a folder entry's actions, a topic's registration, one tag statement), with the effect that describes it. |
 | `Plan` | interface | Plain, journal-safe data. |
 | `PlanInput` | interface |  |
@@ -3269,6 +3308,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
+| `cascadeSteps` | function | The cascade's decisions over the levels of every start's chain (pure; the root is not a level). |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
@@ -3276,6 +3316,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
 | `fitText` | function | The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. |
+| `folderChain` | function | The author's marks along a place's chain and whether they have data there: the read behind the repair (§7.2). |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
@@ -3290,6 +3331,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
 | `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). |
+| `markStop` | function | The stop a head gives when it is not a yes of number 0 for its own place, or null when it is one. |
 | `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
@@ -3306,6 +3348,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
 | `planProperty` | function | Plan a property: your value for `key` on `subject` (any node: a place by its words, registered as needed; a home; a file, revision, folder or topic that exists), or with `remove` take yours back (RELEASE). |
+| `planRemoveMine` | function | Plan releasing everything of yours inside a folder, the folder's own mark last, then the cascade (§7.6). |
+| `planRepair` | function | The repair's write (§7.2, "the walk also repairs"): the walk for one place, alone. |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
@@ -3317,12 +3361,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `propertyAuthors` | function | Everyone who set one key on a subject (every author, not a Lens): UNSUPPORTED on every deployment of this release. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
 | `propertyOf` | function | One property of a subject under a Lens: the first Lens author who has spoken at (subject, key) decides; a yes is the value, a "no value here" (MASKED) is ABSENT_PROVEN with `blockedBy`. |
+| `publicationDelta` | function | The change one publication makes to the author's live counts, by place (the contracts' EfsFolders rule, the same arithmetic on both sides): over the publication's actions in order, at a named entry, a tag or a mark (FOLDER, TAG, CHILD_MARK) whose subject is the place: +1 for a BIND where the author's head is not a yes before it, -1 for an UNBIND or RELEASE where it is a yes, 0 for anything else (a re-bind of a yes, a change of number). "Before it" is the chain's head (`yesBefore`, from the heads the planner read), or what an earlier action of the same publication left there. data(X) = live(X) + delta(X) > 0. |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
 | `resolvePropertyKey` | function | Any key, in its lane, to its role id: MISUSE (with the refusal's code) when it has none. |
 | `ROOT_PLACE` | const | The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. |
 | `ROOT_PLACE_WORD` | const | The root's name: `/`, the place above every one-word path. |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
+| `statedMarks` | function | The mark positions a publication's own actions state: every BIND, UNBIND or RELEASE at the mark purpose. |
 | `strengthOf` | function | The action a number takes: a BIND with strength n (n ≥ 0) or an UNBIND with strength −1 − n. |
 | `SUBFOLDER` | const | The purpose of a sub-folder mark: `BIND(SUBFOLDER, parent place, role = child place → child place)`. |
 | `SUBFOLDER_WORD` | const | The sub-folder purpose's word: the working word, which James confirms. |
@@ -3354,11 +3400,18 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AuthorityRole` | type | The roles a config read checks on chain. |
 | `BroaderInput` | interface |  |
 | `BroaderResult` | type |  |
+| `CascadeLevel` | interface | One level the cascade may visit: the place X, its parent, the author's counts at X, their head at (parent, X). |
+| `CascadeOwn` | interface | What this publication itself does, which the counts read before it do not yet show. |
+| `CascadeReview` | interface | What the cascade does in a publication (folder-marks.md §7.5), for the review. - `releases`: the author's walk marks taken back, deepest first, each `before: 0`, `after: null` (shown in the parent no more for this author, unless another Lens author marks it). - `stops`: every level the cascade reached and did not release, and why. |
+| `CascadeSteps` | interface | The pure result: the levels whose marks are released (deepest first), every stop, and the places a later step starts from (`continues`: reached past `maxReleases`, not examined; empty when the cascade ended by its own rule). |
+| `CascadeStop` | interface | A level where the cascade stopped, for the review. |
+| `CascadeStopWhy` | type | Why the cascade stopped at a level it reached and did not release. - ROOT: it reached the root (nothing above). - DATA: the author still has data at the place (named entries, tags or marks), counting what this publication adds and takes away there (`publicationDelta`): a move's destination, a tag or a walk mark in the same publication. - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or below what this publication takes away there): treated as data. - STATED: this publication itself states the author's mark of the place (a BIND, UNBIND or RELEASE at (CHILD_MARK, parent, place) among its own actions): the head on the chain is not the one a release would meet. - PINNED: the author's mark there has bit 0 set (made on purpose): only their own act removes it. - OTHER_NUMBER: a yes with a number other than 0 and bit 0 clear (a client that knows another bit). - HIDDEN: the author says "not this" there. |
 | `ConfigAuthorities` | interface | Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked in that order whatever the object's key order. |
 | `ConfigBlock` | type | A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an unbind of their own value), that ended the read. |
 | `ConfigOpts` | interface |  |
 | `ConfigResult` | type |  |
 | `ConfigSource` | interface | Where a setting was found: the place and its id, the author who stated it, and what it points at. |
+| `CountDelta` | interface | The change a publication makes to the author's live counts at a place: signed, per list (publicationDelta). |
 | `CountResult` | type |  |
 | `Decider` | type | Who decided a row: a Lens author (with their index and number), or the public tier (someone says yes). |
 | `FiledRow` | interface | One place a thing is filed at (tagsOf): the row of `everyone` with no Lens, rows nobody says yes to included. |
@@ -3369,9 +3422,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FileNamesResult` | type |  |
 | `FittedText` | interface | What fitText kept: the prefix, its UTF-8 size, and whether anything was removed. |
 | `FolderAct` | type |  |
+| `FolderChainLevel` | interface | The author's own mark of one level of the chain, as subFolders' `mine` names it. |
+| `FolderChainOpts` | interface |  |
+| `FolderChainResult` | type |  |
 | `FolderInput` | interface |  |
 | `FolderMarkReview` | interface |  |
 | `FolderPlanResult` | type |  |
+| `FolderRepairPlanResult` | type |  |
+| `FolderRepairReview` | interface | What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts; or, where you have no data at the place, the cascade that takes back your walk marks of the empty levels above it (`cascade`, `walk: "NONE"`, no `marks`). |
 | `FolderReview` | interface |  |
 | `GrammarCheck` | type |  |
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |
@@ -3421,6 +3479,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PropertyValueRead` | type | A value as read: the target's kind decides it; a record is read back and checked against its id. |
 | `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
+| `RemoveMineInput` | interface |  |
+| `RemoveMineKept` | type | Why a place keeps your mark (and so does every level up to the folder, whose own mark then stays too). |
+| `RemoveMinePlace` | interface | One place inside the folder (the folder itself included), with what this plan releases of yours there. |
+| `RemoveMinePlanResult` | type |  |
+| `RemoveMineReview` | interface |  |
+| `RepairInput` | interface | The repair's write: the place's path, and `after`, the review of the step this one follows (a client looping planRepair passes the last one it sent). |
 | `ResolvedPropertyKey` | type | A key resolved to its role id, with what the lane knows of it. |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
@@ -3460,7 +3524,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TextsPage` | type |  |
 | `TextTagInput` | interface |  |
 | `TextTagPlanResult` | type |  |
-| `TextTagReview` | interface |  |
+| `TextTagReview` | interface | planTextTag's review: planTag's walk on save (tags-0.1 §5.10) is the same save's, so its walk fields (`walk`, `marks`, `hiddenAbove`, `unguarded`) and `stages` are planTag's, as they are. |
 | `ThingKind` | type | What a row's thing is, at the page's block. |
 | `ThingTagRow` | interface | One place the thing is in, as the Lens decided it. |
 | `ThingTagsPage` | type |  |
@@ -3479,6 +3543,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `UnreadableText` | type | Why a listed text could not be shown. |
 | `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
+| `WalkLevelRef` | interface | A level the walk names to the caller: the child's words and id. |
+| `WalkReview` | interface | The walk's part of a write planner's review (the same shape as planNewFolder's `marks` and `hiddenAbove`). |
+| `WalkState` | type | What a write planner's walk did, in its review. |
 | `WordSynonyms` | interface |  |
 
 #### `@efs/sdk/records`

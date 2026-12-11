@@ -43,6 +43,7 @@ import {
   guardOver,
   type PartGuardHead,
 } from "./guard.js";
+import { type PlaceLink, priorGas, priorMarks, reservedHeads } from "./prior.js";
 import type { ActionData } from "./types.js";
 
 /** The per-level terms a first TAG statement pays at each proper ancestor of its topic (tagLists). */
@@ -434,6 +435,12 @@ export interface PlannedAction {
    * guards exactly its own actions' heads.
    */
   guard?: readonly GuardHead[];
+  /**
+   * Heads this action was decided from that its publication's read set had no room to guard (capDecisions, the
+   * cascade's stops): each with the snapshot the planner computed, read just before the send (Plan.reads) and the
+   * send refused unsent (STALE) when one changed. A split keeps them with the action.
+   */
+  reads?: readonly GuardHead[];
 }
 
 export interface BatchLimits {
@@ -482,6 +489,13 @@ export interface SplitPart {
   rule: RuleGas;
   /** With `model.total` (amsterdam): the whole gas shown the same way, which the block must also hold. */
   total?: number;
+  /**
+   * The read-set heads this part will add at its send for the marks earlier parts of the save wrote (actions/prior.ts),
+   * priced into `gas` and `total` as stand-ins (reservePriorHeads). Absent: none.
+   */
+  priorHeads?: number;
+  /** @internal What reservePriorHeads added to `gas` and `total`, so a second pass replaces it. */
+  priorAdded?: { gas: number; total: number };
 }
 
 /**
@@ -490,12 +504,63 @@ export interface SplitPart {
  * sequence part (`SequencePartInput.gas`) so packBatches never re-prices a part from its bare actions. The floor's
  * extra is added to both, so `total − gas` is exactly the part's state gas (the send's gas limit relies on it).
  */
-export function batchGasOf(p: SplitPart): { gas: number; total?: number } {
+export function batchGasOf(p: SplitPart): { gas: number; total?: number; priorHeads?: number } {
   const extra = Math.max(p.rule.E, p.rule.V) - p.rule.E;
   return {
     gas: p.gas + extra,
     ...(p.total !== undefined ? { total: p.total + extra } : {}),
+    ...(p.priorHeads ? { priorHeads: p.priorHeads } : {}),
   };
+}
+
+/**
+ * Price into each part the heads it will add at its send for the marks earlier parts of the same save wrote
+ * (actions/prior.ts priorMarks, every earlier part taken as landed): as many stand-in heads as the read set has room for
+ * beside the heads the part writes (the earlier parts' marks come before its decision heads), each priced as a head
+ * read. The shown gas (and so the review's per-part gas, its fees and packBatches) includes them; the send replaces the
+ * stand-ins with the heads it reads. Idempotent: a second pass over the same parts (splitWalkFirst's whole save)
+ * replaces the first's.
+ */
+export function reservePriorHeads(
+  parts: SplitPart[],
+  o: SplitOptions,
+  levels: readonly PlaceLink[] = [],
+): SplitPart[] {
+  const m = o.model;
+  const terms = m.guard;
+  const room = Math.min(
+    o.limits.maxReadSetPositions ?? GAS_PLANNING.limits.maxReadSetPositions,
+    o.limits.maxReadCount ?? GAS_PLANNING.limits.maxReadCount,
+  );
+  const bare = parts.map((p) => ({ actions: p.actions.map((a) => a.action) }));
+  return parts.map((p, i) => {
+    const out: SplitPart = { ...p };
+    if (out.priorAdded) {
+      out.gas -= out.priorAdded.gas;
+      if (out.total !== undefined) out.total -= out.priorAdded.total;
+      delete out.priorAdded;
+      delete out.priorHeads;
+    }
+    if (!terms) return out;
+    const { guarded } = priorMarks(bare, i, { assumeCommitted: true, levels });
+    if (guarded.length === 0) return out;
+    const own: PartGuardHead[] = guardHeadsOf(p.actions).map((h) => ({ ...h, action: 0 }));
+    const writes = new Set(
+      own.filter((h) => h.term === "written" || h.term === "writtenUnread").map((h) => h.position),
+    );
+    const n = Math.min(guarded.length, Math.max(0, room - writes.size));
+    if (n === 0) return out;
+    const gas = Math.ceil(priorGas(terms, own, 0, [...own, ...reservedHeads(own, n)]));
+    const total =
+      out.total !== undefined
+        ? Math.ceil(priorGas((m.total ?? m).guard, own, 0, [...own, ...reservedHeads(own, n)]))
+        : 0;
+    out.gas += gas;
+    if (out.total !== undefined) out.total += total;
+    out.priorHeads = n;
+    out.priorAdded = { gas, total };
+    return out;
+  });
 }
 
 export type SplitResult =
@@ -1038,7 +1103,7 @@ export function splitPublications(actions: readonly PlannedAction[], o: SplitOpt
     current.push(...u.list);
   }
   if (current.length) parts.push(partOf(current, parts.length === 0));
-  return { ok: true, parts, budget };
+  return { ok: true, parts: reservePriorHeads(parts, o), budget };
 }
 
 /** A part as a sequence keeps it: its actions and their bodies, and the planner's own batching estimate. */

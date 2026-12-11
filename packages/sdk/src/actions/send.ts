@@ -28,6 +28,7 @@ import {
   storedNotices,
 } from "./journal.js";
 import { actionsHash, checkPlan } from "./plan.js";
+import { mergeReads, readsMoved, readsReasons } from "./reads.js";
 import { noteReceipt, readReceiptsAt } from "./receipt.js";
 import { scheduleCheck } from "./schedule.js";
 import { txGasCapOf } from "./split.js";
@@ -1112,6 +1113,29 @@ export async function sendPlan(
       const expired = await expiryRefusal(efs, plan.deadline, o);
       if (expired)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: expired };
+      // The heads it was decided from that its guard has no room for are read before the estimate (a resend after a
+      // funds refusal reads exactly the stored plan's): one that changed sends nothing (STALE, naming it). Before the
+      // estimate, so the refusal names the head even where the move also made the plan stale another way (a stored
+      // plan's nonce, after the account's own write moved it). With an attempt already recorded for this plan id, the
+      // stored plan's reads too (the id does not cover them): a plan handed in without them still reads what the
+      // stored one relies on. After the nonce rule: that one is decided from the journal (it reads only when the
+      // journal holds another attempt of this nonce) and refuses whatever the heads say, so it goes first. The two
+      // reads stay separate requests: both are rare, and they read differently (receipts and the latest block there,
+      // calls pinned to a verified block here). sendPlansAsBatch keeps the same order.
+      const toRead = mergeReads(plan.reads, prior?.plan.reads);
+      if (toRead.length) {
+        const reads = await readsMoved(efs, toRead, o);
+        if (!reads.ok)
+          return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: reads.reason };
+        if (reads.moved.length)
+          return {
+            kind: "efs.send",
+            status: "STALE",
+            planId: plan.id,
+            reasons: readsReasons(reads.moved),
+            moved: reads.moved,
+          };
+      }
       const est = await estimate(efs, plan, o);
       if ("revert" in est) {
         guardBuiltWrong(plan, est.revert);

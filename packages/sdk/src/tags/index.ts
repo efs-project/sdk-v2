@@ -7,7 +7,10 @@
  * give (labelOf, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
  * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
- * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
+ * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers. The cascade (cascadeSteps):
+ * the removal planners release the author's walk marks of folders they leave empty, in the same publication.
+ * planRemoveMine: release everything of the author's inside a folder, its own mark last. folderChain: the repair's
+ * read; planRepair: its write (the walk for one place).
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
  * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext); textsOf reads texts by their
  * record ids (no Lens filters them); fitText cuts a text to a byte budget between grapheme clusters, for display and
@@ -17,6 +20,16 @@
 
 export type { TagAt, TagAtOpts } from "./at.js";
 export { tagAt } from "./at.js";
+export type {
+  CascadeLevel,
+  CascadeOwn,
+  CascadeReview,
+  CascadeSteps,
+  CascadeStop,
+  CascadeStopWhy,
+  CountDelta,
+} from "./cascade.js";
+export { cascadeSteps, markStop, publicationDelta, statedMarks } from "./cascade.js";
 export type {
   AuthorityRole,
   ConfigAuthorities,
@@ -159,6 +172,23 @@ export {
   wordPage,
 } from "./read.js";
 export type {
+  RemoveMineInput,
+  RemoveMineKept,
+  RemoveMinePlace,
+  RemoveMinePlanResult,
+  RemoveMineReview,
+} from "./removemine.js";
+export { planRemoveMine } from "./removemine.js";
+export type {
+  FolderChainLevel,
+  FolderChainOpts,
+  FolderChainResult,
+  FolderRepairPlanResult,
+  FolderRepairReview,
+  RepairInput,
+} from "./repair.js";
+export { folderChain, planRepair } from "./repair.js";
+export type {
   BroaderInput,
   LabelInput,
   PropertyInput,
@@ -258,3 +288,4 @@ export {
   untagAction,
   wordPageId,
 } from "./topics.js";
+export type { WalkLevelRef, WalkReview, WalkState } from "./walk.js";

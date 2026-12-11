@@ -8,6 +8,7 @@ import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { headSnapshotHash } from "../../src/actions/guard.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
@@ -102,7 +103,25 @@ beforeAll(async () => {
 describe("planNewFolder (fixture)", () => {
   it("registers the path, walks the levels above top down with 0, and pins the folder last", async () => {
     const path = ["mkone", "mktwo", "mkthree"];
+    // Too many publications for the caller's limit: TOO_LARGE, of the folder-mark plan's own kind.
+    expect(await planNewFolder(efs, wk, { path }, { maxParts: 0 })).toMatchObject({
+      kind: "efs.folderMarkPlan",
+      status: "TOO_LARGE",
+    });
     const p = planned(await planNewFolder(efs, wk, { path }));
+    expect(p.kind).toBe("efs.folderMarkPlan");
+    // The save's effect (what a save hold keys on) names each mark it writes: the walk's two and the pin.
+    expect(sequenceEffect(p.parts)).toEqual({
+      kind: "folders.mark",
+      marks: [
+        [[], ["mkone"]],
+        [["mkone"], ["mkone", "mktwo"]],
+        [["mkone", "mktwo"], path],
+      ].map(([a, b]) => ({
+        place: id(a as string[]).toLowerCase(),
+        child: id(b as string[]).toLowerCase(),
+      })),
+    });
     expect(p.review).toMatchObject({
       act: "newFolder",
       folder: { words: path, id: id(path) },
@@ -141,6 +160,7 @@ describe("planNewFolder (fixture)", () => {
     });
     // Nothing left to write.
     expect(await planNewFolder(efs, wk, { path })).toMatchObject({
+      kind: "efs.folderMarkPlan",
       status: "REFUSED",
       code: "UNCHANGED",
     });
@@ -247,10 +267,14 @@ describe("planNewFolder (fixture)", () => {
 });
 
 describe("planFolderMark (fixture)", () => {
-  it("unmark: an empty pinned folder is released; the cascade is not run", async () => {
+  it("unmark: an empty pinned folder is released; the cascade from the root has nowhere to go", async () => {
     await run(wk, planNewFolder(efs, wk, { path: ["mkempty"] }));
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkempty"], act: "unmark" }));
-    expect(r).toMatchObject({ dataInside: false, cascade: "not run", unpin: "RELEASED" });
+    expect(r).toMatchObject({
+      dataInside: false,
+      unpin: "RELEASED",
+      cascade: { releases: [], stops: [{ words: [], why: "ROOT" }] },
+    });
     expect(r.marks).toMatchObject([{ before: 1, after: null, first: false }]);
     expect((await shown([])).has("mkempty")).toBe(false);
     // Nothing of yours left to unmark.
@@ -260,16 +284,23 @@ describe("planFolderMark (fixture)", () => {
     });
   });
 
-  it("unmark: a pinned folder with data inside stays, as a mark of 0; then there is nothing to change", async () => {
+  it("unmark: a pinned folder with data inside stays, as a mark of 0; then it can't go while the data is there", async () => {
     // mkone/mktwo is pinned and holds kim's mark of mkthree.
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkone", "mktwo"], act: "unmark" }));
     expect(r).toMatchObject({ dataInside: true, unpin: "KEPT_DATA_INSIDE" });
     expect(r.cascade).toBeUndefined();
     expect(r.marks).toMatchObject([{ before: 1, after: 0 }]);
     expect((await shown(["mkone"])).get("mktwo")).toMatchObject({ number: 0, pinned: false });
+    // The mark of 0 is all that shows kim's data there (the contracts refuse E_FOLDERS_HAS_DATA): HAS_DATA, naming
+    // the place; Hide is the way to stop showing a full folder.
     expect(
       await planFolderMark(efs, wk, { path: ["mkone", "mktwo"], act: "unmark" }),
-    ).toMatchObject({ status: "REFUSED", code: "UNCHANGED" });
+    ).toMatchObject({
+      status: "REFUSED",
+      code: "HAS_DATA",
+      place: { words: ["mkone", "mktwo"], id: pathId(t, ["mkone", "mktwo"]).toLowerCase() },
+    });
+    expect((await shown(["mkone"])).get("mktwo")).toMatchObject({ number: 0, pinned: false });
   });
 
   it("unmark: a tag inside counts as data (the one switch): the mark stays as 0", async () => {
@@ -349,6 +380,7 @@ describe("folder-mark writers: an endpoint that lies (fixture)", () => {
       journal: memoryJournal(),
     });
     expect(await planNewFolder(e, w, { path: ["mkone"] })).toMatchObject({
+      kind: "efs.folderMarkPlan",
       status: "UNKNOWN",
       reason: { detail: "a mark head in a state this SDK does not know (4)" },
     });

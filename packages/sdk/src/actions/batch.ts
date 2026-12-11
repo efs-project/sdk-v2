@@ -9,6 +9,7 @@ import { EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.j
 import type { Hex } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import { planGasLimit } from "./gaslimit.js";
+import type { GuardHead } from "./guard.js";
 import {
   type AttemptRecord,
   type AttemptStage,
@@ -18,6 +19,7 @@ import {
   lockKey,
 } from "./journal.js";
 import { checkPlan } from "./plan.js";
+import { mergeReads, readsMoved, readsReasons } from "./reads.js";
 import { scheduleCheck } from "./schedule.js";
 import {
   classifyWalletError,
@@ -42,7 +44,14 @@ export type BatchSendResult =
   | { kind: "efs.sendBatch"; status: "SUBMITTED"; batchId: string; atomic: boolean }
   /** `walletCode`: the wallet's EIP-1193 / EIP-5792 error code, when the wallet itself answered with an error. */
   | { kind: "efs.sendBatch"; status: "NOT_SENT" | "AMBIGUOUS"; reason: Reason; walletCode?: number }
-  | { kind: "efs.sendBatch"; status: "STALE"; reasons: readonly string[]; revert?: RevertInfo }
+  | {
+      kind: "efs.sendBatch";
+      status: "STALE";
+      reasons: readonly string[];
+      revert?: RevertInfo;
+      /** Positions of the parts' reads (Plan.reads) that changed, read just before the request. */
+      moved?: readonly Hex[];
+    }
   | { kind: "efs.sendBatch"; status: "BUSY" };
 
 const stamp = (r: AttemptRecord, stage: AttemptStage, detail?: string): AttemptRecord => ({
@@ -145,6 +154,19 @@ export async function sendPlansAsBatch(
         const earliest = plans.reduce((m, p) => (p.deadline < m ? p.deadline : m), first.deadline);
         const expired = await expiryRefusal(efs, earliest, o);
         if (expired) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: expired };
+        // Every part's reads (Plan.reads), before the estimate as a single send reads them: one that changed sends nothing.
+        const heads = plans.reduce<GuardHead[]>((all, p) => mergeReads(all, p.reads), []);
+        if (heads.length) {
+          const reads = await readsMoved(efs, heads, o);
+          if (!reads.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: reads.reason };
+          if (reads.moved.length)
+            return {
+              kind: "efs.sendBatch",
+              status: "STALE",
+              reasons: readsReasons(reads.moved),
+              moved: reads.moved,
+            };
+        }
         // Only the first part can be simulated now: later parts need the earlier nonces used first. The split
         // planned every part under the gas budget.
         const est = await estimate(efs, first, o);

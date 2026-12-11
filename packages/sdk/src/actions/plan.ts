@@ -10,7 +10,15 @@ import { type CallOpts, EfsFault, reason } from "../core/errors.js";
 import { type Address, type Hex, isAddress, lower, quantityOf } from "../core/hex.js";
 import { ingressAbi, ledgerAbi } from "../generated/abis.js";
 import { keyPrincipal, nativeIntentDigest } from "../protocol/keys.js";
-import { EMPTY_GUARD, encodeGuard, guardGrid, guardOver, type PartGuardHead } from "./guard.js";
+import {
+  EMPTY_GUARD,
+  encodeGuard,
+  type GuardHead,
+  guardGrid,
+  guardOver,
+  type PartGuardHead,
+} from "./guard.js";
+import { mergeReads, wellFormedRead } from "./reads.js";
 import { scheduleCheck } from "./schedule.js";
 import type { ActionData, EffectView, Plan, PlanResult } from "./types.js";
 
@@ -60,6 +68,12 @@ export interface PlanInput {
    * app passing its own owns the expected values: the SDK checks only the grid and the limits. Absent or empty: none.
    */
   guard?: readonly PartGuardHead[];
+  /**
+   * Heads the publication was decided from that its guard has no room for, each with the snapshot the planner
+   * computed: read at the latest block just before the send (sendPlan, sendPlansAsBatch), and nothing sent (STALE,
+   * with `moved`) when one changed. Kept on the plan (Plan.reads), not signed. Absent or empty: none.
+   */
+  reads?: readonly GuardHead[];
 }
 
 /**
@@ -83,6 +97,9 @@ export function checkPlan(efs: Efs, plan: Plan): void {
   if (ZERO.test(plan.executionSet) || ZERO.test(plan.acceptanceProfile))
     wrong.push("an unbound expectation (0)");
   if (plan.actions.length !== plan.bodies.length) wrong.push("bodies");
+  // a stored plan's reads are words (never signed, so checked for shape only: a damaged one is RECORD_DAMAGED)
+  if (plan.reads !== undefined && (!Array.isArray(plan.reads) || !plan.reads.every(wellFormedRead)))
+    wrong.push("reads");
   try {
     const ctx = {
       nonce: plan.nonce,
@@ -120,6 +137,14 @@ export function checkPlan(efs: Efs, plan: Plan): void {
     );
 }
 
+/** A read as a plan keeps it: the principal, position and planned snapshot, lowercase, and its term. */
+const readOf = (h: GuardHead): GuardHead => ({
+  principal: lower(h.principal) as GuardHead["principal"],
+  position: lower(h.position),
+  expected: lower(h.expected),
+  term: h.term,
+});
+
 /**
  * Plan one publication from its actions and bodies, without a wallet (what `writer.planActions` runs): limits
  * checked, the nonce and acceptance profile read at a pinned basis, the calldata encoded. PLANNED, REFUSED or UNKNOWN.
@@ -141,6 +166,20 @@ export async function planPublication(
       kind: "efs.planResult",
       status: "REFUSED",
       reason: reason("INVALID", "never", "actions and bodies differ in length"),
+    };
+  // The reads are checked for shape here, where they are made, not first at the send.
+  if (
+    input.reads !== undefined &&
+    (!Array.isArray(input.reads) || !input.reads.every(wellFormedRead))
+  )
+    return {
+      kind: "efs.planResult",
+      status: "REFUSED",
+      reason: reason(
+        "INVALID",
+        "never",
+        "reads: each needs a principal, position and expected snapshot of 32 bytes",
+      ),
     };
   if (input.actions.length > d.limits.maxActionsPerPublication) {
     return {
@@ -392,6 +431,7 @@ export async function planPublication(
     ...(input.gas !== undefined && input.total !== undefined
       ? { plannedGas: { execution: input.gas, total: input.total } }
       : {}),
+    ...(input.reads?.length ? { reads: mergeReads([], input.reads.map(readOf)) } : {}),
   };
   return { kind: "efs.planResult", status: "PLANNED", plan };
 }
