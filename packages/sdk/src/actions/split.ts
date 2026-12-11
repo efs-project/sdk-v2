@@ -435,6 +435,12 @@ export interface PlannedAction {
    * guards exactly its own actions' heads.
    */
   guard?: readonly GuardHead[];
+  /**
+   * Heads this action was decided from that its publication's read set had no room to guard (capDecisions, the
+   * cascade's stops): each with the snapshot the planner computed, read just before the send (Plan.reads) and the
+   * send refused unsent (STALE) when one changed. A split keeps them with the action.
+   */
+  reads?: readonly GuardHead[];
 }
 
 export interface BatchLimits {

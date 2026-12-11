@@ -3,6 +3,7 @@ import type { Basis } from "../chain/pool.js";
 import type { Reason, RevertInfo } from "../core/errors.js";
 import type { Address, Hex, PrincipalId } from "../core/hex.js";
 import type { GasLimit } from "./gaslimit.js";
+import type { GuardHead } from "./guard.js";
 
 /** One ledger action (contracts src/interfaces/Actions.sol), as plain data. */
 export interface ActionData {
@@ -66,6 +67,11 @@ export interface Plan {
    * gas). Not part of the digest. On a reservoir profile the send's gas limit is never below them (gasLimitOf).
    */
   plannedGas?: { execution: number; total: number };
+  /**
+   * Heads it was decided from that its guard has no room for (PlanInput.reads): read at the latest block just before
+   * every send, and nothing sent (STALE, `moved`) when one is not the head planned on. Not part of the digest.
+   */
+  reads?: readonly GuardHead[];
 }
 
 export type PlanSequenceResult =
@@ -151,6 +157,8 @@ export type SendResult =
       planId: Hex;
       reasons: readonly string[];
       revert?: RevertInfo;
+      /** Positions of the plan's reads (Plan.reads) that were not the heads planned on, read just before the send. */
+      moved?: readonly Hex[];
     }
   | { kind: "efs.send"; status: "BUSY"; planId: Hex };
 

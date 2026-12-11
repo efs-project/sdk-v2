@@ -38,6 +38,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   type Snapshot,
   snapshotChunk,
   writtenTerm,
@@ -826,7 +827,7 @@ async function plan(
     readSetRoom(d.limits) -
       new Set((statements[0]?.guard ?? []).map((g) => lower(g.position))).size,
   );
-  const data = carryDecisions(statements, 0, { decisions: capped.kept });
+  const data = carryDecisions(statements, 0, { decisions: capped.kept, reads: capped.dropped });
   // The cascade comes after the walk's decision heads join the statements, so the room it measures is the room left
   // beside what the group will really carry (its written heads' guards are already on).
   let cascade: CascadePlan | null = null;
@@ -964,12 +965,14 @@ async function plan(
     const lastUnit = units[units.length - 1];
     if (released.length && lastUnit) lastUnit.actions += released.length;
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       // The planner's own pricing (rows and per-level terms) is what an atomic batch is packed by.
       ...batchGasOf(part),
       ...(k === 0 && links.length ? { levels: links } : {}),

@@ -703,22 +703,37 @@ export function withCascade(
   const kept = [...want]
     .sort((a, b) => (depth.get(lower(b.position)) ?? 0) - (depth.get(lower(a.position)) ?? 0))
     .slice(0, Math.max(0, room.positions - named.size));
-  const withHeads = (heads: readonly GuardHead[]): PlannedAction[] => {
-    if (heads.length === 0) return body;
+  const withHeads = (
+    heads: readonly GuardHead[],
+    reads: readonly GuardHead[] = [],
+  ): PlannedAction[] => {
+    if (heads.length === 0 && reads.length === 0) return body;
     const out = [...body];
     const end = out[out.length - 1] as PlannedAction;
-    out[out.length - 1] = { ...end, guard: [...(end.guard ?? []), ...heads] };
+    out[out.length - 1] = {
+      ...end,
+      ...(heads.length ? { guard: [...(end.guard ?? []), ...heads] } : {}),
+      ...(reads.length ? { reads: [...(end.reads ?? []), ...reads] } : {}),
+    };
     return out;
   };
   while (kept.length && !fits(withHeads(kept))) kept.pop();
   const keep = new Set(kept);
-  const off = new Set(want.filter((g) => !keep.has(g)).map((g) => lower(g.position)));
+  // what has no room is read at the send instead (PlannedAction.reads), never left unchecked
+  const dropped = want.filter((g) => !keep.has(g));
+  const off = new Set(dropped.map((g) => lower(g.position)));
   const review: CascadeReview = {
     ...p.review,
     unguarded: [...p.review.unguarded, ...p.decided.filter((x) => off.has(lower(x.position)))],
   };
   return {
-    actions: [...last.slice(0, from), ...withHeads(want.filter((g) => keep.has(g)))],
+    actions: [
+      ...last.slice(0, from),
+      ...withHeads(
+        want.filter((g) => keep.has(g)),
+        dropped,
+      ),
+    ],
     review,
     plan: { ...p, review },
   };

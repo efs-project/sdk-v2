@@ -23,7 +23,7 @@ import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, isAddress, lower, type PrincipalId } from "../core/hex.js";
 import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
-import { guardingOf, partGuardOf } from "../files/guardheads.js";
+import { guardingOf, partGuardOf, partReadsOf } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
@@ -560,7 +560,10 @@ export async function planRepair(
     readSetRoom(d.limits) -
       new Set((walk.actions[last]?.guard ?? []).map((h) => lower(h.position))).size,
   );
-  const actions = carryDecisions(walk.actions, last, { decisions: capped.kept });
+  const actions = carryDecisions(walk.actions, last, {
+    decisions: capped.kept,
+    reads: capped.dropped,
+  });
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderRepairPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
@@ -599,6 +602,7 @@ export async function planRepair(
     const effects = part.actions.map((a) => walkMarkEffect(a, childWords, k + 1, total));
     const units: PartUnit[] = effects.map((effect) => ({ actions: 1, effect }));
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
@@ -606,6 +610,7 @@ export async function planRepair(
       units,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
       ...(k === 0 && links.length ? { levels: links } : {}),
     };
@@ -691,12 +696,14 @@ async function releasePlan(
       text: "Stop showing an empty folder",
     }));
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
     };
   });

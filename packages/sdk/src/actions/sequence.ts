@@ -33,8 +33,10 @@ import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "
 import {
   EMPTY_GUARD,
   encodeGuard,
+  type GuardHead,
   type GuardMode,
   guardingOn,
+  headSnapshotHash,
   type PartGuardHead,
 } from "./guard.js";
 import {
@@ -263,6 +265,11 @@ export type SequencePartInput = Omit<PlanInput, "account" | "nonce"> & {
    * save to the marks earlier parts wrote above it (SequencePart.levels).
    */
   levels?: readonly PlaceLink[];
+  /**
+   * Heads the part was decided from that its read set had no room to guard (PlannedAction.reads): each read just
+   * before the send, the part refused unsent (STALE) when one changed (Plan.reads).
+   */
+  reads?: readonly GuardHead[];
 };
 
 interface Deps {
@@ -314,6 +321,7 @@ export function partsHashOf(parts: readonly SequencePart[]): Hex {
           ...(p.guard ? { guard: p.guard } : {}),
           ...(p.priorHeads ? { priorHeads: p.priorHeads } : {}),
           ...(p.levels?.length ? { levels: p.levels } : {}),
+          ...(p.reads?.length ? { reads: p.reads } : {}),
         })),
       ),
     ),
@@ -1123,6 +1131,7 @@ export function sequenceOps(d: Deps) {
     i: number,
     o: CallOpts,
     bare = false,
+    stored?: readonly PartGuardHead[],
   ): Promise<
     | ({ ok: true } & Omit<Extract<PriorDecision, { ok: true }>, "ok">)
     | { ok: false; reason: Reason }
@@ -1147,20 +1156,18 @@ export function sequenceOps(d: Deps) {
         ok: false,
         reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
       };
-    const left = room.dropped.map((h) => lower(h.position) as Hex);
     const read = await onEndpoint(
       efs._internal.pool,
       async (s) => {
-        // One request: the marks' heads in chunks of limits.maxReadIds, and the left-out heads' snapshots in chunks
-        // headSnapshots takes (all the author's: priorRoom leaves out heads only from the author's own grid).
+        // One request: the marks' heads in chunks of limits.maxReadIds. (Heads the part's guard leaves out for room
+        // are read by the send itself, as Plan.reads, every time it is sent.)
         const chunks: PriorMark[][] = [];
         for (let k = 0; k < marks.length; k += dep.limits.maxReadIds)
           chunks.push(marks.slice(k, k + dep.limits.maxReadIds));
-        const per = Math.max(1, Math.min(dep.limits.maxReadSetPositions, dep.limits.maxReadCount));
-        const snaps: Hex[][] = [];
-        for (let k = 0; k < left.length; k += per) snaps.push(left.slice(k, k + per));
-        const outs = await callsAt(s, pin.basis.blockHash, [
-          ...chunks.map((c) => ({
+        const outs = await callsAt(
+          s,
+          pin.basis.blockHash,
+          chunks.map((c) => ({
             to: dep.readers.ledgerViews,
             data: encodeFunctionData({
               abi: ledgerViewsAbi,
@@ -1168,17 +1175,9 @@ export function sequenceOps(d: Deps) {
               args: [dep.ledger, c.map((m) => bindingKey(d.principal, m.position))],
             }),
           })),
-          ...snaps.map((c) => ({
-            to: dep.readers.ledgerViews,
-            data: encodeFunctionData({
-              abi: ledgerViewsAbi,
-              functionName: "headSnapshots",
-              args: [dep.ledger, [d.principal], c],
-            }),
-          })),
-        ]);
+        );
         const bad = outs.find((out) => !out?.ok);
-        if (bad || outs.length !== chunks.length + snaps.length)
+        if (bad || outs.length !== chunks.length)
           return {
             ok: false as const,
             retryElsewhere: true,
@@ -1188,16 +1187,6 @@ export function sequenceOps(d: Deps) {
                 : reason("RPC_UNAVAILABLE", "transient", "the heads of earlier parts' marks"),
           };
         try {
-          const snapshots: Hex[] = [];
-          snaps.forEach((c, k) => {
-            const [got] = decodeFunctionResult({
-              abi: ledgerViewsAbi,
-              functionName: "headSnapshots",
-              data: (outs[chunks.length + k] as { result: Hex }).result,
-            }) as unknown as [readonly Hex[]];
-            if (got.length !== c.length) throw new Error("one snapshot per head");
-            snapshots.push(...got.map((x) => lower(x) as Hex));
-          });
           const value: PriorHeadRead[] = [];
           chunks.forEach((c, k) => {
             const [hs] = decodeFunctionResult({
@@ -1223,7 +1212,7 @@ export function sequenceOps(d: Deps) {
                 target: lower(h.target),
               });
           });
-          return { ok: true as const, value: { heads: value, snapshots } };
+          return { ok: true as const, value };
         } catch {
           return {
             ok: false as const,
@@ -1239,23 +1228,7 @@ export function sequenceOps(d: Deps) {
       o,
     );
     if (!read.ok) return { ok: false, reason: read.reason };
-    const x = priorDecision({
-      me: d.principal,
-      all: marks,
-      heads: read.value.heads,
-      own,
-      room,
-      snapshots: read.value.snapshots,
-    });
-    if (!x.ok && "stale" in x)
-      return {
-        ok: false,
-        reason: reason(
-          "STALE",
-          "after-replan",
-          `part ${i + 1} was not sent: ${x.stale.length} head(s) its planner decided on, left out of its guard for room and read before the send, changed since it was planned (${x.stale.join(", ")})`,
-        ),
-      };
+    const x = priorDecision({ me: d.principal, all: marks, heads: read.value, own, room });
     if (!x.ok)
       return {
         ok: false,
@@ -1276,6 +1249,32 @@ export function sequenceOps(d: Deps) {
           },
         },
       };
+    // A resend of a stored plan (`stored`: the earlier parts' marks its guard holds, with their snapshots then): a
+    // mark that still shows its folder but is not the head the stored guard names (a pin since) would be refused by
+    // the kernel after the send, its fee spent. Refused here, unsent.
+    if (stored?.length) {
+      const now = new Map(
+        marks.map((m, k) => {
+          const h = read.value[k] as PriorHeadRead;
+          return [
+            m.position,
+            lower(headSnapshotHash(h.state, h.revision, h.admission, h.target)) as Hex,
+          ];
+        }),
+      );
+      const changed = stored
+        .filter((h) => now.get(lower(h.position)) !== lower(h.expected))
+        .map((h) => lower(h.position) as Hex);
+      if (changed.length)
+        return {
+          ok: false,
+          reason: reason(
+            "STALE",
+            "after-replan",
+            `part ${i + 1} was not sent again: ${changed.length} folder mark(s) of earlier parts its stored plan guards changed since it was planned (${changed.join(", ")}); the kernel would refuse it after the send`,
+          ),
+        };
+    }
     const { ok: _ok, ...rest } = x;
     return { ok: true, ...rest, unguarded: bare ? guarded.map((m) => m.position) : rest.unguarded };
   };
@@ -1355,7 +1354,10 @@ export function sequenceOps(d: Deps) {
         if (!attempt || !fundsResendable(attempt)) continue;
         // What this part relies on from earlier parts is read again first: a mark that no longer shows refuses it
         // unsent (the stored plan's guard still covers the rest).
-        const prior = await priorCheck(r, i, o);
+        // The stored plan's own reads (Plan.reads: what it left out, at the plan or for room) are read by sendPlan, exactly
+        // those and against their planned snapshots, whatever this writer's guard or document says now; here only the
+        // earlier parts' marks, and the snapshots its guard holds for them.
+        const prior = await priorCheck(r, i, o, false, part.priorGuard ?? []);
         if (!prior.ok) return progress(r, { mode: "sequential", reason: prior.reason });
         // The stored plan goes again only if it is this part's publication, the plan this part recorded (its deadline)
         // with this part's effects; sendPlan then re-derives its calldata.
@@ -1390,21 +1392,27 @@ export function sequenceOps(d: Deps) {
           (sent.status === "AMBIGUOUS" && sent.reason.code !== "ALREADY_ATTEMPTED");
         r = await reconcileParts(r, o, mayHaveSent ? settleMs : 0);
         committedSince(o, sentAt, r, "sequential");
-        // Not committed and not settled by a landed original: stop here, saying why (refused again, or not decided).
-        if (!(r.parts[i] as SequencePart).committed && sent.status !== "STALE")
+        // Not committed and not settled by a landed original: stop here, saying why (refused again, refused for a
+        // read that moved, or not decided).
+        if (
+          !(r.parts[i] as SequencePart).committed &&
+          (sent.status !== "STALE" || sent.moved?.length)
+        )
           return progress(r, {
             mode: "sequential",
             ...(sent.status === "AMBIGUOUS" || sent.status === "NOT_SENT"
               ? { reason: sent.reason }
-              : sent.status === "BUSY"
-                ? {
-                    reason: reason(
-                      "BUSY",
-                      "transient",
-                      "another submission for this account is in progress",
-                    ),
-                  }
-                : {}),
+              : sent.status === "STALE"
+                ? { reason: staleReason(sent) }
+                : sent.status === "BUSY"
+                  ? {
+                      reason: reason(
+                        "BUSY",
+                        "transient",
+                        "another submission for this account is in progress",
+                      ),
+                    }
+                  : {}),
           });
       }
     }
@@ -1684,6 +1692,7 @@ export function sequenceOps(d: Deps) {
             ...(p.guard?.length ? { guard: p.guard } : {}),
             ...(p.priorHeads ? { priorHeads: p.priorHeads } : {}),
             ...(p.levels?.length ? { levels: p.levels } : {}),
+            ...(p.reads?.length ? { reads: p.reads } : {}),
           })),
           state: "NOT_STARTED",
           history: [{ state: "NOT_STARTED", at: Date.now() }],
@@ -1826,6 +1835,8 @@ export function resplit(part: SequencePart, pieces: number): SequencePart[] | nu
       ...(part.deadlineSeconds !== undefined ? { deadlineSeconds: part.deadlineSeconds } : {}),
       ...(guard.length ? { guard } : {}),
       ...(i === 0 && part.levels?.length ? { levels: part.levels } : {}),
+      // every piece reads what the part read (which piece relies on which is not kept): more reads, never fewer
+      ...(part.reads?.length ? { reads: part.reads } : {}),
       splitDepth: (part.splitDepth ?? 0) + 1,
     });
     unit += take;
@@ -1906,6 +1917,7 @@ const partInput = (p: SequencePart): SequencePartInput => ({
   ...(p.gas !== undefined ? { gas: p.gas } : {}),
   ...(p.total !== undefined ? { total: p.total } : {}),
   ...(p.guard?.length ? { guard: p.guard } : {}),
+  ...(p.reads?.length ? { reads: p.reads } : {}),
 });
 
 /**
@@ -1923,13 +1935,20 @@ export function withPrior(
   const own = p.guard ?? [];
   const reserved = p.priorHeads ?? 0;
   if (reserved === 0 && sameHeads(guard, own)) return input;
+  // its own heads left out of `guard` for room are read at the send (Plan.reads), with those its planner left out
+  const sent = new Set(guard.map((h) => `${lower(h.principal)}:${lower(h.position)}`));
+  const left: GuardHead[] = own
+    .filter((h) => !sent.has(`${lower(h.principal)}:${lower(h.position)}`))
+    .map(({ action: _a, ...h }) => h);
+  const reads = [...(input.reads ?? []), ...left];
   const plan = gasPlanFor(d);
   const exec = plan.ok ? priorGas(plan.model.guard, own, reserved, guard) : 0;
   const all = plan.ok ? priorGas((plan.model.total ?? plan.model).guard, own, reserved, guard) : 0;
-  const { guard: _g, ...rest } = input;
+  const { guard: _g, reads: _r, ...rest } = input;
   return {
     ...rest,
     ...(guard.length ? { guard: [...guard] } : {}),
+    ...(reads.length ? { reads } : {}),
     ...(input.gas !== undefined ? { gas: Math.round(input.gas + exec) } : {}),
     ...(input.total !== undefined ? { total: Math.round(input.total + all) } : {}),
   };

@@ -207,6 +207,22 @@ export const guardHead = (
 export const partGuardOf = (actions: readonly PlannedAction[]): PartGuardHead[] =>
   actions.flatMap((a, action) => (a.guard ?? []).map((h) => ({ ...h, action })));
 
+/**
+ * The heads a publication's actions were decided from that its guard has no room for (PlannedAction.reads), each
+ * once: read just before the send (Plan.reads), never left unchecked.
+ */
+export const partReadsOf = (actions: readonly PlannedAction[]): GuardHead[] => {
+  const seen = new Set<string>();
+  return actions.flatMap((a) =>
+    (a.reads ?? []).filter((h) => {
+      const k = `${lower(h.principal)}:${lower(h.position)}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    }),
+  );
+};
+
 /** Whether this writer's plans are guarded (WriterConfig.guard on this deployment), or why it can't plan. */
 export const guardingOf = (
   efs: Efs,

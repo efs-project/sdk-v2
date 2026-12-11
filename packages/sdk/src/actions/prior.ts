@@ -8,16 +8,24 @@
 // earlier parts wrote that this part relies on: the ones on the chain above a place the part writes at (its entries'
 // folders, its tags' topics, its own marks' parents). One that no longer shows its folder (not BOUND, or naming another
 // child) refuses the part unsent (PRIOR_PART_MOVED); the rest stand, and some join the part's read-set guard with the
-// snapshot just read, so the kernel also refuses a move between that read and admission.
+// snapshot just read, so the kernel also refuses a move between that read and admission. The climb goes by the save's
+// path links (SequencePart.levels), past levels that stood before the save. With the writer's guard off, only these
+// marks are read before each send: levels that stood before the save are then neither guarded nor read.
+//
+// The rule every head a part relies on and does not write follows: guarded, or read just before the send (Plan.reads,
+// sendPlan) with the part refused unsent if it moved. Heads left out of the guard for room, at the plan or at the
+// send, are those reads.
 //
 // Which ones the kernel guard needs: the deepest mark EACH earlier part wrote on each chain (one head per earlier part
-// that marked, never one per level). A tidy-up releases a folder's mark only where the author has no data, and a mark
-// below counts as data at the level above (the cascade, remove-mine, Unpin and the repair all count it; the contracts'
-// folder library refuses E_FOLDERS_HAS_DATA), so it releases bottom-up from the deepest mark it saw. A repair planned after part k
-// landed saw part k's deepest mark as the bottom of what it releases: any release it makes moves that head first,
-// whatever later parts wrote below it (its count is stale, but its first release is part k's deepest). So a guard on
-// each earlier part's deepest mark catches every such release; the deepest of the last part alone does not (a repair
-// planned between two walk parts releases the first part's marks while the second's stand).
+// that marked, never one per level, on one chain; a chain broken by a level that stood before the save counts as two
+// chains below and above it, so with such a gap an earlier part may give a head for each: safe, and it costs room). A
+// tidy-up releases a folder's mark only where the author has no data, and a mark below counts as data at the level
+// above (the cascade, remove-mine, Unpin and the repair all count it; the contracts' folder library refuses
+// E_FOLDERS_HAS_DATA), so it releases bottom-up from the deepest mark it saw. A repair planned after part k landed saw
+// part k's deepest mark as the bottom of what it releases: any release it makes moves that head first, whatever later
+// parts wrote below it (its count is stale, but its first release is part k's deepest). So a guard on each earlier
+// part's deepest mark catches every such release; the deepest of the last part alone does not (a repair planned between
+// two walk parts releases the first part's marks while the second's stand).
 import { keccak256 } from "viem";
 import type { Hex, PrincipalId } from "../core/hex.js";
 import { lower, ZERO_WORD } from "../core/hex.js";
@@ -77,7 +85,8 @@ const isMark = (a: ActionData): boolean => lower(a.purpose) === lower(MARK_PURPO
  * position and none the save itself took back since, those on the chain above a place this part writes at (its
  * actions' subjects: an entry's folder, a tag's topic, its own marks' parents), never one at a position it writes
  * itself. `all`: each is read at the send, latest part first. `guarded`: the deepest of each earlier part on each chain
- * (one per earlier part that marked), the ones the kernel guard carries, latest part first. Both empty when the part
+ * (one per earlier part that marked; more where a level that stood before the save splits its marks, one each side),
+ * the ones the kernel guard carries, latest part first. Both empty when the part
  * relies on none: no read is made then.
  */
 export function priorMarks(
@@ -215,15 +224,13 @@ export function priorRoom(x: {
 export type PriorDecision =
   /** An earlier part's mark no longer shows its folder. */
   | { ok: false; moved: PriorMark; head: PriorHeadRead }
-  /** A decision head left out of the guard is not the head the part was planned on (positions). */
-  | { ok: false; stale: Hex[] }
   | {
       ok: true;
       /** The guard the part is sent with: its own heads (less any dropped), then the earlier parts' marks. */
       guard: PartGuardHead[];
       /** The heads added for earlier parts' marks. */
       prior: PartGuardHead[];
-      /** Positions of the part's own decision heads left out for room (read at the send). */
+      /** Positions of the part's own decision heads left out for room (read by the send: Plan.reads). */
       dropped: Hex[];
       /** Positions of earlier parts' marks the kernel guard does not carry (read at the send). */
       unguarded: Hex[];
@@ -232,11 +239,10 @@ export type PriorDecision =
     };
 
 /**
- * What the part is sent with, from the reads at its send: `heads`, the heads of `all` in that order; `snapshots`, the
- * snapshot of each of `room.dropped` in that order. Refused when an earlier part's mark no longer shows its folder, or
- * when a decision head left out of the guard is not the one the part was planned on (every head left out of the guard
- * is read, so nothing it relies on goes unchecked up to the send); else the kept marks join the guard with the
- * snapshot just read.
+ * What the part is sent with, from the read at its send: `heads`, the heads of `all` in that order. Refused when an
+ * earlier part's mark no longer shows its folder; else the kept marks join the guard with the snapshot just read. The
+ * part's own decision heads left out for room (`room.dropped`) are not read here: the send reads them, with every head
+ * its planner left out (Plan.reads), just before anything is signed, so nothing it relies on goes unchecked.
  */
 export function priorDecision(x: {
   me: PrincipalId;
@@ -244,15 +250,10 @@ export function priorDecision(x: {
   heads: readonly PriorHeadRead[];
   own: readonly PartGuardHead[];
   room: PriorRoom;
-  snapshots: readonly Hex[];
 }): PriorDecision {
   const moved = x.all.findIndex((m, k) => !priorStands(m, x.heads[k] as PriorHeadRead));
   if (moved >= 0)
     return { ok: false, moved: x.all[moved] as PriorMark, head: x.heads[moved] as PriorHeadRead };
-  const stale = x.room.dropped
-    .filter((h, k) => lower(x.snapshots[k] ?? "0x") !== lower(h.expected))
-    .map((h) => h.position);
-  if (stale.length) return { ok: false, stale };
   const prior = priorGuard(
     x.me,
     x.room.kept,

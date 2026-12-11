@@ -60,6 +60,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   readTerm,
   writtenTerm,
 } from "./guardheads.js";
@@ -647,6 +648,7 @@ export async function planEditFile(
       ],
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(partGuardOf(p.actions).length ? { guard: partGuardOf(p.actions) } : {}),
+      ...(partReadsOf(p.actions).length ? { reads: partReadsOf(p.actions) } : {}),
       ...batchGasOf(p),
     }),
   );

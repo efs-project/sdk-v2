@@ -113,6 +113,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   snapshotChunk,
   withGuard,
 } from "./guardheads.js";
@@ -988,6 +989,7 @@ async function toParts<R extends FolderReviewBase>(
       at = u;
     }
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     // The walk's registration says itself only in a part that carries nothing else.
     const effects = [...touched].map(([u]) => effectOf(u));
     const said = effects.filter((e) => e.code !== "folders.register");
@@ -1000,6 +1002,7 @@ async function toParts<R extends FolderReviewBase>(
       units: runs,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
       ...(i === 0 && links.length ? { levels: links } : {}),
     };
@@ -1063,7 +1066,9 @@ function withOwnDecisions(
   const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
   const reliedBy = walkReliedBy(walk);
   const carried = new Set<string>();
-  const own = (list: readonly PlannedAction[]): PlannedAction[] | null => {
+  const own = (
+    list: readonly PlannedAction[],
+  ): PlannedAction[] | { inPlace: PlannedAction[] } | null => {
     const at = list.findIndex(isEntryBind);
     if (at < 0) return null;
     const have = new Set(list.flatMap((a) => (a.guard ?? []).map((g) => lower(g.position))));
@@ -1078,12 +1083,22 @@ function withOwnDecisions(
     if (need.size === 0) return null;
     for (const k of need.keys()) carried.add(k);
     // Never refused for depth: as many as the read set has room for beside what the part guards already, nearest the
-    // data first; the rest go unguarded (named in the review).
+    // data first; the rest are named in the review and read at the send (PlannedAction.reads), never unchecked.
     const { kept, dropped: off } = capDecisions([...need.values()], depth, room - have.size);
     for (const g of off) dropped.add(lower(g.position));
-    if (kept.length === 0) return null;
     const carrier = list[at] as PlannedAction;
-    const next: PlannedAction = { ...carrier, guard: [...(carrier.guard ?? []), ...kept] };
+    if (kept.length === 0) {
+      if (off.length === 0) return null;
+      // nothing more to guard, so nothing to price again: the reads ride on the carrier in place
+      const next: PlannedAction = { ...carrier, reads: [...(carrier.reads ?? []), ...off] };
+      swap(carrier, next);
+      return { inPlace: list.map((a, i) => (i === at ? next : a)) };
+    }
+    const next: PlannedAction = {
+      ...carrier,
+      guard: [...(carrier.guard ?? []), ...kept],
+      ...(off.length ? { reads: [...(carrier.reads ?? []), ...off] } : {}),
+    };
     swap(carrier, next);
     return list.map((a, i) => (i === at ? next : a));
   };
@@ -1094,6 +1109,10 @@ function withOwnDecisions(
     const list = own(p.actions);
     if (!list) {
       out.push(p);
+      continue;
+    }
+    if (!Array.isArray(list)) {
+      out.push({ ...p, actions: list.inPlace });
       continue;
     }
     // Priced again with its new guard: still one part, or cut, each piece then given its own.
@@ -1652,15 +1671,22 @@ async function cascadeOf(
         if (isEntryBind(a))
           for (const h of reliedBy(a.action.subject))
             if (!have.has(lower(h.position))) need.set(lower(h.position), h);
-      const { kept } = capDecisions(
+      const { kept, dropped } = capDecisions(
         [...need.values()],
         (h) => walkLevelAt(walk, h.position)?.words.length ?? 0,
         readSetRoom(d.limits) - have.size,
       );
-      if (kept.length) {
+      // the rest are read at the send (PlannedAction.reads), never unchecked
+      if (kept.length || dropped.length) {
         const carrier = lastActions[at] as PlannedAction;
         lastActions = lastActions.map((a, i) =>
-          i === at ? { ...carrier, guard: [...(carrier.guard ?? []), ...kept] } : a,
+          i === at
+            ? {
+                ...carrier,
+                ...(kept.length ? { guard: [...(carrier.guard ?? []), ...kept] } : {}),
+                ...(dropped.length ? { reads: [...(carrier.reads ?? []), ...dropped] } : {}),
+              }
+            : a,
         );
       }
     }

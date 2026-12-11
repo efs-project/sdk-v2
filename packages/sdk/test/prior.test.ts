@@ -280,29 +280,31 @@ describe("priorDecision: what the part is sent with, from the reads at its send"
       heads: [at(1), { ...at(2), state: 3 }],
       own: [],
       room,
-      snapshots: [],
     });
     expect(x).toEqual({ ok: false, moved: two[1], head: { ...at(2), state: 3 } });
   });
 
-  it("a decision head left out of the guard is read: refused (stale) when it is not the head planned on", () => {
+  it("a decision head left out for room is not dropped: the part's send reads it (withPrior puts it in Plan.reads)", () => {
     const room = priorRoom({ me, guarded: two, own, room: 2, on: true });
-    const planned = room.dropped.map((h) => h.expected);
-    const moved = priorDecision({
-      me,
-      all: two,
-      heads: read,
-      own,
-      room,
-      snapshots: [planned[0] as Hex, w(0xdead)],
-    });
-    expect(moved).toEqual({ ok: false, stale: [w(0x503)] });
-    const stands = priorDecision({ me, all: two, heads: read, own, room, snapshots: planned });
-    expect(stands).toMatchObject({
-      ok: true,
-      dropped: [w(0x502), w(0x503)],
-      unguarded: [w(0x902)],
-    });
+    const x = priorDecision({ me, all: two, heads: read, own, room });
+    expect(x).toMatchObject({ ok: true, dropped: [w(0x502), w(0x503)], unguarded: [w(0x902)] });
+    if (!x.ok) throw new Error("refused");
+    const planRead = { ...head(7, "oneWord"), position: w(0x777) };
+    const { action: _a, ...asRead } = planRead;
+    const input = withPrior(
+      dep(chainFacts("osaka", "prague")),
+      { ...seqPart({ guard: own }), reads: [asRead] },
+      x.guard,
+    );
+    // the planner's reads first, then the heads this attempt left out, each with its planned snapshot
+    expect(input.reads?.map((h) => [h.position, h.expected])).toEqual([
+      [w(0x777), planRead.expected],
+      ...own.slice(1).map((h) => [h.position, h.expected]),
+    ]);
+    expect(input.guard?.map((h) => h.position)).toEqual([
+      w(0x501),
+      ...x.prior.map((h) => h.position),
+    ]);
   });
 
   it("guarded: the kept marks after the part's own heads (less those left out), as read", () => {
@@ -313,7 +315,6 @@ describe("priorDecision: what the part is sent with, from the reads at its send"
       heads: read,
       own,
       room,
-      snapshots: room.dropped.map((h) => h.expected),
     });
     expect(x).toEqual({
       ok: true,

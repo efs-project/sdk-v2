@@ -395,18 +395,25 @@ export async function walkAt(
 
 /**
  * `actions` with the walk's decision heads added to the guard of the one at `carrier` (the action that places the
- * data), after any guard it already has. Each decision head is guarded once in a save. Unchanged when there are none.
+ * data), after any guard it already has, and the ones with no room (`reads`: capDecisions' dropped) to the heads it
+ * reads at the send (PlannedAction.reads). Each decision head is guarded or read once in a save. Unchanged when there
+ * are none.
  */
 export function carryDecisions(
   actions: readonly PlannedAction[],
   carrier: number,
-  w: Pick<Walk, "decisions">,
+  w: Pick<Walk, "decisions"> & { reads?: readonly GuardHead[] },
 ): PlannedAction[] {
-  if (w.decisions.length === 0) return [...actions];
+  const reads = w.reads ?? [];
+  if (w.decisions.length === 0 && reads.length === 0) return [...actions];
   const a = actions[carrier];
   if (!a) throw new EfsFault("INVARIANT", "the walk's decision heads have no action to ride on");
   const out = [...actions];
-  out[carrier] = { ...a, guard: [...(a.guard ?? []), ...w.decisions] };
+  out[carrier] = {
+    ...a,
+    ...(w.decisions.length ? { guard: [...(a.guard ?? []), ...w.decisions] } : {}),
+    ...(reads.length ? { reads: [...(a.reads ?? []), ...reads] } : {}),
+  };
   return out;
 }
 

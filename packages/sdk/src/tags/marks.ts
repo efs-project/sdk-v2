@@ -39,6 +39,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   readTerm,
   type Snapshot,
   writtenTerm,
@@ -610,9 +611,14 @@ async function plan(
     readSetRoom(d.limits) - new Set((last?.guard ?? []).map((h) => lower(h.position))).size,
   );
   const lastGuard = capped.kept;
+  // ...and those with no room are read at the send (PlannedAction.reads), on the same statement
   const planned: PlannedAction[] = all.map((p, i) =>
-    i === all.length - 1 && lastGuard.length
-      ? { ...p, guard: [...(p.guard ?? []), ...lastGuard] }
+    i === all.length - 1 && (lastGuard.length || capped.dropped.length)
+      ? {
+          ...p,
+          ...(lastGuard.length ? { guard: [...(p.guard ?? []), ...lastGuard] } : {}),
+          ...(capped.dropped.length ? { reads: [...(p.reads ?? []), ...capped.dropped] } : {}),
+        }
       : p,
   );
   const off = new Set<string>(capped.dropped.map((h) => lower(h.position)));
@@ -729,12 +735,14 @@ async function plan(
           },
         ];
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
       ...(k === 0 && links.length > 1 ? { levels: links } : {}),
     };

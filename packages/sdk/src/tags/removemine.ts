@@ -43,6 +43,7 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  partReadsOf,
   snapshotChunk,
   writtenTerm,
 } from "../files/guardheads.js";
@@ -649,6 +650,7 @@ export async function planRemoveMine(
       } else (units[tailAt] as PartUnit).actions++;
     }
     const heads = partGuardOf(part.actions);
+    const reads = partReadsOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
@@ -656,6 +658,7 @@ export async function planRemoveMine(
       units,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
+      ...(reads.length ? { reads } : {}),
       ...batchGasOf(part),
     };
   });

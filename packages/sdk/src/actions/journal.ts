@@ -5,7 +5,7 @@ import { misuse, type Reason } from "../core/errors.js";
 import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
-import type { PartGuardHead } from "./guard.js";
+import type { GuardHead, PartGuardHead } from "./guard.js";
 import type { PlaceLink } from "./prior.js";
 import type { ActionData, EffectView, Plan } from "./types.js";
 
@@ -235,6 +235,11 @@ export interface SequencePart {
    * climbs past a level that stood before the save to the marks earlier parts wrote above it (actions/prior.ts).
    */
   levels?: readonly PlaceLink[];
+  /**
+   * Heads the part was decided from that its read set had no room to guard, each with its planned snapshot: read
+   * just before every send of the part (Plan.reads), and the part refused unsent when one changed. Absent when none.
+   */
+  reads?: readonly GuardHead[];
   /**
    * The stand-in heads its planner priced into `gas` and `total` for earlier parts' marks (split.ts reservePriorHeads):
    * the send prices what it adds against these. Absent: none.

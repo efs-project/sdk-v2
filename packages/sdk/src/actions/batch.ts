@@ -18,6 +18,7 @@ import {
   lockKey,
 } from "./journal.js";
 import { checkPlan } from "./plan.js";
+import { readsMoved, readsReasons } from "./reads.js";
 import { scheduleCheck } from "./schedule.js";
 import {
   classifyWalletError,
@@ -40,7 +41,14 @@ export type BatchSendResult =
   | { kind: "efs.sendBatch"; status: "SUBMITTED"; batchId: string; atomic: boolean }
   /** `walletCode`: the wallet's EIP-1193 / EIP-5792 error code, when the wallet itself answered with an error. */
   | { kind: "efs.sendBatch"; status: "NOT_SENT" | "AMBIGUOUS"; reason: Reason; walletCode?: number }
-  | { kind: "efs.sendBatch"; status: "STALE"; reasons: readonly string[]; revert?: RevertInfo }
+  | {
+      kind: "efs.sendBatch";
+      status: "STALE";
+      reasons: readonly string[];
+      revert?: RevertInfo;
+      /** Positions of the parts' reads (Plan.reads) that changed, read just before the request. */
+      moved?: readonly Hex[];
+    }
   | { kind: "efs.sendBatch"; status: "BUSY" };
 
 const stamp = (r: AttemptRecord, stage: AttemptStage, detail?: string): AttemptRecord => ({
@@ -167,6 +175,19 @@ export async function sendPlansAsBatch(
               gas: { estimate: est.gas, cap, suggestedParts: limit.suggestedParts },
             },
           };
+        // Every part's reads (Plan.reads), last before the wallet is asked: one that changed sends nothing.
+        const heads = plans.flatMap((p) => p.reads ?? []);
+        if (heads.length) {
+          const reads = await readsMoved(efs, heads, o);
+          if (!reads.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: reads.reason };
+          if (reads.moved.length)
+            return {
+              kind: "efs.sendBatch",
+              status: "STALE",
+              reasons: readsReasons(reads.moved),
+              moved: reads.moved,
+            };
+        }
         let chainId: number;
         let accounts: string[];
         try {

@@ -27,6 +27,7 @@ import {
   storedNotices,
 } from "./journal.js";
 import { actionsHash, checkPlan } from "./plan.js";
+import { readsMoved, readsReasons } from "./reads.js";
 import { scheduleCheck } from "./schedule.js";
 import { txGasCapOf } from "./split.js";
 import { ACTION, type Plan, type SendResult } from "./types.js";
@@ -950,6 +951,21 @@ export async function sendPlan(
           },
           gas: { estimate: est.gas, cap, suggestedParts },
         };
+      }
+      // The heads it was decided from that its guard has no room for are read last before anything is signed (a
+      // resend after a funds refusal reads exactly the stored plan's): one that changed sends nothing (STALE).
+      if (plan.reads?.length) {
+        const reads = await readsMoved(efs, plan.reads, o);
+        if (!reads.ok)
+          return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: reads.reason };
+        if (reads.moved.length)
+          return {
+            kind: "efs.send",
+            status: "STALE",
+            planId: plan.id,
+            reasons: readsReasons(reads.moved),
+            moved: reads.moved,
+          };
       }
       const gas = limit?.ok ? limit.gas : undefined;
       // No estimate: nothing is sent, the journal untouched, and a wallet is never handed a send without a gas limit
