@@ -14,7 +14,8 @@ import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../src/generated/abis.ts";
 import { STATUS_CODES } from "../src/generated/constants.ts";
-import type { BareRow } from "../src/tags/read.ts";
+import type { BareRow, LookupCursor } from "../src/tags/read.ts";
+import { lookupQuery } from "../src/tags/read.ts";
 import {
   AUTHOR_PAGES_MORE,
   decodeAuthors,
@@ -26,6 +27,7 @@ import {
   textRefusal,
   textRows,
   textRowsAt,
+  textsCoverage,
 } from "../src/tags/texts.ts";
 import { textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 
@@ -249,6 +251,20 @@ const file = `0x${"ee".repeat(32)}` as Hex;
 const address = `0x${"00".repeat(12)}${"12".repeat(20)}` as Hex;
 const text = (s: string): TextBody => ({ kind: "text", text: s });
 
+/** A row's author continuation as textRowsAt builds it (here the position stands in for the lookup's query). */
+const cursorOf = (position: Hex, next: Hex): LookupCursor => ({ v: 1, query: position, next });
+
+describe("textsCoverage: a page's coverage", () => {
+  it("COMPLETE only when the listing is COMPLETE and every text's authors were read", () => {
+    expect([
+      textsCoverage("COMPLETE", false),
+      textsCoverage("COMPLETE", true),
+      textsCoverage("PARTIAL", false),
+      textsCoverage("PARTIAL", true),
+    ]).toEqual(["COMPLETE", "PARTIAL", "PARTIAL", "PARTIAL"]);
+  });
+});
+
 describe("textRows: a page's rows", () => {
   it("one row per author who says yes; things that aren't texts are counted in `other`", () => {
     const bare = [
@@ -267,6 +283,7 @@ describe("textRows: a page's rows", () => {
       ],
       "everyone",
       [A],
+      cursorOf,
     );
     expect(r).toEqual({
       ok: true,
@@ -289,6 +306,7 @@ describe("textRows: a page's rows", () => {
       [{ yes: [A], complete: true }],
       "everyone",
       [A],
+      cursorOf,
     );
     expect(r.ok && r.value.rows).toEqual([
       { id: t2, author: A, entry: 9n, text: undefined, unreadable: { code: "DIGEST_MISMATCH" } },
@@ -296,23 +314,60 @@ describe("textRows: a page's rows", () => {
   });
   it("Mine shows only the Lens's authors; the row's deciding author always shows", () => {
     const bare = [row(t1, { decider: { kind: "lens", index: 0, author: A, number: 0 } })];
-    const r = textRows(bare, bare, [text("one")], [{ yes: [S, A, B], complete: true }], "mine", [
-      A,
-      B,
-    ]);
+    const r = textRows(
+      bare,
+      bare,
+      [text("one")],
+      [{ yes: [S, A, B], complete: true }],
+      "mine",
+      [A, B],
+      cursorOf,
+    );
     expect(r.ok && r.value.rows.map((x) => x.author)).toEqual([A, B]);
     // past byName's page the decider may be unlisted: still its row, and the page is PARTIAL
-    const p = textRows(bare, bare, [text("one")], [{ yes: [S], complete: false }], "mine", [A]);
+    const p = textRows(
+      bare,
+      bare,
+      [text("one")],
+      [{ yes: [S], complete: false, next: "0x07" }],
+      "mine",
+      [A],
+      cursorOf,
+    );
     expect(p.ok && [p.value.rows.map((x) => x.author), p.value.partial]).toEqual([[A], true]);
+  });
+  it("a row whose authors weren't all read carries their continuation (authorsNext, for textAuthorsAt)", () => {
+    const bare = [row(t1)];
+    const r = textRows(
+      bare,
+      bare,
+      [text("one")],
+      [{ yes: [], complete: false, next: "0x07" }],
+      "everyone",
+      [A],
+      cursorOf,
+    );
+    expect(r.ok && r.value.rows).toEqual([
+      {
+        id: t1,
+        author: undefined,
+        entry: 9n,
+        text: "one",
+        authors: "PARTIAL",
+        authorsNext: cursorOf(bare[0]?.position as Hex, "0x07"),
+      },
+    ]);
   });
   it("authors that contradict the listing fail over: Everyone's yes count, a deciding author not listed", () => {
     const bare = [row(t1, { yes: 2n })];
     expect(
-      textRows(bare, bare, [text("one")], [{ yes: [A], complete: true }], "everyone", []).ok,
+      textRows(bare, bare, [text("one")], [{ yes: [A], complete: true }], "everyone", [], cursorOf)
+        .ok,
     ).toBe(false);
     const lens = [row(t1, { decider: { kind: "lens", index: 0, author: A, number: 0 } })];
     expect(
-      textRows(lens, lens, [text("one")], [{ yes: [B], complete: true }], "everyone", [A]).ok,
+      textRows(lens, lens, [text("one")], [{ yes: [B], complete: true }], "everyone", [A], cursorOf)
+        .ok,
     ).toBe(false);
   });
 });
@@ -410,6 +465,8 @@ const textReply = (s: string) => recordReply("PRESENT", T.text, enc(s));
 describe("the tail on a stub endpoint", () => {
   const thing = textRecordId(T, enc("hello"));
   const masked = Array.from({ length: 64 }, (_, i) => authorRow(X(i + 1), "MASKED", -1));
+  // textAuthorsAt's own lookup query at the row's position: the continuation is a cursor it takes.
+  const QUERY = lookupQuery(efs.deployment, "byName", row(thing).position);
   it("Everyone pages byName past 64 non-yes authors to the yes on page 2 (never zero rows)", async () => {
     const { session, sent } = stub((fn, args) => {
       if (fn === "record") return textReply("hello");
@@ -438,7 +495,14 @@ describe("the tail on a stub endpoint", () => {
     );
     const r = await textRowsAt(session, BASIS, ctxOf(), T, LOOKUP, [row(thing)], "everyone", [A]);
     expect(r.ok && r.value.rows).toEqual([
-      { id: thing, author: S, entry: 9n, text: "hello", authors: "PARTIAL" },
+      {
+        id: thing,
+        author: S,
+        entry: 9n,
+        text: "hello",
+        authors: "PARTIAL",
+        authorsNext: { v: 1, query: QUERY, next: "0x01" },
+      },
     ]);
     expect(sent.requests).toBe(1);
   });
@@ -453,7 +517,17 @@ describe("the tail on a stub endpoint", () => {
     expect(r).toEqual({
       ok: true,
       value: {
-        rows: [{ id: thing, author: undefined, entry: 9n, text: "hello", authors: "PARTIAL" }],
+        rows: [
+          {
+            id: thing,
+            author: undefined,
+            entry: 9n,
+            text: "hello",
+            authors: "PARTIAL",
+            // where the last page read stopped: textAuthorsAt reads on from it
+            authorsNext: { v: 1, query: QUERY, next: `0x0${1 + AUTHOR_PAGES_MORE}` },
+          },
+        ],
         other: 0,
         partial: true,
       },

@@ -7,6 +7,7 @@
 // integration files share one chain). Accounts: anvil's public development mnemonic, indexes 795, 796 and 797 (used
 // by no other test file), funded here.
 import { readFileSync } from "node:fs";
+import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -14,7 +15,10 @@ import { sequenceEffect } from "../../src/actions/sequence.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
+import { EMPTY_BASIS } from "../../src/files/bytes.ts";
 import { ledgerReadsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
+import { PURPOSES } from "../../src/generated/constants.ts";
+import { positionKey } from "../../src/protocol/keys.ts";
 import {
   pathId,
   planDeny,
@@ -22,6 +26,7 @@ import {
   planTextTag,
   type TextsPage,
   type TopicCursor,
+  textAuthorsAt,
   textRecordId,
   textsAt,
   topicItems,
@@ -372,5 +377,64 @@ describe("texts at a topic (fixture)", () => {
     expect((await wb.runSequence(again.parts)).state).toBe("COMPLETE");
     const back = present(await textsAt(efs, THREAD, { lens: { principals: [B] } }));
     expect(back.rows.filter((r) => r.id === id).map((r) => r.author)).toEqual([B]);
+  });
+
+  it("a row whose authors weren't all read carries where they stopped: textAuthorsAt reads on from it to the yes", async () => {
+    // A text ann says yes to and ben (newer) says "not this" to: byName lists ben first, then ann.
+    const NOTE = `A note (${RUN}) ben says not this to.`;
+    await post(wa, ann, NOTE);
+    const id = textRecordId(T, NOTE);
+    const d = await planDeny(efs, wb, { topic: THREAD, targets: [{ kind: "record", id }] });
+    if (d.status !== "PLANNED") throw new Error(d.status);
+    expect((await wb.runSequence(d.parts)).state).toBe("COMPLETE");
+    // From the start, a page of one author holds no yes (ben's) and is not the end; read on, ann's yes.
+    const one = await textAuthorsAt(efs, THREAD, id, { limit: 1 });
+    if (one.status !== "PRESENT" || !one.next) throw new Error(one.status);
+    expect([one.rows, one.finished]).toEqual([[], false]);
+    const on = await textAuthorsAt(efs, THREAD, id, { cursor: one.next });
+    expect(on).toMatchObject({ status: "PRESENT", rows: [A], finished: true });
+    // An endpoint that answers every author page at this text with no yes and the chain's own continuation (the
+    // shape of a text whose newest authors all said "not this", past byName's 64 a page): byName with limit 1 gives
+    // a real continuation past ben.
+    const position = positionKey(PURPOSES.tag, pathId(T, THREAD), id);
+    const data = encodeFunctionData({
+      abi: topicLookupReaderAbi,
+      functionName: "byName",
+      args: [position, EMPTY_BASIS, "0x", 1],
+    });
+    const [info] = decodeFunctionResult({
+      abi: topicLookupReaderAbi,
+      functionName: "byName",
+      data: (await rpc("eth_call", [
+        { to: efs.deployment.readers.topicLookup, data },
+        "latest",
+      ])) as Hex,
+    }) as unknown as [{ scanStatus: number; next: Hex }];
+    const past = info.next;
+    const liar = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "byName",
+      (o) => {
+        const [real, rows] = o as [Record<string, unknown>, { principalId: Hex }[]];
+        const no = rows.filter((r) => r.principalId.toLowerCase() !== A.toLowerCase());
+        return [{ ...real, scanStatus: info.scanStatus, next: past }, no];
+      },
+      (calldata) => calldata.toLowerCase().includes(position.slice(2).toLowerCase()),
+    );
+    const p = present(await textsAt(liar, THREAD, { lens: { principals: [S] } }));
+    expect(p.coverage).toBe("PARTIAL");
+    const marked = p.rows.filter((r) => r.id === id);
+    expect(marked).toMatchObject([{ author: undefined, text: NOTE, authors: "PARTIAL" }]);
+    const cursor = marked[0]?.authorsNext;
+    if (!cursor) throw new Error("a PARTIAL row with no authorsNext");
+    expect(cursor.next).toBe(past);
+    // Read on, honestly, from where the row stopped: the yes it couldn't reach.
+    expect(await textAuthorsAt(efs, THREAD, id, { cursor })).toMatchObject({
+      status: "PRESENT",
+      rows: [A],
+      finished: true,
+    });
   });
 });

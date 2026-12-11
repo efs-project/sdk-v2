@@ -8,6 +8,7 @@
 //                thing's record and its authors read in one more batched round trip. A record has no author: two
 //                authors who post the same text publish one record and tag it twice, so a row is one author's yes to
 //                one text, and both authors show.
+//   textAuthorsAt  a text's authors who say yes at a topic, a page at a time: reads on from a row's `authorsNext`.
 import { decodeFunctionResult, encodeFunctionData, hexToBytes } from "viem";
 import type { GuardMode } from "../actions/guard.js";
 import type { SequencePartInput } from "../actions/sequence.js";
@@ -21,9 +22,9 @@ import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { ACTION, TOPICS } from "../generated/constants.js";
+import { ACTION, PURPOSES, TOPICS } from "../generated/constants.js";
 import { decodeScalars } from "../names/name.js";
-import { recordId } from "../protocol/keys.js";
+import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import { planTagWith, type TagPlace, type TagPlanOpts, type TagReview } from "./plan.js";
@@ -32,7 +33,12 @@ import {
   bounds,
   endpointFault,
   isAddressWord,
+  type LookupCursor,
+  type LookupPage,
   listing,
+  lookupQuery,
+  paged,
+  placeId,
   type RawInfo,
   refusal,
   SCAN,
@@ -298,6 +304,8 @@ export interface TextRow {
   unreadable?: UnreadableText;
   /** Everyone: the text's authors were not all read (past byName's pages), so it may have more rows than shown. */
   authors?: "PARTIAL";
+  /** With `authors: "PARTIAL"`: where the authors read stopped. textAuthorsAt reads on from it (its `cursor`). */
+  authorsNext?: LookupCursor;
 }
 
 export type TextsPage =
@@ -344,9 +352,19 @@ const DEFAULT_LIMIT = 20;
  * @internal Everyone: more byName pages read for a text whose authors so far include no yes (its newest 64 authors
  * all said "not this" or took theirs back). Each is one more round trip for the whole page, and only such a text needs
  * one; three more read 256 authors in all. Past them the text is still a row, its author unknown (`authors: "PARTIAL"`),
- * never dropped.
+ * never dropped, and the row carries where the read stopped (`authorsNext`): textAuthorsAt reads on from it, a page at
+ * a time, to the end of the text's authors. The bound is a page's cost, never a limit on what can be read.
  */
 export const AUTHOR_PAGES_MORE = 3;
+
+/**
+ * @internal A texts page's coverage: COMPLETE only when its listing is (topicItems' rule) and every text's authors
+ * were read to the end; a page that may be missing rows is never COMPLETE.
+ */
+export const textsCoverage = (
+  listed: "COMPLETE" | "PARTIAL",
+  authorsPartial: boolean,
+): "COMPLETE" | "PARTIAL" => (listed === "COMPLETE" && !authorsPartial ? "COMPLETE" : "PARTIAL");
 
 /**
  * A page of texts tagged at a place, newest first, under a Lens. The listing is topicItems' (its view, Lens, cursor,
@@ -402,7 +420,7 @@ export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promis
     finished: page.finished,
     ...(page.next ? { next: page.next } : {}),
     dedup: page.dedup,
-    coverage: page.coverage === "COMPLETE" && !state.partial ? "COMPLETE" : "PARTIAL",
+    coverage: textsCoverage(page.coverage, state.partial),
     other: state.other,
     basis: page.basis,
     evidence: page.evidence,
@@ -477,7 +495,11 @@ export async function textRowsAt(
       };
     }
   }
-  return textRows(bare, asked, bodies, authors, view, lens);
+  return textRows(bare, asked, bodies, authors, view, lens, (position, next) => ({
+    v: 1,
+    query: lookupQuery(d, "byName", position),
+    next,
+  }));
 }
 
 /** @internal What a listed thing's record() reply says it is. */
@@ -621,6 +643,55 @@ export function decodeLensHeads(
   return { ok: true, value: { yes, complete: true, next: "0x" } };
 }
 
+/** byName's authors who say yes now (BOUND, with a number of 0 or more), in its order; a bound negative fails over. */
+function yesOf(raw: readonly RawAuthor[]): Step<PrincipalId[]> {
+  const yes: PrincipalId[] = [];
+  for (const a of raw) {
+    const st = chainStatus(a.status);
+    if (st === "PRESENT" && Number(a.number) < 0)
+      return {
+        ok: false,
+        retryElsewhere: true,
+        reason: reason("RPC_ERROR", "transient", "byName: a bound author with a negative number"),
+      };
+    if (st === "PRESENT") yes.push(lower(a.principalId) as PrincipalId);
+  }
+  return { ok: true, value: yes };
+}
+
+export interface TextAuthorsOpts extends CallOpts {
+  /** Authors read per call (default 64, at most 64: the lookup reader's own page; more by `cursor`). Else MISUSE. */
+  limit?: number;
+  /** A page's `next`, or a texts row's `authorsNext`: reads on from where it stopped. */
+  cursor?: LookupCursor;
+}
+
+/**
+ * A text's authors who say yes at a place, newest first, a page at a time (the lookup reader's byName list at the
+ * text's TAG position). An author who said "not this" or took theirs back is read past, not shown, so a page may hold
+ * fewer than it read, or none, and still not be the end: only `finished` ends it. No Lens: every author is listed
+ * (Everyone's rows). Reads on from a texts row's `authorsNext` (AUTHOR_PAGES_MORE) or a page's `next`.
+ */
+export function textAuthorsAt(
+  efs: Efs,
+  place: TopicPlace,
+  id: Hex,
+  o: TextAuthorsOpts = {},
+): Promise<LookupPage<PrincipalId>> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(id)) throw misuse("a text id is 32 bytes of hex");
+  const position = lower(positionKey(PURPOSES.tag, placeId(efs, place).id, lower(id)));
+  return paged<PrincipalId, RawAuthor>(
+    efs,
+    "byName",
+    position,
+    { ...o, limit: o.limit ?? AUTHORS_PAGE },
+    async (_s, _b, _c, raw) => {
+      const yes = yesOf(raw);
+      return yes.ok ? { ok: true, value: { rows: yes.value, notOwnFold: 0 } } : yes;
+    },
+  );
+}
+
 /** @internal One byName reply: its refusals fail over; each author's yes is BOUND with a number of 0 or more. */
 export function decodeAuthors(out: RpcOutcome | undefined): Step<AuthorsRead> {
   if (!out?.ok)
@@ -653,17 +724,9 @@ export function decodeAuthors(out: RpcOutcome | undefined): Step<AuthorsRead> {
       retryElsewhere: true,
       reason: reason("RPC_ERROR", "transient", "byName: an unknown scan status"),
     };
-  const yes: PrincipalId[] = [];
-  for (const a of raw) {
-    const st = chainStatus(a.status);
-    if (st === "PRESENT" && Number(a.number) < 0)
-      return {
-        ok: false,
-        retryElsewhere: true,
-        reason: reason("RPC_ERROR", "transient", "byName: a bound author with a negative number"),
-      };
-    if (st === "PRESENT") yes.push(lower(a.principalId) as PrincipalId);
-  }
+  const got = yesOf(raw);
+  if (!got.ok) return got;
+  const yes = got.value;
   if (scan !== "EXHAUSTED" && (info.next === "0x" || info.next.length <= 2))
     return {
       ok: false,
@@ -690,6 +753,8 @@ export function textRows(
   authors: readonly AuthorsRead[],
   view: "everyone" | "mine",
   lens: readonly PrincipalId[],
+  /** The cursor textAuthorsAt reads on from, at a position from where its authors stopped. */
+  cursorOf: (position: Hex, next: Hex) => LookupCursor,
 ): Step<{ rows: TextRow[]; other: number; partial: boolean }> {
   const rows: TextRow[] = [];
   let other = bare.length - asked.length;
@@ -712,7 +777,9 @@ export function textRows(
         return lie("byName lists a different number of yeses than the listing");
       if (decider !== undefined && !a.yes.includes(decider))
         return lie("byName does not list the row's deciding author as a yes");
-    } else partial = true;
+    } else if (a.next === undefined || a.next.length <= 2)
+      return lie("an author list that is not whole gave no resume point");
+    else partial = true;
     const who: (PrincipalId | undefined)[] =
       view === "mine" ? a.yes.filter((p) => lens.includes(p)) : [...a.yes];
     if (decider !== undefined && !who.includes(decider)) who.push(decider);
@@ -725,7 +792,9 @@ export function textRows(
         entry: r.entry,
         text: b.kind === "text" ? b.text : undefined,
         ...(b.kind === "unreadable" ? { unreadable: b.unreadable } : {}),
-        ...(a.complete ? {} : { authors: "PARTIAL" as const }),
+        ...(a.complete
+          ? {}
+          : { authors: "PARTIAL" as const, authorsNext: cursorOf(r.position, a.next as Hex) }),
       });
   }
   return { ok: true, value: { rows, other, partial } };

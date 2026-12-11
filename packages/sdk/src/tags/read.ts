@@ -1215,10 +1215,25 @@ export function rowOf(
 
 // ---- the lookups
 
+/** A lookup's continuation (a page's `next`): it reads on only the lookup that gave it. */
+export type LookupCursor = { v: 1; query: Hex; next: Hex };
+
+/** @internal The query a lookup's cursor carries: the lookup, its key and sample, on this chain and Realm. */
+export const lookupQuery = (
+  d: Efs["deployment"],
+  fn: "about" | "children" | "wordPage" | "byName",
+  key: Hex,
+  sample = 0,
+): Hex =>
+  keccak256(
+    // The chain and Realm: one ledger address serves every chain (CREATE3), so a key alone is not enough.
+    utf8Encode(JSON.stringify(["efs-sdk/topic-lookup/1", d.chainId, d.realmId, fn, key, sample])),
+  );
+
 export interface PlacesOpts extends CallOpts {
   /** Rows per call (default 32, at most 64: the lookup reader's own page; more rows by `cursor`). Else MISUSE. */
   limit?: number;
-  cursor?: { v: 1; query: Hex; next: Hex };
+  cursor?: LookupCursor;
   /** tagsOf: the newest authors sampled per row (default 0). */
   sample?: number;
   /** topicChildren: folds each listed word, skipping (and counting) one that is not its own fold. */
@@ -1254,7 +1269,7 @@ export type LookupPage<R> =
       status: "PRESENT";
       rows: readonly R[];
       finished: boolean;
-      next?: { v: 1; query: Hex; next: Hex };
+      next?: LookupCursor;
       /** Rows left out, and why (topicChildren with a fold: a word that is not its own fold). */
       skipped: { notOwnFold: number };
       basis: Basis;
@@ -1288,9 +1303,10 @@ type RawCount = {
   filingsBelow: bigint;
 };
 
-async function paged<R, X>(
+/** @internal One page of a lookup reader's list (about, children, wordPage, byName), its rows shaped by the caller. */
+export async function paged<R, X>(
   efs: Efs,
-  fn: "about" | "children" | "wordPage",
+  fn: "about" | "children" | "wordPage" | "byName",
   key: Hex,
   o: PlacesOpts,
   shape: (
@@ -1304,12 +1320,7 @@ async function paged<R, X>(
   const lookup = d.readers.topicLookup;
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
-  const query = keccak256(
-    // The chain and Realm: one ledger address serves every chain (CREATE3), so a key alone is not enough.
-    utf8Encode(
-      JSON.stringify(["efs-sdk/topic-lookup/1", d.chainId, d.realmId, fn, key, o.sample ?? 0]),
-    ),
-  );
+  const query = lookupQuery(d, fn, key, o.sample ?? 0);
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor belongs to another lookup");
   // The lookup reader's own page (TopicLookupReader BY_NAME_MAX, 64): it clamps a larger limit itself, so a larger one
@@ -1350,7 +1361,10 @@ async function paged<R, X>(
       if (!dec.ok) return dec;
       const [info, raw] = dec.value;
       // A word page's or a directory's own record proven absent (TopicLookupReader._place): nothing is there.
-      if (fn !== "about" && chainStatus(Number(info.q.status)) === "ABSENT_PROVEN") {
+      if (
+        (fn === "children" || fn === "wordPage") &&
+        chainStatus(Number(info.q.status)) === "ABSENT_PROVEN"
+      ) {
         if (raw.length > 0)
           return {
             ok: false,

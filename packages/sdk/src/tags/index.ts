@@ -8,7 +8,8 @@
  * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
- * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save) and textsAt (a page of them).
+ * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
+ * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext).
  * See docs/design/tags-0.1.md.
  */
 
@@ -131,6 +132,7 @@ export type {
   CountResult,
   Decider,
   FiledRow,
+  LookupCursor,
   LookupPage,
   PlaceCountRow,
   PlacesOpts,
@@ -205,6 +207,7 @@ export type {
 } from "./synonyms.js";
 export { topicBroader, topicSynonyms } from "./synonyms.js";
 export type {
+  TextAuthorsOpts,
   TextRefusal,
   TextRefusalCode,
   TextRow,
@@ -215,7 +218,7 @@ export type {
   TextTagReview,
   UnreadableText,
 } from "./texts.js";
-export { planTextTag, TEXT_MAX_BYTES, textBytes, textsAt } from "./texts.js";
+export { planTextTag, TEXT_MAX_BYTES, textAuthorsAt, textBytes, textsAt } from "./texts.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
   blockAction,
