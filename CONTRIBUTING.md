@@ -79,7 +79,7 @@ Exit codes: 0 sent, mined with status 1 and final; 1 failure or refusal; 2 usage
 
 ```sh
 node tools/send-check.mjs --rpc <url> --chain-id <n> --key-file ~/.config/efs/<name>.key [--fixed-base-fee <wei>]
-node --test tools/send-check.test.mjs   # its tests: local anvil only (ports 18931, 18932), never a live network
+node --test tools/send-check.test.mjs   # its tests: local anvil only (ports 18931, 18932), never a live network; CI runs them in the integration job
 ```
 
 ## Changesets
