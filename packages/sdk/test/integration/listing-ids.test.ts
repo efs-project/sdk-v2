@@ -440,8 +440,12 @@ describe("listing ids round-trip (fixture)", () => {
       creator: pW,
       open: { status: "PRESENT", file: { file: a.file.subject, revision: a.revision } },
     });
-    // a revision id is not a file or a folder, and a file id is not a revision: never read as each other
-    expect(await openObject(efs, a.revision)).toMatchObject({ status: "INVALID" });
+    // a revision id is not a file or a folder (a RECORD of the revision Type), and a file id is not a revision: never
+    // read as each other
+    expect(await openObject(efs, a.revision)).toMatchObject({
+      status: "RECORD",
+      typeId: typeOf("files-root/1"),
+    });
     expect(
       (await openFile(efs, { kind: "file", subject: a.revision as Hex as SubjectId })).status,
     ).not.toBe("PRESENT");
@@ -862,7 +866,7 @@ describe("listing ids round-trip (fixture)", () => {
     expect(asRevision.file).toMatchObject({ file: a.file.subject, revision: a.revision });
     expect((await openObject(efs, a.file.subject)).status).toBe("FILE");
     expect((await openObject(efs, sub.directory)).status).toBe("FOLDER");
-    expect((await openObject(efs, a.revision)).status).toBe("INVALID");
+    expect((await openObject(efs, a.revision)).status).toBe("RECORD");
     // the merged view: the same things, from the topic's own list
     const merged = present(await topicItemsMerged(efs, words, { view: "mine", lens: lensW }));
     expect(new Set(merged.rows.map((r) => r.thing))).toEqual(new Set(want.map((x) => x.thing)));

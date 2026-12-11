@@ -37,6 +37,7 @@ import {
   type PrincipalId,
   type RecordId,
   type SubjectId,
+  type TypeId,
   uniquePrincipals,
 } from "../core/hex.js";
 import { checkKinds, type ViewKind } from "../core/kinds.js";
@@ -1807,11 +1808,17 @@ export type ObjectOpen =
       basis: Basis;
       evidence: Evidence;
     }
-  /** Neither a folder record nor a created subject: nothing has this id. */
+  /**
+   * A record of a Type other than a folder's (a revision, a text, a topic, any record): a valid id with nothing to open
+   * here, answered with its Type (`typeId`, the body checked against the id under it) so a caller can route it (a
+   * text/1 id to textsOf, a revision id to openFile by revision, any record to readRecords).
+   */
+  | { kind: "efs.object"; status: "RECORD"; typeId: TypeId; basis: Basis; evidence: Evidence }
+  /** Neither a record nor a created subject: nothing has this id. */
   | { kind: "efs.object"; status: "ABSENT_PROVEN"; basis: Basis; evidence: Evidence }
   /**
-   * INVALID: a record of another Type (a revision, say), or not a 32-byte id. UNKNOWN: the kind itself could not be
-   * read (or endpoints disagreed on it): nothing decided.
+   * INVALID: not a 32-byte id (no read). UNKNOWN: the kind itself could not be read (or endpoints disagreed on it):
+   * nothing decided.
    */
   | {
       kind: "efs.object";
@@ -1840,9 +1847,10 @@ function watchCalls(s: Session): { session: Session; callFailed: () => boolean }
 }
 
 /**
- * What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created
- * subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. The kind is fixed by the id itself (a folder's
- * id is its record, which only its creator may publish), so the answer never changes after the fact.
+ * What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; a record of any other
+ * Type is a RECORD with its Type; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN.
+ * The kind is fixed by the id itself (a folder's id is its record, which only its creator may publish), so the answer
+ * never changes after the fact. INVALID only for input that is not a 32-byte id.
  */
 export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<ObjectOpen> {
   const none: Evidence = { attempts: [], requests: 0 };
@@ -1955,17 +1963,7 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
     };
   if (v.kind === "absent") return { kind: "efs.object", status: "ABSENT_PROVEN", basis, evidence };
   if (v.kind === "other")
-    return {
-      kind: "efs.object",
-      status: "INVALID",
-      reason: reason(
-        "UNSUPPORTED_PROFILE",
-        "never",
-        `a record of Type ${v.typeId}, not a file or a folder`,
-      ),
-      basis,
-      evidence,
-    };
+    return { kind: "efs.object", status: "RECORD", typeId: v.typeId as TypeId, basis, evidence };
   const file: FileRef = { kind: "file", subject: target as SubjectId };
   const open = openResult(v.open, basis, evidence);
   return { kind: "efs.object", status: "FILE", file, creator: v.creator, open, basis, evidence };
@@ -2168,7 +2166,13 @@ export async function openPath(
               "never",
               "the link's id is a file, and a file has no names below it",
             )
-          : obj.reason,
+          : obj.status === "RECORD"
+            ? reason(
+                "UNSUPPORTED_PROFILE",
+                "never",
+                `the link's id is a record of Type ${obj.typeId}, not a folder`,
+              )
+            : obj.reason,
       ...at,
       evidence: obj.evidence,
     };

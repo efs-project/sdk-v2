@@ -77,7 +77,7 @@ const made = await planCreateFolder(efs, writer, { folder: parent, name: "notes"
 const page = await listFolder(efs, made.review.created, { lens }); // COMPLETE, PARTIAL or UNKNOWN; `next` means more
 // PARTIAL with `next`: keep reading (pass it as `cursor`). PARTIAL with no `next`: the listing ended (a page reached
 // from a cursor is never COMPLETE). listFolderAll reads every page for you.
-const object = await openObject(efs, idFromALink, { lens }); // FOLDER | FILE | ABSENT_PROVEN: route by the id itself
+const object = await openObject(efs, idFromALink, { lens }); // FOLDER | FILE | RECORD | ABSENT_PROVEN: route by the id
 ```
 Create, rename and move (`planMoveEntries`), remove (`planRemoveEntries`: it releases, so the next author's entry at
 that name shows; `hide: true` masks it) and restore (`planRestoreEntries`). Every plan is reviewed and sent with
