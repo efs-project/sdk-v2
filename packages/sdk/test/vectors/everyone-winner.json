@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk/vectors/everyone-winner/1",
-  "note": "The everyone picker: which file (or folder) a name shows, and which version, when a Lens ends with the everyone token (James 2026-12-03; PM working rulings 2026-12-11, agreed with the contracts dev). One case is one name at one block. `lens` is the Lens in order: listed authors, then `everyone` when the token is there. `name.heads` is every author's head at the name's FOLDER position, in the position-authors list's order (oldest first statement first); `files.<F>.heads` is every author's HEAD head on file F, in the head-authors list's order. A listed author's own head is in the list too (headsAt reads it as the Lens's). Labels stand for words: an author, a file (F…), a folder (D…) or a revision (R…) is keccak256 of its label's UTF-8; F targets are SUBJECT (targetKind 2), D and R targets are RECORD (1). `admission` is the head's admission (ledger order: every statement takes the next one, a re-bind or a restore included), `revision` the binding's own count. `folderStep`: a walk's non-final step, or a final step the caller marks as a folder. `budget`: the most list entries one call reads (null: no bound); `page`: the most entries one list read returns (default 64, byName's page); with a budget, `firstCall` is the first call's status and the reads go on from each `next` until the answer, which must be `expect`. `expect.entry` is the name level (target, author, by: lens, save or placement; fromEveryone), `expect.version` the file level (revision, author, by: lens or save; fromEveryone; or MASKED with hiddenBy; or ABSENT_PROVEN, a file with no content); null for a folder. MASKED with hiddenBy at the top level is a listed author's mask at the name. Rules: (1) listed authors first, as today, everyone only where they are silent; (2) a listed author's MASK at the name stops the read; (3) the candidates are the files anyone's BOUND name entry names, de-duplicated; the winner has the newest save (the highest admission among its BOUND heads from anyone; masked and released heads skipped; a file with no BOUND head is no candidate); (4) the version: listed authors' heads first (a MASK hides), then the newest BOUND head from anyone; (5) case 8: only when no candidate has a save does the BOUND name entry with the highest admission answer, a folder included; (6) case 9: a file whose saves were all taken back answers only under 5, as a file with no content; (8a) a folder step picks among folder entries only (placement), never a file.",
+  "note": "The everyone picker: which file (or folder) a name shows, and which version, when a Lens ends with the everyone token (James 2026-12-03; PM working rulings 2026-12-11, agreed with the contracts dev). One case is one name at one block. `lens` is the Lens in order: listed authors, then `everyone` when the token is there. `name.heads` is every author's head at the name's FOLDER position, in the position-authors list's order (oldest first statement first); `files.<F>.heads` is every author's HEAD head on file F, in the head-authors list's order. A listed author's own head is in the list too (headsAt reads it as the Lens's). Labels stand for words: an author, a file (F…), a folder (D…) or a revision (R…) is keccak256 of its label's UTF-8; F targets are SUBJECT (targetKind 2), D and R targets are RECORD (1). `admission` is the head's admission (ledger order: every statement takes the next one, a re-bind or a restore included), `revision` the binding's own count. `folderStep`: a walk's non-final step, or a final step the caller marks as a folder. `budget`: the most list entries one call reads (null: no bound); `page`: the most entries one list read returns (default 64, byName's page); with a budget, `firstCall` is the first call's status and the reads go on from each `next` until the answer, which must be `expect`. `expect.entry` is the name level (target, author, by: lens, save or placement; fromEveryone), `expect.version` the file level (revision, author, by: lens or save; fromEveryone; or MASKED with hiddenBy; or ABSENT_PROVEN, a file with no content); null for a folder. MASKED with hiddenBy at the top level is a listed author's mask at the name. Rules: (1) listed authors first, as today, everyone only where they are silent; (2) a listed author's MASK at the name stops the read; (3) the candidates are the files anyone's BOUND name entry names, de-duplicated; the winner has the newest save (the highest admission among its BOUND heads from anyone; masked and released heads skipped; a file with no BOUND head is no candidate); (4) the version: listed authors' heads first (a MASK hides), then the newest BOUND head from anyone; (5) case 8: only when no candidate has a save does the BOUND name entry with the highest admission answer, a folder included; (6) case 9: a file whose saves were all taken back answers only under 5, as a file with no content; (8a) a folder step picks among folder entries only (placement), never a file. `admission` is the head's admission, not the revision's: in real data a save and a number-only re-bind (the same revision bound again) look the same, both moving the head's admission.",
   "cases": [
     {
       "label": "a listed author's entry decides, and strangers are never consulted at the name",
@@ -8,17 +8,50 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "A", "state": "BOUND", "target": "F1", "admission": 3 },
-          { "author": "B", "state": "BOUND", "target": "F2", "admission": 5 }
+          {
+            "author": "A",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 3
+          },
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 5
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "A", "state": "BOUND", "target": "R1", "admission": 4 }] },
-        "F2": { "heads": [{ "author": "B", "state": "BOUND", "target": "R2", "admission": 6 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "A",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 4
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 6
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "A", "by": "lens", "fromEveryone": false },
+        "entry": {
+          "target": "F1",
+          "author": "A",
+          "by": "lens",
+          "fromEveryone": false
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R1",
@@ -34,14 +67,36 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F2", "admission": 5 },
-          { "author": "A", "state": "MASKED", "target": "F1", "admission": 7 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 5
+          },
+          {
+            "author": "A",
+            "state": "MASKED",
+            "target": "F1",
+            "admission": 7
+          }
         ]
       },
       "files": {
-        "F2": { "heads": [{ "author": "B", "state": "BOUND", "target": "R2", "admission": 6 }] }
+        "F2": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 6
+            }
+          ]
+        }
       },
-      "expect": { "status": "MASKED", "hiddenBy": "A" }
+      "expect": {
+        "status": "MASKED",
+        "hiddenBy": "A"
+      }
     },
     {
       "label": "a stranger's mask at the name hides nothing",
@@ -49,16 +104,40 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "C", "state": "BOUND", "target": "F1", "admission": 2 },
-          { "author": "B", "state": "MASKED", "target": "F1", "admission": 9 }
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "B",
+            "state": "MASKED",
+            "target": "F1",
+            "admission": 9
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "C", "state": "BOUND", "target": "R1", "admission": 3 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 3
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "C", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F1",
+          "author": "C",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R1",
@@ -74,22 +153,56 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "C", "state": "BOUND", "target": "F2", "admission": 2 },
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 10 }
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 2
+          },
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 10
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "B", "state": "BOUND", "target": "R1", "admission": 11 }] },
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 11
+            }
+          ]
+        },
         "F2": {
           "heads": [
-            { "author": "C", "state": "BOUND", "target": "R2", "admission": 3 },
-            { "author": "D", "state": "BOUND", "target": "R3", "admission": 20 }
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 3
+            },
+            {
+              "author": "D",
+              "state": "BOUND",
+              "target": "R3",
+              "admission": 20
+            }
           ]
         }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F2", "author": "C", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F2",
+          "author": "C",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R3",
@@ -105,21 +218,51 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 2 },
-          { "author": "C", "state": "BOUND", "target": "F2", "admission": 3 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 3
+          }
         ]
       },
       "files": {
         "F1": {
           "heads": [
-            { "author": "B", "state": "BOUND", "target": "R1", "admission": 30, "revision": 2 }
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 30,
+              "revision": 2
+            }
           ]
         },
-        "F2": { "heads": [{ "author": "C", "state": "BOUND", "target": "R2", "admission": 4 }] }
+        "F2": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 4
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "B", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R1",
@@ -135,23 +278,62 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 1 },
-          { "author": "C", "state": "BOUND", "target": "F2", "admission": 2 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 1
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 2
+          }
         ]
       },
       "files": {
         "F1": {
           "heads": [
-            { "author": "B", "state": "BOUND", "target": "R1", "admission": 5 },
-            { "author": "D", "state": "MASKED", "target": "R9", "admission": 40 },
-            { "author": "E", "state": "RELEASED", "target": "R8", "admission": 41 }
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 5
+            },
+            {
+              "author": "D",
+              "state": "MASKED",
+              "target": "R9",
+              "admission": 40
+            },
+            {
+              "author": "E",
+              "state": "RELEASED",
+              "target": "R8",
+              "admission": 41
+            }
           ]
         },
-        "F2": { "heads": [{ "author": "C", "state": "BOUND", "target": "R2", "admission": 10 }] }
+        "F2": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 10
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F2", "author": "C", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F2",
+          "author": "C",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R2",
@@ -165,18 +347,42 @@
       "label": "a listed author's head wins the version on a stranger-chosen file",
       "lens": ["A", "everyone"],
       "folderStep": false,
-      "name": { "heads": [{ "author": "B", "state": "BOUND", "target": "F1", "admission": 2 }] },
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          }
+        ]
+      },
       "files": {
         "F1": {
           "heads": [
-            { "author": "A", "state": "BOUND", "target": "R1", "admission": 3 },
-            { "author": "C", "state": "BOUND", "target": "R2", "admission": 9 }
+            {
+              "author": "A",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 3
+            },
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 9
+            }
           ]
         }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "B", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R1",
@@ -192,17 +398,50 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 1 },
-          { "author": "C", "state": "BOUND", "target": "F2", "admission": 2 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 1
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 2
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "A", "state": "BOUND", "target": "R1", "admission": 5 }] },
-        "F2": { "heads": [{ "author": "C", "state": "BOUND", "target": "R2", "admission": 9 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "A",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 5
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 9
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F2", "author": "C", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F2",
+          "author": "C",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R2",
@@ -216,37 +455,88 @@
       "label": "a listed author's mask on the chosen file hides its version",
       "lens": ["A", "everyone"],
       "folderStep": false,
-      "name": { "heads": [{ "author": "B", "state": "BOUND", "target": "F1", "admission": 1 }] },
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 1
+          }
+        ]
+      },
       "files": {
         "F1": {
           "heads": [
-            { "author": "B", "state": "BOUND", "target": "R1", "admission": 2 },
-            { "author": "A", "state": "MASKED", "target": "R1", "admission": 8 }
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 2
+            },
+            {
+              "author": "A",
+              "state": "MASKED",
+              "target": "R1",
+              "admission": 8
+            }
           ]
         }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "B", "by": "save", "fromEveryone": true },
-        "version": { "status": "MASKED", "hiddenBy": "A" }
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
+        "version": {
+          "status": "MASKED",
+          "hiddenBy": "A"
+        }
       }
     },
     {
       "label": "a listed author's entry with no listed version: the newest BOUND head from anyone",
       "lens": ["A", "everyone"],
       "folderStep": false,
-      "name": { "heads": [{ "author": "A", "state": "BOUND", "target": "F1", "admission": 1 }] },
+      "name": {
+        "heads": [
+          {
+            "author": "A",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 1
+          }
+        ]
+      },
       "files": {
         "F1": {
           "heads": [
-            { "author": "B", "state": "BOUND", "target": "R1", "admission": 3 },
-            { "author": "C", "state": "BOUND", "target": "R2", "admission": 7 }
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 3
+            },
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 7
+            }
           ]
         }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "A", "by": "lens", "fromEveryone": false },
+        "entry": {
+          "target": "F1",
+          "author": "A",
+          "by": "lens",
+          "fromEveryone": false
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R2",
@@ -262,18 +552,56 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 2 },
-          { "author": "D", "state": "BOUND", "target": "F2", "admission": 3 },
-          { "author": "C", "state": "BOUND", "target": "F1", "admission": 7 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "D",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 3
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 7
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "B", "state": "BOUND", "target": "R1", "admission": 4 }] },
-        "F2": { "heads": [{ "author": "D", "state": "BOUND", "target": "R2", "admission": 5 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 4
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "D",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 5
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F2", "author": "D", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F2",
+          "author": "D",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R2",
@@ -289,16 +617,40 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 2 },
-          { "author": "C", "state": "BOUND", "target": "D1", "admission": 9 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "D1",
+            "admission": 9
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "B", "state": "BOUND", "target": "R1", "admission": 3 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 3
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "B", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R1",
@@ -314,16 +666,40 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 2 },
-          { "author": "C", "state": "BOUND", "target": "D1", "admission": 9 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "D1",
+            "admission": 9
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "B", "state": "RELEASED", "target": "R1", "admission": 4 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "RELEASED",
+              "target": "R1",
+              "admission": 4
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "D1", "author": "C", "by": "placement", "fromEveryone": true },
+        "entry": {
+          "target": "D1",
+          "author": "C",
+          "by": "placement",
+          "fromEveryone": true
+        },
         "version": null
       }
     },
@@ -333,22 +709,49 @@
       "folderStep": false,
       "name": {
         "heads": [
-          { "author": "C", "state": "BOUND", "target": "D1", "admission": 2 },
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 9 }
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "D1",
+            "admission": 2
+          },
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 9
+          }
         ]
       },
       "files": {
         "F1": {
           "heads": [
-            { "author": "B", "state": "RELEASED", "target": "R1", "admission": 10 },
-            { "author": "D", "state": "MASKED", "target": "R2", "admission": 11 }
+            {
+              "author": "B",
+              "state": "RELEASED",
+              "target": "R1",
+              "admission": 10
+            },
+            {
+              "author": "D",
+              "state": "MASKED",
+              "target": "R2",
+              "admission": 11
+            }
           ]
         }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "B", "by": "placement", "fromEveryone": true },
-        "version": { "status": "ABSENT_PROVEN" }
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "placement",
+          "fromEveryone": true
+        },
+        "version": {
+          "status": "ABSENT_PROVEN"
+        }
       }
     },
     {
@@ -357,17 +760,46 @@
       "folderStep": true,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "D1", "admission": 2 },
-          { "author": "C", "state": "BOUND", "target": "F1", "admission": 9 },
-          { "author": "D", "state": "BOUND", "target": "D2", "admission": 4 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "D1",
+            "admission": 2
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 9
+          },
+          {
+            "author": "D",
+            "state": "BOUND",
+            "target": "D2",
+            "admission": 4
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "C", "state": "BOUND", "target": "R1", "admission": 10 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 10
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "D2", "author": "D", "by": "placement", "fromEveryone": true },
+        "entry": {
+          "target": "D2",
+          "author": "D",
+          "by": "placement",
+          "fromEveryone": true
+        },
         "version": null
       }
     },
@@ -375,13 +807,36 @@
       "label": "a folder step where everyone has only files is not a folder",
       "lens": ["everyone"],
       "folderStep": true,
-      "name": { "heads": [{ "author": "C", "state": "BOUND", "target": "F1", "admission": 9 }] },
+      "name": {
+        "heads": [
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 9
+          }
+        ]
+      },
       "files": {
-        "F1": { "heads": [{ "author": "C", "state": "BOUND", "target": "R1", "admission": 10 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 10
+            }
+          ]
+        }
       },
       "expect": {
         "status": "NOT_A_FOLDER",
-        "entry": { "target": "F1", "author": "C", "by": "placement", "fromEveryone": true }
+        "entry": {
+          "target": "F1",
+          "author": "C",
+          "by": "placement",
+          "fromEveryone": true
+        }
       }
     },
     {
@@ -390,33 +845,79 @@
       "folderStep": true,
       "name": {
         "heads": [
-          { "author": "B", "state": "BOUND", "target": "D1", "admission": 2 },
-          { "author": "A", "state": "BOUND", "target": "F1", "admission": 5 }
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "D1",
+            "admission": 2
+          },
+          {
+            "author": "A",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 5
+          }
         ]
       },
       "files": {},
       "expect": {
         "status": "NOT_A_FOLDER",
-        "entry": { "target": "F1", "author": "A", "by": "lens", "fromEveryone": false }
+        "entry": {
+          "target": "F1",
+          "author": "A",
+          "by": "lens",
+          "fromEveryone": false
+        }
       }
     },
     {
       "label": "nothing at the name from anyone",
       "lens": ["everyone"],
       "folderStep": false,
-      "name": { "heads": [{ "author": "B", "state": "MASKED", "target": "F1", "admission": 2 }] },
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "MASKED",
+            "target": "F1",
+            "admission": 2
+          }
+        ]
+      },
       "files": {},
-      "expect": { "status": "ABSENT_PROVEN" }
+      "expect": {
+        "status": "ABSENT_PROVEN"
+      }
     },
     {
       "label": "a Lens with no token never consults strangers",
       "lens": ["A"],
       "folderStep": false,
-      "name": { "heads": [{ "author": "B", "state": "BOUND", "target": "F1", "admission": 2 }] },
-      "files": {
-        "F1": { "heads": [{ "author": "B", "state": "BOUND", "target": "R1", "admission": 3 }] }
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          }
+        ]
       },
-      "expect": { "status": "ABSENT_PROVEN" }
+      "files": {
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": "ABSENT_PROVEN"
+      }
     },
     {
       "label": "UNFINISHED: a budget of one entry stops before the list's end, and reads on to the same answer",
@@ -426,22 +927,56 @@
       "firstCall": "UNFINISHED",
       "name": {
         "heads": [
-          { "author": "C", "state": "BOUND", "target": "F2", "admission": 2 },
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 10 }
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 2
+          },
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 10
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "B", "state": "BOUND", "target": "R1", "admission": 11 }] },
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 11
+            }
+          ]
+        },
         "F2": {
           "heads": [
-            { "author": "C", "state": "BOUND", "target": "R2", "admission": 3 },
-            { "author": "D", "state": "BOUND", "target": "R3", "admission": 20 }
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 3
+            },
+            {
+              "author": "D",
+              "state": "BOUND",
+              "target": "R3",
+              "admission": 20
+            }
           ]
         }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F2", "author": "C", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F2",
+          "author": "C",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R3",
@@ -460,22 +995,316 @@
       "firstCall": "PRESENT",
       "name": {
         "heads": [
-          { "author": "D", "state": "MASKED", "target": "F1", "admission": 1 },
-          { "author": "E", "state": "MASKED", "target": "F1", "admission": 2 },
-          { "author": "B", "state": "BOUND", "target": "F1", "admission": 5 }
+          {
+            "author": "D",
+            "state": "MASKED",
+            "target": "F1",
+            "admission": 1
+          },
+          {
+            "author": "E",
+            "state": "MASKED",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 5
+          }
         ]
       },
       "files": {
-        "F1": { "heads": [{ "author": "B", "state": "BOUND", "target": "R1", "admission": 6 }] }
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 6
+            }
+          ]
+        }
       },
       "expect": {
         "status": "PRESENT",
-        "entry": { "target": "F1", "author": "B", "by": "save", "fromEveryone": true },
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
         "version": {
           "status": "PRESENT",
           "revision": "R1",
           "author": "B",
           "by": "save",
+          "fromEveryone": true
+        }
+      }
+    },
+    {
+      "label": "a de-duplicated winner's entry is the BOUND entry naming it with the highest admission",
+      "lens": ["everyone"],
+      "folderStep": false,
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 7
+          },
+          {
+            "author": "D",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 3
+          }
+        ]
+      },
+      "files": {
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 9
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "D",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 5
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": "PRESENT",
+        "entry": {
+          "target": "F1",
+          "author": "C",
+          "by": "save",
+          "fromEveryone": true
+        },
+        "version": {
+          "status": "PRESENT",
+          "revision": "R1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        }
+      }
+    },
+    {
+      "label": "a partial scan of one candidate's saves: the candidate read so far leads, and the first call is UNFINISHED, never a winner",
+      "lens": ["everyone"],
+      "folderStep": false,
+      "budget": 4,
+      "firstCall": "UNFINISHED",
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 3
+          }
+        ]
+      },
+      "files": {
+        "F1": {
+          "heads": [
+            {
+              "author": "X",
+              "state": "BOUND",
+              "target": "R3",
+              "admission": 30
+            },
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 4
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 5
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": "PRESENT",
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
+        "version": {
+          "status": "PRESENT",
+          "revision": "R3",
+          "author": "X",
+          "by": "save",
+          "fromEveryone": true
+        }
+      }
+    },
+    {
+      "label": "a listed author who took the entry back (RELEASED) decides nothing: the name falls through to everyone",
+      "lens": ["A", "everyone"],
+      "folderStep": false,
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 2
+          },
+          {
+            "author": "A",
+            "state": "RELEASED",
+            "target": "F1",
+            "admission": 4
+          }
+        ]
+      },
+      "files": {
+        "F2": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": "PRESENT",
+        "entry": {
+          "target": "F2",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
+        "version": {
+          "status": "PRESENT",
+          "revision": "R2",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        }
+      }
+    },
+    {
+      "label": "a folder step with a listed author's mask at the name: MASKED, as on a file step",
+      "lens": ["A", "everyone"],
+      "folderStep": true,
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "D1",
+            "admission": 2
+          },
+          {
+            "author": "A",
+            "state": "MASKED",
+            "target": "F1",
+            "admission": 5
+          }
+        ]
+      },
+      "files": {},
+      "expect": {
+        "status": "MASKED",
+        "hiddenBy": "A"
+      }
+    },
+    {
+      "label": "a folder step where everyone has two files: NOT_A_FOLDER reports the BOUND entry with the highest admission, not the newest save",
+      "lens": ["everyone"],
+      "folderStep": true,
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 2
+          },
+          {
+            "author": "D",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 4
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 6
+          }
+        ]
+      },
+      "files": {
+        "F1": {
+          "heads": [
+            {
+              "author": "B",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 20
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 7
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": "NOT_A_FOLDER",
+        "entry": {
+          "target": "F2",
+          "author": "C",
+          "by": "placement",
           "fromEveryone": true
         }
       }
@@ -487,9 +1316,24 @@
       "lens": ["A", "everyone"],
       "file": "F1",
       "heads": [
-        { "author": "B", "state": "BOUND", "target": "R1", "admission": 3 },
-        { "author": "C", "state": "BOUND", "target": "R2", "admission": 8 },
-        { "author": "D", "state": "MASKED", "target": "R3", "admission": 9 }
+        {
+          "author": "B",
+          "state": "BOUND",
+          "target": "R1",
+          "admission": 3
+        },
+        {
+          "author": "C",
+          "state": "BOUND",
+          "target": "R2",
+          "admission": 8
+        },
+        {
+          "author": "D",
+          "state": "MASKED",
+          "target": "R3",
+          "admission": 9
+        }
       ],
       "expect": {
         "status": "PRESENT",
@@ -504,8 +1348,18 @@
       "lens": ["A", "everyone"],
       "file": "F1",
       "heads": [
-        { "author": "A", "state": "BOUND", "target": "R1", "admission": 1 },
-        { "author": "C", "state": "BOUND", "target": "R2", "admission": 8 }
+        {
+          "author": "A",
+          "state": "BOUND",
+          "target": "R1",
+          "admission": 1
+        },
+        {
+          "author": "C",
+          "state": "BOUND",
+          "target": "R2",
+          "admission": 8
+        }
       ],
       "expect": {
         "status": "PRESENT",
@@ -520,17 +1374,39 @@
       "lens": ["A", "everyone"],
       "file": "F1",
       "heads": [
-        { "author": "C", "state": "BOUND", "target": "R2", "admission": 8 },
-        { "author": "A", "state": "MASKED", "target": "R2", "admission": 9 }
+        {
+          "author": "C",
+          "state": "BOUND",
+          "target": "R2",
+          "admission": 8
+        },
+        {
+          "author": "A",
+          "state": "MASKED",
+          "target": "R2",
+          "admission": 9
+        }
       ],
-      "expect": { "status": "MASKED", "hiddenBy": "A" }
+      "expect": {
+        "status": "MASKED",
+        "hiddenBy": "A"
+      }
     },
     {
       "label": "a file's version: nobody's BOUND",
       "lens": ["everyone"],
       "file": "F1",
-      "heads": [{ "author": "C", "state": "RELEASED", "target": "R2", "admission": 8 }],
-      "expect": { "status": "ABSENT_PROVEN" }
+      "heads": [
+        {
+          "author": "C",
+          "state": "RELEASED",
+          "target": "R2",
+          "admission": 8
+        }
+      ],
+      "expect": {
+        "status": "ABSENT_PROVEN"
+      }
     },
     {
       "label": "a file's version: UNFINISHED past one entry, then the same answer",
@@ -539,13 +1415,84 @@
       "budget": 1,
       "firstCall": "UNFINISHED",
       "heads": [
-        { "author": "C", "state": "BOUND", "target": "R2", "admission": 8 },
-        { "author": "B", "state": "BOUND", "target": "R1", "admission": 3 }
+        {
+          "author": "C",
+          "state": "BOUND",
+          "target": "R2",
+          "admission": 8
+        },
+        {
+          "author": "B",
+          "state": "BOUND",
+          "target": "R1",
+          "admission": 3
+        }
       ],
       "expect": {
         "status": "PRESENT",
         "revision": "R2",
         "author": "C",
+        "by": "save",
+        "fromEveryone": true
+      }
+    },
+    {
+      "label": "a file's version: the early stop once every BOUND author is found, the older masked and released heads never read",
+      "lens": ["everyone"],
+      "file": "F1",
+      "budget": 1,
+      "page": 1,
+      "firstCall": "PRESENT",
+      "heads": [
+        {
+          "author": "D",
+          "state": "MASKED",
+          "target": "R1",
+          "admission": 1
+        },
+        {
+          "author": "E",
+          "state": "RELEASED",
+          "target": "R2",
+          "admission": 2
+        },
+        {
+          "author": "B",
+          "state": "BOUND",
+          "target": "R3",
+          "admission": 6
+        }
+      ],
+      "expect": {
+        "status": "PRESENT",
+        "revision": "R3",
+        "author": "B",
+        "by": "save",
+        "fromEveryone": true
+      }
+    },
+    {
+      "label": "a file's version: a listed author's RELEASED head decides nothing, the newest BOUND head from anyone answers",
+      "lens": ["A", "everyone"],
+      "file": "F1",
+      "heads": [
+        {
+          "author": "B",
+          "state": "BOUND",
+          "target": "R2",
+          "admission": 5
+        },
+        {
+          "author": "A",
+          "state": "RELEASED",
+          "target": "R1",
+          "admission": 9
+        }
+      ],
+      "expect": {
+        "status": "PRESENT",
+        "revision": "R2",
+        "author": "B",
         "by": "save",
         "fromEveryone": true
       }

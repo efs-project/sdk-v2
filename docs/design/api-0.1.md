@@ -423,6 +423,8 @@ James 2026-12-03 plus the PM's working rulings (2026-12-11, agreed with the cont
   included, so re-saving bumps a file; revisions' publication order is never compared. A masked or released head
   never ranks; a file with no BOUND head is no candidate; a listed author's head on a file no listed author placed is
   one save like anyone's. Admissions never tie (a tie is the endpoint's fault, and the read fails over).
+  The rank reads the head's `admission`, not the revision's (the vectors' `admission` is the same): in real data a
+  save and a number-only re-bind (the same revision bound again) look the same, both moving the head's admission.
 - **The version** shown: the listed authors' heads first (a MASK hides it), then the newest BOUND head from anyone.
 - **Case 8**, a name some make a file and others a folder: files with a save compete first; only when no candidate
   has one does the newest BOUND entry answer (it may be a folder). **Case 9**: a file whose saves were all taken back

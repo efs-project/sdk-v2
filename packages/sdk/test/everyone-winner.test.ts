@@ -48,6 +48,7 @@ type FileCase = {
   lens: string[];
   file: string;
   budget?: number | null;
+  page?: number;
   firstCall?: string;
   heads: VHead[];
   expect: Record<string, unknown>;
@@ -168,7 +169,13 @@ async function drive(base: PickBase, src: PickSource, budget: number, page?: num
   for (let call = 0; call < 100; call++) {
     const r = await runPick(base, src, { budget, ...(page ? { page } : {}) }, state);
     if (!r.ok) throw new Error(r.reason.detail ?? r.reason.code);
-    first ??= r.value.done ? r.value.picked.status : "UNFINISHED";
+    // In the table's words: a file-level answer is its version's status.
+    const p = r.value.done ? r.value.picked : null;
+    first ??= !p
+      ? "UNFINISHED"
+      : p.status === "VERSION"
+        ? (p.version?.status ?? "ABSENT_PROVEN")
+        : p.status;
     if (r.value.done) return { first, picked: r.value.picked };
     // The state goes through JSON as a cursor carries it: plain data.
     state = pickStateFromWire(JSON.parse(JSON.stringify(pickStateToWire(r.value.state))));
@@ -202,6 +209,7 @@ describe("the everyone picker: a file's version", () => {
       { at: "file", file: w(c.file), everyone },
       src,
       c.budget ?? Number.MAX_SAFE_INTEGER,
+      c.page,
     );
     if (c.firstCall) expect(got.first).toBe(c.firstCall);
     expect(out(got.picked)).toEqual(c.expect);
