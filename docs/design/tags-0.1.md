@@ -837,14 +837,18 @@ What a contract can do (James's north star: vital things work on chain):
 No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
 property today; the Foundry test contract above is the chain test.
 
-### 5.11 Texts at a topic (`planTextTag`, `textsAt`)
+### 5.11 Texts at a topic (`planTextTag`, `textsAt`, `textAuthorsAt`)
 
 ```ts
 planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
 textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit?, dedupMemory? }) // a page
+textAuthorsAt(efs, topic: TopicPlace, id, { cursor?: LookupCursor, limit? }) // a text's yes authors, a page at a time
 TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
 textBytes(text) // UTF-8 bytes, as the chain counts them
-type TextRow = { id; author: PrincipalId | undefined; entry; text: string | undefined; unreadable?; authors?: "PARTIAL" };
+type TextRow = {
+  id; author: PrincipalId | undefined; entry; text: string | undefined; unreadable?;
+  authors?: "PARTIAL"; authorsNext?: LookupCursor; // where its authors read stopped: textAuthorsAt reads on
+};
 ```
 
 A short text tagged at a topic, general on purpose: a client may call it a comment on a poll, a note or a reply; the
@@ -873,7 +877,10 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
     yes is read on, a byName page at a time, to its first yes: at most `AUTHOR_PAGES_MORE` (3) more pages, each one
     more round trip for the page and needed only by such a text. Past them the text is still a row, its author
     undefined. A text whose author list was not read to its end marks its rows `authors: "PARTIAL"`: it may have more
-    rows than shown. A text is never dropped.
+    rows than shown. Such a row carries `authorsNext`, byName's continuation where the read stopped, as a lookup
+    cursor: `textAuthorsAt(efs, topic, id, { cursor: row.authorsNext })` reads the text's yes authors on from there, a
+    page of 64 at a time, to `finished`. So `AUTHOR_PAGES_MORE` bounds a page's cost, never what can be read. A text
+    is never dropped. An author list that is not whole and gives no resume point is the endpoint's fault (fail over).
   - *Mine*: each Lens author's own head at the position (`LedgerViews.headsAt` over the whole Lens), so the yeses are
     exact and whole: an endpoint can't leave a Lens author out. Rows in Lens order.
   - Rows are newest first by the listing's entry (a text's newest filing); one text's rows share its `entry`. The row's
@@ -886,7 +893,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   yes count, and the deciding Lens author must say yes (Everyone: listed; Mine: its head BOUND): else the endpoint
   lies and the read fails over.
 - **Coverage and repeats.** COMPLETE only when topicItems' listing is (whole from its origin in one call) and every
-  text's authors were read to the end. A partial page is never a COMPLETE empty. `finished` and `dedup` are
+  text's authors were read to the end (`textsCoverage`, a pure function with its own unit table). A partial page is never a COMPLETE empty. `finished` and `dedup` are
   topicItems': past `dedupMemory` (default 256, raisable) a text listed again from an older filing shows again (all
   its rows), and `dedup.state` is BOUNDED.
 - **Bounds and cost.** `limit` is the things listed a page: default 20 (two calls a thing, so the second read is one
@@ -901,7 +908,11 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   (69,537 under, 2.75%). A later post (words exist): plan 1,223,098, gasUsed 1,224,020, execution 1,179,506 against
   1,192,428 (12,922 under, 1.08%). The extra undercount comes with registering new words and paths in the same
   publication (`publishNew` of topic/1 and topic-word/1 are flat); the send's own estimate covers it. Not changed
-  here: a gas-model question for the contracts.
+  here: a gas-model question for the contracts. Counted as `test/gas-headroom.test.ts` counts a part (intrinsic
+  21,000 + 16 a calldata byte, plus E × (1 + the schedule's under-prediction), over the 2^24 cap), the first post is
+  0.1559 of the cap on prague/prague (0.1563 prague/amsterdam, 0.1557 shanghai/shanghai), against the worst part's
+  0.9154 and the 0.98 tripwire; its E is 0.173 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). The measured
+  undercount (2.75% of execution) is inside prague's stated 3.14%.
 
 | Part | On chain? | Chain test |
 | --- | --- | --- |
@@ -909,6 +920,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | the refusals | contract-capable: TopicProfile.textRefusal is the rule; the SDK only maps its codes | `test/texts.test.ts` on the vendored vectors |
 | ALREADY_TAGGED, the record-exists skip | contract-capable: `LedgerViews.headsAt` and `records` | `test/integration/texts.test.ts` |
 | the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
+| reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
 
 ## 6. What this design guards against

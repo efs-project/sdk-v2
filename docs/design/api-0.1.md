@@ -2966,6 +2966,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TAGS_ARE_DATA_INSIDE` | const | Whether a tag at a place counts as data inside it (PM ruling 2026-12-10, reversible by James: it does). |
 | `tagsOf` | function | Every place a thing is filed at (TAG), either sign, newest first, each with its exact yes-count; no Lens. |
 | `TEXT_MAX_BYTES` | const | The most bytes a text holds: the text/1 Type's own limit on chain (TopicProfile.textRefusal refuses a longer one with code 20), so a longer text is refused before signing, never reverted. |
+| `textAuthorsAt` | function | A text's authors who say yes at a place, newest first, a page at a time (the lookup reader's byName list at the text's TAG position). |
 | `textBytes` | function | A text's size as the chain counts it: its UTF-8 bytes (a string is encoded; bytes are counted as given). |
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
@@ -3012,6 +3013,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LensAtOpts` | interface |  |
 | `LensAtResult` | type |  |
 | `LensTagsOpts` | interface |  |
+| `LookupCursor` | type | A lookup's continuation (a page's `next`): it reads on only the lookup that gave it. |
 | `LookupPage` | type |  |
 | `MergedCursor` | interface | Continues a merged listing: the frozen list set, each list's resume point, and the things already decided. |
 | `MergedHow` | type | How a list joined the merge: the topic itself, a "same" the Lens states, or a word swap of the topic's path. |
@@ -3079,6 +3081,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagReview` | interface |  |
 | `TagStatementReview` | interface |  |
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
+| `TextAuthorsOpts` | interface |  |
 | `TextRefusal` | interface | A refusal, with the text's size and the limit. |
 | `TextRefusalCode` | type | Why a text can't be posted. |
 | `TextRow` | interface |  |
