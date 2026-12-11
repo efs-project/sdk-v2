@@ -698,7 +698,7 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   change of number to s; else a RELEASE, and the cascade from the parent in the same publication (§5.11): the review's
   `cascade`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number and not 0, and
   `HAS_DATA` (with `place`) when it is 0 and you have data inside: the mark of 0 is all that shows your data there,
-  and it can't go while the data is there (the contracts refuse a release of a folder's own mark with data there,
+  and it can't go while the data is there (the contracts' folder library refuses a release of a folder's own mark with data there,
   E_FOLDERS_HAS_DATA, counting the publication's own actions). Hide is the way to stop showing a full folder. No SDK
   plan releases a folder's own mark with data at it: Unpin keeps a mark of 0 instead, remove-mine keeps a child's
   mark while anything of yours is inside it (`INSIDE_KEPT`, `PLAN_AGAIN`), and the cascade and the repair release
@@ -845,7 +845,9 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    parts, sees empty walk-marked folders and releases them. So at each part's send (and on resume, and before a funds
    resend) the sequence reads, at the latest block, the folder marks its committed earlier parts wrote on the chain
    above a place the part writes at: its entries' folders, its tags' topics, its own marks' parents
-   (`actions/prior.ts`). Every part after one that wrote marks is read, a part of marks alone too (the New folder's
+   (`actions/prior.ts`). The climb goes by the save's paths (the walk's levels, carried on the save's first part as
+   `SequencePart.levels`), so it passes a level that stood before the save to the marks earlier parts wrote above it
+   (re-review of 29f5ed5, item C; tested). Every part after one that wrote marks is read, a part of marks alone too (the New folder's
    last part); a part that relies on none makes no extra request; otherwise one request, in `limits.maxReadIds`
    chunks. A mark that no longer shows its folder (not BOUND, or naming another child) refuses the part unsent:
    reason `PRIOR_PART_MOVED`, retry `after-replan`, with `prior` naming the part, the earlier part, the mark (`parent`
@@ -869,12 +871,21 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
 
    Room and cost. In the read set the part's own writes come first, then the earlier parts' marks (they cover every
    level the save marked), then the part's decision heads (levels that stood before the save; those nearest the data
-   kept). The planners price stand-in heads for the marks earlier parts will write (`reservePriorHeads`: each split
-   part's `gas` and `total`, so the review's per-part gas and fees and `packBatches` include them; the send prices
-   what it adds against them, execution terms for `gas`, the whole gas's for `total`). Whatever a part's guard does
-   not carry, for room, for another principal's grid, with the guard off, or because a part of one unit is over the
-   cap only with the added heads (then it is sent with the read as the only check there, never refused for good), is
-   recorded on the part (`unguarded`, `guardDropped`) and told once: the notice `UNGUARDED_HEADS` with the positions.
+   kept). What is left out is fixed before anything is read (`priorRoom`), and every decision head left out is read
+   in the same request as the marks: one that is not the head the part was planned on refuses the part unsent
+   (`STALE`, retry `after-replan`, the positions in `detail`; tested with a two-path part whose pre-existing chain
+   is pinned from another device between parts). The planners price stand-in heads for the marks earlier parts will
+   write (`reservePriorHeads`, over the whole save, also after a planner prices its parts again: each split part's
+   `gas` and `total`, so the review's per-part gas and fees and `packBatches` include them; the send prices what it
+   adds against them, execution terms for `gas`, the whole gas's for `total`, both from `(model.total ?? model)`). A
+   part cut again for the cap is priced bare: the heads its send added come out of the chain's estimate before the
+   pieces share it, the stand-ins out of its figures, and each piece's own send adds what it adds. Whatever a part's
+   guard does not carry, for room, for another principal's grid, or because a part of one unit is over the cap only
+   with the added heads (then it is sent with the read as the only check there, never refused for good), is recorded
+   on the part (`unguarded`, `guardDropped`) and told once the part is submitted (a send the wallet refuses
+   announces nothing): the notice `UNGUARDED_HEADS` with `{ index, planId, positions }`, once per part and attempt.
+   A writer whose guard is off on the chain is told once per save (`unguarded.off`, no positions): the earlier parts'
+   marks are read before each send, and nothing is guarded.
 
    The contracts' design §7.5 offers the other closure: the data part states the marks again, expecting the revisions
    the earlier part left, so a release in between fails `E_CAS`. Both close the window. The SDK takes the guard: it

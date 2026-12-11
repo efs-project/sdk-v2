@@ -195,7 +195,7 @@ export type FolderPlanResult =
       /**
        * UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours.
        * HAS_DATA: unmark of a folder your mark of 0 shows while you have data in it (`place`; a count that could not
-       * be read counts as data): the mark can't go while the data is there (the contracts refuse E_FOLDERS_HAS_DATA).
+       * be read counts as data): the mark can't go while the data is there (the contracts' folder library refuses E_FOLDERS_HAS_DATA).
        * To stop showing a full folder, Hide it ("notThis").
        */
       code: "UNCHANGED" | "NOT_STATED" | "HAS_DATA";

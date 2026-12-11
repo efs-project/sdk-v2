@@ -1220,6 +1220,7 @@ describe("the cascade on removal (fixture)", () => {
             { folder: path(...old), name: "crb-a.txt", target },
             { folder: path(...P), name: "crb-b.txt", target },
           ],
+          lens: { principals: [A] },
         },
         { txGasCap: 3_000_000n },
       ),
@@ -1280,9 +1281,13 @@ describe("the cascade on removal (fixture)", () => {
         { txGasCap: 3_000_000n },
       ),
     );
+    // A document that states a read set with room for the largest part's own heads alone.
+    const room = Math.max(
+      ...p.parts.map((x) => new Set((x.guard ?? []).map((h) => h.position)).size),
+    );
     const small = createEfs({
       rpcs: [fixture.rpcUrl],
-      deployment: { ...deployment, limits: { ...deployment.limits, maxReadSetPositions: 1 } },
+      deployment: { ...deployment, limits: { ...deployment.limits, maxReadSetPositions: room } },
     });
     const notices: { parts: readonly number[]; reason: Reason }[] = [];
     const done = await (await annWriter(wallet, j, small)).runSequence(p.parts, {
@@ -1290,6 +1295,7 @@ describe("the cascade on removal (fixture)", () => {
         if (e.kind === "notice") notices.push(e as never);
       },
     });
+    expect(done.reason).toBeUndefined();
     expect(done.state).toBe("COMPLETE");
     const rec = await j.getSequence(done.sequenceId);
     const short = (rec?.parts ?? []).flatMap((x, k) => (x.unguarded ? [k] : []));
@@ -1308,7 +1314,17 @@ describe("the cascade on removal (fixture)", () => {
       ),
     );
     const told: Reason[] = [];
-    const offDone = await (await annWriter(annWallet(), memoryJournal())).runSequence(off.parts, {
+    const never = await createWriter(efs, {
+      authorizer: {
+        kind: "eip1193",
+        profile: "direct",
+        provider: annWallet(),
+        account: ann.address,
+      },
+      journal: memoryJournal(),
+      guard: "never",
+    });
+    const offDone = await never.runSequence(off.parts, {
       onProgress: (_p, e) => {
         if (e.kind === "notice") told.push((e as unknown as { reason: Reason }).reason);
       },
