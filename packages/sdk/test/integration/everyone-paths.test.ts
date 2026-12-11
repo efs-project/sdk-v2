@@ -157,6 +157,7 @@ describe("a file at a name: the newest save from anyone", () => {
     expect(read.status).toBe("VERIFIED");
     expect(read.status === "VERIFIED" && new TextDecoder().decode(read.bytes)).toBe("B's second\n");
     expect(read.status === "VERIFIED" && read.file.author).toBe(B);
+    expect(read.status === "VERIFIED" && read.fromEveryone).toBe(true); // a stranger's version, said so
     // The file itself through everyone: its newest BOUND head (openFile, openObject, fileVersions agree).
     const open = await openFile(efs, F1.file, { lens: L });
     expect(open).toMatchObject({
@@ -203,13 +204,18 @@ describe("a file at a name: the newest save from anyone", () => {
     let cursor: EveryoneCursor | undefined;
     let calls = 0;
     let r = await lookupEntry(efs, { folder: P, name: "doc" }, { lens: L, budget: 1 });
+    // What one call costs whatever the strangers wrote: the pin, the probe of the cursor's block and the listed
+    // authors' own lookup, plus the reads the budget allows (at most about 3 requests a read).
+    const perCall: number[] = [r.evidence.requests];
     while (r.status === "UNKNOWN" && r.reason.code === "UNFINISHED") {
       calls++;
       cursor = (r.reason as unknown as { next: EveryoneCursor }).next;
       expect(cursor.kind).toBe("efs.everyoneCursor");
-      expect(calls).toBeLessThan(20);
+      expect(calls).toBeLessThan(40);
       r = await lookupEntry(efs, { folder: P, name: "doc" }, { lens: L, budget: 1, cursor });
+      perCall.push(r.evidence.requests);
     }
+    expect(Math.max(...perCall), perCall.join(",")).toBeLessThanOrEqual(3 * 1 + 12);
     // Two names entries and each file's head-authors list: more than one entry, so more than one call.
     expect(calls).toBeGreaterThan(1);
     expect(r.status).toBe("PRESENT");
