@@ -335,6 +335,22 @@ type TagTarget =
 - **Everyone:** the same walk with "public" at the end. When nobody in the Lens has a stance, the row shows if anyone
   says yes. So everything Mine shows, Everyone shows too.
 - **Raw:** no rule, nothing hidden.
+- **The everyone token** (James 2026-12-03; S1 2026-12-11; api-0.1 "Everyone in a Lens"). A Lens may end with
+  `EVERYONE`: "the Lens's authors, then anyone", and a literal `[]` a caller passes is `[EVERYONE]`. From S2 the token
+  decides what `view` decides today (Everyone is the Lens with the token; Mine is the Lens without it; Raw stays), and
+  every row that came through it carries `fromEveryone: true`. Until S2, `topicItems` (every view), `textsAt`,
+  `topicItemsMerged`, `tagAt` and `lensTagsOf` answer a Lens with the token UNKNOWN `EVERYONE_NOT_YET` before any
+  request, and a Lens without it reads exactly as before. Rows the Everyone view's public tier gives (`decider`
+  `public`), and `textsAt` rows by an author outside the Lens, already carry `fromEveryone: true`.
+  - **Never through everyone** (MISUSE): labels and names (5.5), properties (5.10), the `hidden` group of
+    `subFolders` and every planner. `topicSynonyms` and `topicBroader` answer UNKNOWN `UNSUPPORTED_PROFILE` "never":
+    the chain keeps no all-authors list of SAME or BROADER. `positionsAt` (5.7) is LensReader.list, which takes
+    authors only: UNKNOWN `UNSUPPORTED_PROFILE` "never".
+  - **On chain:** `TopicEveryoneReader.everyone` takes an empty lens; TopicMineReader and LensReader refuse one. The SDK
+    sends the Lens's authors to the Lens readers and the token to the all-authors reader (`splitLens`). A cursor
+    built from a Lens includes the token, so a Lens with and without it never share one.
+  - **Paging:** the everyone lists can't be read whole within a fixed bound; the reads take `{ budget?, cursor? }` and
+    answer UNKNOWN `UNFINISHED` with `next` when they stop before the end (S2 adopts it here).
 - **Every public row says who decided it** (`decider`): the Lens author and their number, or nobody in the Lens,
   which is the public tier. The client labels public-tier rows one by one and holds back media from that tier.
 - **A stranger's "not this" can neither hide a row nor add one** (tag spec 3.2; planning 1b9a059, c0cc5a5).

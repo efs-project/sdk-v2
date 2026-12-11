@@ -176,7 +176,7 @@ export interface Capabilities { tags: boolean; properties: boolean; lists: boole
 
 export interface LensTools {
   readonly default: Lens;                                     // from the manifest (defaultLensPrincipals)
-  from(input: readonly (PrincipalId | Address)[]): Lens;      // addresses become EOA principals; dedupe; ≤ 64
+  from(input: readonly (PrincipalId | Address | Everyone)[]): Lens; // addresses become EOA principals; dedupe; ≤ 64 authors; [] is [EVERYONE]
   mineFirst(me: Address | PrincipalId, base?: LensInput): Lens; // [me, ...base without me]; base: the default Lens
   principalOf(account: Address): PrincipalId;                 // EOA/7702 rule (keyPrincipal); contract principals need code (async variant below)
   principalOfAccount(account: Address, o?: CallOpts): Promise<PrincipalId>;
@@ -312,12 +312,70 @@ export interface FolderRef { kind: "folder"; recordId: RecordId }              /
 export interface FileRef { kind: "file"; subject: SubjectId }                  // a stable file identity
 export interface RevisionRef { kind: "revision"; recordId: RecordId; file: SubjectId }
 
-export interface Lens { principals: readonly PrincipalId[] }                    // ordered, ≤ 64 (more: MISUSE)
-export type LensInput = Lens | readonly (PrincipalId | Address)[] | "default";
+export const EVERYONE = "everyone";
+export type Everyone = typeof EVERYONE;
+export type LensEntry = PrincipalId | Everyone;                                // EVERYONE only ever last, once
+export interface Lens { principals: readonly LensEntry[] }                      // ordered, ≤ 64 authors (more: MISUSE)
+export type LensInput = Lens | readonly (PrincipalId | Address | Everyone)[] | "default";
 // Every LensInput taker (the reads' and planners' `lens`, efs.lens.mineFirst / place and openHome / openPath's `base`)
 // reads an array as efs.lens.from does and "default" (or leaving it out) as the client's default Lens. Any other
 // shape is MISUSE naming the argument (`lens`, `lens[i]`, `lens.principals[i]`, `base`) before any request; more than
-// 64 principals is MISUSE at the read, as for a Lens.
+// 64 authors is MISUSE at the read, as for a Lens (the token is not an author).
+```
+
+#### Everyone in a Lens (S1, 2026-12-11)
+
+James's ruling (2026-12-03): a blank lens list means everyone; `everyone` acts as one more lens, placed last; the
+first data found wins; for a file at a path, the newest FILE from anyone wins.
+
+- **The token is a Lens entry.** `EVERYONE` (`"everyone"`) may end a Lens, at most once: `[A, B, EVERYONE]` is "A,
+  then B, then anyone". Anywhere else, or twice, is MISUSE (`lens[i]: everyone is only ever the last entry`). A literal
+  `[]` a caller passes is `[EVERYONE]` (`resolveLens`, `efs.lens.from`); a Lens object with no entries is not, and a
+  deployment's empty `defaultLensPrincipals` stays an empty Lens. `mineFirst` and `place` keep a base's token last.
+  The Lens size (`maxLensPrincipals`, LensReader's 64) counts authors only.
+- **Never through everyone** (MISUSE, before any request): settings and other config (`loadView`'s `lens`;
+  `loadConfig` takes no Lens), names and labels (`labelOf`, `topicName`, `fileNames`, `folderNames`), properties
+  (`propertyOf`, `propertiesAt`), hides (`subFolders`' `hidden` group, `planHideEntries`), and anything with an effect:
+  every write planner (folder planners, `planEditFile`, `planAdoptRevision`, `planReadme`), `openPoll`, and a link's
+  suggested view (`suggestLens`).
+- **Config lists.** A config list MAY name the token, last ("ours first, then everyone"): `lensAt`'s `base` keeps it
+  last, after the reader and the place's entry. An EMPTY `base` is MISUSE there, never everyone: a saved lens list
+  that came back empty must not switch a reader into strangers' data (the client must refuse an unreadable list the
+  same way). `applyViewSources` puts a view's sources before the token, and a source that is the token is MISUSE.
+- **Rows say where they came from.** `fromEveryone: true` marks a row or result that came from everyone, not a Lens
+  author. Set today where a read already serves strangers: `topicItems` / `topicItemsMerged` / `lensTagsOf` public-tier
+  rows (decider `public`), `textsAt` rows by an author outside the Lens in Everyone, `fileVersions` public-tier rows,
+  and `otherLocations` stranger rows. The slices below set it on every row that came through the token.
+- **Paging.** Every all-authors list is append-only, newest first-stated first, and can't be read whole within a fixed
+  bound. The everyone reads take `EveryonePageOpts` `{ budget?, cursor? }`: a caller-chosen budget (any whole number
+  of at least 1; no fixed cap) and the last page's cursor. Leaving `budget` out takes the read's own default, for a
+  caller that can't choose (a link). A read that stops before the list's end is UNKNOWN with reason `UNFINISHED`
+  (`EveryoneUnfinished`, carrying `next`), never "nothing more". The reads adopt it in their slices.
+- **What each read does with the token today** (before any request):
+
+| Read | With the token |
+| --- | --- |
+| `topicItems` (every view, Raw included), `textsAt`, `topicItemsMerged`, `tagAt`, `lensTagsOf` | UNKNOWN `EVERYONE_NOT_YET`: S2, tags and texts |
+| `listFolder` | UNKNOWN `EVERYONE_NOT_YET`: S3a, files in a folder |
+| `subFolders` (`marked`, `unmarked`) | UNKNOWN `EVERYONE_NOT_YET`: S3b, sub-folders (the `hidden` group: MISUSE) |
+| `openFile`, `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions` | UNKNOWN `EVERYONE_NOT_YET`: S4, a file at a path |
+| `topicSynonyms`, `topicBroader` | UNKNOWN `UNSUPPORTED_PROFILE` "never": the chain keeps no all-authors list of SAME or BROADER |
+| `positionsAt` | UNKNOWN `UNSUPPORTED_PROFILE` "never": it is LensReader.list, which takes authors only |
+| `otherLocations` | reads: the digest list is everyone's already; the Lens orders its authors, strangers after |
+| the never-list above | MISUSE |
+
+  `EVERYONE_NOT_YET` is a reason of its own (retry "never" in this SDK) rather than `UNSUPPORTED_PROFILE`: the
+  deployment can answer these, this SDK can't yet, and a client keys "coming" apart from "never" on it.
+- **On chain.** `TopicEveryoneReader.everyone` takes an empty lens (its all-authors lists for TAG, FOLDER and the folder
+  mark; `TopicLookupReader.byName` and `authorCount` for a position's authors, HEAD's `head-authors` included).
+  `LensReader`, `FilesPageReader` and `TopicMineReader` refuse an empty list (INVALID), and no `EfsRead` library
+  function reads everyone. So the SDK splits the token off (`splitLens`, one place): the authors go to the Lens
+  readers, the token to the all-authors readers, and a token that reached a Lens reader's address slot is INVARIANT.
+  "Newest FILE from anyone" (S4) is TypeScript-only until the contracts add a "winner at a position" reader; the SDK's
+  picker is one function the read calls, so that reader can replace it. A read key or cursor built from a Lens
+  includes the token (`lensKey`), so `[A]` and `[A, EVERYONE]` never share a cache entry or a cursor.
+
+```ts
 
 export interface CallOpts { signal?: AbortSignal }
 export interface ReadOpts extends CallOpts { lens?: LensInput }
@@ -381,6 +439,8 @@ export type ReasonCode =
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
+  | "EVERYONE_NOT_YET"          // UNKNOWN, never (this SDK): the Lens names everyone and this read doesn't yet (detail: the slice)
+  | "UNFINISHED"                // UNKNOWN, transient: an all-authors list read stopped at the budget; read on from `next`
   | (string & Record<never, never>);    // open union
 ```
 
@@ -534,10 +594,11 @@ string that an app places in its route, for example after `#/files/`:
     itself, the splice an address page gets. `spliced` names it (`from: "community"` with its `source`, or
     `"address"`); a community value that is not an address is `ignored`, never a stranger in the Lens; a blocked
     community read splices nothing and names the block (`blocked`). MISUSE when
-    the base leaves no room for the reader and the entry within 64.
+    the base leaves no room for the reader and the entry within 64 authors. A base may end with `EVERYONE`, kept last
+    ("ours first, then everyone"); an empty base is MISUSE, never everyone.
   - `loadView(efs, place, { order, lens })`: a place's view (`VIEW_KEY`, `efs/view`) is data, so it is read through a Lens,
     normally `lensAt`'s, by the same walk, with no roles; authorities in its place are MISUSE. Everyone's views are
-    not read (the chain lists no PROPERTY authors yet; then only on the caller's explicit ask).
+    never read: a `lens` naming `EVERYONE` (or a literal `[]`) is MISUSE (the chain lists no PROPERTY authors either).
   - `applyViewSources(efs, lens, view, sources)` (James 2026-12-08, PM D2): a view's sources, applied by an explicit
     call, never inside a read. The SDK owns the trust rules; the client owns the view format until one is designed,
     so `sources` (addresses or principal ids) are what the client read in the view. `view` is the object `loadView`
@@ -548,7 +609,8 @@ string that an app places in its route, for example after `#/files/`:
     "the reader's EXPLICIT lens", 2026-12-08; it may be loosened later). The mark is on the SDK's own object, so a
     caller that copies a suggestion's principals into a Lens of its own gets past it: keeping a suggestion out of the
     explicit Lens is then the caller's duty. The `ViewLens` is the explicit Lens, then the sources after
-    every explicit author, each once and none already explicit, each marked `{ principal, addedBy, place }`; sources
+    every explicit author and before its `EVERYONE` token if it names one (a source that is the token is MISUSE),
+    each once and none already explicit, each marked `{ principal, addedBy, place }`; sources
     past the deployment's `maxLensPrincipals` are named in `notAdded`, never dropped unsaid. Plain view uses
     `explicit`. A ViewLens reads only at the view's place and below (an address place is the whole home, as an
     address place has no words; a ViewLens whose address place has words is MISUSE at every check, so the day address
@@ -2528,6 +2590,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `DEFAULT_ALLOW_SCHEMES` | const | The schemes read by default: content-addressed carriers, data: and web3:// (a publisher's https is left out). |
 | `displaySegment` | function | Human-friendly display segment for name text. |
 | `EfsFault` | class | The only thing the SDK throws: caller misuse, the caller's own abort, a bad caller-supplied limit, an attempt journal that cannot be read or written, a byte stream that cannot continue (STREAM_FAILED: a stream has no other way to report), or an internal invariant failure. |
+| `EVERYONE` | const | The everyone token (James 2026-12-03; PM 2026-12-11): one more Lens entry, after every author, meaning "then anyone". |
 | `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
 | `foldWord` | const | Fold one typed word (see the header). |
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
@@ -2570,6 +2633,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Efs` | interface |  |
 | `EfsConfig` | interface |  |
 | `Eip1193Like` | interface |  |
+| `Everyone` | type | The type of the everyone token (EVERYONE). |
+| `EveryonePageOpts` | interface | Paging for the everyone reads (PM 2026-12-11): every all-authors list is append-only and can't be read whole within a fixed bound, so a read takes the caller's `budget` (how much to read this call) and a `cursor` from the last page, and answers UNKNOWN with `next` (EveryoneUnfinished) when it stopped before the end. |
+| `EveryoneUnfinished` | interface | A read that stopped before the end of an all-authors list: UNKNOWN for now, read on from `next`. |
 | `Evidence` | interface |  |
 | `FaultCode` | type |  |
 | `FetchLike` | type | Structural fetch, so the portable core needs no DOM or Node types. |
@@ -2579,7 +2645,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Hex` | type | A lowercase-or-mixed 0x-prefixed hex string. |
 | `HomeLink` | interface | A home (an address, lowercase), then folder and file names below it, which keep their case. |
 | `Lens` | interface |  |
-| `LensInput` | type | What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one: each once, in order), or "default" (the client's default Lens, as leaving it out is). |
+| `LensEntry` | type | One Lens entry: an author (a principal id), or the everyone token, which is only ever last. |
+| `LensInput` | type | What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one: each once, in order), optionally ending with EVERYONE, or "default" (the client's default Lens, as leaving it out is). |
 | `LensTools` | interface |  |
 | `LinkParam` | interface |  |
 | `LinkParse` | type |  |
