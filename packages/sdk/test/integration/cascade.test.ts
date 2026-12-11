@@ -291,6 +291,34 @@ describe("unpin's cascade (fixture)", () => {
     expect(stops(p.review.cascade as never)).toEqual([["cq4", "DATA"]]);
     expect((await shown(A, [])).get("cq4")).toBe(0);
   });
+
+  it("unpin under a pinned parent: the pin joins the guard; with the guard off it is named once, in the cascade's list", async () => {
+    await run(wa, planNewFolder(efs, wa, { path: ["cr1"] }));
+    await run(wa, planNewFolder(efs, wa, { path: ["cr1", "cr2"] }));
+    const pin = positionKey(SUBFOLDER, ROOT_PLACE, id(["cr1"])).toLowerCase();
+    const off = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+      guard: "never",
+    });
+    const u = planned(await planFolderMark(efs, off, { path: ["cr1", "cr2"], act: "unmark" }));
+    expect(u.review.unguarded).toEqual([]);
+    expect(u.review.cascade).toMatchObject({
+      releases: [],
+      stops: [{ words: ["cr1"], why: "PINNED" }],
+      unguarded: [{ words: ["cr1"], id: id(["cr1"]), position: pin }],
+    });
+    const p = await run(wa, planFolderMark(efs, wa, { path: ["cr1", "cr2"], act: "unmark" }));
+    expect(p.review.unguarded).toEqual([]);
+    expect((p.review.cascade as NonNullable<typeof p.review.cascade>).unguarded).toEqual([]);
+    const guards = (p.parts as unknown as { guard?: { position: Hex; term: string }[] }[]).flatMap(
+      (x) => x.guard ?? [],
+    );
+    expect(guards.map((g) => g.position).sort()).toEqual(
+      [positionKey(SUBFOLDER, id(["cr1"]), id(["cr1", "cr2"])).toLowerCase(), pin].sort(),
+    );
+    expect((await shown(A, [])).get("cr1")).toBe(1);
+  });
 });
 
 describe("remove what is mine in a folder (fixture)", () => {

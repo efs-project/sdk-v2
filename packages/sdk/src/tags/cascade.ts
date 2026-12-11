@@ -40,6 +40,7 @@ import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
+import { isMarkOf } from "./markOf.js";
 import type { FolderMarkReview } from "./marks.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
@@ -104,8 +105,7 @@ export function markStop(level: Pick<CascadeLevel, "id" | "head">): CascadeStopW
   if (st === "RELEASED") return "RELEASED";
   if (st === "MASKED") return "HIDDEN";
   if (st !== "BOUND") return "UNKNOWN_STATE";
-  if (Number(h.targetKind) !== FILES.targetKind.RECORD || lower(h.target) !== lower(level.id))
-    return "NOT_A_MARK";
+  if (!isMarkOf(h, level.id)) return "NOT_A_MARK";
   if (h.strength === 0) return null;
   return (h.strength & PINNED_BIT) === PINNED_BIT ? "PINNED" : "OTHER_NUMBER";
 }

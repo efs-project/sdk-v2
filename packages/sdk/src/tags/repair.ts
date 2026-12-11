@@ -15,6 +15,7 @@ import { FILES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
 import { headState } from "../protocol/status.js";
 import { readCascade } from "./cascade.js";
+import { isMarkOf } from "./markOf.js";
 import { placeOf } from "./plan.js";
 import { PINNED_BIT, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import { type TopicId, topicTypesOf } from "./topics.js";
@@ -94,8 +95,6 @@ export async function folderChain(
     if (!l) throw new Error("folderChain: a level of the chain was not read");
     const h = l.head;
     const st = headState(h.state);
-    const forPlace =
-      Number(h.targetKind) === FILES.targetKind.RECORD && lower(h.target) === lower(l.id);
     const mine: FolderChainLevel["mine"] =
       st === "UNSET"
         ? "none"
@@ -104,7 +103,7 @@ export async function folderChain(
           : st === "MASKED"
             ? "notThis"
             : st === "BOUND"
-              ? !forPlace
+              ? !isMarkOf(h, l.id)
                 ? "other"
                 : (h.strength & PINNED_BIT) === PINNED_BIT
                   ? "pinned"

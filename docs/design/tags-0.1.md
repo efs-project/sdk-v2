@@ -771,8 +771,11 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   earlier publications of the same sequence or the same one.
 - **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
   guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
-  counts are index reads, not heads: no guard covers them. With the guard off, the review's `cascade.unguarded` lists
-  the heads relied on.
+  counts are index reads, not heads: no guard covers them. These read guards join any the planner already carries
+  (Unpin's own relied-on heads, §5.9), never replace them. With the guard off, the review's `cascade.unguarded` lists
+  the heads the cascade relied on; the folder review's own `unguarded` lists only the planner's, so no head is named
+  twice. The cascade's `NOT_A_MARK` and the folder planners' "a yes is a mark only when it points at the child" are one
+  rule, one internal helper.
 - **The race** (§7.5). Another client of the same author saving into a folder between this plan's reads and its
   publication is not seen: the folder may stop showing for its author with data inside. Nothing on the chain can
   refuse it today. `folderChain` finds it, and the walk repairs it.
