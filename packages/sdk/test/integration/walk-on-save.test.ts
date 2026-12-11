@@ -441,64 +441,84 @@ describe("the walk in the other entry writers (fixture)", () => {
     await shownAll(["wsmv", "wsto"]);
   });
 
-  it("a move over several parts: each part carries the decision heads of the levels its own entries rely on", async () => {
-    // Both destinations already show for ann (every level a yes): the move writes no mark and relies on them all.
-    for (const w of ["wsmone", "wsmtwo"])
-      await run(
-        wa,
-        planCreateFile(efs, wa, { folder: path("wsmd", w), name: "k.txt", content: text("k\n") }),
+  // The source empties, so the cascade (§7.5) rides on the last move, in its group, beside the walk's decision heads.
+  // At 2M the release fits that group; at 1.5M it doesn't, and the move still plans and lands with the release cut
+  // (TRUNCATED), the source's mark kept.
+  it.each([
+    { cap: 2_000_000n, src: "wsmsrc", dst: "wsmd", fits: true },
+    { cap: 1_500_000n, src: "wsmsrt", dst: "wsmdt", fits: false },
+  ])(
+    "a move over several parts (cap $cap): each part carries the decision heads of the levels its own entries rely on, and the cascade rides on the last",
+    async ({ cap, src, dst, fits }) => {
+      // Both destinations already show for ann (every level a yes): the move writes no mark and relies on them all.
+      const [one, two] = [`${dst}one`, `${dst}two`];
+      for (const w of [one, two])
+        await run(
+          wa,
+          planCreateFile(efs, wa, { folder: path(dst, w), name: "k.txt", content: text("k\n") }),
+        );
+      const names = Array.from({ length: 6 }, (_, i) => `m${i}.txt`);
+      for (const name of names)
+        await run(
+          wa,
+          planCreateFile(efs, wa, { folder: path(src), name, content: text(`${name}\n`) }),
+        );
+      const to = (i: number) => path(dst, i < 3 ? one : two);
+      const p = planned(
+        await planMoveEntries(
+          efs,
+          wa,
+          {
+            moves: names.map((name, i) => ({
+              from: { folder: path(src), name },
+              to: { folder: to(i) },
+            })),
+          },
+          { txGasCap: cap },
+        ),
       );
-    const names = Array.from({ length: 6 }, (_, i) => `m${i}.txt`);
-    // A file that stays: the source keeps data, so no cascade rides on the last move (this test is the walk's).
-    await run(
-      wa,
-      planCreateFile(efs, wa, { folder: path("wsmsrc"), name: "stay.txt", content: text("s\n") }),
-    );
-    for (const name of names)
-      await run(
-        wa,
-        planCreateFile(efs, wa, { folder: path("wsmsrc"), name, content: text(`${name}\n`) }),
+      expect(p.review).toMatchObject({ walk: "WALKED", marks: [] });
+      expect(p.parts.length).toBeGreaterThan(1);
+      const c = p.review.cascade;
+      expect(c?.releases.map((r) => r.child.words.join("/"))).toEqual(fits ? [src] : []);
+      expect(c?.stops.map((s) => [s.words.join("/"), s.why])).toEqual([
+        fits ? ["", "ROOT"] : [src, "TRUNCATED"],
+      ]);
+      const at = (w: readonly string[]) =>
+        positionKey(SUBFOLDER, id(w.slice(0, -1)), id(w)).toLowerCase();
+      let parts = 0;
+      for (const x of p.parts) {
+        const binds = x.actions.filter(
+          (a) =>
+            a.kind === ACTION.BIND && a.purpose.toLowerCase() === PURPOSES.folder.toLowerCase(),
+        );
+        const into = new Set(binds.map((a) => a.subject.toLowerCase()));
+        const named = new Set((x.guard ?? []).map((g) => g.position.toLowerCase()));
+        if (into.size === 0) continue;
+        parts++;
+        // every level above each of the part's own destinations, guarded in this part
+        expect(named.has(at([dst]))).toBe(true);
+        for (const [w, f] of [
+          [one, id([dst, one])],
+          [two, id([dst, two])],
+        ] as const)
+          expect(named.has(at([dst, w])), `part with ${[...into]}`).toBe(into.has(f));
+      }
+      expect(parts).toBeGreaterThan(1);
+      // The release, when it rides, is in the last part, with the last move.
+      const releases = p.parts.map(
+        (x) =>
+          x.actions.filter(
+            (a) => a.kind === ACTION.RELEASE && a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
+          ).length,
       );
-    const to = (i: number) => path("wsmd", i < 3 ? "wsmone" : "wsmtwo");
-    const p = planned(
-      await planMoveEntries(
-        efs,
-        wa,
-        {
-          moves: names.map((name, i) => ({
-            from: { folder: path("wsmsrc"), name },
-            to: { folder: to(i) },
-          })),
-        },
-        { txGasCap: 1_500_000n },
-      ),
-    );
-    expect(p.review).toMatchObject({ walk: "WALKED", marks: [] });
-    expect(p.parts.length).toBeGreaterThan(1);
-    const at = (w: readonly string[]) =>
-      positionKey(SUBFOLDER, id(w.slice(0, -1)), id(w)).toLowerCase();
-    let parts = 0;
-    for (const x of p.parts) {
-      const binds = x.actions.filter(
-        (a) => a.kind === ACTION.BIND && a.purpose.toLowerCase() === PURPOSES.folder.toLowerCase(),
-      );
-      const into = new Set(binds.map((a) => a.subject.toLowerCase()));
-      const named = new Set((x.guard ?? []).map((g) => g.position.toLowerCase()));
-      if (into.size === 0) continue;
-      parts++;
-      // every level above each of the part's own destinations, guarded in this part
-      expect(named.has(at(["wsmd"]))).toBe(true);
-      for (const [w, f] of [
-        ["wsmone", id(["wsmd", "wsmone"])],
-        ["wsmtwo", id(["wsmd", "wsmtwo"])],
-      ] as const)
-        expect(named.has(at(["wsmd", w])), `part with ${[...into]}`).toBe(into.has(f));
-    }
-    expect(parts).toBeGreaterThan(1);
-    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
-    await shownAll(["wsmd", "wsmone"]);
-    await shownAll(["wsmd", "wsmtwo"]);
-  });
+      expect(releases).toEqual(p.parts.map((_, i) => (fits && i === p.parts.length - 1 ? 1 : 0)));
+      expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+      await shownAll([dst, one]);
+      await shownAll([dst, two]);
+      expect((await shown([])).has(src)).toBe(!fits);
+    },
+  );
 
   it("a link walks its place", async () => {
     const f = await run(
