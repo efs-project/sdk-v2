@@ -2221,14 +2221,16 @@ Biomapper (`test/integrations-boundary.test.ts`).
   has one, is a revision id: revisions because a file's HEAD could move after people vote. A choice with no target
   (PM 2026-12-11) is a label and nothing else, so a Yes/No poll needs no files; `encodePoll` writes no `target` key
   for it, and every file valid before this keeps its exact bytes and so its pollId (`test/vectors/efs-poll-1.json`).
-  A question or a label is refused only when empty (a string of spaces is text) or over its limit: 1,024 bytes for the
-  question, 256 for a label, in UTF-8. Two choices may share a label, or a target: a vote counts a choice's number,
+  A question or a label is refused only when empty (a string of spaces is text), whatever its length. The file's size
+  is the only limit (PM 2026-12-11): `MAX_POLL_BYTES`, 64 KiB, bounds the read of an untrusted file before it is
+  parsed, and is raisable (the counter sees only the file's hash). Two choices may share a label, or a target: a vote counts a choice's number,
   and nothing maps a target or a label back to a choice. `encodePoll(poll)` writes the file and `parsePoll(bytes)`
   reads it, returning the poll or `{ ok: false, why, field }`, never a throw. `field` says where: a path such as
   `question`, `choices[3].label`, `choices[3].target`, `count.gate` or `format` (an unknown field by its own path),
   and `""` for the whole document. `checkPollFile(value)` runs the same check on a value, so a form can check before
   encoding: the poll with its ids lower-cased, or the same refusal. It also refuses (field `""`) a poll whose file
-  would be larger than `MAX_POLL_BYTES`, which `parsePoll` would refuse. `encodePoll` throws MISUSE on anything
+  would be larger than `MAX_POLL_BYTES`: the writer and the reader refuse at the same number, so the largest poll
+  that encodes also parses and opens. `encodePoll` throws MISUSE on anything
   `checkPollFile` refuses, with `field` in its details.
 - **The key.** `pollId = keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject))`. Here
   `author` is the principal that published the poll's revision (`revisionPublisher`, not the HEAD author, who may
@@ -3218,7 +3220,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `KNOWN_COUNTERS` | const | The counters this SDK vouches for (see KnownCounter): contracts-v2 GatedPoll at its CREATE2 address. |
 | `KNOWN_GATES` | const | The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
-| `MAX_POLL_BYTES` | const | The largest poll file read: a poll is a question and a list of ids. |
+| `MAX_POLL_BYTES` | const | The largest poll file, and the only limit on one (PM 2026-12-11). |
 | `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
 | `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. |
 | `planRetract` | function | Plan taking back the account's vote in a counter poll. |

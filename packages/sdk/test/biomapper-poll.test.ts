@@ -157,23 +157,39 @@ describe("efs-poll/1", () => {
     });
   });
 
-  it("the limits: a question to 1024 bytes and a label to 256 (UTF-8), no further", () => {
-    const at = (q: string, l: string) =>
-      checkPollFile({ ...POLL, question: q, choices: [{ label: l }, { label: "b" }] });
-    expect(at("é".repeat(512), "é".repeat(128)).ok).toBe(true);
-    expect(at(`${"é".repeat(512)}a`, "x")).toMatchObject({ ok: false, field: "question" });
-    expect(at("q", `${"é".repeat(128)}a`)).toMatchObject({ ok: false, field: "choices[0].label" });
+  it("no limit on a question or a label but the file's: a 10 KB label and a 20 KB question pass", () => {
+    const long = {
+      ...POLL,
+      question: "é".repeat(10_000),
+      choices: [{ label: "x".repeat(10_000) }, { label: "日".repeat(3_400) }],
+    };
+    const c = checkPollFile(long);
+    expect(c.ok).toBe(true);
+    const p = parsePoll(encodePoll(long));
+    expect(p.ok && p.poll).toEqual(long);
   });
 
-  it("encodePoll never writes a file parsePoll would refuse as too large", () => {
-    // 256 choices of 256-byte labels and a target each is over MAX_POLL_BYTES: the reader would never open it
-    const big = Array.from({ length: 256 }, (_, i) => ({
-      label: "x".repeat(256),
-      target: `0x${i.toString(16).padStart(64, "0")}` as Hex,
-    }));
-    const p = { ...POLL, choices: big };
-    expect(checkPollFile(p)).toMatchObject({ ok: false, field: "" });
-    expect(() => encodePoll(p)).toThrow(EfsFault);
+  it("the largest poll that encodes also parses: exactly MAX_POLL_BYTES in, one byte more refused by both", () => {
+    // A poll whose compact encoding is `n` bytes: one label padded with ASCII.
+    const sized = (n: number): PollFile => {
+      const at = (label: string): PollFile => ({
+        ...POLL,
+        choices: [{ label }, ...POLL.choices.slice(1)],
+      });
+      const len = text(at("x")).length;
+      return at("x".repeat(1 + n - len));
+    };
+    const max = sized(MAX_POLL_BYTES);
+    const bytes = encodePoll(max);
+    expect(bytes.length).toBe(MAX_POLL_BYTES);
+    expect(checkPollFile(max).ok).toBe(true);
+    expect(parsePoll(bytes)).toEqual({ ok: true, poll: max, subject: keccak256(bytes) });
+
+    const over = sized(MAX_POLL_BYTES + 1);
+    expect(text(over).length).toBe(MAX_POLL_BYTES + 1);
+    expect(checkPollFile(over)).toMatchObject({ ok: false, field: "" });
+    expect(() => encodePoll(over)).toThrow(EfsFault);
+    expect(parsePoll(text(over))).toMatchObject({ ok: false, field: "" });
   });
 
   it("a tags poll has no counter", () => {

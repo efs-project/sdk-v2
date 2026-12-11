@@ -2,8 +2,8 @@
 // One person, one vote end to end (PM 2026-12-08) on the fixture chain: contracts-v2's GatedPoll and its gates
 // (integrations/poll, vendored beside this file) at their CREATE2 addresses, Humanode's mock at Testnet 5's Biomapper
 // addresses, polls published as ordinary EFS files, votes sent through an EIP-1193 wallet that the node signs for
-// (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic, and 880 to 884 for text-only
-// choices.
+// (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic, 880 to 884 for text-only
+// choices, and 885 for the size edge.
 import { readFileSync } from "node:fs";
 import { encodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -18,6 +18,7 @@ import {
   currentGeneration,
   encodePoll,
   gatedPollAbi,
+  MAX_POLL_BYTES,
   type OpenedPoll,
   openPoll,
   type PollFile,
@@ -112,7 +113,11 @@ async function published(w: Writer, name: string, content: Uint8Array) {
     lens: { principals: [w.principal] },
   });
   if (made.status !== "PLANNED") throw new Error(made.status);
-  if ((await w.runSequence(made.parts)).state !== "COMPLETE") throw new Error("save");
+  const run = await w.runSequence(made.parts);
+  if (run.state !== "COMPLETE")
+    throw new Error(
+      `save: ${JSON.stringify(run, (_, v) => (typeof v === "bigint" ? `${v}` : v)).slice(0, 600)}`,
+    );
   const file = made.review.file as FileRef;
   const o = await openFile(efs, file, { lens: { principals: [w.principal] } });
   if (o.status !== "PRESENT") throw new Error(o.status);
@@ -458,5 +463,52 @@ describe("text-only choices: a poll's effect is its winner's target", () => {
       label: "Leave the folder as it is",
       decidedBy: "votes",
     });
+  });
+});
+
+describe("the file's size is a poll's only limit (MAX_POLL_BYTES)", () => {
+  // PM 2026-12-11: no limit on a question or a label; the writer and the reader refuse at the same number.
+  const curator3 = acct(885);
+  let w3: Writer;
+  const pollOf = (label: string): PollFile => ({
+    format: "efs-poll/1",
+    question: "The largest poll?",
+    choices: [{ label }, { label: "No" }],
+    count: {
+      kind: "counter",
+      chainId: efs.deployment.chainId,
+      counter: COUNTER,
+      gate: TEST_GATE,
+      scope: keccak256(toHex(`max-poll-${runTag}`)),
+    },
+  });
+  /**
+   * A poll whose compact JSON is `n` bytes: its first label padded with `pad` (another pad for another file: one
+   * writer's journal refuses a part that is byte-identical to one it has not seen final).
+   */
+  const sized = (n: number, pad: string): PollFile => {
+    const len = new TextEncoder().encode(JSON.stringify(pollOf(pad))).length;
+    return pollOf(pad.repeat(1 + n - len));
+  };
+  beforeAll(async () => {
+    w3 = await writerOf(curator3);
+  });
+
+  it("a poll of exactly MAX_POLL_BYTES encodes, publishes and opens", async () => {
+    const max = sized(MAX_POLL_BYTES, "x");
+    expect(encodePoll(max).length).toBe(MAX_POLL_BYTES);
+    const p = await opened(w3, max, "max-poll.json");
+    expect(p.file.size).toBe(BigInt(MAX_POLL_BYTES));
+    expect(p.poll).toEqual(max);
+  });
+
+  it("one byte more: encodePoll refuses it, and the same bytes published by hand do not open", async () => {
+    const over = sized(MAX_POLL_BYTES + 1, "y");
+    expect(() => encodePoll(over)).toThrow();
+    const bytes = new TextEncoder().encode(JSON.stringify(over));
+    expect(bytes.length).toBe(MAX_POLL_BYTES + 1);
+    const { file } = await published(w3, "over-poll.json", bytes);
+    const r = await openPoll(efs, file, { lens: { principals: [w3.principal] } });
+    expect(r).toMatchObject({ status: "INVALID", why: `larger than ${MAX_POLL_BYTES} bytes` });
   });
 });

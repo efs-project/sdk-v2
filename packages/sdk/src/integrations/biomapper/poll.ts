@@ -25,10 +25,13 @@ export const POLL_FORMAT: "efs-poll/1" = "efs-poll/1";
 export const POLL_DOMAIN: Hex = keccak256(toBytes("efs.integrations.GatedPoll.poll/1"));
 /** The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). */
 export const MAX_CHOICES = 256;
-/** The largest poll file read: a poll is a question and a list of ids. */
+/**
+ * The largest poll file, and the only limit on one (PM 2026-12-11). Why: a poll file is untrusted (anyone can publish
+ * one), and this bounds the read of its bytes before they are parsed. The writer refuses at the same number
+ * (encodePoll, checkPollFile), so the largest poll that encodes also parses. Raisable: nothing on chain depends on it
+ * (the counter sees only the file's hash), so a later SDK may read larger files.
+ */
 export const MAX_POLL_BYTES: number = 64 * 1024;
-const MAX_QUESTION = 1024; // UTF-8 bytes
-const MAX_LABEL = 256;
 
 export interface PollChoice {
   /** The choice's text. Refused only when empty; two choices may have the same label (a vote counts a number). */
@@ -84,7 +87,6 @@ export function generationOfScope(scope: Hex): bigint {
   return BigInt(scope);
 }
 
-const utf8Length = (s: string): number => utf8Encode(s).length;
 /** The first key of `o` that is not one of `keys`, if any. */
 const unknownKey = (o: object, keys: readonly string[]): string | undefined =>
   Object.keys(o).find((k) => !keys.includes(k));
@@ -93,7 +95,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 
 /**
  * A poll's fields checked, or why not and where. Unknown fields are refused: a later format is a new `format`. A text
- * is refused only when empty (spaces are text) or over its limit.
+ * is refused only when empty (spaces are text): the file's size (MAX_POLL_BYTES) is the only limit.
  */
 function checkPoll(v: unknown): PollFileCheck {
   const no = (field: string, why: string): PollRefusal => ({ ok: false, why, field });
@@ -102,8 +104,7 @@ function checkPoll(v: unknown): PollFileCheck {
   if (extra !== undefined) return no(extra, `unknown field ${JSON.stringify(extra)}`);
   if (v["format"] !== POLL_FORMAT) return no("format", `format is not ${POLL_FORMAT}`);
   const q = v["question"];
-  if (typeof q !== "string" || q === "" || utf8Length(q) > MAX_QUESTION)
-    return no("question", `question must be 1 to ${MAX_QUESTION} bytes of text`);
+  if (typeof q !== "string" || q === "") return no("question", "question must be text, not empty");
   const cs = v["choices"];
   if (!Array.isArray(cs) || cs.length < 2 || cs.length > MAX_CHOICES)
     return no("choices", `choices must be a list of 2 to ${MAX_CHOICES}`);
@@ -115,8 +116,8 @@ function checkPoll(v: unknown): PollFileCheck {
     if (other !== undefined)
       return no(`${at}.${other}`, `choice ${i}: unknown field ${JSON.stringify(other)}`);
     const label = c["label"];
-    if (typeof label !== "string" || label === "" || utf8Length(label) > MAX_LABEL)
-      return no(`${at}.label`, `choice ${i}: label must be 1 to ${MAX_LABEL} bytes of text`);
+    if (typeof label !== "string" || label === "")
+      return no(`${at}.label`, `choice ${i}: label must be text, not empty`);
     const target = c["target"];
     // No target (or undefined, which JSON never writes): a text-only choice.
     if (target === undefined) {
