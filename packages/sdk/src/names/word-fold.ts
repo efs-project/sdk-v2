@@ -44,11 +44,11 @@
 //   6. step 1 again, on the folded text: a compatibility mapping can make white space (U+3000 → space) or an
 //      underscore (U+FF3F → _). Step 3 again finds nothing: no mapping makes a character of `never` (loadFoldData
 //      checks it).
-// Steps 2 to 5 are the contracts' reference fold's (tools/unicode/word-fold.mjs), in its order. Its last step (and the
-// next pin's "empty" and "refused-character": nothing left, or a scalar of the word table left) is not a fold refusal
-// here: the SDK's fold leaves what the chain refuses for checkWord (tags-0.1 §2), so a link or a plan reports the
-// chain's own code (1, 7) for it. The same words are refused either way; held so on the vectors (emoji-vectors.test.ts:
-// a foldRefuses row is "foldWord refuses, or checkWord refuses what it gives").
+// Steps 2 to 5 are the contracts' reference fold's (tools/unicode/word-fold.mjs), in its order. RULED (coordinator,
+// 2026-12-11): the reference's `empty`/`refused-character` steps are checkWord's codes 1/7 here; the same words are
+// refused. The SDK's fold leaves what it can't cure (nothing left, a scalar of the word table left) for checkWord
+// (tags-0.1 §2), so a link or a plan reports the chain's own code for it. Held so on the vectors
+// (emoji-vectors.test.ts: a foldRefuses row is "foldWord refuses, or checkWord refuses what it gives").
 // Unassigned code points are admitted (James, 2026-12-10): the fold maps them as the data says (to themselves, except
 // the unassigned Default_Ignorables, which NFKC_CF removes). `unassigned` is loaded and checked, never used to refuse.
 // For an all-ASCII word this is exactly the interim fold (A–Z to a–z, the same white-space step). On a word checkWord
