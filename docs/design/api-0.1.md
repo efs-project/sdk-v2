@@ -33,6 +33,7 @@
 | `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `checkPollFile`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
+| `@efs/sdk/integrations/biomapper/testing` | rehearsals of Biomapper polls on a local chain: `localTestPollCode` (the TestGate's and GatedPoll's runtime code), `planTestAllow` / `sendTestAllow` (TestGate.allow, refused unless the gate's code is the TestGate's). Neither `@efs/sdk` nor the biomapper entry imports it | dev only |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
 | `@efs/sdk/node` | `fileJournal`, file-system stores, `serveMockBee` (the mock Bee over HTTP, for tests) (Node condition only) | no |
@@ -1923,8 +1924,9 @@ explicitly: there is no default root, and no link format names one. A path link 
 (`~efs/o/<folder>/<name>/…`, opened with `openPath`), and the Realm's shared root is reached that way like any other
 folder. `openObject(efs, id, { lens? })` says what an
 object link's id is, in one batched read: a folder record is `FOLDER { folder, owner }`, a created subject is
-`FILE { file, creator, open }` (opened under the Lens), anything else `ABSENT_PROVEN`; a record of another Type is
-INVALID. A Lens over 64 principals is MISUSE, thrown before any read. The kind is fixed by the id, so the answer never changes. The kind read carries the file's HEAD read in the
+`FILE { file, creator, open }` (opened under the Lens), a record of any other Type (a revision, a text, a topic)
+`RECORD { typeId }` (its body checked against the id under that Type), anything else `ABSENT_PROVEN`; only input that
+is not a 32-byte id is INVALID (no read). A Lens over 64 principals is MISUSE, thrown before any read. The kind is fixed by the id, so the answer never changes. The kind read carries the file's HEAD read in the
 same batch (discarded unless the id is a file), and `open` is read at that basis on that endpoint with every openFile
 check, so a file link costs the round trips of openFile alone. The kind decides routing, so once an endpoint has read
 it and its HEAD or revision read then failed the way a healthy endpoint can (unreachable, a JSON-RPC error, or a
@@ -2341,6 +2343,23 @@ Biomapper (`test/integrations-boundary.test.ts`).
     the client keeps its own dev config and its "local RPC only" rule. The runtimes (`gateRuntime`,
     `counterRuntime`) are not on this entry: they would add about 2.2 kB gzipped to every app that imports it. On
     chain: the same four constants.
+- **Rehearsals** (`@efs/sdk/integrations/biomapper/testing`, PM 2026-12-11). A separate entry, for local chains only:
+  neither `@efs/sdk` nor `@efs/sdk/integrations/biomapper` imports it (a test walks both import graphs). The client
+  keeps its own dev config and its "local RPC only" rule; this entry supplies facts and a plan.
+  - **`localTestPollCode()`** returns `{ gateRuntime, counterRuntime }`, the TestGate's and GatedPoll's runtime code
+    from the vendored artifact, to install at `localTestPoll()`'s addresses. Their keccak256 hashes are
+    `localTestPoll()`'s code hashes.
+  - **`planTestAllow(efs, { gate, scope, account, from? }, { basis?, count?, tipCeiling? })`** plans
+    TestGate.allow(scope, account), sent by `from` (default: `account` itself). It is planned like a vote: at one
+    block, then estimated, with the same review of gas and fee. It is REFUSED, unsent and unestimated, unless the
+    code at `gate` at the plan's block is the TestGate's (`codehash` and `expected` say what was there and what was
+    needed; `codehash` null is no code). It is UNCHANGED when the account is already allowed in that scope, and
+    UNKNOWN when a read fails. The review's `text` and `warning` say this is a test gate where anyone can allow
+    anyone. **`sendTestAllow(efs, wallet, plan, { waitMs?, pollMs?, count? })`** sends it as `sendVote` sends a vote:
+    the wallet's chain and account are checked first (NOT_SENT WALLET_MISMATCH, nothing asked), then COMMITTED,
+    REVERTED, SUBMITTED, NOT_SENT or AMBIGUOUS. `testGateAbi` is the two TestGate functions it calls. On chain: a
+    contract can do all of it (EXTCODEHASH against the same hash, then `allowed` and `allow`). TypeScript only: the
+    review's words and fee arithmetic.
 
 ### Records of any Type (`@efs/sdk/records`, 0.1)
 
@@ -2692,7 +2711,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |
 | `openFile` | function | Resolve a file's HEAD revision under the Lens, then its content layout. |
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
-| `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
+| `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; a record of any other Type is a RECORD with its Type; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
 | `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
@@ -3017,6 +3036,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
 | `textsAt` | function | A page of texts tagged at a place, newest first, under a Lens. |
+| `textsOf` | function | Read texts by their record ids, not filtered by any Lens: a caller can show an author's text that the reader's view would not have listed (a stranger's comment, one a Lens author said "not this" to), so a UI that reads ids from somewhere other than a Lens-filtered listing decides itself whether to show them. |
 | `topicBroader` | function | "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics narrower than it. |
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
@@ -3129,9 +3149,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagStatementReview` | interface |  |
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
 | `TextAuthorsOpts` | interface |  |
+| `TextGrammarRefusal` | interface | Why text/1 bytes are not a text: the chain's text grammar (TopicProfile.textRefusal, codes 20 to 23) refuses them. |
+| `TextOf` | type | One id as textsOf read it, at the read's block. |
 | `TextRefusal` | interface | A refusal, with the text's size and the limit. |
 | `TextRefusalCode` | type | Why a text can't be posted. |
 | `TextRow` | interface |  |
+| `TextsOfResult` | type | What textsOf read: one answer per id at one block, or UNKNOWN when nothing was decided. |
 | `TextsOpts` | interface |  |
 | `TextsPage` | type |  |
 | `TextTagInput` | interface |  |
@@ -3297,6 +3320,21 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `VotePlanResult` | type |  |
 | `VoteReview` | interface |  |
 | `VoteSendResult` | type |  |
+
+#### `@efs/sdk/integrations/biomapper/testing`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `localTestPollCode` | function | TestGate's and GatedPoll's runtime code, from the vendored poll artifact. |
+| `planTestAllow` | function | Plan TestGate.allow(scope, account) at `gate`, sent by `from` (default: `account` itself). |
+| `sendTestAllow` | function | Send a planned allow through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt on the plan's chain: the client's own, or `count`'s. |
+| `testGateAbi` | const | The TestGate functions this entry calls (contracts-v2 integrations/poll). |
+| `LocalTestPollCode` | interface | The runtime code a local rehearsal chain installs at localTestPoll()'s addresses. |
+| `TestAllowOpts` | interface |  |
+| `TestAllowPlan` | interface | A signed-ready call of TestGate.allow. |
+| `TestAllowPlanResult` | type |  |
+| `TestAllowReview` | interface |  |
+| `TestAllowSendResult` | type |  |
 
 #### `@efs/sdk/testing`
 

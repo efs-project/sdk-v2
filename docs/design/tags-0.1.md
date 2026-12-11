@@ -843,6 +843,7 @@ property today; the Foundry test contract above is the chain test.
 planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
 textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit?, dedupMemory? }) // a page
 textAuthorsAt(efs, topic: TopicPlace, id, { cursor?: LookupCursor, limit? }) // a text's yes authors, a page at a time
+textsOf(efs, ids: Hex[]) // texts by record id, at one block, in input order: no Lens filters them
 TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
 textBytes(text) // UTF-8 bytes, as the chain counts them
 fitText(text, maxBytes) // { text, bytes, cut }: the longest prefix that fits, cut between grapheme clusters
@@ -923,6 +924,25 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   0.1559 of the cap on prague/prague (0.1563 prague/amsterdam, 0.1557 shanghai/shanghai), against the worst part's
   0.9154 and the 0.98 tripwire; its E is 0.173 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). The measured
   undercount (2.75% of execution) is inside prague's stated 3.14%.
+- **Reading by id** (`textsOf(efs, ids)`): **a text read by id is not filtered by any Lens**, so a caller can show an
+  author's text that the reader's view would not have listed (a stranger's comment, one a Lens author said "not this"
+  to). A thread that keeps its comments' ids, a link to one comment or a notification naming a text reads it here, and
+  the caller decides whether to show it. Per id, at one block, in input order (a repeated id is read once):
+  `{ id, status: "TEXT", text, author, typeId, admission, block }`; `{ id, status: "NOT_TEXT", typeId, reason? }` for
+  a record of another Type (no `reason`) or text/1 bytes the chain's grammar refuses (`reason`: the refusal's code,
+  `chainCode` and rule, never a guess); `{ id, status: "ABSENT_PROVEN" }`; `{ id, status: "UNKNOWN", reason }` for a
+  record whose body the ledger does not serve whole (not inline: UNSUPPORTED_PROFILE; past the read's body limit:
+  LIMIT_EXCEEDED), whose Type can't be checked against the id. A record names no author, so `author` is the principal
+  of the record's first publication (who first published the bytes); another author who posts the same text tags
+  the same record and is not named here (`textAuthorsAt` lists a topic's yes authors). `admission` is the record's
+  first admission and `block` the block that admitted it (LedgerReads.evidence `basisBlock`, which LedgerViews
+  .publication returns as `admissionBlock`). Three batched rounds at the block, in the endpoint's batches, with no cap
+  on the ids: LedgerReads.record per distinct id (the body checked against the id, as `readRecords` checks it; a
+  text/1 body against the grammar), LedgerReads.admission per text's first admission (a PUBLISH naming the record),
+  LedgerReads.evidence per distinct publication (a principal, leaves holding the admission, an admitting block at or below the block read).
+  The author and block need those two reads anyway, so the admission is always checked against the ledger. A reply
+  that breaks any check fails over (the whole read UNKNOWN when no endpoint passes), never a wrong text, author,
+  admission or block. Ids that are not 32 bytes of hex, or none, are MISUSE before any request.
 
 | Part | On chain? | Chain test |
 | --- | --- | --- |
@@ -932,6 +952,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
 | reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
+| reading texts by id (`textsOf`) | contract-capable: LedgerReads.record gives the body bytes, TopicProfile.textRefusal (the library's text check) the grammar, and LedgerReads.admission and evidence the first publisher and its block; nothing here is TypeScript-only meaning | `test/integration/record-reads.test.ts` |
 | `fitText` | TypeScript only: a display and input helper (grapheme cuts follow the runtime's Unicode data); decides no identity and no meaning | `test/fit-text.test.ts` |
 
 ## 6. What this design guards against

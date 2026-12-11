@@ -9,8 +9,9 @@
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
- * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext); fitText cuts a text to a byte
- * budget between grapheme clusters, for display and for fitting a field.
+ * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext); textsOf reads texts by their
+ * record ids (no Lens filters them); fitText cuts a text to a byte budget between grapheme clusters, for display and
+ * for fitting a field.
  * See docs/design/tags-0.1.md.
  */
 
@@ -228,6 +229,8 @@ export {
   textBytes,
   textsAt,
 } from "./texts.js";
+export type { TextGrammarRefusal, TextOf, TextsOfResult } from "./texts-by-id.js";
+export { textsOf } from "./texts-by-id.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
   blockAction,
