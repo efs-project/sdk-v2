@@ -3,16 +3,28 @@
 // checked in, carry a header naming their inputs, and are never edited by hand.
 //   node tools/codegen.mjs           write
 //   node tools/codegen.mjs --check   fail if a regenerated file differs from the checked-in one
+//   --in <dir> --lock <file> --out <dir>   another bundle, lock and output (tests: the fold data's own template)
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { keccak256, stringToHex } from "viem";
 import { fail, ok, ROOT } from "./lib/util.mjs";
 
-const IN = join(ROOT, "protocol-inputs/contracts");
-const OUT = join(ROOT, "packages/sdk/src/generated");
-const check = process.argv.includes("--check");
-const lock = JSON.parse(readFileSync(join(ROOT, "protocol-inputs/lock.json"), "utf8"));
+const { values: args } = parseArgs({
+  options: {
+    check: { type: "boolean", default: false },
+    in: { type: "string" },
+    lock: { type: "string" },
+    out: { type: "string" },
+  },
+});
+const IN = args.in ? resolve(args.in) : join(ROOT, "protocol-inputs/contracts");
+const OUT = args.out ? resolve(args.out) : join(ROOT, "packages/sdk/src/generated");
+const check = args.check;
+const lock = JSON.parse(
+  readFileSync(args.lock ? resolve(args.lock) : join(ROOT, "protocol-inputs/lock.json"), "utf8"),
+);
 const read = (p) => readFileSync(join(IN, p), "utf8");
 const json = (p) => JSON.parse(read(p));
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
@@ -738,7 +750,15 @@ const files = {};
 // graph. inputs.ts is the one generated module names/fold.ts can reach without naming a file that may be absent.
 const foldSha = lock.contracts.files[FOLD_DATA_PATH];
 if (foldSha !== undefined) {
-  const data = json(FOLD_DATA_PATH);
+  // The bytes embedded are the bytes the lock pins (as `inputs verify` checks), so a bare `pnpm generate` never embeds
+  // a file that isn't the vendored release's.
+  const bytes = readFileSync(join(IN, FOLD_DATA_PATH));
+  const got = createHash("sha256").update(bytes).digest("hex");
+  if (got !== foldSha)
+    throw new Error(
+      `codegen: ${FOLD_DATA_PATH} has sha-256 ${got}, but lock.json pins ${foldSha} (run node tools/inputs.mjs verify)`,
+    );
+  const data = JSON.parse(bytes.toString("utf8"));
   if (data?.unicode !== FOLD_DATA_UNICODE)
     throw new Error(
       `codegen: ${FOLD_DATA_PATH} is Unicode ${data?.unicode}, not ${FOLD_DATA_UNICODE} (names/word-fold.ts)`,
