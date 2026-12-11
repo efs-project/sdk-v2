@@ -21,6 +21,7 @@ import { checkPlan } from "./plan.js";
 import { scheduleCheck } from "./schedule.js";
 import {
   classifyWalletError,
+  contentTypesOf,
   estimate,
   expiryRefusal,
   fundsRefusal,
@@ -124,8 +125,9 @@ export async function sendPlansAsBatch(
             };
         }
         // A part whose publication is already in flight under another plan: nothing is sent.
+        const content = contentTypesOf(efs.deployment);
         for (const p of plans) {
-          const twin = await inFlightTwin(journal, lockKey(first), p);
+          const twin = await inFlightTwin(journal, lockKey(first), p, content);
           if (twin) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: twinReason(twin) };
         }
         // The document's fee schedule must be the chain's: the planning and the gas limits are set by it.
