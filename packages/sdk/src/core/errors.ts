@@ -82,12 +82,30 @@ export interface Reason {
   wallet?: WalletMismatch;
   /**
    * Set on ALREADY_ATTEMPTED for a held-back repeat: the earlier attempt of the same publication that is still open,
-   * and its save when the journal knows it. Settle that one (reconcileSequence(sequenceId), or reconcile(planId)).
+   * its stage, and its save when the journal knows it. Settle that one (reconcileSequence(sequenceId), or
+   * reconcile(planId)).
+   *
+   * `relation` says what the two saves are to each other, so a page never has to guess it from a file name:
+   * - "same-save": the two saves are one publication. Every part of each (its actions and bodies, in order, wherever
+   *   the parts are cut) is identical: the same thing saved again (a double click, another tab). "Already being saved."
+   * - "shared-part": the held part is one the earlier save also publishes, and the two saves differ elsewhere: the
+   *   same bytes in another file or at another path, or an edit that keeps the earlier one's opening bytes. Say that
+   *   another save is publishing the same data, never "this is already being saved".
+   * A save is the journal's open save (sequence) that holds the attempt; a plan sent outside a save is its own
+   * one-part save.
+   *
+   * Which parts are held. A part's twin holds it while the twin may still go out (SUBMISSION_POSSIBLE, SUBMITTED: the
+   * two may share the ledger nonce), and while it is COMMITTED and not yet final. One exception: a content part (every
+   * action a PUBLISH of the deployment's files-bytes/1 or files-span/1) goes past a COMMITTED twin. Published again,
+   * it adds one more occurrence, an admission row and postings to records already there; the bytes, the record ids
+   * and every file read are unchanged. That already happened after the twin was final, so this only removes a wait:
+   * it adds no new kind of state. Every other part (a BIND, a mark, a tag, a text/1 record) keeps the hold.
    */
   twin?: {
     planId: Hex;
     stage: "SUBMISSION_POSSIBLE" | "SUBMITTED" | "COMMITTED";
     sequenceId?: Hex;
+    relation: "same-save" | "shared-part";
   };
 }
 
@@ -180,8 +198,9 @@ export type ReasonCode =
    */
   | "BEHIND"
   /**
-   * The same publication is already on its way, or committed and not yet final (see `twin`), or a funds-refused plan
-   * is too close to its deadline to send again: settle it from the ledger first; nothing was sent.
+   * The same publication is already on its way, or committed and not yet final (see `twin`: a content part goes past
+   * a committed one), or a funds-refused plan is too close to its deadline to send again: settle it from the ledger
+   * first; nothing was sent.
    */
   | "ALREADY_ATTEMPTED"
   /** A part of the save is in flight (sent and not decided): reconcile it before abandoning the save. */
