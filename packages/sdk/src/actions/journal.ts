@@ -23,6 +23,16 @@ export interface BlockRef {
 }
 
 /**
+ * A transaction receipt as one endpoint reported it: a REPORT, never a stage. "success" or "reverted": the receipt's
+ * status, and `at`, the block the transaction is in (a reorg can move it out, so it is not final and proves nothing the
+ * ledger hasn't). "none": no receipt yet when read, at `readAt` (milliseconds since the epoch, this device's clock; a
+ * missing receipt names no block). Only the nonce rule acts on it, and only on a receipt it reads itself at the send.
+ */
+export type ReceiptSeen =
+  | { status: "success" | "reverted"; at: BlockRef }
+  | { status: "none"; readAt: number };
+
+/**
  * @internal A stored block that can be a read floor: a 32-byte hash and a block number from 0 to 2^53 - 1. Anything
  * else is damage (a hand-edited or foreign record), never passed to a read as `atLeast`.
  */
@@ -62,6 +72,12 @@ export interface AttemptRecord {
    * when there were none, and on records from SDKs before it (no notices).
    */
   notices?: readonly Reason[];
+  /**
+   * The last receipt read for `txHash` (ReceiptSeen), with the hash it was read for: a report only, never read to decide
+   * anything. Written by a receipt wait, the nonce rule's read and a sequence's reconcile; absent when none was read
+   * (a failed read writes nothing), and on records from SDKs before it.
+   */
+  receipt?: ReceiptSeen & { txHash: Hex };
   /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).

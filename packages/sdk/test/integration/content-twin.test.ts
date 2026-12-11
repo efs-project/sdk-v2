@@ -388,9 +388,11 @@ describe("a held part says what holds it (fixture)", () => {
 //   not while a transaction waits to be mined. Taken without waiting (waitForLock false), so a send that meets it is
 //   BUSY and sends nothing.
 // - Each part is planned just before it is sent, its ledger nonce read at the latest block. The ledger admits one plan
-//   per nonce; a second plan of the same nonce is refused in simulation once the first is mined (STALE), and reverts
-//   on chain if both are sent before either is mined.
+//   per nonce; a second plan of the same nonce is refused in simulation once the first is mined (STALE).
 // - The twin check holds only the same publication; another save's parts are never held by it.
+// - The nonce check (PM ruling 2026-12-11) holds a plan whose ledger nonce an attempt of this journal still holds
+//   (SUBMISSION_POSSIBLE or SUBMITTED, and no receipt when read at the send): NOT_SENT NONCE_IN_FLIGHT, before the
+//   wallet is asked. Without it both went to the wallet, and one reverted on chain with its fee spent.
 describe("two saves from one account at once (fixture)", () => {
   const tagParts = async (w: W, word: string) => {
     const { planTag } = await import("../../src/tags/index.ts");
@@ -413,16 +415,17 @@ describe("two saves from one account at once (fixture)", () => {
     expect(done).toHaveLength(1);
     expect(stopped).toHaveLength(1);
     // The loser met the lock while the winner's first send held it. (Arriving after the winner's first part was mined
-    // instead, its plan would carry a spent ledger nonce: STALE, also nothing sent.)
+    // instead, its plan would carry a spent ledger nonce: STALE once the winner's attempt is reconciled, and
+    // NONCE_IN_FLIGHT in the moment before, while the journal still says SUBMITTED. Nothing sent either way.)
     expect(stopped[0]).toMatchObject({ state: "NOT_STARTED", committed: 0 });
-    expect(["BUSY", "STALE"]).toContain(stopped[0]?.reason?.code);
+    expect(["BUSY", "STALE", "NONCE_IN_FLIGHT"]).toContain(stopped[0]?.reason?.code);
     expect((await sent(905)) - before).toBe(done[0]?.total); // every transaction sent was the winner's, and committed
     const resumed = await w.resume((stopped[0] as { sequenceId: Hex }).sequenceId);
     expect(resumed.state).toBe("COMPLETE");
     expect((await sent(905)) - before).toBe(a.parts.length + b.parts.length);
   });
 
-  it("a second save while the first's transaction waits to be mined: both reach the wallet with one ledger nonce; one is admitted, the other reverts on chain and is proven not committed once that is final", async () => {
+  it("a second save while the first's transaction waits to be mined: NOT_SENT NONCE_IN_FLIGHT, never asked of the wallet; once the first is mined it goes", async () => {
     const wallet = holdingWallet(906);
     const journal = memoryJournal();
     const w = await createWriter(efs, {
@@ -437,38 +440,43 @@ describe("two saves from one account at once (fixture)", () => {
     const fast = { settleMs: 300, pollMs: 50 };
     const one = await w.runSequence(await tagParts(w, "pending-one"), fast);
     expect(one.state).toBe("IN_FLIGHT");
-    const two = await w.runSequence(await tagParts(w, "pending-two"), fast);
-    expect(two.state).toBe("IN_FLIGHT"); // not held: the lock was free and the publication is another
-    expect(wallet.sends()).toBe(2);
-    const nonceOf = async (planId: Hex) => (await journal.get(planId))?.plan.nonce;
-    const n1 = await nonceOf(one.current?.planId as Hex);
+    const n1 = (await journal.get(one.current?.planId as Hex))?.plan.nonce;
     expect(n1).toBeDefined();
-    expect(await nonceOf(two.current?.planId as Hex)).toBe(n1); // the same ledger nonce
-    await wallet.land(); // both mined, in order
-    expect((await w.reconcileSequence(one.sequenceId, fast)).state).toBe("COMPLETE");
-    // The second's transaction is mined and reverts (its nonce was spent): its fee is paid for nothing.
-    const twoTx = (await journal.get(two.current?.planId as Hex))?.txHash;
-    const receipt = (await rpc("eth_getTransactionReceipt", [twoTx])) as { status: Hex };
-    expect(receipt.status).toBe("0x0");
-    // Until that is final, reconcile can't prove it out: the save stays in flight.
-    expect(await w.reconcileSequence(two.sequenceId, fast)).toMatchObject({
-      state: "IN_FLIGHT",
-      committed: 0,
-    });
-    // Proven not committed once a finalized block shows its nonce spent by another plan (or its deadline passed):
-    // anvil finalizes 64 blocks behind the head.
-    await rpc("anvil_mine", ["0x50"]);
-    const expired = await w.reconcileSequence(two.sequenceId, fast);
-    expect(expired).toMatchObject({
+    const balance = async () =>
+      BigInt((await rpc("eth_getBalance", [wallet.address, "latest"])) as string);
+    const before = await balance();
+    // Another publication (the twin check lets it pass), planned at the same ledger nonce: held before the wallet.
+    const two = await w.runSequence(await tagParts(w, "pending-two"), fast);
+    expect(two).toMatchObject({
       state: "NOT_STARTED",
       committed: 0,
-      reason: { code: "EXPIRED" },
+      reason: {
+        code: "NONCE_IN_FLIGHT",
+        retry: "transient",
+        nonceHolder: {
+          planId: one.current?.planId,
+          stage: "SUBMITTED",
+          sequenceId: one.sequenceId,
+          nonce: n1,
+          why: "pending",
+        },
+      },
     });
-    // Sending it again is the person's click: a new plan, a new nonce.
-    const again = w.resume(two.sequenceId, fast);
-    for (let k = 0; k < 20 && wallet.sends() < 3; k++) await new Promise((r) => setTimeout(r, 25));
+    expect(wallet.sends()).toBe(1); // the wallet saw no second request
+    expect(await balance()).toBe(before);
+    // The first is mined: the second is planned at the next nonce, sent, and admitted (no revert, no fee lost).
     await wallet.land();
-    await again;
+    expect((await w.reconcileSequence(one.sequenceId, fast)).state).toBe("COMPLETE");
+    const again = await w.resume(two.sequenceId, fast);
+    expect(again.state).toBe("IN_FLIGHT");
+    expect(wallet.sends()).toBe(2);
+    const twoAttempt = await journal.get(again.current?.planId as Hex);
+    expect(twoAttempt?.plan.nonce).toBe((n1 as bigint) + 1n);
+    await wallet.land();
     expect((await w.reconcileSequence(two.sequenceId, fast)).state).toBe("COMPLETE");
+    const receipt = (await rpc("eth_getTransactionReceipt", [twoAttempt?.txHash])) as {
+      status: Hex;
+    };
+    expect(receipt.status).toBe("0x1");
   });
 });

@@ -27,6 +27,8 @@ import {
   fundsRefusal,
   guardBuiltWrong,
   inFlightTwin,
+  nonceHold,
+  nonceReason,
   notify,
   type SendOpts,
   twinReason,
@@ -129,6 +131,11 @@ export async function sendPlansAsBatch(
         for (const p of plans) {
           const twin = await inFlightTwin(journal, lockKey(first), p, content);
           if (twin) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: twinReason(twin) };
+        }
+        // A part whose ledger nonce an unmined attempt of another publication holds: only one could land.
+        for (const p of plans) {
+          const held = await nonceHold(efs, journal, lockKey(first), p, o);
+          if (held) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: nonceReason(held) };
         }
         // The document's fee schedule must be the chain's: the planning and the gas limits are set by it.
         const fee = await scheduleCheck(efs, o);

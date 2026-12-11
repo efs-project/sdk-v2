@@ -356,6 +356,13 @@ export interface Reason {
     sequenceId?: Hex;             // its save, when the journal holds it
     relation: "same-save" | "shared-part"; // the same save again, or another save that shares this part
   };
+  nonceHolder?: {                 // on NONCE_IN_FLIGHT: this journal's unmined attempt that holds the plan's ledger nonce
+    planId: Hex;
+    stage: "SUBMISSION_POSSIBLE" | "SUBMITTED";
+    sequenceId?: Hex;             // its save, when the journal holds it
+    nonce: bigint;                // the ledger nonce both plans carry
+    why: "pending" | "unchecked"; // read at the send: no receipt yet, or its receipt could not be read
+  };
 }
 export interface RevertInfo {
   selector: Hex;                // always
@@ -379,6 +386,7 @@ export type ReasonCode =
   | "CHAIN_STALLED"             // NOT_SENT: no block since before the plan's deadline (stall: how long since the last)
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
+  | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
   | "RESPONSE_LOST"             // AMBIGUOUS: the answer to a send was lost; reconcile decides
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
@@ -1735,8 +1743,38 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
     COMMITTED (the ledger refuses the repeat, as above, or a content part goes), or NOT_COMMITTED_PROVEN once its
     deadline has passed, and then the repeat may go out.
 
-  Only the same publication (the same actions and bodies) from the same account is held back. Any other save goes
-  out as usual.
+  Only the same publication (the same actions and bodies) from the same account is held back by the twin rule. Any
+  other save goes out as usual, unless it would reuse an unmined ledger nonce (next).
+
+  **A second save while the first one's transaction is unmined** (PM rulings 2026-12-11). Each part is planned just
+  before it is sent, with the principal's ledger nonce at the latest block. A save started while another save's
+  transaction from the same account waits to be mined therefore takes that transaction's nonce. The ledger admits one
+  plan per nonce, so at most one of the two could land, and the other would revert on chain with its fee spent. The
+  journal checks it under the account's lock, after the twin check and before the fee, expiry and estimate checks, for
+  single parts and batches alike (every part of a batch):
+  - **Candidates:** attempts of this journal, another plan id of the same account, deployment and principal, with the
+    same nonce, SUBMISSION_POSSIBLE or SUBMITTED. A COMMITTED attempt has spent its nonce, so a plan of it is the
+    ledger's to refuse (STALE). No candidate, no read.
+  - **Decided by a read at the send:** each candidate's receipt (eth_getTransactionReceipt on its `txHash`, one batched
+    request). No receipt yet holds the plan (`why: "pending"`, "still on its way"). A receipt that can't be read, or a
+    candidate with no hash to read one by, holds it too (`why: "unchecked"`, "could not be checked": fail closed). A
+    receipt of either status ends the hold. Success: the nonce moved (a plan made before that is STALE; one made after
+    takes the next nonce). Reverted: the nonce is unspent and that transaction can't land short of a reorg, so the
+    plan goes at that nonce at once, without waiting for the earlier one's deadline. Never decided from the stage or
+    the deadline alone.
+  - The send is NOT_SENT, nothing is journaled and no wallet is asked (a local account signs nothing). Reason
+    NONCE_IN_FLIGHT, with `nonceHolder: { planId, stage, sequenceId?, nonce, why }` naming the attempt. `retry` is
+    "transient" (Continue once it is mined, or once the read works), or "after-reconcile" for a candidate with no hash
+    (a wallet answer that was lost: settle it first). A save stops as it does at the lock: NOT_STARTED (or PARTIAL),
+    resumable. It doesn't wait in `runSequence`: the holder's own save plans its next part as soon as it is mined, so
+    the two would compete for the next nonce again.
+  - Copy: "Waiting for your earlier save to confirm" (pending), "Couldn't check your earlier save" (unchecked); show
+    the earlier save by `nonceHolder.sequenceId`.
+  - **Limitation: only this journal's attempts.** An attempt journaled elsewhere is not seen: another origin or app,
+    another device, another process with its own `fileJournal` directory, a `memoryJournal` per tab, or a transaction
+    sent from the wallet outside the SDK. There both plans still reach the wallet, and one reverts on chain (fee spent),
+    stays in flight until finality proves it EXPIRED, and resume completes it. Tabs and workers of one origin share
+    the `indexedDbJournal`, so they are covered.
 
   **Two different saves can share a publication.** A part of PUBLISHes alone is the same publication whenever the
   same bytes are saved twice: one image into two folders, a big file uploaded again, two files with the same first
@@ -1818,6 +1856,17 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   reorg could in principle still bring back an inclusion from before the deadline, so it is a reason to release a
   hold, never "not saved". EXPIRED, which waits for a finalized block past the deadline, is the proof. All three
   come from the sequence record, with no journal or chain read of their own.
+- **`current.txHash`, `current.receipt`:** the current attempt's transaction hash when one is known, and the last
+  receipt read for it, a REPORT and never a stage: `{ status: "success" | "reverted"; at: BlockRef }` (the block the
+  transaction is in) or `{ status: "none"; readAt: number }` (not mined when read; milliseconds since the epoch, this
+  device's clock, since a missing receipt names no block). It is not final: a reorg can change it, and `stage` stays
+  SUBMITTED until reconcile proves the outcome from the ledger. "reverted" lets a page say "the transaction failed on
+  chain" while the part stays in flight until EXPIRED; nothing in the SDK acts on it except the nonce rule, which reads
+  its own receipt at the send. Absent when no receipt was read: a failed read writes nothing and changes nothing else.
+  Kept on the attempt record (`receipt`), so it survives a reload. Where it comes from: the receipt wait after a send
+  (`waitForReceipt`, which now returns what it saw), the nonce rule's read, and one read per sequence reconcile
+  (runSequence, resume, reconcileSequence, abandon) for each part on its way with a hash and no mined receipt kept
+  (after a reload, or a wait that ran out). "success" usually shows only briefly: the same reconcile commits the part.
 - **`effect`:** `SequenceProgress.effect` names what the save is for, `{ kind: "files.edit", file, revision }` when
   its parts carry one file edit (planEditFile's `files.edit` effect). It is stored when runSequence starts, so
   `pendingSequences` names the file after a reload ("readme.txt: Partially saved") and a client can hold new saves
