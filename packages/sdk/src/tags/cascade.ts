@@ -114,11 +114,13 @@ export function statedMarks(
   return out;
 }
 
-const LIST_OF: Readonly<Record<string, keyof CountDelta>> = {
-  [lower(PURPOSES.folder)]: "entries",
-  [lower(PURPOSES.tag)]: "tags",
-  [lower(SUBFOLDER)]: "marks",
-};
+/** The list a purpose counts in (a function, not a module constant: this module is reached through an import cycle). */
+const listOf = (purpose: Hex): keyof CountDelta | undefined =>
+  ({
+    [lower(PURPOSES.folder)]: "entries" as const,
+    [lower(PURPOSES.tag)]: "tags" as const,
+    [lower(SUBFOLDER)]: "marks" as const,
+  })[lower(purpose)];
 /**
  * The change one publication makes to the author's live counts, by place (the contracts' EfsFolders rule, the same
  * arithmetic on both sides): over the publication's actions in order, at a named entry, a tag or a mark (FOLDER,
@@ -134,7 +136,7 @@ export function publicationDelta(
   const out = new Map<Hex, CountDelta>();
   const now = new Map<Hex, boolean>();
   for (const a of actions) {
-    const list = LIST_OF[lower(a.purpose)];
+    const list = listOf(a.purpose);
     if (!list) continue;
     if (a.kind !== ACTION.BIND && a.kind !== ACTION.UNBIND && a.kind !== ACTION.RELEASE) continue;
     const position = lower(positionKey(a.purpose, a.subject, a.role)) as Hex;
