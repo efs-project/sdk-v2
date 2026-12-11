@@ -214,7 +214,7 @@ async function splitSave(words: string[], txGasCap?: bigint) {
     committed: walkParts,
     reason: { code: "USER_REJECTED" },
   });
-  expect(await pathShows(words)).toBe(false); // marked, but no data yet: the file's folder shows only once it lands
+  expect(await pathShows(words)).toBe(true); // the walk's marks landed: the path shows, its file not yet
   return { wallet, journal: j, w, save, p, walkParts, first };
 }
 /** The author's other device (a writer of its own, journal of its own): a repair at `words` that releases. */
@@ -240,7 +240,12 @@ async function headsOf(keys: readonly string[]): Promise<readonly unknown[]> {
     },
     "latest",
   ])) as Hex;
-  return decodeFunctionResult({ abi: ledgerViewsAbi, functionName: "heads", data: out }) as never;
+  const [hs] = decodeFunctionResult({
+    abi: ledgerViewsAbi,
+    functionName: "heads",
+    data: out,
+  }) as unknown as [readonly unknown[]];
+  return hs;
 }
 
 beforeAll(async () => {
@@ -572,6 +577,7 @@ describe("the cascade on removal (fixture)", () => {
     // The heads the walk's parts left, as the honest node reads them before the repair.
     const keys = (s.p.parts.slice(0, s.walkParts) as unknown as { actions: ActionData[] }[])
       .flatMap((x) => x.actions)
+      .filter((a) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase())
       .map((a) => bindingKey(A, positionKey(a.purpose, a.subject, a.role)).toLowerCase());
     const before = (await headsOf(keys)).map((h, k) => [keys[k] as string, h] as const);
     const was = new Map(before);
@@ -586,7 +592,10 @@ describe("the cascade on removal (fixture)", () => {
           Hex,
           Hex[],
         ];
-        return [(o[0] as unknown[]).map((h, k) => was.get((ks[k] as Hex).toLowerCase()) ?? h)];
+        return [
+          (o[0] as unknown[]).map((h, k) => was.get((ks[k] as Hex).toLowerCase()) ?? h),
+          ...o.slice(1),
+        ];
       },
       (data) => {
         asked = data as Hex;
