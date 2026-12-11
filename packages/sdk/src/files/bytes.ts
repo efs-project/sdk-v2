@@ -733,7 +733,7 @@ export async function fileThroughEveryone(
   cursor: EveryoneCursor | undefined,
 ): Promise<Step<EveryoneOpen>> {
   const got = await runPick(
-    { at: "file", file: lower(subject), everyone: true },
+    { at: "file", file: lower(subject), everyone: true, listed: split.authors.length },
     chainSource(ctx, s, basis, split.authors),
     { budget },
     cursor ? pickStateFromWire(cursor.state) : newPickState(),
@@ -744,7 +744,7 @@ export async function fileThroughEveryone(
     value: { open, fromEveryone },
   });
   if (!got.value.done)
-    return done({ status: "UNKNOWN", reason: unfinished(query, basis, got.value.state) });
+    return done({ status: "UNKNOWN", reason: unfinished(ctx.efs, query, basis, got.value.state) });
   const p = got.value.picked;
   if (p.status !== "VERSION")
     return {

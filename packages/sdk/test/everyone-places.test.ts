@@ -9,7 +9,14 @@ import { createEfs, EVERYONE } from "../src/client.ts";
 import type { PrincipalId } from "../src/core/hex.ts";
 
 const calls: string[] = [];
-let answers: { listedName: string; listedRows: number; everyoneName: string };
+let answers: {
+  listedName: string;
+  listedRows: number;
+  everyoneName: string;
+  /** Step 2 pages that show nothing but go on (hidden rows only), forever. */
+  endless?: boolean;
+};
+const listCursors: unknown[] = [];
 vi.mock("../src/files/folders.ts", async (orig) => {
   const real = (await orig()) as Record<string, unknown>;
   return {
@@ -33,10 +40,27 @@ vi.mock("../src/files/folders.ts", async (orig) => {
         evidence: { attempts: [], requests: 0 },
       };
     },
-    listFolder: async (_efs: unknown, _p: unknown, o: { lens: { principals: string[] } }) => {
+    listFolder: async (
+      _efs: unknown,
+      _p: unknown,
+      o: { lens: { principals: string[] }; cursor?: unknown; limit: number },
+    ) => {
       if (o.lens.principals.includes("everyone"))
         throw new Error("the sub-path check reads the listed authors only");
       calls.push("listed-sub-path");
+      listCursors.push(o.cursor);
+      if (answers.endless)
+        return {
+          kind: "efs.folderPage",
+          status: "PRESENT",
+          rows: [],
+          next: {
+            v: 1,
+            query: "0x",
+            continuation: `0x${listCursors.length.toString(16).padStart(2, "0")}`,
+          },
+          evidence: { attempts: [], requests: 0 },
+        };
       return {
         kind: "efs.folderPage",
         status: "PRESENT",
@@ -61,6 +85,7 @@ const both = {
 
 beforeEach(() => {
   calls.length = 0;
+  listCursors.length = 0;
 });
 
 describe("openPlaceLink: listed name, listed sub-path, everyone's name, then the sub-path", () => {
@@ -72,11 +97,66 @@ describe("openPlaceLink: listed name, listed sub-path, everyone's name, then the
     expect(calls).toEqual(["listed-name"]);
   });
 
-  it("1. a listed author's mask at the name answers (hidden), before the sub-path", async () => {
+  it("ruling b: a listed author's mask hides the name's entry, not the place: the sub-path with listed rows opens", async () => {
     answers = { listedName: "MASKED", listedRows: 3, everyoneName: "PRESENT" };
     const r = await openPlaceLink(efs, both, { lens: [A, EVERYONE] });
+    expect(r).toMatchObject({ status: "PLACE", by: "sub-path" });
+    expect(calls).toEqual(["listed-name", "listed-sub-path"]);
+  });
+
+  it("ruling b: a listed mask with nothing under the sub-path answers the mask, never everyone's name or step 4", async () => {
+    answers = { listedName: "MASKED", listedRows: 0, everyoneName: "PRESENT" };
+    const r = await openPlaceLink(efs, both, { lens: [A, EVERYONE] });
     expect(r).toMatchObject({ status: "ENTRY", by: "name", entry: { status: "MASKED" } });
+    expect(calls).toEqual(["listed-name", "listed-sub-path"]);
+    // A name-only link: the mask, with no sub-path to try.
+    calls.length = 0;
+    const nameOnly = { kind: "place" as const, name: both.name };
+    const m = await openPlaceLink(efs, nameOnly, { lens: [A, EVERYONE] });
+    expect(m).toMatchObject({ status: "ENTRY", entry: { status: "MASKED" } });
     expect(calls).toEqual(["listed-name"]);
+  });
+
+  it("step 2 reads at most the budget's rows a call: past it, UNFINISHED with a sealed cursor that reads on", async () => {
+    answers = {
+      listedName: "ABSENT_PROVEN",
+      listedRows: 0,
+      everyoneName: "PRESENT",
+      endless: true,
+    };
+    const r = (await openPlaceLink(efs, both, { lens: [A, EVERYONE], budget: 128 })) as unknown as {
+      status: string;
+      reason: { code: string; next: { kind: string; list: unknown } };
+    };
+    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "UNFINISHED" } });
+    expect(calls).toEqual(["listed-name", "listed-sub-path", "listed-sub-path"]);
+    expect(r.reason.next.kind).toBe("efs.placeCursor");
+    calls.length = 0;
+    listCursors.length = 0;
+    await openPlaceLink(efs, both, {
+      lens: [A, EVERYONE],
+      budget: 64,
+      cursor: r.reason.next as never,
+    });
+    expect(listCursors[0]).toEqual(r.reason.next.list); // step 2 reads on from where it stopped
+    // Changed, it is refused before any read.
+    calls.length = 0;
+    const forged = { ...r.reason.next, list: { v: 1, query: "0x", continuation: "0xff" } };
+    const f = await openPlaceLink(efs, both, { lens: [A, EVERYONE], cursor: forged as never });
+    expect(f).toMatchObject({ status: "UNKNOWN", reason: { code: "CURSOR_REFUSED" } });
+    expect(calls).toEqual([]);
+  });
+
+  it("without the token a budget is ignored: step 2 keeps the default bound (16 pages)", async () => {
+    answers = {
+      listedName: "ABSENT_PROVEN",
+      listedRows: 0,
+      everyoneName: "PRESENT",
+      endless: true,
+    };
+    const r = await openPlaceLink(efs, both, { lens: [A], budget: 64 });
+    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "UNFINISHED" } });
+    expect(calls.filter((c) => c === "listed-sub-path")).toHaveLength(16);
   });
 
   it("2. the sub-path with anything under the listed authors beats everyone's name", async () => {

@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk/vectors/everyone-winner/1",
-  "note": "The everyone picker: which file (or folder) a name shows, and which version, when a Lens ends with the everyone token (James 2026-12-03; PM working rulings 2026-12-11, agreed with the contracts dev). One case is one name at one block. `lens` is the Lens in order: listed authors, then `everyone` when the token is there. `name.heads` is every author's head at the name's FOLDER position, in the position-authors list's order (oldest first statement first); `files.<F>.heads` is every author's HEAD head on file F, in the head-authors list's order. A listed author's own head is in the list too (headsAt reads it as the Lens's). Labels stand for words: an author, a file (F…), a folder (D…) or a revision (R…) is keccak256 of its label's UTF-8; F targets are SUBJECT (targetKind 2), D and R targets are RECORD (1). `admission` is the head's admission (ledger order: every statement takes the next one, a re-bind or a restore included), `revision` the binding's own count. `folderStep`: a walk's non-final step, or a final step the caller marks as a folder. `budget`: the most list entries one call reads (null: no bound); `page`: the most entries one list read returns (default 64, byName's page); with a budget, `firstCall` is the first call's status and the reads go on from each `next` until the answer, which must be `expect`. `expect.entry` is the name level (target, author, by: lens, save or placement; fromEveryone), `expect.version` the file level (revision, author, by: lens or save; fromEveryone; or MASKED with hiddenBy; or ABSENT_PROVEN, a file with no content); null for a folder. MASKED with hiddenBy at the top level is a listed author's mask at the name. Rules: (1) listed authors first, as today, everyone only where they are silent; (2) a listed author's MASK at the name stops the read; (3) the candidates are the files anyone's BOUND name entry names, de-duplicated; the winner has the newest save (the highest admission among its BOUND heads from anyone; masked and released heads skipped; a file with no BOUND head is no candidate); (4) the version: listed authors' heads first (a MASK hides), then the newest BOUND head from anyone; (5) case 8: only when no candidate has a save does the BOUND name entry with the highest admission answer, a folder included; (6) case 9: a file whose saves were all taken back answers only under 5, as a file with no content; (8a) a folder step picks among folder entries only (placement), never a file. `admission` is the head's admission, not the revision's: in real data a save and a number-only re-bind (the same revision bound again) look the same, both moving the head's admission.",
+  "note": "The everyone picker: which file (or folder) a name shows, and which version, when a Lens ends with the everyone token (James 2026-12-03; PM working rulings 2026-12-11, agreed with the contracts dev). One case is one name at one block. `lens` is the Lens in order: listed authors, then `everyone` when the token is there. `name.heads` is every author's head at the name's FOLDER position, in the position-authors list's order (oldest first statement first); `files.<F>.heads` is every author's HEAD head on file F, in the head-authors list's order. A listed author's own head is in the list too (headsAt reads it as the Lens's). Labels stand for words: an author, a file (F…), a folder (D…) or a revision (R…) is keccak256 of its label's UTF-8; F targets are SUBJECT (targetKind 2), D and R targets are RECORD (1). `admission` is the head's admission (ledger order: every statement takes the next one, a re-bind or a restore included), `revision` the binding's own count. `folderStep`: a walk's non-final step, or a final step the caller marks as a folder. `budget`: the most READS one call makes (null: no bound): each list entry read is one, and each other read is one (a list's head, with its live count; the listed authors' heads at a file, read only when the Lens lists an author); every read is charged and none starts once the budget is spent; `page`: the most entries one list read returns (default 64, byName's page); with a budget, `firstCall` is the first call's status and the reads go on from each `next` until the answer, which must be `expect`. `expect.entry` is the name level (target, author, by: lens, save or placement; fromEveryone), `expect.version` the file level (revision, author, by: lens or save; fromEveryone; or MASKED with hiddenBy; or ABSENT_PROVEN, a file with no content); null for a folder. MASKED with hiddenBy at the top level is a listed author's mask at the name. Rules: (1) listed authors first, as today, everyone only where they are silent; (2) a listed author's MASK at the name stops the read; (3) the candidates are the files anyone's BOUND name entry names, de-duplicated; the winner has the newest save (the highest admission among its BOUND heads from anyone; masked and released heads skipped; a file with no BOUND head is no candidate); (4) the version: listed authors' heads first (a MASK hides), then the newest BOUND head from anyone; (5) case 8: only when no candidate has a save does the BOUND name entry with the highest admission answer, a folder included; (6) case 9: a file whose saves were all taken back answers only under 5, as a file with no content; (8a) a folder step picks among folder entries only (placement), never a file. `admission` is the head's admission, not the revision's: in real data a save and a number-only re-bind (the same revision bound again) look the same, both moving the head's admission. `reads`, where given, is the reads of every call together (the early stop's proof). Rows keep the files validator's law (FilesFinalValidator: a HEAD targets a files-root/1 or files-child/1 record, a FOLDER entry a created subject or a directory record): a save is a BOUND HEAD with a RECORD target, a file entry has a SUBJECT target and a folder entry a RECORD target, read from the row's own target kind.",
   "cases": [
     {
       "label": "a listed author's entry decides, and strangers are never consulted at the name",
@@ -920,7 +920,7 @@
       }
     },
     {
-      "label": "UNFINISHED: a budget of one entry stops before the list's end, and reads on to the same answer",
+      "label": "UNFINISHED: a budget of one read stops before the list's end, and reads on to the same answer",
       "lens": ["A", "everyone"],
       "folderStep": false,
       "budget": 1,
@@ -990,7 +990,7 @@
       "label": "the early stop: once every BOUND author is found, the older entries are never read",
       "lens": ["everyone"],
       "folderStep": false,
-      "budget": 2,
+      "budget": 4,
       "page": 1,
       "firstCall": "PRESENT",
       "name": {
@@ -1042,7 +1042,8 @@
           "by": "save",
           "fromEveryone": true
         }
-      }
+      },
+      "reads": 4
     },
     {
       "label": "a de-duplicated winner's entry is the BOUND entry naming it with the highest admission",
@@ -1113,7 +1114,7 @@
       "label": "a partial scan of one candidate's saves: the candidate read so far leads, and the first call is UNFINISHED, never a winner",
       "lens": ["everyone"],
       "folderStep": false,
-      "budget": 4,
+      "budget": 7,
       "firstCall": "UNFINISHED",
       "name": {
         "heads": [
@@ -1308,6 +1309,65 @@
           "fromEveryone": true
         }
       }
+    },
+    {
+      "label": "a listed author's head on a stranger-chosen file is one save like anyone's, and its version: the file with it wins, A's head shown",
+      "lens": ["A", "everyone"],
+      "folderStep": false,
+      "name": {
+        "heads": [
+          {
+            "author": "B",
+            "state": "BOUND",
+            "target": "F1",
+            "admission": 1
+          },
+          {
+            "author": "C",
+            "state": "BOUND",
+            "target": "F2",
+            "admission": 2
+          }
+        ]
+      },
+      "files": {
+        "F1": {
+          "heads": [
+            {
+              "author": "A",
+              "state": "BOUND",
+              "target": "R1",
+              "admission": 50
+            }
+          ]
+        },
+        "F2": {
+          "heads": [
+            {
+              "author": "C",
+              "state": "BOUND",
+              "target": "R2",
+              "admission": 10
+            }
+          ]
+        }
+      },
+      "expect": {
+        "status": "PRESENT",
+        "entry": {
+          "target": "F1",
+          "author": "B",
+          "by": "save",
+          "fromEveryone": true
+        },
+        "version": {
+          "status": "PRESENT",
+          "revision": "R1",
+          "author": "A",
+          "by": "lens",
+          "fromEveryone": false
+        }
+      }
     }
   ],
   "fileCases": [
@@ -1409,7 +1469,7 @@
       }
     },
     {
-      "label": "a file's version: UNFINISHED past one entry, then the same answer",
+      "label": "a file's version: UNFINISHED past one read, then the same answer",
       "lens": ["everyone"],
       "file": "F1",
       "budget": 1,
@@ -1440,7 +1500,7 @@
       "label": "a file's version: the early stop once every BOUND author is found, the older masked and released heads never read",
       "lens": ["everyone"],
       "file": "F1",
-      "budget": 1,
+      "budget": 2,
       "page": 1,
       "firstCall": "PRESENT",
       "heads": [
@@ -1469,7 +1529,8 @@
         "author": "B",
         "by": "save",
         "fromEveryone": true
-      }
+      },
+      "reads": 2
     },
     {
       "label": "a file's version: a listed author's RELEASED head decides nothing, the newest BOUND head from anyone answers",

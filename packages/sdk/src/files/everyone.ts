@@ -8,6 +8,13 @@
 //      winner has the NEWEST SAVE: the highest head admission among the file's BOUND heads from anyone (rankOf). An
 //      admission moves on every bind (a re-bind and a restore included), so a re-save bumps a file; a masked or
 //      released head is skipped; a file with no BOUND head is no candidate. Admissions never tie.
+//
+// The law these rows keep is the FILES VALIDATOR's (FilesFinalValidator, the index's final-phase validator, on every
+// Realm this SDK supports for everyone reads; LIMITATIONS): a HEAD binds only a files-root/1 or files-child/1 record
+// naming its own file (it reverts code 7 for an address, 8 for anything else), and a FOLDER entry only a created
+// subject or a directory record, with a files-name/3 record (codes 1, 4, 5, 6). So a save is a BOUND HEAD with a
+// RECORD target, a file entry one with a SUBJECT target and a folder entry one with a RECORD target, read from the
+// row's own target kind with no extra read; a row the validator would have refused is the endpoint's fault.
 //   4. The version shown: listed authors' heads first (a MASK hides), then the newest BOUND head from anyone.
 //   5. Case 8: only when no candidate has a save does the BOUND name entry with the highest admission answer, and it
 //      may be a folder. Case 9: a file whose saves were all taken back answers only there, as a file with no content.
@@ -29,7 +36,14 @@
 // rule, but no deployed reader picks the winner: the pick is TypeScript only until a "winner at a position" reader.
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
-import { type Attempt, type Basis, limitsRefused, type Session, type Step } from "../chain/pool.js";
+import {
+  type Attempt,
+  type Basis,
+  limitsRefused,
+  onEndpoint,
+  type Session,
+  type Step,
+} from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import {
   type Efs,
@@ -58,6 +72,7 @@ import {
   headsAtServed,
   strictlyIncreasing,
 } from "../protocol/status.js";
+import { cursorRefused, seal, sealed } from "./cursor-seal.js";
 
 /** A head's state, as the ledger keeps it (protocol/status.ts HEAD_STATES). */
 export type HeadState = "UNSET" | "BOUND" | "MASKED" | "RELEASED";
@@ -119,8 +134,10 @@ export type PickBase =
       everyone: boolean;
       /** The listed authors' heads at the name, in Lens order (as the Lens readers decided them). */
       nameLens: readonly PickHead[];
+      /** How many authors the Lens lists: with none, a file's version needs no read of their heads. */
+      listed: number;
     }
-  | { at: "file"; file: Hex; everyone: boolean };
+  | { at: "file"; file: Hex; everyone: boolean; listed: number };
 
 /** The name entry a pick chose. */
 export interface Chosen {
@@ -156,6 +173,8 @@ export type PickStep =
 
 const FILE_KIND = FILES.targetKind.SUBJECT;
 const FOLDER_KIND = FILES.targetKind.RECORD;
+/** A save: a HEAD bound to a revision record (the files validator admits no other HEAD target). */
+const SAVE_KIND = FILES.targetKind.RECORD;
 const key = (x: Hex): string => x.toLowerCase();
 
 /**
@@ -165,7 +184,12 @@ const key = (x: Hex): string => x.toLowerCase();
 export function rankOf(heads: readonly PickHead[]): PickHead | null {
   let best: PickHead | null = null;
   for (const h of heads)
-    if (h.state === "BOUND" && (!best || h.admission > best.admission)) best = h;
+    if (
+      h.state === "BOUND" &&
+      h.targetKind === SAVE_KIND &&
+      (!best || h.admission > best.admission)
+    )
+      best = h;
   return best;
 }
 
@@ -185,8 +209,13 @@ function newest(hs: readonly PickHead[]): PickHead | { fault: string } | null {
 }
 
 /** A file's version: listed authors first (a mask hides), then the newest BOUND head from anyone. */
-function versionAt(file: Hex, everyone: boolean, st: PickState): VersionPick | PickStep {
-  const lens = st.fileLens[key(file)];
+function versionAt(
+  file: Hex,
+  everyone: boolean,
+  listed: number,
+  st: PickState,
+): VersionPick | PickStep {
+  const lens = listed === 0 ? [] : st.fileLens[key(file)];
   if (!lens) return { status: "NEED", list: { level: "fileLens", file } };
   const l = firstStance(lens);
   if (l?.state === "BOUND") return { status: "PRESENT", head: l, by: "lens", fromEveryone: false };
@@ -203,9 +232,9 @@ const isPick = (v: VersionPick | PickStep): v is PickStep =>
   v.status === "NEED" || v.status === "FAULT";
 
 /** An entry, with its version when it names a file. */
-function withVersion(entry: Chosen, everyone: boolean, st: PickState): PickStep {
+function withVersion(entry: Chosen, everyone: boolean, listed: number, st: PickState): PickStep {
   if (entry.head.targetKind !== FILE_KIND) return { status: "PRESENT", entry, version: null };
-  const v = versionAt(entry.head.target, everyone, st);
+  const v = versionAt(entry.head.target, everyone, listed, st);
   return isPick(v) ? v : { status: "PRESENT", entry, version: v };
 }
 
@@ -215,7 +244,7 @@ function withVersion(entry: Chosen, everyone: boolean, st: PickState): PickStep 
  */
 export function pickAt(base: PickBase, st: PickState): PickStep {
   if (base.at === "file") {
-    const v = versionAt(base.file, base.everyone, st);
+    const v = versionAt(base.file, base.everyone, base.listed, st);
     return isPick(v) ? v : { status: "VERSION", version: v };
   }
   // 1, 2: listed authors first, as the Lens readers decide; a mask stops the read.
@@ -227,7 +256,7 @@ export function pickAt(base: PickBase, st: PickState): PickStep {
       return listed.targetKind === FOLDER_KIND
         ? { status: "PRESENT", entry, version: null }
         : { status: "NOT_A_FOLDER", entry };
-    return withVersion(entry, base.everyone, st);
+    return withVersion(entry, base.everyone, base.listed, st);
   }
   if (!base.everyone) return { status: "ABSENT_PROVEN" };
   if (!st.name?.done) return { status: "NEED", list: { level: "name" } };
@@ -253,9 +282,12 @@ export function pickAt(base: PickBase, st: PickState): PickStep {
   }
   // 3: the candidates, once each, in list order; each file's list read to its end before any winner.
   const files: Hex[] = [];
+  const once = new Set<string>();
   for (const h of bound)
-    if (h.targetKind === FILE_KIND && !files.some((f) => key(f) === key(h.target)))
+    if (h.targetKind === FILE_KIND && !once.has(key(h.target))) {
+      once.add(key(h.target));
       files.push(h.target);
+    }
   for (const f of files)
     if (!st.files[key(f)]?.done) return { status: "NEED", list: { level: "file", file: f } };
   const ranked: { file: Hex; save: PickHead }[] = [];
@@ -273,22 +305,26 @@ export function pickAt(base: PickBase, st: PickState): PickStep {
       "save",
     );
     if (!entry || "fault" in entry) return { status: "FAULT", detail: entry?.fault ?? "no entry" };
-    return withVersion(entry, base.everyone, st);
+    return withVersion(entry, base.everyone, base.listed, st);
   }
   // 5, 6: no candidate has a save: the newest BOUND entry answers, a folder or a file with no content.
   const last = placed(bound, "placement");
   if (last && "fault" in last) return { status: "FAULT", detail: last.fault };
-  return last ? withVersion(last, base.everyone, st) : { status: "ABSENT_PROVEN" };
+  return last ? withVersion(last, base.everyone, base.listed, st) : { status: "ABSENT_PROVEN" };
 }
 
 /** The most entries one list read returns: TopicLookupReader's BY_NAME_MAX (the chain's own page). */
 export const LIST_PAGE = 64;
 /**
- * The default budget of an everyone read: the most list entries one call reads when the caller leaves `budget` out
- * (a link, which can't choose). Not a cap: pass a larger budget, or read on from `next`. The reason for 1,024: 16 full
- * pages of the chain's 64, each one eth_call of about 1.6M gas on the gas model's figures (byName 140,579 + 22,752 a
- * row), so a default read stays a few round trips per level while a name with hundreds of authors still answers in
- * one call.
+ * The default budget of an everyone read: the most READS one call makes when the caller leaves `budget` out (a link,
+ * which can't choose). A read is one list entry, or one other read (a list's head, the listed authors' heads, a name's
+ * read-back in a listing). Not a cap on the answer: pass a larger budget, or read on from `next`.
+ *
+ * Why 1,024: it bounds what one call costs an endpoint, whoever wrote at the name. A name's list is read 64 entries an
+ * eth_call (byName, about 1.6M gas: 140,579 + 22,752 a row on the gas model's figures), so 1,024 is 16 such calls; a
+ * file's head-authors entry costs about two requests (its share of an authorHeads call, and its admission row), so a
+ * call never makes more than about 3 x budget requests. 1,024 still answers a name with hundreds of authors in one
+ * call, and a name a crowd uses (thousands of entries) in a few, each with `next`.
  */
 export const DEFAULT_EVERYONE_BUDGET = 1024;
 
@@ -299,8 +335,10 @@ const fault = (detail: string): Step<never> => ({
 });
 
 /**
- * The reads' driver: pickAt, then the read it needs, until an answer or the budget runs out (entries read in all
- * lists this call). A list is read from its newest end until the BOUND authors found equal its live count, or its
+ * The reads' driver: pickAt, then the read it needs, until an answer or the budget runs out. The budget counts READS:
+ * each list entry read is one, and each other read (a list's head, the listed authors' heads at a file) is one; every
+ * read is charged and none starts once the budget is spent, so a call makes at most `budget` of them (callers give at
+ * least 1, so every call moves). A list is read from its newest end until the BOUND authors found equal its live count, or its
  * start; live 0 reads no page. A list that ends short of its live count, an author BOUND twice in one list, or a tie
  * is the endpoint's fault (fail over). `state` is the progress so far (a cursor's), and is not changed. `read`: the
  * entries this call read.
@@ -318,13 +356,29 @@ export async function runPick(
   const st: PickState = pickStateFromWire(pickStateToWire(state));
   let left = o.budget;
   const page = Math.max(1, Math.min(o.page ?? LIST_PAGE, LIST_PAGE));
+  // Each list's BOUND authors so far, for the "BOUND twice" check (a Set: a busy name has thousands).
+  const authorsOf = new Map<ListProgress, Set<string>>();
+  const seenIn = (l: ListProgress) => {
+    const had = authorsOf.get(l);
+    if (had) return had;
+    const x = new Set(l.rows.map((r) => key(r.author)));
+    authorsOf.set(l, x);
+    return x;
+  };
+  const stop = () => ({
+    ok: true as const,
+    value: { done: false as const, state: st, read: o.budget - left },
+  });
   for (;;) {
     const p = pickAt(base, st);
     if (p.status === "FAULT") return fault(`everyone: ${p.detail}`);
     if (p.status !== "NEED")
       return { ok: true, value: { done: true, picked: p, read: o.budget - left } };
+    // Every read is charged, and none starts past the budget: a call reads at most `budget`.
+    if (left <= 0) return stop();
     const need = p.list;
     if (need.level === "fileLens") {
+      left -= 1;
       const got = await src.fileLens(need.file);
       if (!got.ok) return got;
       st.fileLens[key(need.file)] = got.value;
@@ -334,6 +388,7 @@ export async function runPick(
       need.level === "name" ? st.name : st.files[key(need.file)];
     let l = slot();
     if (!l) {
+      left -= 1;
       const head = await src.open(need);
       if (!head.ok) return head;
       l = { live: head.value.live, at: head.value.start, done: head.value.live === 0, rows: [] };
@@ -341,7 +396,6 @@ export async function runPick(
       else st.files[key(need.file)] = l;
       continue;
     }
-    if (left <= 0) return { ok: true, value: { done: false, state: st, read: o.budget - left } };
     const n = Math.min(page, left);
     const got = await src.page(need, l.at as string, n);
     if (!got.ok) return got;
@@ -349,10 +403,11 @@ export async function runPick(
     if (!Number.isInteger(read) || read < 1 || read > n || rows.length > read)
       return fault("everyone: a list page of another size than asked");
     left -= read;
+    const once = seenIn(l);
     for (const r of rows) {
       if (r.state !== "BOUND") continue;
-      if (l.rows.some((x) => key(x.author) === key(r.author)))
-        return fault("everyone: one author BOUND twice in one list");
+      if (once.has(key(r.author))) return fault("everyone: one author BOUND twice in one list");
+      once.add(key(r.author));
       l.rows.push(r);
     }
     l.at = got.value.next;
@@ -739,11 +794,24 @@ function selectionAgreesLocal(
 
 // ---- the cursor
 
+/** The block every call of one everyone read is read at, as a cursor carries it. */
+export interface CursorBasis {
+  chainId: number;
+  blockNumber: string;
+  blockHash: Hex;
+  timestamp?: string;
+  executionSet: Hex;
+  admissions?: string;
+  endpoint: string;
+}
+
 /**
- * Where an everyone read reads on (an UNFINISHED answer's `next`): plain data, valid only for the same read (the
- * same place, name or file, Lens and folder mark; MISUSE otherwise). Every page of one read is read at ONE block, the
- * first call's: the cursor carries it, so a winner never mixes two states of the chain. A block that is no longer
- * canonical, or that an endpoint no longer serves, is UNKNOWN: read again from the start.
+ * Where an everyone read reads on (an UNFINISHED answer's `next`): data, valid only for the same read (the same place,
+ * name or file, Lens and folder mark; MISUSE otherwise) in the client that made it. Every page of one read is read at
+ * ONE block, the first call's: the cursor carries it, so a winner never mixes two states of the chain. Sealed
+ * (`seal`, files/cursor-seal.ts): a cursor changed in any byte, or made by another client, is UNKNOWN CURSOR_REFUSED;
+ * a block that is no longer canonical, or that no endpoint still serves, is UNKNOWN BASIS_STALE. Both: read again
+ * from the start.
  */
 export interface EveryoneCursor {
   kind: "efs.everyoneCursor";
@@ -751,19 +819,13 @@ export interface EveryoneCursor {
   /** The read it continues. */
   query: Hex;
   /** The block every call of this read is read at. */
-  basis: {
-    chainId: number;
-    blockNumber: string;
-    blockHash: Hex;
-    timestamp?: string;
-    executionSet: Hex;
-    admissions?: string;
-    endpoint: string;
-  };
+  basis: CursorBasis;
   /** A path's walk: the segment being picked, the folder it is in, and the steps before it. */
   walk?: { segment: number; folder: unknown; chain: unknown[] };
   /** What the pick has read so far. */
   state: WirePickState;
+  /** HMAC-SHA256 of the rest under this client's own key: the read trusts nothing else in it. */
+  seal: Hex;
 }
 /** The options an everyone read takes (EveryonePageOpts with this SDK's cursor). */
 export type EveryoneOpts = EveryonePageOpts<EveryoneCursor>;
@@ -803,19 +865,30 @@ export function checkCursor(c: unknown, query: Hex, what: string): EveryoneCurso
   return x;
 }
 
-/** @internal A cursor's block as a Basis. */
-export const cursorBasis = (c: EveryoneCursor): Basis => ({
-  chainId: c.basis.chainId,
-  blockNumber: BigInt(c.basis.blockNumber),
-  blockHash: c.basis.blockHash,
-  ...(c.basis.timestamp !== undefined ? { timestamp: BigInt(c.basis.timestamp) } : {}),
-  executionSet: c.basis.executionSet,
-  ...(c.basis.admissions !== undefined ? { admissions: BigInt(c.basis.admissions) } : {}),
-  endpoint: c.basis.endpoint,
+/** @internal A cursor's block as a Basis (trusted only once the cursor's seal checks). */
+export const cursorBasis = (b: CursorBasis): Basis => ({
+  chainId: b.chainId,
+  blockNumber: BigInt(b.blockNumber),
+  blockHash: b.blockHash,
+  ...(b.timestamp !== undefined ? { timestamp: BigInt(b.timestamp) } : {}),
+  executionSet: b.executionSet,
+  ...(b.admissions !== undefined ? { admissions: BigInt(b.admissions) } : {}),
+  endpoint: b.endpoint,
+});
+/** @internal A Basis as a cursor carries it. */
+export const basisOfCursor = (basis: Basis): CursorBasis => ({
+  chainId: basis.chainId,
+  blockNumber: String(basis.blockNumber),
+  blockHash: basis.blockHash,
+  ...(basis.timestamp !== undefined ? { timestamp: String(basis.timestamp) } : {}),
+  executionSet: basis.executionSet,
+  ...(basis.admissions !== undefined ? { admissions: String(basis.admissions) } : {}),
+  endpoint: basis.endpoint,
 });
 
 /** @internal An UNFINISHED reason, its `next` the cursor that reads on at the same block. */
 export function unfinished(
+  efs: Pick<Efs, "_internal">,
   query: Hex,
   basis: Basis,
   state: PickState,
@@ -829,48 +902,48 @@ export function unfinished(
     ),
     code: "UNFINISHED",
     retry: "transient",
-    next: {
-      kind: "efs.everyoneCursor",
-      v: 1,
+    next: seal(efs, {
+      kind: "efs.everyoneCursor" as const,
+      v: 1 as const,
       query,
-      basis: {
-        chainId: basis.chainId,
-        blockNumber: String(basis.blockNumber),
-        blockHash: basis.blockHash,
-        ...(basis.timestamp !== undefined ? { timestamp: String(basis.timestamp) } : {}),
-        executionSet: basis.executionSet,
-        ...(basis.admissions !== undefined ? { admissions: String(basis.admissions) } : {}),
-        endpoint: basis.endpoint,
-      },
+      basis: basisOfCursor(basis),
       ...(walk ? { walk } : {}),
       state: pickStateToWire(state),
-    },
+    }),
   };
 }
 
+type Pinned =
+  | { ok: true; basis: Basis; evidence: { attempts: readonly Attempt[]; requests: number } }
+  | { ok: false; reason: Reason; evidence: { attempts: readonly Attempt[]; requests: number } };
+
 /**
- * @internal The block an everyone read reads at: the pin's, or a cursor's (checked canonical through the pin's
- * `atLeast`). A cursor whose block was reorged out answers BASIS_STALE: read again from the start.
+ * @internal The block an everyone read reads at: the pin's, or a cursor's. A cursor must carry this client's seal
+ * (else CURSOR_REFUSED, with no request); its block must still be canonical (checked through the pin's `atLeast`) and
+ * still served (else BASIS_STALE). Both: read again from the start.
  */
 export async function everyoneBasis(
   efs: Efs,
   cursor: EveryoneCursor | undefined,
   o: CallOpts,
-): Promise<
-  | { ok: true; basis: Basis; evidence: { attempts: readonly Attempt[]; requests: number } }
-  | { ok: false; reason: Reason; evidence: { attempts: readonly Attempt[]; requests: number } }
-> {
+): Promise<Pinned> {
+  if (cursor && !sealed(efs, cursor))
+    return { ok: false, reason: cursorRefused(), evidence: { attempts: [], requests: 0 } };
+  return pinAt(efs, cursor?.basis, o);
+}
+
+const stale = (detail: string): Reason =>
+  reason("BASIS_STALE", "after-replan", `${detail}: read again from the start`);
+
+/**
+ * @internal The pin, or a sealed cursor's block `at`: still canonical (the pin's `atLeast`), on this chain, and still
+ * served. "Served" is one probe at the block: when every endpoint answers it with an error (a pruned block: "missing
+ * trie node", "header not found") rather than failing to answer, the block is gone, BASIS_STALE.
+ */
+export async function pinAt(efs: Efs, at: CursorBasis | undefined, o: CallOpts): Promise<Pinned> {
   const pin = await efs.at(
     "latest",
-    cursor
-      ? {
-          ...o,
-          atLeast: {
-            blockNumber: BigInt(cursor.basis.blockNumber),
-            blockHash: cursor.basis.blockHash,
-          },
-        }
-      : o,
+    at ? { ...o, atLeast: { blockNumber: BigInt(at.blockNumber), blockHash: at.blockHash } } : o,
   );
   if (pin.status !== "VERIFIED")
     return {
@@ -878,18 +951,40 @@ export async function everyoneBasis(
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
       evidence: pin.evidence,
     };
-  if (!cursor) return { ok: true, basis: pin.basis, evidence: pin.evidence };
-  if (pin.basis.reorgedSince || cursor.basis.chainId !== pin.basis.chainId)
+  if (!at) return { ok: true, basis: pin.basis, evidence: pin.evidence };
+  if (pin.basis.reorgedSince || at.chainId !== pin.basis.chainId)
     return {
       ok: false,
-      reason: reason(
-        "BASIS_STALE",
-        "after-replan",
-        "the block this read began at is no longer canonical: read again from the start",
-      ),
+      reason: stale("the block this read began at is no longer canonical"),
       evidence: pin.evidence,
     };
-  return { ok: true, basis: cursorBasis(cursor), evidence: pin.evidence };
+  const d = efs.deployment;
+  let requests = pin.evidence.requests;
+  const probe = await onEndpoint<null>(
+    efs._internal.pool,
+    async (s) => {
+      requests += 1;
+      const [out] = await callsAt(s, at.blockHash, [callOf(d.ledger, ledgerAbi, "index", [])]);
+      if (out?.ok) return { ok: true, value: null };
+      return {
+        ok: false,
+        retryElsewhere: true,
+        reason: out ? out.reason : reason("RPC_UNAVAILABLE", "transient"),
+      };
+    },
+    o,
+  );
+  const evidence = { attempts: [...pin.evidence.attempts, ...probe.attempts], requests };
+  if (probe.ok) return { ok: true, basis: cursorBasis(at), evidence };
+  const answered = probe.attempts.filter((x) => x.outcome === "FAILED");
+  const gone =
+    answered.length > 0 &&
+    answered.every((x) => x.reason?.code === "RPC_ERROR" && x.reason.retry === "never");
+  return {
+    ok: false,
+    reason: gone ? stale("no endpoint still serves the block this read began at") : probe.reason,
+    evidence,
+  };
 }
 
 /** @internal A read's budget: the caller's (a whole number of at least 1) or DEFAULT_EVERYONE_BUDGET. */

@@ -323,8 +323,9 @@ export async function fileVersions(
   const principals = split.authors;
   // The decision's everyone read continues as openFile's of the same file does: one cursor serves both.
   const query = everyoneQuery(efs.deployment, "file", [subject], split);
-  if (!split.everyone && o.everyone !== undefined)
-    throw misuse("fileVersions: `everyone` reads on under a Lens ending with everyone");
+  // Without the token a budget is ignored (PM ruling c); a cursor never belongs.
+  if (!split.everyone && o.everyone?.cursor !== undefined)
+    throw misuse("fileVersions: `everyone.cursor` reads on under a Lens ending with everyone");
   const budget = split.everyone ? everyoneBudget(o.everyone?.budget, "fileVersions") : 0;
   const pickCursor =
     split.everyone && o.everyone?.cursor !== undefined
@@ -452,14 +453,14 @@ export async function fileVersions(
       // 1b. No Lens author decides and the Lens ends with the token: the newest save from anyone (files/everyone.ts).
       if (split.everyone && decision.kind === "none") {
         const got = await runPick(
-          { at: "file", file: subject, everyone: true },
+          { at: "file", file: subject, everyone: true, listed: split.authors.length },
           chainSource(ctx, s, basis, principals),
           { budget },
           pickCursor ? pickStateFromWire(pickCursor.state) : newPickState(),
         );
         if (!got.ok) return got;
         if (!got.value.done)
-          decision = { kind: "unknown", reason: unfinished(query, basis, got.value.state) };
+          decision = { kind: "unknown", reason: unfinished(efs, query, basis, got.value.state) };
         else {
           const p = got.value.picked;
           if (p.status !== "VERSION") return badReply(`the everyone pick (${p.status} at a file)`);

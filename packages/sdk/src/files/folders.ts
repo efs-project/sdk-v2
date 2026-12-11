@@ -72,7 +72,10 @@ import {
   type ReadOpts,
   type RevisionOpen,
 } from "./bytes.js";
+import { cursorRefused, seal, sealed } from "./cursor-seal.js";
 import {
+  basisOfCursor,
+  type CursorBasis,
   chainSource,
   checkCursor,
   type EveryoneOpts,
@@ -83,10 +86,18 @@ import {
   type PickHead,
   type PickState,
   pickStateFromWire,
+  pinAt,
   runPick,
   unfinished,
 } from "./everyone.js";
-import { type EveryoneListState, everyoneListPage, freshEveryoneList } from "./everyone-list.js";
+import {
+  type Budget,
+  type EveryoneListState,
+  everyoneTier,
+  type FillState,
+  fillFromEveryone,
+  freshEveryoneList,
+} from "./everyone-list.js";
 
 /**
  * A folder: its files-directory/1 record id, which is also its permanent link (`~efs/o/<directory>`) and the subject
@@ -242,6 +253,17 @@ export interface FolderCursor {
    * silent, read on from here (files/everyone-list.ts). Absent while the listed authors' pages are still being read.
    */
   everyone?: EveryoneListState;
+  /** Under the token: the block every page of the listing is read at (the first call's). */
+  at?: CursorBasis;
+  /** Under the token: every listed-authors page so far was one the index vouched for (COMPLETE coverage). */
+  vouched?: boolean;
+  /** Under the token: a listed-authors page's version fill, read on from here. */
+  fill?: FillState;
+  /**
+   * Under the token: HMAC-SHA256 of the rest under this client's own key (files/cursor-seal.ts). A cursor changed in
+   * any byte, or made by another client, is UNKNOWN CURSOR_REFUSED: list again from the start.
+   */
+  seal?: Hex;
 }
 
 export interface ListFolderOpts extends CallOpts {
@@ -261,8 +283,9 @@ export interface ListFolderOpts extends CallOpts {
   withSize?: boolean;
   cursor?: FolderCursor;
   /**
-   * Under a Lens ending with the everyone token: the most list entries one page reads for the everyone tier (its
-   * place list and each name's pick), default DEFAULT_EVERYONE_BUDGET. Not a cap: read on from `next`.
+   * Under a Lens ending with the everyone token: the most reads one page makes for everyone (the place list's
+   * entries, each name's pick, each row's read-back, listed files' versions from anyone), default
+   * DEFAULT_EVERYONE_BUDGET. Not a cap: read on from `next`. Ignored under a Lens without the token.
    */
   budget?: number;
 }
@@ -912,9 +935,11 @@ export async function listFolder(
 }
 
 /**
- * listFolder's tiers. A Lens without the token: listFolderOnce. With it (S3a): the listed authors' pages first (as a
- * Lens of them alone lists them), then the everyone tier (files/everyone-list.ts): the names where they are silent,
- * each picked as lookupEntry picks it. One cursor carries both, keyed on the Lens with its token.
+ * listFolder's tiers. A Lens without the token: listFolderOnce (a `budget` is ignored). With it (S3a): every page at
+ * the first call's block (the sealed cursor's `at`): the listed authors' pages first (as a Lens of them alone lists
+ * them; a listed file with no listed version takes its version from anyone), then the names where they are silent,
+ * each picked as lookupEntry picks it (files/everyone-list.ts). The last page (no `next`) is COMPLETE when every
+ * listed-authors page was one the index vouched for: the pages from the first are then the whole listing at `at`.
  */
 async function listFolderTiers(
   efs: Efs,
@@ -924,9 +949,8 @@ async function listFolderTiers(
   const dir = checkParent(folder);
   const split = lensOf(efs, o.lens, dir, "listFolder");
   if (!split.everyone) {
-    if (o.budget !== undefined)
-      throw misuse("listFolder: budget reads the everyone tier (a Lens ending with everyone)");
-    return listFolderOnce(efs, dir, o);
+    const { budget: _ignored, ...rest } = o;
+    return listFolderOnce(efs, dir, rest);
   }
   const kinds: ViewKind[] = o.kinds === undefined ? [] : checkKinds(o.kinds);
   const limit = o.limit ?? 50;
@@ -937,65 +961,198 @@ async function listFolderTiers(
   const c = o.cursor;
   if (c && (c.v !== 1 || c.query !== query))
     throw misuse("this cursor continues another listing (another folder, Lens or kinds)");
-  const listed: LensSplit = { authors: split.authors, everyone: false };
-  const cursorOf = (rest: Omit<FolderCursor, "v" | "query">): FolderCursor => ({
-    v: 1,
-    query,
-    ...rest,
+  const refused = (r: Reason, evidence: Evidence): FolderPage => ({
+    kind: "efs.folderPage",
+    status: "UNKNOWN",
+    folder: dir,
+    reason: r,
+    evidence,
   });
+  if (c && (!sealed(efs, c) || !c.at)) return refused(cursorRefused(), NONE);
+  const pin = await pinAt(efs, c?.at, o);
+  if (!pin.ok) return refused(pin.reason, pin.evidence);
+  const basis = pin.basis;
+  const ctx: Ctx = { efs, requests: pin.evidence.requests };
+  const left: Budget = { n: budget, moved: false };
+  let vouched = c ? c.vouched === true : true;
+  const cursorOf = (rest: Pick<FolderCursor, "everyone" | "fill"> & { continuation?: Hex }) =>
+    seal(efs, {
+      v: 1 as const,
+      query,
+      continuation: rest.continuation ?? ("0x" as Hex),
+      at: basisOfCursor(basis),
+      vouched,
+      ...(rest.everyone ? { everyone: rest.everyone } : {}),
+      ...(rest.fill ? { fill: rest.fill } : {}),
+    }) as FolderCursor;
+  const unfinishedAt = (next: FolderCursor) => ({
+    ...reason(
+      "UNFINISHED",
+      "transient",
+      "a pick was not read to its end within the budget: read on from next",
+    ),
+    code: "UNFINISHED" as const,
+    retry: "transient" as const,
+    next,
+  });
+  const attempts: Evidence["attempts"][number][] = [...pin.evidence.attempts];
+  const evidence = (): Evidence => ({ attempts, requests: ctx.requests });
   if (split.authors.length > 0 && !c?.everyone) {
-    // Tier 1: the listed authors' entries, under their own query.
-    const inner = queryOf(efs, dir, lensKey(listed), kinds);
+    // Tier 1: the listed authors' entries, under their own query, at the listing's block.
+    const inner = queryOf(efs, dir, lensKey({ authors: split.authors, everyone: false }), kinds);
     const { budget: _b, cursor: _c, ...rest } = o;
-    const page = await listFolderOnce(efs, dir, {
-      ...rest,
-      lens: { principals: split.authors },
-      ...(c ? { cursor: { v: 1, query: inner, continuation: c.continuation } } : {}),
-    });
-    if (page.status !== "PRESENT") return page;
+    const out = { vouched: false };
+    const page = await listFolderOnce(
+      efs,
+      dir,
+      {
+        ...rest,
+        lens: { principals: split.authors },
+        ...(c ? { cursor: { v: 1, query: inner, continuation: c.continuation } } : {}),
+      },
+      { basis, out },
+    );
+    attempts.push(...page.evidence.attempts);
+    ctx.requests += page.evidence.requests;
+    if (page.status !== "PRESENT") return { ...page, evidence: evidence() };
+    vouched = vouched && out.vouched;
+    const r = await onEndpoint(
+      efs._internal.pool,
+      (s) => fillFromEveryone(ctx, s, basis, split, page.rows, c?.fill, left, o.withSize === true),
+      o,
+    );
+    attempts.push(...r.attempts);
+    if (!r.ok) return { ...refused(r.reason, evidence()), basis };
+    if (!r.value.done)
+      return {
+        ...refused(
+          unfinishedAt(
+            cursorOf({ continuation: c?.continuation ?? ("0x" as Hex), fill: r.value.fill }),
+          ),
+          evidence(),
+        ),
+        basis,
+      };
     const next = page.next
       ? cursorOf({ continuation: page.next.continuation })
-      : cursorOf({ continuation: "0x", everyone: freshEveryoneList() });
-    // The everyone tier follows: never COMPLETE here.
+      : cursorOf({ everyone: freshEveryoneList() });
+    // Tier 2 follows: this page is never the end.
     const coverage: FolderCoverage =
       page.coverage.state === "UNKNOWN" ? page.coverage : { state: "PARTIAL", why: "MORE_PAGES" };
-    return { ...page, coverage, next };
+    return { ...page, coverage, next, evidence: evidence() };
   }
   // Tier 2: everyone's names where the listed authors are silent.
-  const from = c?.everyone ?? freshEveryoneList();
-  const page = await everyoneListPage(
-    efs,
-    dir,
-    split,
-    {
-      ...(o.signal ? { signal: o.signal } : {}),
-      kinds,
-      limit,
-      budget,
-      withSize: o.withSize === true,
-    },
-    from,
-    (st) => ({
-      ...reason(
-        "UNFINISHED",
-        "transient",
-        "a name's pick was not read to its end within the budget: read on from next",
+  const subject = parentSubject(efs, dir);
+  if (!efs.deployment.readers.topicEveryone)
+    return refused(
+      reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "this deployment names no everyone reader: no list of a folder's names from anyone",
       ),
-      code: "UNFINISHED",
-      retry: "transient",
-      next: cursorOf({ continuation: "0x", everyone: st }),
-    }),
+      evidence(),
+    );
+  type Tier = {
+    rows: FolderRow[];
+    filtered: number;
+    state: EveryoneListState;
+    end: boolean;
+    stopped: boolean;
+  };
+  const r = await onEndpoint<
+    { tier: Tier; folder: ParentRef } | { refused: Reason; status: "ABSENT_PROVEN" | "INVALID" }
+  >(
+    efs._internal.pool,
+    async (s) => {
+      // The folder itself, as listFolder checks it.
+      ctx.requests += 1;
+      const [rec] = await callsAt(s, basis.blockHash, [parentCall(efs, dir)]);
+      const self = decodeParent(efs, dir, rec);
+      if (!self.ok) return self;
+      if (self.value.status === "ABSENT_PROVEN")
+        return {
+          ok: true,
+          value: {
+            status: "ABSENT_PROVEN",
+            refused: reason("NOT_YET_DECIDABLE", "never", "no folder has this id"),
+          },
+        };
+      if (self.value.status !== "PRESENT")
+        return {
+          ok: true,
+          value: {
+            status: "INVALID",
+            refused: reason(
+              "UNSUPPORTED_PROFILE",
+              "never",
+              "this record is not a files-directory/1 folder",
+            ),
+          },
+        };
+      const owner = self.value.owner;
+      const t = await everyoneTier(
+        ctx,
+        s,
+        basis,
+        subject,
+        split,
+        { kinds, limit, withSize: o.withSize === true },
+        c?.everyone ?? freshEveryoneList(),
+        // A fresh budget each endpoint attempt: a failed one's reads were not this call's answer.
+        { ...left },
+      );
+      if (!t.ok) return t;
+      return { ok: true, value: { tier: t.value, folder: owner ? { ...dir, owner } : dir } };
+    },
+    o,
   );
-  if (page.status !== "PRESENT") return page;
-  const st = page.next as unknown as EveryoneListState | undefined;
-  const { next: _n, ...rest } = page;
-  return st ? { ...rest, next: cursorOf({ continuation: "0x", everyone: st }) } : rest;
+  attempts.push(...r.attempts);
+  if (!r.ok) return { ...refused(r.reason, evidence()), basis };
+  const v = r.value;
+  if ("refused" in v)
+    return {
+      kind: "efs.folderPage",
+      status: v.status,
+      folder: dir,
+      reason: v.refused,
+      basis,
+      evidence: evidence(),
+    };
+  const t = v.tier;
+  const next = cursorOf({ everyone: t.state });
+  // The budget ran out before any name was final: nothing to show yet, never "nothing here".
+  if (t.stopped && t.rows.length === 0 && t.filtered === 0)
+    return { ...refused(unfinishedAt(next), evidence()), folder: v.folder, basis };
+  const coverage: FolderCoverage = !t.end
+    ? { state: "PARTIAL", why: "MORE_PAGES" }
+    : vouched
+      ? { state: "COMPLETE" }
+      : { state: "PARTIAL", why: "INDEX_PARTIAL" };
+  return {
+    kind: "efs.folderPage",
+    status: "PRESENT",
+    folder: v.folder,
+    rows: t.rows,
+    skipped: { hidden: 0, filtered: t.filtered },
+    coverage,
+    ...(t.end ? {} : { next }),
+    basis,
+    evidence: evidence(),
+  };
 }
+
+const NONE: Evidence = { attempts: [], requests: 0 };
 
 /** BASIS_STALE reasons raised after a page was served (the page can simply be read again). */
 const rereadable = new WeakSet<Reason>();
 
-async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): Promise<FolderPage> {
+async function listFolderOnce(
+  efs: Efs,
+  folder: ParentRef,
+  o: ListFolderOpts,
+  /** A listing under the token: read at its block, and say whether the index vouched for this page. */
+  at?: { basis: Basis; out: { vouched: boolean } },
+): Promise<FolderPage> {
   const dir = checkParent(folder);
   const subject = parentSubject(efs, dir);
   const split = lensOf(efs, o.lens, dir, "listFolder");
@@ -1007,7 +1164,9 @@ async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): P
   const query = queryOf(efs, dir, lensKey(split), kinds);
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor continues another listing (another folder, Lens or kinds)");
-  const pin = await efs.at("latest", o);
+  const pin = at
+    ? ({ status: "VERIFIED", basis: at.basis, evidence: NONE } as const)
+    : await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED")
     return {
@@ -1092,6 +1251,7 @@ async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): P
         q: { status: number; observed: { admissionHighWater: bigint } };
         rows: readonly RawRow[];
         listingCoverage: number;
+        frontier: bigint;
         next: Hex;
         completeFromOrigin: boolean;
         startsAtOrigin: boolean;
@@ -1336,6 +1496,13 @@ async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): P
       const details = await pageDetails(ctx, s, basis, rows, o.withSize === true);
       if (!details.ok) return details;
       const cov = page.listingCoverage;
+      // The index vouched for this page at the basis: every scope it read is indexed through the block's admissions
+      // (FilesPageReader: `frontier` is the least coverage `through`, and COMPLETE means `through == admissions`). A
+      // page from a continuation reports PARTIAL by the listing-coverage law even then, so this is read from the
+      // frontier, not from `listingCoverage`.
+      if (at)
+        at.out.vouched =
+          cov !== 1 && BigInt(page.frontier) === BigInt(page.q.observed.admissionHighWater);
       const more = page.next !== "0x";
       // COMPLETE needs the reader's claim AND what this call knows: started at the origin, no cursor, nothing after.
       const complete = page.completeFromOrigin && page.startsAtOrigin && !o.cursor && !more;
@@ -1723,7 +1890,7 @@ export async function stepAt(
   }
   const position = entryPosition(ctx.efs, folder, nameBytes);
   const got = await runPick(
-    { at: "name", folderStep, everyone: true, nameLens },
+    { at: "name", folderStep, everyone: true, nameLens, listed: authors.length },
     chainSource(ctx, s, basis, authors, position),
     { budget: run.left },
     state ?? newPickState(),
@@ -1821,7 +1988,9 @@ export async function versionRow(
   } catch {
     return badReply("records");
   }
-  // A BOUND HEAD names a record the kernel admitted: absent is this endpoint's fault.
+  // A BOUND HEAD names a revision record: the files validator (FilesFinalValidator) reverts a HEAD to an address (code
+  // 7) or to anything but a files-root/1 or files-child/1 record naming the bind's own file (code 8). Absent is this
+  // endpoint's fault.
   if (statuses.length !== 1 || chainStatus(statuses[0] as number) !== "PRESENT" || !headers[0])
     return badReply("records (a HEAD revision)");
   const typeId = lower(headers[0].typeId);
@@ -1922,7 +2091,7 @@ export async function lookupEntry(
       if (!st.ok || st.value.status !== "UNFINISHED") return st as Step<Looked>;
       return {
         ok: true,
-        value: { status: "UNKNOWN", reason: unfinished(query, basis, st.value.state) },
+        value: { status: "UNKNOWN", reason: unfinished(efs, query, basis, st.value.state) },
       };
     },
     o,
@@ -2097,7 +2266,11 @@ export async function resolvePath(
             value: {
               status: "UNKNOWN",
               segment: i,
-              reason: unfinished(query, basis, stepped.value.state, { segment: i, folder, chain }),
+              reason: unfinished(efs, query, basis, stepped.value.state, {
+                segment: i,
+                folder,
+                chain,
+              }),
             },
           };
         const step = stepped as { ok: true; value: Looked };

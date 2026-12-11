@@ -94,7 +94,7 @@ export {
   planRestoreEntries,
   planUnhideEntries,
 } from "./entries.js";
-export type { EveryoneCursor, EveryoneOpts } from "./everyone.js";
+export type { CursorBasis, EveryoneCursor, EveryoneOpts } from "./everyone.js";
 export { DEFAULT_EVERYONE_BUDGET } from "./everyone.js";
 export type {
   FolderName,
@@ -155,7 +155,7 @@ export type {
 export { checkRetrieval, planAddLocation, planWithdrawLocation } from "./location.js";
 export type { MediaTypeCheck } from "./media.js";
 export { MAX_MEDIA_TYPE_BYTES, normalizeMediaType } from "./media.js";
-export type { OpenPlaceOpts, PlaceOpen } from "./places.js";
+export type { OpenPlaceOpts, PlaceCursor, PlaceOpen } from "./places.js";
 export { openPlaceLink } from "./places.js";
 export type { JsonRead, PathInput, PathRead, ReadPathOpts, TextRead } from "./read.js";
 export { readJson, readPath, readText } from "./read.js";

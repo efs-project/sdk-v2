@@ -41,6 +41,8 @@ export type PathRead =
       kind: "efs.read";
       status: "VERIFIED";
       stage: "bytes";
+      /** The version came through the everyone token, by an author the Lens does not list (`file.author`). */
+      fromEveryone?: true;
       bytes: Uint8Array;
       file: OpenedFile;
       path: PathFound;
@@ -68,6 +70,8 @@ export type PathRead =
       /** readBytes' grade: the file opened, its bytes did not verify. */
       status: Exclude<ByteGrade, "VERIFIED">;
       stage: "bytes";
+      /** As on VERIFIED. */
+      fromEveryone?: true;
       path: PathFound;
       file: OpenedFile;
       read: ByteRangeResult;
@@ -120,8 +124,8 @@ function namesOf(path: PathInput): string[] {
  * Names are split on "/" and taken as written: no percent-decoding, so a name is exactly the files-name/3 name.
  *
  * A Lens ending with the everyone token: the path as resolvePath walks it (folder steps among folders only), and the
- * version the walk's last step chose (`open.fromEveryone`, the newest save from anyone where the Lens's authors have
- * none), opened at that block. `budget` and `cursor` are the walk's (an UNFINISHED path is stage "path").
+ * version the walk's last step chose (`fromEveryone`, and `open.fromEveryone` at the open stage: the newest save from
+ * anyone where the Lens's authors have none), opened at that block. `budget` and `cursor` are the walk's (an UNFINISHED path is stage "path").
  */
 export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}): Promise<PathRead> {
   const segments = namesOf(path);
@@ -188,6 +192,7 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
       kind: "efs.read",
       status: read.grade === "VERIFIED" ? "UNKNOWN" : read.grade,
       stage: "bytes",
+      ...(chosen ? { fromEveryone: true as const } : {}),
       path: found,
       file: open.file,
       read,
@@ -197,6 +202,7 @@ export async function readPath(efs: Efs, path: PathInput, o: ReadPathOpts = {}):
     kind: "efs.read",
     status: "VERIFIED",
     stage: "bytes",
+    ...(chosen ? { fromEveryone: true as const } : {}),
     bytes: read.bytes,
     file: open.file,
     path: found,
