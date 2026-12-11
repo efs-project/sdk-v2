@@ -1,0 +1,19 @@
+{
+  "about": "efs-poll/1 files valid before text-only choices (2026-12-11): their exact bytes, subject and pollId must never move",
+  "vectors": [
+    {
+      "name": "counter, three image choices",
+      "file": "{\"format\":\"efs-poll/1\",\"question\":\"Which background should this folder show?\",\"choices\":[{\"label\":\"Dawn\",\"target\":\"0x1111111111111111111111111111111111111111111111111111111111111111\"},{\"label\":\"Noon\",\"target\":\"0x2222222222222222222222222222222222222222222222222222222222222222\"},{\"label\":\"Dusk\",\"target\":\"0x3333333333333333333333333333333333333333333333333333333333333333\"}],\"count\":{\"kind\":\"counter\",\"chainId\":14853,\"counter\":\"0x00000000000000000000000000000000c0ffee00\",\"gate\":\"0x3f2b3e471b207475519989369d5e4f2cabd0a39f\",\"scope\":\"0x0000000000000000000000000000000000000000000000000000000000fd7f4b\"}}",
+      "author": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "subject": "0x5c166aa4fae26e2dea83c03e56c36c3b0cde860e296ed776eced9cb46330bad5",
+      "pollId": "0xf0a4225776896df8bf9d4772bf81439c59545645fccf979e9bbf9e194f29c030"
+    },
+    {
+      "name": "tags, non-ASCII text and escapes",
+      "file": "{\"format\":\"efs-poll/1\",\"question\":\"Quelle «aube» ? \\\"quoted\\\"\\n2 lines\",\"choices\":[{\"label\":\"Été ☀️\",\"target\":\"0x4444444444444444444444444444444444444444444444444444444444444444\"},{\"label\":\"日本\",\"target\":\"0x5555555555555555555555555555555555555555555555555555555555555555\"}],\"count\":{\"kind\":\"tags\",\"chainId\":5234,\"gate\":\"0x1cd163bebb14fa3bde75a290a32e15e8b1ff6270\",\"scope\":\"0x7777777777777777777777777777777777777777777777777777777777777777\"}}",
+      "author": "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "subject": "0x0c1194d43f80a084ee686e4dea6f4a8d62604f9a5ed05622b6f04b824cafbc8d",
+      "pollId": "0xc644c5eb973f758a9675305d33472107377d0bc60eaf1682d331ccdb5d922c1c"
+    }
+  ]
+}

@@ -10,25 +10,18 @@
 // On-chain twin: a contract can do all of it (EXTCODEHASH against the same hash, allowed(scope, account), then
 // allow(scope, account)). TypeScript only: the review's words, and the fee arithmetic shown before signing.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
-import { classifyWalletError, feesOf, TIP_CEILING, walletMismatch } from "../../../actions/send.js";
+import { feesOf, TIP_CEILING } from "../../../actions/send.js";
 import { callsAt } from "../../../chain/basis.js";
 import { type Basis, onEndpoint } from "../../../chain/pool.js";
 import type { Eip1193Like } from "../../../chain/rpc.js";
 import type { Efs } from "../../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../../core/errors.js";
 import { type Address, type Hex, isAddress, isWord, lower, quantityOf } from "../../../core/hex.js";
-import { setTimer } from "../../../core/platform.js";
 import type { Evidence } from "../../../deployment/pin.js";
-import {
-  basisAt,
-  type CountChain,
-  type CountReader,
-  countChainOf,
-  countSide,
-  sideOf,
-} from "../count.js";
+import { basisAt, type CountChain, type CountReader, countChainOf, countSide } from "../count.js";
 import { codeHash } from "../label.js";
 import { localTestPoll } from "../local.js";
+import { sendPlainCall } from "../send.js";
 
 /** The TestGate functions this entry calls (contracts-v2 integrations/poll). */
 export const testGateAbi = [
@@ -337,8 +330,6 @@ export async function planTestAllow(
   return { kind, status: "PLANNED", plan, review, basis, evidence };
 }
 
-const wait = (ms: number) => new Promise<void>((res) => setTimer(res, ms));
-
 /**
  * Send a planned allow through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt on the
  * plan's chain: the client's own, or `count`'s. Checks the wallet's chain and account first: on another, NOT_SENT
@@ -350,92 +341,10 @@ export async function sendTestAllow(
   plan: TestAllowPlan,
   o: CallOpts & { waitMs?: number; pollMs?: number; count?: CountReader } = {},
 ): Promise<TestAllowSendResult> {
-  const kind = "biomapper.testAllowSend" as const;
   if (plan?.kind !== "biomapper.testAllow")
     throw misuse("sendTestAllow: plan must be a planned allow (planTestAllow)");
-  const side = sideOf(efs, plan.chainId, o.count, "sendTestAllow");
-  let chainId: number;
-  let accounts: string[];
-  try {
-    chainId = Number(BigInt(String(await wallet.request({ method: "eth_chainId" }))));
-    accounts = ((await wallet.request({ method: "eth_accounts" })) as unknown[]).map((a) =>
-      String(a).toLowerCase(),
-    );
-  } catch (e) {
-    return {
-      kind,
-      status: "NOT_SENT",
-      reason: reason(
-        "RPC_UNAVAILABLE",
-        "transient",
-        `the wallet did not say its chain and account: ${String((e as Error)?.message ?? e)}`,
-      ),
-    };
-  }
-  const mismatch = walletMismatch(plan, chainId, accounts);
-  if (mismatch) return { kind, status: "NOT_SENT", reason: mismatch };
-  let txHash: Hex;
-  try {
-    txHash = String(
-      await wallet.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: plan.account,
-            to: plan.to,
-            data: plan.data,
-            value: "0x0",
-            gas: `0x${plan.gas.toString(16)}`,
-            maxFeePerGas: `0x${plan.maxFeePerGas.toString(16)}`,
-            maxPriorityFeePerGas: `0x${plan.maxPriorityFeePerGas.toString(16)}`,
-          },
-        ],
-      }),
-    ).toLowerCase() as Hex;
-  } catch (e) {
-    const how = classifyWalletError(e, "eth_sendTransaction", plan.gas);
-    return "notSent" in how
-      ? { kind, status: "NOT_SENT", reason: how.notSent }
-      : { kind, status: "AMBIGUOUS", reason: how.ambiguous };
-  }
-  if (!/^0x[0-9a-f]{64}$/.test(txHash))
-    return {
-      kind,
-      status: "AMBIGUOUS",
-      reason: reason("RPC_ERROR", "transient", "the wallet answered no transaction hash"),
-    };
-  const deadline = Date.now() + (o.waitMs ?? 120_000);
-  for (;;) {
-    const got = await onEndpoint(
-      side.pool,
-      async (s) => {
-        const out = await s.request("eth_getTransactionReceipt", [txHash]);
-        return out.ok
-          ? {
-              ok: true as const,
-              value: out.result as {
-                status?: string;
-                blockNumber?: string;
-                gasUsed?: string;
-              } | null,
-            }
-          : { ok: false as const, retryElsewhere: true, reason: out.reason };
-      },
-      o,
-    );
-    if (got.ok && got.value) {
-      const blockNumber = quantityOf(got.value.blockNumber) ?? 0n;
-      return got.value.status === "0x1"
-        ? {
-            kind,
-            status: "COMMITTED",
-            txHash,
-            blockNumber,
-            gasUsed: quantityOf(got.value.gasUsed) ?? 0n,
-          }
-        : { kind, status: "REVERTED", txHash, blockNumber };
-    }
-    if (Date.now() >= deadline) return { kind, status: "SUBMITTED", txHash };
-    await wait(o.pollMs ?? 1_000);
-  }
+  return {
+    kind: "biomapper.testAllowSend",
+    ...(await sendPlainCall(efs, wallet, plan, "sendTestAllow", o)),
+  };
 }

@@ -465,10 +465,12 @@ describe("two saves from one account at once (fixture)", () => {
       reason: { code: "EXPIRED" },
     });
     // Sending it again is the person's click: a new plan, a new nonce.
-    const again = w.resume(two.sequenceId, fast);
-    for (let k = 0; k < 20 && wallet.sends() < 3; k++) await new Promise((r) => setTimeout(r, 25));
+    // The wallet holds what it is given, so the resume settles IN_FLIGHT with its transaction held; land it only then
+    // (a fixed wait before landing raced the resume's reads on a slow runner and landed nothing).
+    const again = await w.resume(two.sequenceId, fast);
+    expect(again.state).toBe("IN_FLIGHT");
+    expect(wallet.sends()).toBe(3);
     await wallet.land();
-    await again;
     expect((await w.reconcileSequence(two.sequenceId, fast)).state).toBe("COMPLETE");
   });
 });

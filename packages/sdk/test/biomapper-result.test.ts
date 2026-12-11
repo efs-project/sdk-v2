@@ -100,6 +100,23 @@ describe("pollResult checks the counter's answer against the poll", () => {
   });
 });
 
+describe("the winner's target is the poll's effect", () => {
+  const MIXED = {
+    ...POLL,
+    poll: { ...POLL.poll, choices: [{ label: "A", target: w("1") }, { label: "Leave it" }] },
+  } as unknown as OpenedPoll;
+  it("a text-only winner has no target: the result names the choice, and no effect", async () => {
+    const r = await pollResult(clientAnswering(w("d"), [1n, 3n], 4n), MIXED, { basis: BASIS });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    expect(r.winner).toEqual({ index: 1, label: "Leave it", decidedBy: "votes" });
+    expect("target" in r.winner).toBe(false);
+  });
+  it("a winner with a target carries it", async () => {
+    const r = await pollResult(clientAnswering(w("d"), [3n, 1n], 4n), MIXED, { basis: BASIS });
+    expect(r).toMatchObject({ winner: { index: 0, label: "A", target: w("1") } });
+  });
+});
+
 describe("the winner", () => {
   it("most votes; a tie to the earliest tied choice; no votes, the first choice", () => {
     expect(winnerOf([1n, 4n, 2n])).toEqual({ index: 1, decidedBy: "votes" });
