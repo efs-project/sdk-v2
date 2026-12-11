@@ -134,6 +134,7 @@ if (edit.status === "BASE_CHANGED") {
 | `@efs/sdk/records` | records of any Type (the DATA layer, not files or tags), every author: `planPublishRecords` (typed references, checked before signing, each Type's own rule asked by simulation), `readRecords` (Type, body, references and header by id; no author), `recordsReferencing` (records of a Type whose reference in one slot is one record), `recordsOfType` (every record of a Type, once) |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: bytes onto Swarm through the app's own Bee |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `isUniqueHuman`, the poll file, `openPoll`, `pollResult`, `planVote` / `sendVote`, and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll` (an integration: the rest of the SDK never imports it) |
+| `@efs/sdk/integrations/biomapper/testing` | rehearsals of Biomapper polls on a local chain: `localTestPollCode`, `planTestAllow` / `sendTestAllow` (development only; no other entry imports it) |
 | `@efs/sdk/web` | `streamFile` / `streamUnverified` (ReadableStream) |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, the durable write journal for pages and workers |
 | `@efs/sdk/web/cache` | `indexedDbByteStore`, an opt-in persistent cache of verified bytes |
