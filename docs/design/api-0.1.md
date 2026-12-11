@@ -922,10 +922,12 @@ string that an app places in its route, for example after `#/files/`:
   docs/design/tags-0.1.md section 2), in force since the re-vendor of contracts 06c8d97: the white-space step
   (trimmed; a run of white space with the underscores touching it becomes one underscore), then NFKC_Casefold at the
   chain's Unicode 18.0.0 (its NFC is the SDK's own, `names/nfc.ts`), then the white-space step again. `École` folds
-  to `école`, `Straße` to `strasse`, `My Notes` to `my_notes`; a bidi control, invisible or tag character refuses
-  (FoldStep refusal). An all-ASCII word folds at once. Any other word needs the fold's data, its own lazy chunk:
-  `await loadWordFold()` once before a synchronous fold (`foldWord`, `checkStableWord`, `parseLink`, `placeId`,
-  `namedKeyForm`); before that such a word is MISUSE `FOLD_NOT_LOADED`. The async reads and planners load it
+  to `école`, `Straße` to `strasse`, `My Notes` to `my_notes`; joined emoji, flags and Persian and Indic joiners
+  are kept (the emoji release, contracts cc2411b), a joiner out of context is removed; a bidi control, invisible or
+  stray tag character refuses (FoldStep refusal). An all-ASCII word folds at once, and so does a word `checkWord`
+  admits as it is (`école`, a joined emoji, a flag: it is its own fold). Any other word needs the fold's data, its own
+  lazy chunk: `await loadWordFold()` once before a synchronous fold (`foldWord`, `checkStableWord`, `parseLink`,
+  `placeId`, `namedKeyForm`); before that such a word is MISUSE `FOLD_NOT_LOADED`. The async reads and planners load it
   themselves, and a failed load is `FOLD_UNAVAILABLE` (transient; UNKNOWN where the result can say so).
   `checkStableWord(word)` is the write guard: a word is stable when it is its own fold (check `not-folded`
   otherwise; only a caller's own fold can make one). A write that adds a statement refuses an unstable word as MISUSE
@@ -951,15 +953,20 @@ string that an app places in its route, for example after `#/files/`:
   makes a rename a type error: `length`, `malformed-utf8`, `slash`, `control`, `forbidden-ascii` (code 3: `~` and every
   other ASCII symbol; letters of other scripts and emoji are not ASCII, and the word rules judge them), `unfolded` (a
   caller's fold left a capital or a space), `trailing-dot`, `leading-dash`, `address-shaped`, `refused-character`,
-  `not-nfc` (code 14, new at contracts 06c8d97), and `fold-refused` when the caller's own fold refused the segment (its rule in `foldRule`, no `code`; `foldWord` never
-  refuses).
+  `not-nfc` (code 14, new at contracts 06c8d97), `out-of-context` (code 15, new at contracts cc2411b: a joiner or a
+  flag's tag character out of context in what the fold produced; the default fold removes a joiner out of context, so
+  it reaches 15 only through a caller's own fold), and `fold-refused` when the fold refused the segment (its rule in
+  `foldRule`, no `code`; `foldWord` refuses only a bidi control, an invisible or a stray tag character, at
+  contracts cc2411b).
   - **A link names only words the chain can hold:** what the fold produced must pass `checkWord`, the chain's whole
-    word grammar. So a bidi override, a zero-width joiner, a no-break space, a soft hyphen, a variation selector, a
-    C1 control, a noncharacter or a backslash makes the link INVALID, never a page for a word that can't exist.
+    word grammar, so a link never opens a page for a word that can't exist. With the default fold a no-break space
+    becomes `_`, a variation selector and a joiner out of context are removed (the word is named without them), a
+    joiner in context is kept, and a bidi override or soft hyphen makes the link INVALID (`fold-refused`); a C1
+    control, a noncharacter or a backslash survives the fold and makes it INVALID (codes 7, 7, 3).
   - **Grammar only (`fold: null`) applies only the fold-independent rules** (length; a slash, an ASCII control or
     any other ASCII but a–z, A–Z, 0–9, a space, `-`, `_` and `.`; a trailing `.`; a leading `-`; the address
-    shape). What the chain refuses in typed text depends on the fold: NFKC_Casefold removes joiners and variation
-    selectors, so a typed segment refused by the grammar alone may name a real word once folded. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
+    shape). What the chain refuses in typed text depends on the fold: the fold removes variation selectors and
+    joiners out of context, so a typed segment refused by the grammar alone may name a real word once folded. A grammar-only parse has no `words`, and every read and planner folds and checks the word in full before it
     becomes an id: a read by words refuses a word `checkWord` refuses with MISUSE, before any request.
   - **Kinds:** a first segment `~efs` starts a system link (a `~` segment in front of it is an app, above); a first segment that
     is an address (`0x` or `0X` and exactly 40 hex digits) is a home; anything else is a topic (tag model spec §5), a
@@ -2971,7 +2978,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `keyPrincipal` | function | Key principal: the account's address left-padded to 32 bytes (lowercase), the author id results carry for an EOA or an exact 23-byte EIP-7702 delegation designator. efs.lens.principalOf is the same; addressOf turns one back. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
-| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 46 KB gzipped with its engine), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `MAX_NAME_BYTES` | const | The longest name files-name/3 admits, in UTF-8 bytes. |
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
@@ -3081,7 +3088,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
-| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 46 KB gzipped with its engine), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `splitRealm` | function | Split the realm off the front of a route path (what follows `#/r/`). |
@@ -3404,7 +3411,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
 | `checkText` | function | The chain's text grammar (text/1, for labels and text tags; TopicProfile.textRefusal; the raw-text release, contracts 06c8d97 item 101): 1–255 bytes of strict UTF-8, every scalar an RFC 9839 Unicode Assignable less the four line breaks. |
-| `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the raw-text release, contracts 06c8d97): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table; its own NFC; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
+| `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the emoji release, contracts cc2411b): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table, except a joiner or a flag's tag character in context; its own NFC; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
 | `DEFAULT_TAG_BUDGET` | const | The default budget of a tag read under the token: the most reads (eth_calls) one call makes when `budget` is left out. |

@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "06c8d97a8a29c2ad6f3089d5c7a956eccb90d79f",
+  "contractsCommit": "cc2411b73bd0214a3956f73ca97a534ab3e812b9",
   "case": "bytes-external-blocked",
   "note": "readBytes on an https location with the default policy: POLICY_BLOCKED, naming the origin (offer allowOrigins)",
   "result": {

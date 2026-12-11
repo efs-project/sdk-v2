@@ -1813,6 +1813,19 @@
       "retryClass": "none",
       "meaning": "A dependency's reply contradicts another reply or the kernel's own laws; codes on `TopicReaderBase`."
     },
+    "0x8f3884a3": {
+      "name": "E_TOPIC_NO_TABLE",
+      "signature": "E_TOPIC_NO_TABLE(address)",
+      "args": [
+        {
+          "type": "address",
+          "name": "table"
+        }
+      ],
+      "source": "src/profiles/TopicProfile.sol",
+      "retryClass": "none",
+      "meaning": "The word grammar needed its context table (`TopicProfile.createContextTable`) and the account at `table` does not hold it: its code is not the table's length. The contract that asked was put in place without its constructor (its runtime code copied to an address), so it has no table; a word that needs no table answer is still judged. Never a refusal of the word: the word was not judged."
+    },
     "0x88b49861": {
       "name": "E_TOPIC_READ",
       "signature": "E_TOPIC_READ(address,bytes4)",
@@ -1841,7 +1854,7 @@
       ],
       "source": "src/profiles/TopicProfile.sol",
       "retryClass": "none",
-      "meaning": "A Topics-profile rule refused the record; `code` is listed on `TopicProfile.wordRefusal` (1-4, 6, 7 and 9; 5 is unused), `TopicWordRule` (8), `TopicRule` (10-13), `TopicProfile.textRefusal` (20-23) and `TextRule` (24)."
+      "meaning": "A Topics-profile rule refused the record; `code` is listed on `TopicProfile.wordRefusal` (1-4, 6, 7, 9, 14 and 15; 5 is unused), `TopicWordRule` (8), `TopicRule` (10-13), `TopicProfile.textRefusal` (20-23) and `TextRule` (24)."
     },
     "0xf26611de": {
       "name": "E_TOPIC_REPLY",

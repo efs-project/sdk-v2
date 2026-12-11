@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "06c8d97a8a29c2ad6f3089d5c7a956eccb90d79f",
+  "contractsCommit": "cc2411b73bd0214a3956f73ca97a534ab3e812b9",
   "case": "bytes-web3-verified",
   "note": "readBytes on a web3:// location served by the fixture's EfsWeb3Gateway (3 chunks): VERIFIED",
   "result": {
