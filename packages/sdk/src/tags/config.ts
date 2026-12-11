@@ -50,21 +50,12 @@ import { isAcceptedSuggestion, type PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
+import { COMMUNITY_KEY, MAINTAINER_KEY, settingKeyId, VIEW_KEY } from "./keyform.js";
 import { badReply, callOf, decoded } from "./plan.js";
-import { checkWord, homeId, pathIds, propertyKey, topicTypesOf } from "./topics.js";
+import { checkWord, homeId, pathIds, topicTypesOf } from "./topics.js";
 
-/** A place's view (efs-view/1): data, read through a Lens by loadView. Keys confirmed by the contracts dev. */
-export const VIEW_KEY = "efs/view";
-/** A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). */
-export const LENS_LIST_KEY = "efs/lenslist";
-/** The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). */
-export const COMMUNITY_KEY = "efs/community";
-/**
- * The reader's OS maintainer (James 2026-12-08: a device setting, optionally published under the reader's own
- * address, never read from the maintainer). loadConfig reads it from the device and the user only: MISUSE with any
- * other authority, so the rule never depends on the client remembering it.
- */
-export const MAINTAINER_KEY = "efs/osmaintainer";
+// The settings keys live with the key form (keyform.ts), which takes them verbatim in every mode.
+export { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "./keyform.js";
 
 /**
  * Which comes first in a walk. James 2026-12-08 (owner-rulings.md, planning 9649b9f): "nearest" for every setting,
@@ -591,7 +582,7 @@ export async function loadConfig(
   const acceptPublished = checkAccept(o, "loadConfig");
   const places = walkPlaces(efs, place);
   const device = deviceMap(efs, (o as { device?: unknown }).device, places, "loadConfig");
-  const k = propertyKey(key);
+  const k = settingKeyId(key);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const authors = await authoritiesAt(ctx, s, basis, checked);
     return authors.ok
@@ -638,7 +629,7 @@ export async function loadView(efs: Efs, place: PlaceRef, o: ViewOpts): Promise<
   const order = checkOrder(o, "loadView");
   const authors = lensAuthors(efs, o.lens, "loadView");
   const places = walkPlaces(efs, place);
-  const k = propertyKey(VIEW_KEY);
+  const k = settingKeyId(VIEW_KEY);
   const r = configResult(
     VIEW_KEY,
     await atLatest(efs, o, (ctx, s, basis) => walkAt(ctx, s, basis, authors, places, k, { order })),
@@ -793,7 +784,7 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
     );
   const places = walkPlaces(efs, place);
   const device = deviceMap(efs, (o as { device?: unknown }).device, places, "lensAt");
-  const k = propertyKey(COMMUNITY_KEY);
+  const k = settingKeyId(COMMUNITY_KEY);
   const r = await atLatest(efs, o, async (ctx, s, basis) => {
     const rd = reader
       ? await resolveWho(ctx, s, basis, [reader])

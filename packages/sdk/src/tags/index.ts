@@ -4,12 +4,15 @@
  * planners (registration before the tag, the 16-bit number, pricing by the gas model's tag rows), and the topic
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
- * give (labelOf, topicName) under a Lens. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
+ * give (labelOf, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
+ * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers. The cascade (cascadeSteps):
  * the removal planners release the author's walk marks of folders they leave empty, in the same publication.
  * planRemoveMine: release everything of the author's inside a folder, its own mark last. folderChain: the repair's
  * read; planRepair: its write (the walk for one place).
+ * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
+ * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext).
  * See docs/design/tags-0.1.md.
  */
 
@@ -58,6 +61,15 @@ export type {
   FileNamesResult,
 } from "./filenames.js";
 export { fileNames } from "./filenames.js";
+export type {
+  NamedKeyForm,
+  NamedKeyRefusal,
+  PropertyKeyBytes,
+  PropertyKeyInput,
+  PropertyRoleId,
+  ResolvedPropertyKey,
+} from "./keyform.js";
+export { namedKeyForm, resolvePropertyKey } from "./keyform.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
 export type {
@@ -86,7 +98,14 @@ export type {
   MissingList,
 } from "./merged.js";
 export { topicItemsMerged } from "./merged.js";
-export type { Label, LabelResult, NameOpts, SegmentName, TopicNameResult } from "./names.js";
+export type {
+  Label,
+  LabelResult,
+  NameOpts,
+  SegmentName,
+  TopicNameResult,
+  UnusableLabel,
+} from "./names.js";
 export { labelOf, topicName } from "./names.js";
 export type {
   TagInput,
@@ -110,9 +129,23 @@ export type {
 } from "./positions.js";
 export { LIST_MAX_BUDGET, positionsAt } from "./positions.js";
 export type {
+  PropertiesAtOpts,
+  PropertiesPage,
+  PropertyAuthorsResult,
+  PropertyFound,
+  PropertyOpts,
+  PropertyResult,
+  PropertyRow,
+  PropertySubject,
+  PropertyValue,
+  PropertyValueRead,
+} from "./properties.js";
+export { propertiesAt, propertyAuthors, propertyOf } from "./properties.js";
+export type {
   CountResult,
   Decider,
   FiledRow,
+  LookupCursor,
   LookupPage,
   PlaceCountRow,
   PlacesOpts,
@@ -156,6 +189,10 @@ export { folderChain, planRepair } from "./repair.js";
 export type {
   BroaderInput,
   LabelInput,
+  PropertyInput,
+  PropertyPlanResult,
+  PropertyReview,
+  PropertySubjectView,
   SameInput,
   SettingInput,
   SettingPlanResult,
@@ -163,7 +200,14 @@ export type {
   TopicStatementPlanResult,
   TopicStatementReview,
 } from "./statements.js";
-export { langTag, planBroader, planLabel, planSame, planSetting } from "./statements.js";
+export {
+  langTag,
+  planBroader,
+  planLabel,
+  planProperty,
+  planSame,
+  planSetting,
+} from "./statements.js";
 export type {
   SubfolderGroup,
   SubfolderMine,
@@ -192,6 +236,19 @@ export type {
   WordSynonyms,
 } from "./synonyms.js";
 export { topicBroader, topicSynonyms } from "./synonyms.js";
+export type {
+  TextAuthorsOpts,
+  TextRefusal,
+  TextRefusalCode,
+  TextRow,
+  TextsOpts,
+  TextsPage,
+  TextTagInput,
+  TextTagPlanResult,
+  TextTagReview,
+  UnreadableText,
+} from "./texts.js";
+export { planTextTag, TEXT_MAX_BYTES, textAuthorsAt, textBytes, textsAt } from "./texts.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
   blockAction,

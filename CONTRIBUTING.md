@@ -50,6 +50,12 @@ cd ../..             # return to the repository root for the commands below
 Then, from the repository root with Node available: `node tools/checks.mjs solidity` (internal-only libraries, no link
 references). For packaging: `node tools/pack.mjs --only solidity && node tools/consumers.mjs --only foundry`.
 
+`packages/solidity/src/` is generated from the vendored contracts snapshot (`node tools/solidity.mjs`; `pnpm
+generate:check` fails on any difference); edit only its `package.json`, `README.md` and `LICENSE`. The example
+`packages/solidity/examples/FileBox.sol` compiles through its forge test (`test/FileBox.t.sol`, load's decoding
+against stubbed reads) and runs on a fixture chain in the SDK's integration suite
+(`packages/sdk/test/integration/solidity-filebox.test.ts`, which builds it with `forge`).
+
 ## Release dry run
 
 `node tools/release-dry-run.mjs` writes a draft release manifest from `.packs/`. To compare two
@@ -59,7 +65,8 @@ builds: `node tools/release-dry-run.mjs --compare <other-.packs-dir>`. The CI wo
 ## Changesets
 
 Changesets is configured, but changesets are **not required** on pull requests until
-publishing is authorized. Both packages are private.
+publishing is authorized. `@efs/sdk` and `@efs/fixture` are private; `@efs/solidity` is publishable but unpublished
+(agents never publish).
 
 ## Pull requests
 

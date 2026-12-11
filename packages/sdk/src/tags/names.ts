@@ -1,37 +1,24 @@
 // SPDX-License-Identifier: MIT
 // Names (the tag model spec §3.5, §3.7): what a topic, a path segment or a home is called, read under a Lens. A label is
 // one author's PROPERTY statement (subject, labelKey(lang)) → a text/1 record. For each language in the reader's order,
-// the Lens law picks it: the first Lens author with a BOUND label there, unless an earlier one's MASKED "no label"
-// stops that language (then the next language is tried). A label is used only when its target really is a text/1
-// record of an admitted text (its id is recomputed from the Type and the body read back); one that isn't is skipped,
-// counted, and the next Lens author is tried. A failed read is UNKNOWN, never "no name".
+// the chain's Lens law picks the winner (LensReader.resolve's): the first Lens author with a BOUND label there, unless
+// an earlier one's MASKED "no label" stops that language. The winner is used only when its target really is a text/1
+// record of an admitted text (its id is recomputed from the Type and the body read back); one that isn't is "no usable
+// label here", reported in `unusable` (why, and whose), and no later author's label takes its place: what a contract
+// resolving that key sees (PM 2026-12-10). Either way only that language ends: the next one in the reader's order is
+// tried, since the order is the reader's own preference. A failed read is UNKNOWN, never "no name".
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
-import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
-import { ledgerViewsAbi } from "../generated/abis.js";
-import { PURPOSES } from "../generated/constants.js";
 import { foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
-import { decodeScalars } from "../names/name.js";
-import { positionKey } from "../protocol/keys.js";
-import { chainStatus, headState } from "../protocol/status.js";
-import { callsIn } from "./filenames.js";
-import { badReply, callOf, decoded } from "./plan.js";
+import { type PropertyValueRead, type Stated, valuesAt } from "./properties.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
 import { langTag } from "./statements.js";
-import {
-  checkText,
-  checkWord,
-  labelKey,
-  pathIds,
-  type TopicId,
-  topicTypesOf,
-  wordPageId,
-} from "./topics.js";
+import { checkWord, labelKey, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
 
 export interface NameOpts extends CallOpts {
   /** Whose labels count, in order (default: the client's default Lens). */
@@ -50,21 +37,38 @@ export interface Label {
   author: PrincipalId;
   record: Hex;
 }
+/**
+ * "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is
+ * not an admitted text/1 record. Nothing is shown in its place: the name falls back to the word or the id.
+ */
+export interface UnusableLabel {
+  lang: string;
+  author: PrincipalId;
+  reason: "NOT_TEXT";
+  /** What the winner states instead (an address, a file, another record). */
+  value: PropertyValueRead;
+}
+/** @internal One subject's label read: its label (or none), and every unusable winner met before it, in order. */
+export type LabelPick = { label: Label | null; unusable: UnusableLabel[] };
 
 export type LabelResult =
   | {
       kind: "efs.label";
       status: "PRESENT";
       label: Label;
-      skipped: number;
+      /** The unusable winners of the languages before this label's, in the reader's order (often none). */
+      unusable: UnusableLabel[];
       basis: Basis;
       evidence: Evidence;
     }
-  /** No Lens author labels it in any of these languages (proven at the basis). */
+  /**
+   * No usable label (proven at the basis) in any of these languages: none at all, or (`unusable`, in the reader's
+   * order) winners that state something that is not a text.
+   */
   | {
       kind: "efs.label";
       status: "ABSENT_PROVEN";
-      skipped: number;
+      unusable: UnusableLabel[];
       basis: Basis;
       evidence: Evidence;
     }
@@ -78,6 +82,8 @@ export interface SegmentName {
   /** path: a label of this place itself; word: a label of the word (its page); none: no label, the word is shown. */
   source: "path" | "word" | "none";
   label?: Label;
+  /** Unusable winners met for this segment (the place's own, then its word's), in order: reported, never shown. */
+  unusable: UnusableLabel[];
 }
 export type TopicNameResult =
   | {
@@ -85,8 +91,6 @@ export type TopicNameResult =
       status: "PRESENT";
       /** One per word, root first. */
       segments: readonly SegmentName[];
-      /** Labels skipped because their target is not an admitted text/1 record. */
-      skipped: number;
       basis: Basis;
       evidence: Evidence;
     }
@@ -111,11 +115,36 @@ const langsOf = (langs: readonly string[] | undefined): string[] => {
   return [...new Set(langs.map(langTag))];
 };
 
-type RawHead = { state: number; target: Hex };
+/**
+ * @internal One subject's label from its Lens winner per language (`winners[i]` for `langs[i]`; null or undefined:
+ * no winner), the label rule with no chain. In the reader's order, a winner decides its own language only: an
+ * admitted text/1 record is the label and ends the pick; anything else is an unusable winner, reported in order, and
+ * the next language is tried, as is a language with no winner (none, or an earlier author's MASKED "no label"). A
+ * later author's label for the same language is never asked: the winner is the chain's (LensReader.resolve's).
+ */
+export function pickLabel(
+  langs: readonly string[],
+  winners: readonly (Stated | null | undefined)[],
+): LabelPick {
+  const unusable: UnusableLabel[] = [];
+  for (let li = 0; li < langs.length; li++) {
+    const f = winners[li];
+    if (!f) continue;
+    const lang = langs[li] as string;
+    if (f.value.kind === "text")
+      return {
+        label: { text: f.value.text, lang, author: f.author, record: f.value.record },
+        unusable,
+      };
+    unusable.push({ lang, author: f.author, reason: "NOT_TEXT", value: f.value });
+  }
+  return { label: null, unusable };
+}
 
 /**
- * @internal Each subject's label under the Lens, in language order, on one endpoint at the basis: one headsAt per
- * (subject, language), then the candidates' bodies, round by round (a round only when a candidate was not a text).
+ * @internal Each subject's label under the Lens on one endpoint at the basis: the property read (valuesAt) at
+ * (subject, label:<lang>) for every pair, then pickLabel per subject (each language's winner decides that language
+ * only; an unusable one is reported and the next language tried).
  */
 export async function labelsAt(
   ctx: Ctx,
@@ -124,118 +153,14 @@ export async function labelsAt(
   principals: readonly PrincipalId[],
   subjects: readonly Hex[],
   langs: readonly string[],
-): Promise<Step<{ labels: (Label | null)[]; skipped: number }>> {
-  const d = ctx.efs.deployment;
-  const textType = topicTypesOf(d).text;
+): Promise<Step<{ labels: LabelPick[] }>> {
   const keys = langs.map((l) => labelKey(l));
-  const cells = subjects.flatMap((subject) =>
-    keys.map((key, li) => ({
-      subject,
-      li,
-      position: lower(positionKey(PURPOSES.property, subject, key)),
-    })),
-  );
-  ctx.requests += cells.length;
-  const outs = await callsIn(
-    s,
-    basis.blockHash,
-    cells.map((c) =>
-      callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
-        d.ledger,
-        principals as Hex[],
-        c.position,
-      ]),
-    ),
-  );
-  // Each cell's candidates in Lens order: BOUND authors up to the first MASKED one.
-  const candidates: { author: PrincipalId; target: Hex }[][] = [];
-  for (const out of outs) {
-    const h = decoded<[number, unknown, number, readonly RawHead[]]>(
-      ledgerViewsAbi,
-      "headsAt",
-      out,
-    );
-    if (!h.ok) return h;
-    const st = chainStatus(h.value[0]);
-    if (st !== "PRESENT" && st !== "MASKED" && st !== "ABSENT_PROVEN")
-      return {
-        ok: false,
-        retryElsewhere: true,
-        reason: reason("RPC_ERROR", "transient", `headsAt reads ${st}`),
-      };
-    const all = h.value[3];
-    if (all.length !== principals.length) return badReply("headsAt (one head per Lens author)");
-    const list: { author: PrincipalId; target: Hex }[] = [];
-    for (const [i, head] of all.entries()) {
-      const hs = headState(Number(head.state));
-      if (hs === "MASKED") break;
-      if (hs === "BOUND")
-        list.push({ author: principals[i] as PrincipalId, target: lower(head.target) });
-    }
-    candidates.push(list);
-  }
-  const at = cells.map(() => 0);
-  const found: (Label | null)[] = cells.map(() => null);
-  const done = cells.map((_, i) => (candidates[i] as unknown[]).length === 0);
-  let skipped = 0;
-  const bodies = new Map<Hex, string | null>(); // record id → its text, or null when it isn't an admitted text
-  for (let round = 0; done.some((x) => !x); round++) {
-    if (round > principals.length) return badReply("label candidates (rounds)");
-    const want = [
-      ...new Set(
-        cells
-          .map((_, i) =>
-            done[i] ? null : (candidates[i] as { target: Hex }[])[at[i] as number]?.target,
-          )
-          .filter((x): x is Hex => !!x && !bodies.has(x)),
-      ),
-    ];
-    if (want.length) {
-      ctx.requests += want.length;
-      // Each target's type and body, hash-checked against its id (readRecords fails over on a body that doesn't hash):
-      // only a verified record that isn't an admitted text is skipped, never a forged one.
-      const got = await readRecords(s, d, basis.blockHash, want, ctx.efs._internal.cache.records);
-      if (!got.ok) return got;
-      for (const [k, id] of want.entries()) {
-        const rec = got.value[k];
-        // The kernel admits a BIND only to an existing record: anything but PRESENT is a reply to refuse.
-        if (rec?.status !== "PRESENT" || !rec.body)
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason("RPC_ERROR", "transient", "a label names no record"),
-          };
-        const isText = lower(rec.typeId) === lower(textType) && checkText(rec.body).ok;
-        bodies.set(id, isText ? (decodeScalars(rec.body)?.text ?? null) : null);
-      }
-    }
-    for (const [i] of cells.entries()) {
-      if (done[i]) continue;
-      const c = (candidates[i] as { author: PrincipalId; target: Hex }[])[at[i] as number];
-      if (!c) {
-        done[i] = true;
-        continue;
-      }
-      const text = bodies.get(c.target);
-      if (text) {
-        const cell = cells[i] as { li: number };
-        found[i] = { text, lang: langs[cell.li] as string, author: c.author, record: c.target };
-        done[i] = true;
-      } else {
-        skipped++;
-        at[i] = (at[i] as number) + 1;
-      }
-    }
-  }
-  // Per subject: the first language with a label.
-  const labels = subjects.map((_, si) => {
-    for (let li = 0; li < langs.length; li++) {
-      const f = found[si * langs.length + li];
-      if (f) return f;
-    }
-    return null;
-  });
-  return { ok: true, value: { labels, skipped } };
+  const cells = subjects.flatMap((subject) => keys.map((key) => ({ subject, key })));
+  const r = await valuesAt(ctx, s, basis, principals, cells);
+  if (!r.ok) return r;
+  const n = langs.length;
+  const labels = subjects.map((_, si) => pickLabel(langs, r.value.found.slice(si * n, si * n + n)));
+  return { ok: true, value: { labels } };
 }
 
 /** What a topic or home is called under a Lens: its label in the reader's first language that has one. */
@@ -263,10 +188,17 @@ export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promi
     requests: ctx.requests,
   };
   if (!r.ok) return { kind: "efs.label", status: "UNKNOWN", reason: r.reason, basis, evidence };
-  const label = r.value.labels[0];
-  return label
-    ? { kind: "efs.label", status: "PRESENT", label, skipped: r.value.skipped, basis, evidence }
-    : { kind: "efs.label", status: "ABSENT_PROVEN", skipped: r.value.skipped, basis, evidence };
+  const pick = r.value.labels[0] ?? { label: null, unusable: [] };
+  return pick.label
+    ? {
+        kind: "efs.label",
+        status: "PRESENT",
+        label: pick.label,
+        unusable: pick.unusable,
+        basis,
+        evidence,
+      }
+    : { kind: "efs.label", status: "ABSENT_PROVEN", unusable: pick.unusable, basis, evidence };
 }
 
 /**
@@ -335,18 +267,34 @@ export async function topicName(
     requests: extra.requests + ctx.requests,
   };
   if (!r.ok) return { kind: "efs.topicName", status: "UNKNOWN", reason: r.reason, basis, evidence };
-  const { labels, skipped } = r.value;
+  const { labels } = r.value;
   const segments: SegmentName[] = words.map((word, i) => {
-    const pathLabel = i === 0 ? null : labels[i - 1];
-    const wordLabel = labels[placeSubjects.length + i];
-    const label = pathLabel ?? wordLabel ?? null;
-    return {
-      word,
-      id: ids[i] as TopicId,
-      name: label ? label.text : word,
-      source: pathLabel ? "path" : wordLabel ? "word" : "none",
-      ...(label ? { label } : {}),
-    };
+    const id = ids[i] as TopicId;
+    // The place's own label first, else its word's (two subjects, so an unusable one at the place does not hide the
+    // word's label; on one key, no later author's label is ever shown). Every unusable winner met is reported.
+    const none: LabelPick = { label: null, unusable: [] };
+    const pathPick = i === 0 ? none : (labels[i - 1] ?? none);
+    const wordPick = labels[placeSubjects.length + i] ?? none;
+    if (pathPick.label)
+      return {
+        word,
+        id,
+        name: pathPick.label.text,
+        source: "path",
+        label: pathPick.label,
+        unusable: pathPick.unusable,
+      };
+    const unusable = [...pathPick.unusable, ...wordPick.unusable];
+    if (wordPick.label)
+      return {
+        word,
+        id,
+        name: wordPick.label.text,
+        source: "word",
+        label: wordPick.label,
+        unusable,
+      };
+    return { word, id, name: word, source: "none", unusable };
   });
-  return { kind: "efs.topicName", status: "PRESENT", segments, skipped, basis, evidence };
+  return { kind: "efs.topicName", status: "PRESENT", segments, basis, evidence };
 }

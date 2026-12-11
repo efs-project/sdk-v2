@@ -23,7 +23,7 @@ import {
   type SplitOptions,
 } from "../actions/split.js";
 import { type PartStage, partStage } from "../actions/stage.js";
-import type { EffectView } from "../actions/types.js";
+import type { ActionData, EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
@@ -105,12 +105,17 @@ import {
 
 /** Where a statement is made: a topic by its words (registered as needed), or a home (an address; no record). */
 export type TagPlace = readonly string[] | { kind: "home"; address: Address };
-/** What a statement is about: any existing record or subject, or an address. */
+/**
+ * What a statement is about: any existing record or subject, or an address. `record` is any record by its id, of any
+ * Type (another app's record, say), checked to exist like a revision, folder or topic; it reads back as kind "record"
+ * with its Type id (or as "folder", "revision" or "topic" when it is one of those).
+ */
 export type TagTarget =
   | FileRef
   | RevisionRef
   | FolderRef
   | { kind: "topic"; id: Hex }
+  | { kind: "record"; id: Hex }
   | { kind: "address"; address: Address };
 
 export interface TagInput {
@@ -208,6 +213,16 @@ export type TagPlanResult =
 
 type Mode = "tag" | "deny" | "untag";
 
+/**
+ * @internal What planTextTag adds to a tag plan: records the save publishes when the chain lacks them (read in the
+ * plan's own records() batch, never guessed), each kept in one publication with the statement about it; and `once`:
+ * a yes you already state there, whatever its number, is UNCHANGED (never a number change).
+ */
+export interface TagExtra {
+  publish?: readonly { id: Hex; action: ActionData; body: Hex; shape: string }[];
+  once?: boolean;
+}
+
 /** Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). */
 export const planTag = (
   efs: Efs,
@@ -253,10 +268,12 @@ export function thingOf(
       return { thing: word(t.directory, "a folder's record id"), proof: "record" };
     case "topic":
       return { thing: word(t.id, "a topic id"), proof: "record" };
+    case "record":
+      return { thing: word(t.id, "a record id"), proof: "record" };
     case "address":
       return { thing: homeId(t.address), proof: "address" };
     default:
-      throw misuse(`${at} is not a file, revision, folder, topic or address`, details);
+      throw misuse(`${at} is not a file, revision, folder, topic, record or address`, details);
   }
 }
 
@@ -360,12 +377,22 @@ type RawHead = {
 /** The most ids one records() call takes (Limits.maxReadIds). */
 export const READ_IDS = 64;
 
+/** @internal planTag with planTextTag's additions (TagExtra). */
+export const planTagWith = (
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: TagInput,
+  extra: TagExtra,
+  o: TagPlanOpts = {},
+): Promise<TagPlanResult> => plan(efs, writer, input, "tag", o, extra);
+
 async function plan(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: TagInput,
   mode: Mode,
   o: TagPlanOpts,
+  extra: TagExtra = {},
 ): Promise<TagPlanResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
@@ -632,6 +659,19 @@ async function plan(
     .map((id, i) => ({ words: words.slice(0, i + 1), id }))
     .filter((x) => !seen.present.has(x.id));
 
+  // ---- records this save publishes (TagExtra): only those the chain lacks at the basis, each grouped with the
+  // statement about it, so no split ever sends one without the other
+  const publishing = new Map(
+    (extra.publish ?? []).map((p, k) => [lower(p.id), { ...p, group: k + 1 }]),
+  );
+  const published: PlannedAction[] = [];
+  const groupOf = new Map<string, number>();
+  for (const [id, p] of publishing)
+    if (!seen.present.has(id)) {
+      published.push({ action: p.action, body: p.body, shape: p.shape, group: p.group });
+      groupOf.set(id, p.group);
+    }
+
   // ---- the statements
   const refused: TagRefusal[] = [];
   const statements: PlannedAction[] = [];
@@ -660,7 +700,9 @@ async function plan(
     const before = numberOf(head.state, head.strength);
     const exists =
       x.proof === "address" ||
-      (x.proof === "record" ? seen.present.has(x.thing) : seen.created.get(i) === true);
+      (x.proof === "record"
+        ? seen.present.has(x.thing) || publishing.has(x.thing)
+        : seen.created.get(i) === true);
     if (!exists) {
       refused.push({ index: i, code: "TARGET_ABSENT", target: x.target });
       continue;
@@ -679,7 +721,7 @@ async function plan(
         bindRow: "releaseTag",
         firstStatement: false,
       };
-    } else if (before !== null && before === n) {
+    } else if ((before !== null && before === n) || (extra.once && state === "BOUND")) {
       refused.push({ index: i, code: "UNCHANGED", target: x.target });
       continue;
     } else if (mode === "tag") {
@@ -722,7 +764,8 @@ async function plan(
         guard: [guardHead(me, positions[i] as Hex, snap, writtenTerm(a.action.kind, head))],
       };
     }
-    statements.push(a);
+    const group = groupOf.get(x.thing);
+    statements.push(group === undefined ? a : { ...a, group });
     reviews.push({
       target: x.target,
       thing: x.thing,
@@ -750,6 +793,17 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
+  // Each published record (TagExtra) sits just before its statement, in the statement's group (one unit); the
+  // registration runs first, as ever. A group the cascade joins keeps the record first.
+  const withRecords = (list: readonly PlannedAction[]): PlannedAction[] => {
+    const placed = new Set<number>();
+    return list.flatMap((a) => {
+      if (a.group === undefined || placed.has(a.group)) return [a];
+      placed.add(a.group);
+      const p = published.find((r) => r.group === a.group);
+      return p ? [p, a] : [a];
+    });
+  };
   const splitOpts: SplitOptions = {
     model: gas.model,
     limits: d.limits,
@@ -786,7 +840,7 @@ async function plan(
         starts: [placeId],
         // What this publication adds and takes away (the contracts' count): its statements and the walk's marks.
         ...publicationOwn(
-          [...walk.actions, ...data].map((a) => a.action),
+          [...walk.actions, ...withRecords(data)].map((a) => a.action),
           yesFrom([
             ...things.map(
               (_, i) => [positions[i] as Hex, (seen.heads[i] as RawHead).state] as const,
@@ -801,7 +855,13 @@ async function plan(
     if (cascade.actions.length || cascade.decisions.length) {
       const last = data.pop() as PlannedAction;
       // What has no room is the review's `continues` (planRepair finishes it from a fresh read).
-      const c = withCascade([last], cascade, 1, cascadeRoom(splitOpts));
+      // The group is the last statement's own (its published record's) when it has one, else one no record uses.
+      const c = withCascade(
+        [last],
+        cascade,
+        last.group ?? publishing.size + 1,
+        cascadeRoom(splitOpts),
+      );
       data.push(...c.actions);
       cascade = c.plan;
     }
@@ -810,7 +870,7 @@ async function plan(
   const splitOf = (list: readonly PlannedAction[]) =>
     splitWalkFirst(
       walking ? [...registration, ...walk.actions] : [],
-      walking ? list : [...registration, ...list],
+      walking ? withRecords(list) : [...registration, ...withRecords(list)],
       splitOpts,
     );
   let split = splitOf(data);
@@ -843,8 +903,10 @@ async function plan(
   const parts = split.parts.map((part, k): SequencePartInput => {
     const marks = part.actions.filter(isWalkMark);
     const released = part.actions.filter((a) => fromCascade.has(a));
+    const pubSet = new Set(published);
+    const pubGroups = new Set(part.actions.filter((a) => pubSet.has(a)).map((a) => a.group));
     const stmts = part.actions.filter(
-      (a) => !regSet.has(a) && !isWalkMark(a) && !fromCascade.has(a),
+      (a) => !regSet.has(a) && !pubSet.has(a) && !isWalkMark(a) && !fromCascade.has(a),
     );
     const markEffects = marks.map((a) => walkMarkEffect(a, childWords, k + 1, total));
     const stmtEffects: EffectView[] = stmts.map((a) => ({
@@ -889,7 +951,13 @@ async function plan(
     const units: PartUnit[] = [];
     const regCount = part.actions.filter((a) => regSet.has(a)).length;
     if (regCount) units.push({ actions: regCount, effect: regEffect });
-    for (const e of [...markEffects, ...stmtEffects]) units.push({ actions: 1, effect: e });
+    for (const e of markEffects) units.push({ actions: 1, effect: e });
+    // A record published here rides in its statement's unit (the record, then the statement).
+    for (const [j, e] of stmtEffects.entries())
+      units.push({
+        actions: stmts[j]?.group !== undefined && pubGroups.has(stmts[j]?.group) ? 2 : 1,
+        effect: e,
+      });
     const lastUnit = units[units.length - 1];
     if (released.length && lastUnit) lastUnit.actions += released.length;
     const heads = partGuardOf(part.actions);

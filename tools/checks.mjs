@@ -169,6 +169,9 @@ const checks = {
     ok("publint and attw (., ./web) pass for @efs/sdk");
     run("pnpm", ["exec", "publint", "--strict", "packages/fixture"]);
     ok("publint passes for @efs/fixture");
+    // The Solidity package's root is its src/ (ADR-0003): sources only, no entry points to resolve.
+    run("pnpm", ["exec", "publint", "--strict", "packages/solidity/src"]);
+    ok("publint passes for @efs/solidity");
   },
 };
 

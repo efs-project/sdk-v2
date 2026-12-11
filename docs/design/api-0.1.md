@@ -30,6 +30,7 @@
 | `@efs/sdk/files` | the Files reader (`resolve`, `list`, `lookup`, `open`, `read`, `stream`, `history`, `folderNames`, …) | yes |
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
+| `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`). An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
@@ -38,6 +39,44 @@
 | `@efs/sdk/testing` | `guestProbe`, RPC transcript replay, `mockBee` (an in-memory Bee with failure modes), `planLoneHide` (a lone hide, for Unhide tests), `planOtherEntry` (a junk row, for blocking tests), `planHeadNo` / `planHeadRelease` (a "not this" or a take-back on a file's HEAD, for fileVersions tests) | dev only |
 | `@efs/sdk/fixtures/*.json` | recorded result fixtures (§9) | dev only |
 | `@efs/sdk/protocol-inputs.json` | the contracts commit (later, the release digest) this build targets | — |
+
+### Record lists (`@efs/sdk/records`, 0.1)
+
+The data layer, below files and tags: the index's generic, all-authors lists of records, for any Type, kept from
+genesis for Types registered at any later time (contracts `RealmIndex._foldRecord`, read with
+`IndexReads.postingHeadOf` and `postingSliceOf`).
+
+```ts
+recordsReferencing(efs, { type, slot, target }, { limit?, order?, cursor? }): Promise<RecordListPage>
+recordsOfType(efs, type, { limit?, order?, cursor? }): Promise<RecordListPage>
+```
+
+- `recordsReferencing`: the records of `type` whose typed reference in `slot` (0 is the first; a reference is a body's
+  leading word) is the record `target`, by every author: family `reference-position`. "Every review of Type R whose
+  slot 0 is the Topic `/games/doom`." `topicChildren` is this list for `topic/1`, slot 0, read through the chain's
+  `TopicLookupReader`; the two are tested to agree row for row.
+- `recordsOfType`: every record of `type`, once, at its first admission: family `unique-by-type`. (Not `by-type`, which
+  holds every publication, so a record published twice shows twice.)
+- A row is `{ record, admission, occurrences }`: the record id, its first admission (the list entry; lists are in
+  admission order) and its publications not withdrawn (0: all withdrawn; the record stays listed).
+- Pages: `limit` rows (1 to 65,535, the index's uint16; default 50), newest first by default or `order: "oldest"`.
+  The listing is fixed at its first page: later records are not mixed in, `changed` says the list grew. `next` is a
+  plain-data cursor, checked (another listing, another order or an edit is MISUSE).
+- Coverage, from the index at the first page: `complete` (the list holds every record admitted by then) or `partial`
+  (the index said it was behind: the rows are real, others may be missing). An empty list is ABSENT_PROVEN only when
+  complete; an index that keeps no such list, or an empty list it can't vouch for, is UNKNOWN, never "none".
+- Every entry is checked before it is a row (the slice's length, order and coverage against the head; a PUBLISH
+  admission; the record's Type and first admission; for a reference list, its reference word). A failed check is the
+  endpoint's fault: the read fails over.
+
+What these lists are not (contracts review 2026-12-10, section 7):
+
+- The caller must know the Type. Nothing lists records of every Type at a record; a tag at a place does that.
+- A reference points at a record: a Topic is one, a file's subject is not, nor an address.
+- The list holds records, and a record is shared: two authors who publish the same bytes of the same Type publish one
+  record, listed once. Who stands behind it is a second read these readers do not do.
+- On chain: a contract can read the same lists today (`IIndexReads.postingSliceOf` at the index, then
+  `ILedgerReads.admission` for each entry's record); there is no library helper for it yet.
 
 ## 2. Creating a client and pinning the deployment
 
@@ -2017,8 +2056,13 @@ is never a filter that matches nothing, which a scan from the start would report
 - `lookupEntry(efs, { folder, name }, { lens? })` → `PRESENT { selected, candidates, conflict }` | `MASKED { by,
   candidates }` | `ABSENT_PROVEN` | `UNKNOWN` | `INVALID`. `candidates` is every author in the Lens with an entry at
   that name, in Lens order, each with `firstBound` (when it was first placed); `conflict` when there are several. An
-  app that shows same-named entries as a list orders them itself. The `selected` row (here and as resolvePath's
-  `entry`) carries no `typeId`: a lookup reads no record header. listFolder's rows carry it; for one entry, openFile
+  app that shows same-named entries as a list orders them itself. The `selected` row (a `SelectedEntry`, here and as
+  resolvePath's `entry`) also names which binding it is: `revision`, the entry's binding revision (as its candidate
+  carries it; a file's version is `head.revision`), and `lensIndex`, the selected author's place in the Lens the read
+  used (0 = first, each principal once at its first place), both from the heads read, no extra request. "Following
+  latest" looks the name up again; "citing this entry" keeps (author, revision, target): a later change by that author
+  has a higher revision, a change by an earlier Lens author a lower `lensIndex`. A head whose state and revision
+  disagree is the endpoint's fault (UNKNOWN after fail-over). The `selected` row carries no `typeId`: a lookup reads no record header. listFolder's rows carry it; for one entry, openFile
   (a file) or openObject reads it. Carrying it here is a follow-up (one more read per file).
 - `resolvePath(efs, { from, segments }, { lens?, maxSegments? })` → `PRESENT { target, entry, chain }` |
   `ABSENT_PROVEN` / `MASKED { segment, chain }` | `NOT_A_FOLDER { segment }` | `INVALID { segment?, rule? }` |
@@ -2268,6 +2312,51 @@ Biomapper (`test/integrations-boundary.test.ts`).
   wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
   flight.
 
+### Records of any Type (`@efs/sdk/records`, 0.1)
+
+Layer 1, the DATA layer: a record is a Type and a body, its id `recordId(typeId, body)`. Nothing here knows Files,
+folders or tags; another app's Types are first-class. A record has no author: two authors who publish the same bytes
+of the same Type publish one record (the second PUBLISH adds an admission and stores nothing), so neither the read nor
+the review names one. Who stated something about a record is a statement read (tags, folders), never a record read.
+
+- **`readRecords(efs, ids, o?)`** reads records by id at one block: `{ kind: "efs.records", status: "PRESENT", records,
+  basis, evidence }` with one row per id asked, in that order, or `status: "UNKNOWN"` with a reason. A row is
+  `{ id, status: "PRESENT", typeId, body, refs, data, firstAdmission, length, occurrences, carrierKind }` or
+  `{ id, status: "ABSENT_PROVEN" }`. `refs` are the body's first words, as many as the Type declares (the registry's
+  `refTypes`, read at the same block), `data` the rest. Every body is checked against its id, so an endpoint can't
+  change a record's Type or bytes (DIGEST_MISMATCH fails over); a header that contradicts its body, a status that is
+  neither present nor absent (NOT_YET_DECIDABLE) or a present record of an unregistered Type fails over too. A Type's
+  facts must derive its id (`typeId(shape, refTypes, ruleId)`, as TypeRegistry registers it), so an endpoint can't add,
+  drop or retype a reference. Absent is
+  proven absence, never a failed read. Reads go in the endpoint's batches: one `record` call per distinct id with the
+  ledger's `registry`, then `typeInfo` and `refTypes` per distinct Type. No cache: the header (`occurrences`) moves.
+  MISUSE (thrown): no ids, or an id that is not 32 bytes of hex.
+- **`planPublishRecords(efs, writer, { records }, o?)`** plans publishing records of any Type. Each `RecordInput` is
+  `{ typeId, refs?, data? }`; the body is the references, one word each, then `data`. At one block it reads the ledger's
+  registry, every record and reference (exists? which Type?) with `records` (at most 64 ids a call) and each Type's
+  `typeInfo` and `refTypes`, and refuses by record what the chain would refuse: TYPE_UNKNOWN, REF_COUNT (`refCount`),
+  REF_ABSENT (`ref`; a record earlier in the same save counts), REF_TYPE (`ref`, `wantType`, `haveType`; SELF in
+  `refTypes` is the record's own Type, 0 any Type), REF_REFUSED (a word below 2^16, or a reserved declared Type),
+  BODY_TOO_LARGE (`limit`, the Realm's `maxBodyBytes`). Then, unless `simulate: false`, each part is simulated from the
+  writer's account (planPublication, then eth_estimateGas): a body the Type's own rule refuses is REFUSED RULE_REFUSED
+  with the decoded revert (E_REJECTED, or E_POLICY_REJECTED for the Realm's policy), the kernel's E_REF, E_BODY and
+  E_UNKNOWN_TYPE map to their codes, and any other revert (gas, nonce) is UNKNOWN with the revert in its reason. A
+  part that references a record an earlier part of the same save publishes can't be simulated first and is not
+  (`review.gas.simulated` is null for it). PLANNED carries `parts` for `writer.runSequence` (one unit per record, effect
+  code `records.publish`) and a `review` (`kind: "efs.publishRecordsReview"`): each record's index, Type, id, length,
+  refs and `exists` (already published: priced as an existing record), the parts, prompts, and gas (`perPart` from the
+  model, `modelled: false` when a Type is not in the gas model, so its records are priced at the dearest shape and its
+  rule's gas is not counted, and `simulated` per part). REFUSED lists every refusal the block's reads find; a refusal the
+  simulation finds is the first refused record of the first part that fails (later parts are not simulated).
+  TOO_LARGE past `maxParts` (default 64, LIMIT_EXCEEDED), or when a simulated part needs a gas limit over the
+  per-transaction cap (OVER_TX_GAS_CAP with `reason.gas`, and `part`, its 0-based index): refused before any part is
+  sent, never a half-published save. UNKNOWN when the chain could not be read. MISUSE (thrown): no records, a Type or reference that is not 32 bytes of hex, `refs` that is not
+  a list, `data` that is neither bytes nor hex, or the same record twice.
+
+On chain: a contract can do both today. EfsNative publishes a record (`publishAction`); the ledger's `recordHeader`
+and the reads facet's `record`, `bodySlice` and `bodyWords` read one back, and TypeRegistry's `refTypes` names its
+references' Types. The SDK's pre-checks only repeat the kernel's own (`LedgerIngress`), so they decide no meaning.
+
 ## 8. Errors that do throw
 
 ```ts
@@ -2435,7 +2524,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `toJson` | function | Serialize SDK data (results, plans, journal records) to JSON text. |
 | `typeId` | function | A Type's id: its shape, the Types its fields refer to (in order) and its rule. |
 | `validateDeploymentManifest` | function | Check an efs-deployment/2 (or /1) document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client. |
-| `VIEW_KINDS` | const | Every kind a listing row can be (file, folder, other, subject, revision, topic, address, invalid): pass a subset as `kinds` to filter a listing; a kind outside this list is MISUSE. |
+| `VIEW_KINDS` | const | Every kind a listing row can be (file, folder, other, subject, revision, topic, record, address, invalid): pass a subset as `kinds` to filter a listing; a kind outside this list is MISUSE. |
 | `wireSegment` | function | Canonical wire segment for exact name bytes. |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
 | `AbortSignalLike` | interface | Minimal structural AbortSignal: the DOM and Node signals both satisfy it. |
@@ -2715,6 +2804,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RetrievalOpts` | interface |  |
 | `RevisionHistory` | type | What revisionHistory read: PRESENT with the revisions, newest first, or why the start revision could not be read. |
 | `RevisionRef` | interface |  |
+| `SelectedEntry` | interface | The entry a Lens selects at a name (lookupEntry's `selected`, resolvePath's `entry.selected`): its row, plus which binding it is. |
 | `StreamFailure` | interface |  |
 | `StreamOpts` | interface |  |
 | `TextRead` | type | What readText read: VERIFIED with `text`, NOT_TEXT (stage "decode") with the bytes, or readPath's answer. |
@@ -2843,7 +2933,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
-| `labelKey` | const | A label's key in one language: the property key of "label:" ‖ the BCP 47 tag with ASCII A–Z lowercased, exactly as EfsTopics.labelKey folds it (`pt-BR` and `pt-br` are one key). |
+| `labelKey` | const | The label helper: a label's key in one language, the property key of "label:" ‖ labelLang(lang) (EfsTopics.labelKey's twin, so `pt-BR` and `pt-br` are one key). |
 | `labelOf` | function | What a topic or home is called under a Lens: its label in the reader's first language that has one. |
 | `langTag` | function | A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). |
 | `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
@@ -2855,6 +2945,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
 | `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). |
 | `markStop` | function | The stop a head gives when it is not a yes of number 0 for its own place, or null when it is one. |
+| `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
@@ -2869,18 +2960,24 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planFolderMark` | const | Unmark (unpin), "not this" (hide) or unhide one folder in its parent. |
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
+| `planProperty` | function | Plan a property: your value for `key` on `subject` (any node: a place by its words, registered as needed; a home; a file, revision, folder or topic that exists), or with `remove` take yours back (RELEASE). |
 | `planRemoveMine` | function | Plan releasing everything of yours inside a folder, the folder's own mark last, then the cascade (§7.6). |
 | `planRepair` | function | The repair's write (§7.2, "the walk also repairs"): the walk for one place, alone. |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
+| `planTextTag` | function | Plan "this text is in this topic": one reviewed save (planTag's, one publication for a topic whose words exist or a short new path) that registers the topic's missing words and path records, publishes the text/1 record when the chain lacks it, and tags it there. |
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
+| `propertiesAt` | function | A page of a subject's properties under a Lens: every key a Lens author states a value for, once, under the author who decides it (an earlier author's "no value here" hides it), with the value read back. |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
+| `propertyAuthors` | function | Everyone who set one key on a subject (every author, not a Lens): UNSUPPORTED on every deployment of this release. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
+| `propertyOf` | function | One property of a subject under a Lens: the first Lens author who has spoken at (subject, key) decides; a yes is the value, a "no value here" (MASKED) is ABSENT_PROVEN with `blockedBy`. |
 | `publicationDelta` | function | The change one publication makes to the author's live counts, by place (the contracts' EfsFolders rule, the same arithmetic on both sides): over the publication's actions in order, at a named entry, a tag or a mark (FOLDER, TAG, CHILD_MARK) whose subject is the place: +1 for a BIND where the author's head is not a yes before it, -1 for an UNBIND or RELEASE where it is a yes, 0 for anything else (a re-bind of a yes, a change of number). "Before it" is the chain's head (`yesBefore`, from the heads the planner read), or what an earlier action of the same publication left there. data(X) = live(X) + delta(X) > 0. |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
+| `resolvePropertyKey` | function | Any key, in its lane, to its role id: MISUSE (with the refusal's code) when it has none. |
 | `ROOT_PLACE` | const | The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. |
 | `ROOT_PLACE_WORD` | const | The root's name: `/`, the place above every one-word path. |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
@@ -2893,8 +2990,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |
 | `TAGS_ARE_DATA_INSIDE` | const | Whether a tag at a place counts as data inside it (PM ruling 2026-12-10, reversible by James: it does). |
 | `tagsOf` | function | Every place a thing is filed at (TAG), either sign, newest first, each with its exact yes-count; no Lens. |
+| `TEXT_MAX_BYTES` | const | The most bytes a text holds: the text/1 Type's own limit on chain (TopicProfile.textRefusal refuses a longer one with code 20), so a longer text is refused before signing, never reverted. |
+| `textAuthorsAt` | function | A text's authors who say yes at a place, newest first, a page at a time (the lookup reader's byName list at the text's TAG position). |
+| `textBytes` | function | A text's size as the chain counts it: its UTF-8 bytes (a string is encoded; bytes are counted as given). |
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
+| `textsAt` | function | A page of texts tagged at a place, newest first, under a Lens. |
 | `topicBroader` | function | "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics narrower than it. |
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
@@ -2949,6 +3050,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `LensAtOpts` | interface |  |
 | `LensAtResult` | type |  |
 | `LensTagsOpts` | interface |  |
+| `LookupCursor` | type | A lookup's continuation (a page's `next`): it reads on only the lookup that gave it. |
 | `LookupPage` | type |  |
 | `MergedCursor` | interface | Continues a merged listing: the frozen list set, each list's resume point, and the things already decided. |
 | `MergedHow` | type | How a list joined the merge: the topic itself, a "same" the Lens states, or a word swap of the topic's path. |
@@ -2957,6 +3059,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MergedPage` | type |  |
 | `MergedRow` | interface |  |
 | `MissingList` | interface | A list the chain refused: named, so the client can say "N synonyms couldn't be read". |
+| `NamedKeyForm` | type |  |
+| `NamedKeyRefusal` | type | Why a named key has no canonical form. |
 | `NameOpts` | interface |  |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
@@ -2967,6 +3071,23 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PositionsPage` | type |  |
 | `PositionsPolicy` | type | Which author decides a position: "mask" (an earlier author's "not this" hides it) or "silence" (only a yes). |
 | `PositionTargetKind` | type | What a row's target is (FILES.targetKind): a record id, a created subject, or a padded address. |
+| `PropertiesAtOpts` | interface |  |
+| `PropertiesPage` | type |  |
+| `PropertyAuthorsResult` | type |  |
+| `PropertyFound` | interface | A property the Lens decided: the key, who stated it, the stated word and the value it reads as. |
+| `PropertyInput` | type | What planProperty states: a value for `key` on `subject`, or with `remove` takes yours back. |
+| `PropertyKeyBytes` | interface | Exact key bytes: hashed as given. |
+| `PropertyKeyInput` | type | A property key in one of the three lanes: a named key (a string), exact key bytes, or an exact role id. |
+| `PropertyOpts` | interface |  |
+| `PropertyPlanResult` | type |  |
+| `PropertyResult` | type |  |
+| `PropertyReview` | interface | What a property plan does, for the person to read before they sign. |
+| `PropertyRoleId` | interface | An exact role id: the 32 bytes as given, never hashed again. |
+| `PropertyRow` | interface | One key of the subject and its value, decided by the Lens author `author`. |
+| `PropertySubject` | type | What a property is about: a topic by its words (registered as needed by a write) or a home, or any existing record or created subject: a file, a revision, a folder or a topic by id. |
+| `PropertySubjectView` | type | What a property is about, as planned: a topic (its words) or a home, or a record or created subject (`thing`). |
+| `PropertyValue` | type | A value to state: a short text (published as a text/1 record in the same save), or any record, file or address. |
+| `PropertyValueRead` | type | A value as read: the target's kind decides it; a record is read back and checked against its id. |
 | `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
 | `RemoveMineInput` | interface |  |
@@ -2975,6 +3096,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RemoveMinePlanResult` | type |  |
 | `RemoveMineReview` | interface |  |
 | `RepairInput` | interface | The repair's write: the place's path, and `after`, the review of the step this one follows (a client looping planRepair passes the last one it sent). |
+| `ResolvedPropertyKey` | type | A key resolved to its role id, with what the lane knows of it. |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |
@@ -3002,6 +3124,15 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagReview` | interface |  |
 | `TagStatementReview` | interface |  |
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
+| `TextAuthorsOpts` | interface |  |
+| `TextRefusal` | interface | A refusal, with the text's size and the limit. |
+| `TextRefusalCode` | type | Why a text can't be posted. |
+| `TextRow` | interface |  |
+| `TextsOpts` | interface |  |
+| `TextsPage` | type |  |
+| `TextTagInput` | interface |  |
+| `TextTagPlanResult` | type |  |
+| `TextTagReview` | interface | planTextTag's review: planTag's walk on save (tags-0.1 §5.10) is the same save's, so its walk fields (`walk`, `marks`, `hiddenAbove`, `unguarded`) and `stages` are planTag's, as they are. |
 | `ThingKind` | type | What a row's thing is, at the page's block. |
 | `ThingTagRow` | interface | One place the thing is in, as the Lens decided it. |
 | `ThingTagsPage` | type |  |
@@ -3017,11 +3148,41 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type |  |
+| `UnreadableText` | type | Why a listed text could not be shown. |
+| `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
 | `WalkLevelRef` | interface | A level the walk names to the caller: the child's words and id. |
 | `WalkReview` | interface | The walk's part of a write planner's review (the same shape as planNewFolder's `marks` and `hiddenAbove`). |
 | `WalkState` | type | What a write planner's walk did, in its review. |
 | `WordSynonyms` | interface |  |
+
+#### `@efs/sdk/records`
+
+| Export | Kind | Summary |
+| --- | --- | --- |
+| `planPublishRecords` | function | Plan publishing records of any Type: each record's Type registered, its references as many as the Type declares and each an existing record of the declared Type (or one earlier in this save), its body within the Realm's limit, and (by default) its body accepted by the Type's own rule, asked by simulating each part. |
+| `readRecords` | function | Read records of any Type by id, at one block: each one PRESENT (its Type, body, typed references and the ledger's header) or ABSENT_PROVEN, in the order asked. |
+| `RECORD_LIST_PAGE_MAX` | const | The most rows a page takes: the index's slice count is a uint16. |
+| `recordsOfType` | function | Every record of a Type, once each, by every author: a page of the index's unique-by-type list, newest first by default, each record checked to be of the Type and first admitted at its entry. |
+| `recordsReferencing` | function | Records of a Type whose typed reference in one slot is one record, by every author: "every record of Type R whose slot 0 is the Topic T". |
+| `PublishRecordReview` | interface |  |
+| `PublishRecordsInput` | interface |  |
+| `PublishRecordsOpts` | interface |  |
+| `PublishRecordsResult` | type |  |
+| `PublishRecordsReview` | interface |  |
+| `RecordInput` | interface | One record to publish: its Type, its typed references (the body's leading words) and the rest of its body. |
+| `RecordListCoverage` | type | Whether the index vouched, at the listing's origin, that the list holds every record admitted by then. |
+| `RecordListCursor` | interface | Continues a listing. |
+| `RecordListOf` | type | Which list a page is from: a reference list (Type, slot, record) or a Type's unique-by-type list. |
+| `RecordListOpts` | interface |  |
+| `RecordListOrder` | type | Which way a listing goes: newest first (the default, as topicChildren and fileVersions) or oldest first. |
+| `RecordListPage` | type |  |
+| `RecordListRow` | interface | One record of the list. |
+| `RecordRefusal` | interface |  |
+| `RecordRefusalCode` | type |  |
+| `RecordRow` | type | One record as readRecords read it: present, with its Type, bytes and references, or proven absent at the block. |
+| `RecordsRead` | type |  |
+| `ReferenceQuery` | interface | "Records of `type` whose typed reference in slot `slot` is `target`." |
 
 #### `@efs/sdk/web`
 

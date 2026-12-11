@@ -143,12 +143,16 @@ export function propertyKey(key: string): Hex {
   );
 }
 /**
- * A label's key in one language: the property key of "label:" ‖ the BCP 47 tag with ASCII A–Z lowercased, exactly as
- * EfsTopics.labelKey folds it (`pt-BR` and `pt-br` are one key). The chain can't check it (the key is a hash): every
- * writer must fold the same way.
+ * A label's language as its key spells it: ASCII A–Z lowercased, no other byte changed and nothing validated, exactly
+ * as EfsTopics.labelKey folds it. So `EN` is `en` and `pt-BR` is `pt-br`: label:EN reads label:en (PM 2026-12-10).
  */
-export const labelKey = (lang: string): Hex =>
-  propertyKey(`label:${lang.replace(/[A-Z]/g, (c) => c.toLowerCase())}`);
+export const labelLang = (lang: string): string => lang.replace(/[A-Z]/g, (c) => c.toLowerCase());
+/**
+ * The label helper: a label's key in one language, the property key of "label:" ‖ labelLang(lang) (EfsTopics.labelKey's
+ * twin, so `pt-BR` and `pt-br` are one key). The chain can't check it (the key is a hash): every writer must fold the
+ * same way, and every label read derives its key here.
+ */
+export const labelKey = (lang: string): Hex => propertyKey(`label:${labelLang(lang)}`);
 
 // ---- the number
 

@@ -147,7 +147,7 @@ describe("topic row kinds (fixture)", () => {
       [revision]: ["revision", typeOf("files-root/1")],
       [topic]: ["topic", typeOf("topic-word/1")],
       [child]: ["topic", typeOf("topic/1")],
-      [label]: ["other", typeOf("text/1")],
+      [label]: ["record", typeOf("text/1")], // another Type's record: a "record", with its Type
       [address]: ["address", null],
     });
     expect(page.counts.filtered).toBe(0);

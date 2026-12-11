@@ -151,6 +151,17 @@ export interface DeploymentInfo {
      * its first admission (contracts LARGE-FILES.md). Null when the deployment keeps none (no other locations are read).
      */
     digestFamily: Hex | null;
+    /**
+     * The kind-11 reference lists (universe TYPE): every record of a Type, at its first admission, under each of its
+     * typed references (Type, slot, referenced record), whoever published it. Null when the deployment keeps none
+     * (recordsReferencing is then UNKNOWN).
+     */
+    referenceFamily: Hex | null;
+    /**
+     * The kind-13 unique-by-type lists (universe TYPE): every record of a Type, once, at its first admission. Null when
+     * the deployment keeps none (recordsOfType is then UNKNOWN).
+     */
+    uniqueByTypeFamily: Hex | null;
     /** The generation's bitmap store, which holds the scope lists. */
     bitmapStore: Address | null;
   };
@@ -461,6 +472,8 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       scopeFamily: familyOf(indexDoc, 10, 3),
       headAuthorsFamily: familyOf(indexDoc, 22, 3),
       digestFamily: familyOf(indexDoc, 15, 5),
+      referenceFamily: familyOf(indexDoc, 11, 1),
+      uniqueByTypeFamily: familyOf(indexDoc, 13, 1),
       bitmapStore: isAddress(indexStores["bitmap"])
         ? (lower(indexStores["bitmap"] as Address) as Address)
         : null,

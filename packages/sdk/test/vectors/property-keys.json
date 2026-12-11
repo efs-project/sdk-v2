@@ -1,0 +1,314 @@
+{
+  "schema": "efs-sdk/vectors/property-keys/2",
+  "note": "The property key's three lanes (PM ruling 2026-12-10, handoff 8.1). named: the authoring profile (split on ASCII ':' first; refuse an empty segment; fold and validate each segment by the word rule; refuse a folded segment holding ':'; join with ':'); the four settings keys verbatim and reserved (in every lane, recognised by role id); until the pinned fold tables are vendored, ASCII only (INTERNATIONAL_PROFILE_NOT_IN_RELEASE otherwise). `expect` is the canonical key, its UTF-8 bytes and its id, or the refusal (code, the chain's word code as chainCode, the segment counted from 0). bytes: hashed exactly as given. Every id is EfsTopics.propertyKey(bytes) = keccak256(abi.encode(keccak256(\"efs/property-key/1\"), keccak256(bytes))), computed here with viem from those bytes, not by the SDK.",
+  "named": [
+    {
+      "label": "ASCII as typed",
+      "input": "definition",
+      "expect": {
+        "status": "OK",
+        "key": "definition",
+        "bytes": "0x646566696e6974696f6e",
+        "id": "0xff03f1aa44d96ad1dacf5de33437a012f0b3241fcbd9ceb8d7327f55b1142678",
+        "reserved": false
+      }
+    },
+    {
+      "label": "A-Z folds",
+      "input": "Color",
+      "expect": {
+        "status": "OK",
+        "key": "color",
+        "bytes": "0x636f6c6f72",
+        "id": "0x649bc00b16c89d42d67205fece8e4a7024e6113f51cdf84a8e82dbe6952e80b1",
+        "reserved": false
+      }
+    },
+    {
+      "label": "white space folds to one underscore",
+      "input": "Opening Hours",
+      "expect": {
+        "status": "OK",
+        "key": "opening_hours",
+        "bytes": "0x6f70656e696e675f686f757273",
+        "id": "0x20278f42d7934e35512470806fb7f09b3952659afa45adbf37d996889c303939",
+        "reserved": false
+      }
+    },
+    {
+      "label": "trimmed; a run of white space is one underscore",
+      "input": "  Model \t Y ",
+      "expect": {
+        "status": "OK",
+        "key": "model_y",
+        "bytes": "0x6d6f64656c5f79",
+        "id": "0x27daad5c7e4139dbaa53390ae4a538608b6d4703b25af2a2e996ae6d3bc5b062",
+        "reserved": false
+      }
+    },
+    {
+      "label": "segments split on ':' first, each folded",
+      "input": "Shop:Opening Hours",
+      "expect": {
+        "status": "OK",
+        "key": "shop:opening_hours",
+        "bytes": "0x73686f703a6f70656e696e675f686f757273",
+        "id": "0x98e6903ec1bb29080d158b06d11bf5dda8308028503d7c2fb4bf47fbcbdf9d7b",
+        "reserved": false
+      }
+    },
+    {
+      "label": "any number of segments",
+      "input": "game:equipment:shirt",
+      "expect": {
+        "status": "OK",
+        "key": "game:equipment:shirt",
+        "bytes": "0x67616d653a65717569706d656e743a7368697274",
+        "id": "0xd8226b66e9962a531999041e777a6383242d15faabb2af8127d9db968f3dd63d",
+        "reserved": false
+      }
+    },
+    {
+      "label": "a label key folds as any key does",
+      "input": "label:EN",
+      "expect": {
+        "status": "OK",
+        "key": "label:en",
+        "bytes": "0x6c6162656c3a656e",
+        "id": "0x28703bbe448488e14770b73db6c3d0f2facd83ade38f8691aaebd5bb96a219f6",
+        "reserved": false
+      }
+    },
+    {
+      "label": "a label key with a region",
+      "input": "label:pt-BR",
+      "expect": {
+        "status": "OK",
+        "key": "label:pt-br",
+        "bytes": "0x6c6162656c3a70742d6272",
+        "id": "0xc720ae1e7a74126cc1f2635af0e2e554a203fd991649b57c44ca8cbdb6864d05",
+        "reserved": false
+      }
+    },
+    {
+      "label": "a segment of 255 bytes",
+      "input": "a:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expect": {
+        "status": "OK",
+        "key": "a:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "bytes": "0x613a626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262",
+        "id": "0xd1d11d9f72d99752d1b56b0a4e98b8a178cea03a440651fca1a5085298dc6de7",
+        "reserved": false
+      }
+    },
+    {
+      "label": "no whole-key cap: 300 bytes in two words",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expect": {
+        "status": "OK",
+        "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "bytes": "0x6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161613a6262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262",
+        "id": "0xe3e68618b4f6ae018639e723505474592deeef3b323716a63cf77b54a74263b9",
+        "reserved": false
+      }
+    },
+    {
+      "label": "empty",
+      "input": "",
+      "expect": {
+        "status": "REFUSED",
+        "code": "EMPTY_SEGMENT",
+        "segment": 0
+      }
+    },
+    {
+      "label": "a lone colon",
+      "input": ":",
+      "expect": {
+        "status": "REFUSED",
+        "code": "EMPTY_SEGMENT",
+        "segment": 0
+      }
+    },
+    {
+      "label": "an empty segment between",
+      "input": "a::b",
+      "expect": {
+        "status": "REFUSED",
+        "code": "EMPTY_SEGMENT",
+        "segment": 1
+      }
+    },
+    {
+      "label": "a trailing colon",
+      "input": "a:",
+      "expect": {
+        "status": "REFUSED",
+        "code": "EMPTY_SEGMENT",
+        "segment": 1
+      }
+    },
+    {
+      "label": "white space only folds to nothing",
+      "input": "a:  ",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 1,
+        "segment": 1
+      }
+    },
+    {
+      "label": "a settings key, verbatim and reserved",
+      "input": "efs/view",
+      "expect": {
+        "status": "OK",
+        "key": "efs/view",
+        "bytes": "0x6566732f76696577",
+        "id": "0x38b7a9638cebd7f0ba16e289aabce879c5fa1271a7dbbcb92796cd8622ce1f5d",
+        "reserved": true
+      }
+    },
+    {
+      "label": "a settings key, verbatim and reserved",
+      "input": "efs/lenslist",
+      "expect": {
+        "status": "OK",
+        "key": "efs/lenslist",
+        "bytes": "0x6566732f6c656e736c697374",
+        "id": "0xaf5acedbdc02f486368b57c3a11767d5c5ee9751b680bd5aab3871932306839a",
+        "reserved": true
+      }
+    },
+    {
+      "label": "a settings key, verbatim and reserved",
+      "input": "efs/community",
+      "expect": {
+        "status": "OK",
+        "key": "efs/community",
+        "bytes": "0x6566732f636f6d6d756e697479",
+        "id": "0x8aa68beaaad594833d76d9dda1c9ad6c21f853646e521ab4bc2566153566fbea",
+        "reserved": true
+      }
+    },
+    {
+      "label": "a settings key, verbatim and reserved",
+      "input": "efs/osmaintainer",
+      "expect": {
+        "status": "OK",
+        "key": "efs/osmaintainer",
+        "bytes": "0x6566732f6f736d61696e7461696e6572",
+        "id": "0x616c78f971dde04a1d871da75ea87535dca113e74727356242234fa3c5bd7152",
+        "reserved": true
+      }
+    },
+    {
+      "label": "any other '/' is no word character",
+      "input": "efs/other",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 3,
+        "segment": 0
+      }
+    },
+    {
+      "label": "a settings key's spelling only, never folded to it",
+      "input": "EFS/View",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 3,
+        "segment": 0
+      }
+    },
+    {
+      "label": "a segment starting with '-'",
+      "input": "a:-b",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 9,
+        "segment": 1
+      }
+    },
+    {
+      "label": "a segment ending with '.'",
+      "input": "a.:b",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 4,
+        "segment": 0
+      }
+    },
+    {
+      "label": "a segment of 256 bytes",
+      "input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 1,
+        "segment": 0
+      }
+    },
+    {
+      "label": "a control character",
+      "input": "a\u0001b",
+      "expect": {
+        "status": "REFUSED",
+        "code": "NOT_A_WORD",
+        "chainCode": 3,
+        "segment": 0
+      }
+    },
+    {
+      "label": "not ASCII: the international profile is not in this release",
+      "input": "École",
+      "expect": {
+        "status": "REFUSED",
+        "code": "INTERNATIONAL_PROFILE_NOT_IN_RELEASE"
+      }
+    },
+    {
+      "label": "not ASCII, a full-width colon",
+      "input": "a：b",
+      "expect": {
+        "status": "REFUSED",
+        "code": "INTERNATIONAL_PROFILE_NOT_IN_RELEASE"
+      }
+    }
+  ],
+  "bytes": [
+    {
+      "label": "text bytes, no fold",
+      "input": "0x436f6c6f72",
+      "id": "0x60e68962195234352c5bf8fef0af8fced3eb4802f046f05487b1706567385b42"
+    },
+    {
+      "label": "the same letters in lower case: another key",
+      "input": "0x636f6c6f72",
+      "id": "0x649bc00b16c89d42d67205fece8e4a7024e6113f51cdf84a8e82dbe6952e80b1"
+    },
+    {
+      "label": "binary, not UTF-8",
+      "input": "0x00ff80fe",
+      "id": "0x7c8a5e0e140c88d704669e9ebf1d4d78492fa813d752384ea0c6cd65ffa99a2c"
+    },
+    {
+      "label": "empty",
+      "input": "0x",
+      "id": "0x76d213df248f81db11936a3a4c6a2cbcd493fac5ac01edc2847962facdcdc501"
+    },
+    {
+      "label": "a settings key's bytes",
+      "input": "0x6566732f76696577",
+      "id": "0x38b7a9638cebd7f0ba16e289aabce879c5fa1271a7dbbcb92796cd8622ce1f5d"
+    },
+    {
+      "label": "a label key's bytes",
+      "input": "0x6c6162656c3a70742d6272",
+      "id": "0xc720ae1e7a74126cc1f2635af0e2e554a203fd991649b57c44ca8cbdb6864d05"
+    }
+  ]
+}

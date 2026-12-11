@@ -32,6 +32,7 @@
     "interfaces/Views.sol": "7a51777b0972c3814e7a2d00f275a5b8a1c7de472956b4270cbc6301bae2dab2",
     "lib/Keys.sol": "5b8bc6d8240d68378ee84ff21a0b44217585c52c5244f629ae739e068071e2ab",
     "lib/EfsNative.sol": "142caed2af755a3e4c070e892f53a2c86cea4be7e45eb4362d8eea6ef174a272",
-    "lib/EfsFiles.sol": "b4669091b01c754e61f125487ce2699d492b2290a352cc2931e400f7e2a4f45b"
+    "lib/EfsFiles.sol": "b4669091b01c754e61f125487ce2699d492b2290a352cc2931e400f7e2a4f45b",
+    "lib/EfsTopics.sol": "fa8fce1d68a5a0c396508ebd6e1b05c8d0be6dff20c025770c3a5e8d6b44d0b9"
   }
 }

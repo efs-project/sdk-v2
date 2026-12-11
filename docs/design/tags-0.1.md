@@ -17,8 +17,9 @@
 >   limits per page (rows wanted, entries read); repeats removed by thing across calls and pages (`dedup`); per-call
 >   bounds from the gas model's `reads` section;
 > - row kinds: every `topicItems` row says what its thing is at the page's block (`kind`, and `typeId` for a record).
->   A record is a `folder`, a `revision`, a `topic` (a word page or a path record) or `other` (its Type in `typeId`);
->   a padded address is an `address` (free); a created subject is a `subject`. That costs one batched round trip a
+>   A record is a `folder`, a `revision`, a `topic` (a word page or a path record) or a `record` (a record of any
+>   other Type, another app's: its Type in `typeId`; it was `other` before 2026-12-10); a padded address is an
+>   `address` (free); a created subject is a `subject`; an id no record or subject has is `other`. That costs one batched round trip a
 >   page (`records` and `subjectInfo`). A subject is a file or another app's subject, so it is never called `file`
 >   without the exact tier (`kindsExact`): its creator's HEAD and the record that HEAD names, two more round trips,
 >   give `file` for a Files revision and `other` for anything else. A `kinds` filter is applied by the SDK per call:
@@ -58,8 +59,16 @@
 >   segment: a path-level label from the Lens, else the word's label, else the word (`source`). In each language,
 >   in the reader's order, the first Lens author with a label decides, and an earlier one's "no label" (MASKED) stops
 >   that language. A label is used only when its target really is an admitted text/1 record (its id recomputed from
->   the body read back); one that is not is skipped, counted, and the next author is tried. A failed read is UNKNOWN,
->   never "no name";
+>   the body read back); a winning yes that is not one is "no usable label here" for that language (reported in the
+>   `unusable` list, with its author), never a later author's label, and the next language is tried (section 5.12).
+>   A failed read is UNKNOWN, never "no name";
+> - properties (section 5.12): `planProperty` sets or takes back any key on any node (a place, a home, a file, a folder
+>   or a record) to a text, a record, a file or an address; `propertyOf` reads one key and `propertiesAt` a subject's
+>   keys under a Lens (the first author who has spoken decides); a label is the property `label:<lang>`, and
+>   `planLabel` and `labelsAt` go through the same code. A key comes in three lanes, each its own input: a named key
+>   (the authoring profile, then hashed), exact key bytes (hashed as given) or an exact role id (used as given), and
+>   every planner and reader takes all three (`resolvePropertyKey`). Every author's statements of one key are not on
+>   chain for PROPERTY (`propertyAuthors` is UNSUPPORTED);
 > - a file's name in a topic (spec §3.7): `fileNames(files, { lens, scan })` reads each file's FOLDER backlink list
 >   itself (no chain reader serves its entries): the newest `scan` (default 16, up to the index's uint16) entries, each one's author, position, the
 >   author's current head there (an entry counts only while it still binds the file) and its name record. Order: the
@@ -83,7 +92,7 @@
 >   deciding yes checked to name the thing. `tagsOf` stays the unfiltered list;
 > - `tagAt(place, thing, { lens })`: one (place, thing) under a Lens ("is this nsfw under my Lens?"): every Lens
 >   author's head at the TAG position in one call at one block, by the same law. The thing is 32 bytes of hex or a
->   target as `planTag` takes it (a FileRef, RevisionRef, FolderRef, topic or address), mapped to the same word
+>   target as `planTag` takes it (a FileRef, RevisionRef, FolderRef, topic, record or address), mapped to the same word
 >   `planTag` files it under, so a file tagged by its FileRef is read by the same FileRef. `applies` with the deciding author's
 >   `decider: { author, number }`, and every Lens author's `number` (null with no stance) in Lens order (each `author`
 >   a PrincipalId: `addressOf(author)` gives a key principal's address, `efs.lens.principalOf(address)` makes one). `applies:
@@ -124,9 +133,48 @@
 
 - **`fold(text)`** gives the word a typed string stands for, or the rule it breaks. The rule (`efs/fold/1`) pins one
   Unicode version and refuses characters not assigned in it, so a later Unicode can never change an existing id.
-- **Which fold, NFKC_Casefold or NFC plus lowercase, is not decided.** The SDK dev evaluates both with vectors, and the
-  owner confirms before any lasting deployment (it refines D-B).
-- **The interim fold, until it is decided** (`foldWord`, `FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`; PM default D15,
+- **The ruled fold (James, 2026-11-26, Q53): NFKC_Casefold plus the white-space step**, `efs/fold/1`, pinned to
+  Unicode 18.0.0. Built (`src/names/word-fold.ts`, `test/word-fold.test.ts`), **not active yet**: the interim fold
+  below stays the default until the contracts' fold data file is vendored. For a typed word:
+  1. the white-space step (Unicode `White_Space`): trimmed at both ends, and a run of white space with the underscores
+     touching it becomes one underscore (`a_ b`, `a _b`, `a__ b`, `a b` and `a　b` all give `a_b`; `model__y`,
+     `__init__` and `_tesla` keep theirs);
+  2. a character of rule 3 (`never`: controls, private use, surrogates, bidi controls, invisibles, tag characters)
+     that the fold would change refuses the word, never stripped: at 18.0.0 every bidi control, invisible and tag
+     character (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). The rest of rule 3, and every other
+     character the chain refuses, the fold leaves in place for `checkWord`;
+  3. toNFKC_Casefold: the per-code-point NFKC_CF mapping of the text as typed, then NFC (canonical decomposition,
+     ordering by combining class, composition; Hangul algorithmic), as the UCD defines it ("apply NFC after mapping
+     each character") and ICU computes it. Joiners and variation selectors are removed (`❤️` gives `❤`);
+  4. the white-space step again (`東京　都` gives `東京_都`; `ﷺ` gives `صلى_الله_عليه_وسلم`).
+
+  For an all-ASCII word it is exactly the interim fold (A–Z to a–z, the same white-space step), so no ASCII word
+  changes when it switches on.
+  - **Unassigned code points are admitted (James, 2026-12-10):** "Definitely admit as it would be really cruel to
+    people or agents 50 years from now using new languages that can't be used in EFS." The fold maps an unassigned
+    code point to itself (the unassigned default-ignorables, such as U+2065, are removed, as NFKC_CF says). The data's
+    `unassigned` table is loaded and checked, and never used to refuse.
+  - **Data, never the engine's tables.** No `normalize`, no `\p{…}`, no `toLowerCase`: every Unicode fact comes from
+    one data file, `fold.json`, which the contracts' generator writes from the pinned UCD 18.0.0 files (with their
+    sha-256) and which rides the vendored bundle under the drift check. Its shape (revision 2, contracts-v2
+    `tools/unicode/README.md`): `{ unicode: "18.0.0", notes, sources, nfkcCasefold, decomposition, ccc, composition,
+    whiteSpace, refusedWord, refusedText, leftToSdk, unassigned, never }`. An `nfkcCasefold` row is a list row,
+    `[lo, hi, [scalars]]` (every code point maps to the list; empty: removed), or a run, `[lo, hi, [first], step]`
+    (lo, lo+step, … map to first + (c − lo)). The loader refuses anything else as INVARIANT, for example another
+    version, rows out of order or covering a code point twice, a Hangul row, a mapping that maps again or makes a
+    character of `never`, a composite that doesn't decompose to its pair, or overlapping `never` groups.
+  - **Two derivations, cross-checked.** The contracts' file (builder/unicode 6adebf5, copied to
+    `packages/sdk/test/vectors/fold-data-contracts-6adebf5.json` until it is vendored) and a second derivation from
+    ICU 79.1 (`docs/design/word-fold/`: `fold-data.cpp`, `fold-data.mjs`; `fold-data-icu-18.0.0.json`) agree on every
+    table, compared by meaning (`compare.py`, and a test). Every fold test runs on both, against ICU's own string fold
+    (2,000 random strings, `strings.py`), every code point, and both evaluations' vectors. The contracts'
+    `fold-vectors.json` (all 20,171 NormalizationTest rows and 4,484 NFKC_CF samples) passes on both too.
+  - **When the data file lands:** codegen writes it from the vendored bundle into `src/generated/` (in a compact
+    encoding, about 28.5 KB gzipped, decoded on first use; the JSON as published is about 61 KB gzipped), and in
+    `fold.ts` `foldWord` becomes the ruled fold, `FOLD_RULE` becomes `efs/fold/1`, and `checkStableWord` becomes
+    "the word is its own fold" (a single check `not-folded`; the `nfc`, `lowercase`, `nfkc-casefold` and
+    `unassigned-or-private` checks go, and so does every use of the engine's Unicode data).
+- **The interim fold, until the ruled one is switched on** (`foldWord`, `FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`; PM default D15,
   2026-11-26). It is the default fold step of every planner, every read that takes words, and `parseLink`. A caller
   passes its own `fold` to override it; `parseLink(…, { fold: null })` parses the grammar alone.
   - **A word made only of ASCII** goes through the fold evaluation's white-space step (`analyze.py`'s `pre`), then
@@ -208,7 +256,10 @@ Resolving a topic path is folding and hashing, never a Lens walk. Folder and hom
 planTag(efs, w, { topic: TopicRef | readonly string[]; targets: readonly TagTarget[]; number?: number }, opts)
 planUntag(efs, w, { topic; targets }, opts)  // back to "said nothing" (RELEASE)
 planDeny(efs, w, { topic; targets; number?: number }, opts) // a negative number (default -1)
-type TagTarget = FileRef | RevisionRef | FolderRef | TopicRef | { kind: "address"; address: Address };
+type TagTarget =
+  | FileRef | RevisionRef | FolderRef | TopicRef
+  | { kind: "record"; id: Hex } // any record, of any Type
+  | { kind: "address"; address: Address };
 ```
 
 - **The number on the wire** *(pending contracts)*. The number is 16 bits: -65,536 to 65,535. BIND carries `n` in
@@ -220,7 +271,11 @@ type TagTarget = FileRef | RevisionRef | FolderRef | TopicRef | { kind: "address
   another positive is a rebind, and a negative to another negative is another UNBIND. A first statement may be
   negative (a denial on its own).
 - **Targets.** Any existing record or subject, of any Type, other apps' Types included. In particular: a file, or one
-  revision of it (for claims about content that an edit could change), a folder, a topic, or an address. An address
+  revision of it (for claims about content that an edit could change), a folder, a topic, or an address. Another
+  app's record is `{ kind: "record", id }`: any record by its id, checked to exist like a revision, folder or topic
+  (one `records` read in the planner's batch; none is TARGET_ABSENT), filed under its id, and read back by its kind at
+  the block read (`record` with its `typeId`, or `folder`, `revision` or `topic` when it is one of those). Before it,
+  an app tagged its record through the `folder` kind, which checks only that the record exists. An address
   needs no record, including one that has never transacted. An address target is refused only for a file's current
   version (HEAD) and for a folder entry (FOLDER), where the Files readers can't serve it: the chain refuses it there
   with a named error, and the planners refuse it first (MISUSE). TAG allows it, and other apps' purposes are not
@@ -887,6 +942,212 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
   never lands is refused (`PREVIOUS_NOT_ON_CHAIN`) when the client passes `after`, not planned again; the client stops
   there. Another writer's saves can only add stops (data), never a release.
 
+### 5.12 Properties (`planProperty`, `propertyOf`, `propertiesAt`)
+
+```ts
+planProperty(efs, w, { subject, key, value } | { subject, key, remove: true }, opts) // set or take back one key
+propertyOf(efs, subject, key, { lens?, fold? })                                      // one key, under a Lens
+propertiesAt(efs, subject, { lens?, keys?, langs?, rows?, entries?, cursor? })        // a page of a subject's keys
+propertyAuthors(efs, subject, key)                                                   // every author: UNSUPPORTED
+type PropertySubject = readonly string[] | { kind: "home"; address } | TagTarget;     // any node
+type PropertyValue = { kind: "text"; text } | TagTarget;                             // a value to state
+```
+
+James, 2026-12-10: properties are core in v2, guaranteed on-chain data a contract can rely on, and a node's display
+name is a property. A property is one author's PROPERTY statement (subject, propertyKey(key)) → a value, one value
+per author per key (EfsTopics.property). The chain does not judge it: any subject, any value that exists, or an
+address. A label is the property `label:<lang>` to a text/1 record; a setting is a property at a place.
+
+- **Layer.** Graph (`@efs/sdk/tags`): a property is a statement about a node, as tags, "same as" and labels are. It
+  applies to a file's subject as it does to a place, and nothing in it is a file-system rule (names, entries,
+  versions). A file's own metadata (its name, size, sha256 and media type) belongs to the file record, never to a
+  property.
+- **Subjects.** A place by its words (registered in the same save, as a label's is), a topic by id, a home (an
+  address, given as a home or as an address target), a file (its subject), a folder (its directory record) or a
+  revision (its record). A write about a file, a record or a topic by id proves it exists in its own read, or is
+  REFUSED `SUBJECT_ABSENT`, so a statement about nothing is never sent.
+- **Values.** A short text (text/1 grammar: 1 to 255 bytes, no control, bidi or invisible character), published as a
+  text/1 record in the same save when new; or any existing file, revision, folder or topic (REFUSED `TARGET_ABSENT`
+  otherwise); or an address. A read gives `text` (a text/1 record of an admitted text), `record` (any other record,
+  with its Type), `file` or `address`, decided by the head's target kind; a record is read back and checked against
+  its id (Type and body), as a label's is.
+- **The key: three lanes** (PM ruling 2026-12-10), each a distinct input and a distinct `ResolvedPropertyKey`
+  (`keyform.ts`), and every planner and reader takes all three (`planProperty` set and remove, `propertyOf`,
+  `propertiesAt`'s `keys`, `propertyAuthors`), so a binding written under any spelling can be read, released,
+  replaced and checked:
+  - *a named key* (a string): the authoring profile, `namedKeyForm`, then hashed. Split on ASCII `:` before any
+    fold; an empty segment is refused; each segment is folded like a word (`foldWord`) and judged by the chain's word
+    grammar (`checkWord`, so each segment is 1 to 255 bytes); a folded segment holding `:` is refused (a full-width
+    colon must never become structure); the segments are joined by `:`. `Opening Hours` is `opening_hours`,
+    `Shop:Opening Hours` is `shop:opening_hours`, `label:EN` is `label:en`. The canonical form is in the plan's
+    review, shown before signing; other spellings are never probed. Until the pinned fold tables are vendored (the
+    same switch as the word fold: `FOLD_RULE` becomes `efs/fold/1`), the named lane takes ASCII only, and any other
+    byte is refused with a typed reason (`INTERNATIONAL_PROFILE_NOT_IN_RELEASE`: the international profile is not in
+    this release; pass the exact bytes on purpose). Nothing in the profile asks the runtime's Unicode (no string
+    normalization, no Unicode property escapes), and no free text is stored. Refusals (`NOT_A_STRING`,
+    `EMPTY_SEGMENT`, `NOT_A_WORD` with the chain's code and the segment, `SEPARATOR_IN_SEGMENT`,
+    `INTERNATIONAL_PROFILE_NOT_IN_RELEASE`) are MISUSE in the planners and readers.
+  - *exact key bytes* (`{ bytes }`, a Uint8Array or hex): hashed exactly as given, no fold and no repair. `Hue` and
+    `hue` are two keys here; binary and empty keys are keys.
+  - *an exact role id* (`{ roleId }`, 32 bytes): the role as given, never hashed again.
+
+  No limit on the number of segments or on exact key bytes. The settings keys `efs/view`, `efs/lenslist`,
+  `efs/community` and `efs/osmaintainer` are kept byte for byte (not renamed) and reserved in every lane, recognised
+  by their role id, never by spelling or prefix: the named lane takes those four spellings verbatim (a `/` is no
+  word character), and `planProperty` refuses their roles in any lane (use `planSetting`, which hashes the exact
+  bytes with `settingKeyId`). The label helper is `labelKey(lang)`: the property key of `label:` and the tag with
+  ASCII A–Z lowercased (`labelLang`), EfsTopics.labelKey's twin, so `label:EN` reads `label:en`. `planProperty`
+  refuses a named key starting `label:` (use `planLabel`, which checks the value is a text); the exact lanes may
+  write a label's role on purpose, and a label reader judges the value, never the spelling. Vectors:
+  `test/vectors/property-keys.json` (each named and exact case with its canonical bytes and the id
+  `EfsTopics.propertyKey` gives them).
+- **The planner** is the label planner's core (`planLabel` is a thin caller): your head read at one block with the
+  records and the subject, the guard, typed outcomes PLANNED, REFUSED (`UNCHANGED`, `NOT_STATED`,
+  `TARGET_ABSENT`, `SUBJECT_ABSENT`), TOO_LARGE and UNKNOWN, and each statement priced by its measured Property row
+  (`bindPropertyFresh`, `bindPropertyRebind`, `bindPropertyAfterNo`, `restoreProperty`, `releaseProperty`). The
+  review names the subject, the key and its id, the value and the word it states, and your
+  statement before. Effect: `tags.property` (subject, key id, key text, remove, target).
+- **The Lens law** is the chain's (LensReader's mask-beats-fall-through), for properties, labels and settings
+  alike: the first Lens author who has spoken at (subject, key) decides, and a contract reading through
+  LensReader.resolve gets the same winner. A yes is the value, whatever its kind (`propertyOf` returns it as read);
+  a "no value here" (MASKED) is ABSENT_PROVEN with `blockedBy`; a release says nothing and the next author is asked.
+- **Labels: no fall-through past the winner, within a language.** When the winning yes for a language is not a
+  text/1 record (an address, a file, another record), that language has no usable label: no later author's label for
+  the same language is shown in its place, which is what a contract resolving that key would see. It ends that
+  language only: the next language in the reader's order is tried (the order is the reader's own preference), as
+  after a MASKED "no label". Every unusable winner met is reported, in order, as `unusable: [{ lang, author, reason:
+  "NOT_TEXT", value }]`, on PRESENT (the languages before the label's) as on ABSENT_PROVEN (every language). In
+  `topicName` a segment reports the place's own unusable labels, then its word's, in `unusable`: a place's unusable
+  label does not hide the word's label (a statement at another subject), and with neither the plain word is shown
+  (`source: "none"`). One bad label never makes the read UNKNOWN: an address or a file is never asked for as a
+  record. (Before properties such a label made every label read of that subject UNKNOWN; for a while it was skipped
+  for the next author, which a contract cannot do; then it ended every language.)
+  A headsAt reply whose own status or selected index is not what the law gives for its heads is UNKNOWN
+  (`selectionAgrees`, as the tag and folder readers check), never a value or a proven absence.
+- **Listing a subject's keys** (`propertiesAt`) is `positionsAt` over (PROPERTY, subject): each Lens author's own
+  list of the positions they stated at that subject, which the index keeps for every purpose. Its page laws,
+  cursor and coverage are `positionsAt`'s; each row is a key, its deciding author and the value read back at the
+  page's block. The chain stores a role id, never the key's bytes, so a row names its key (`key`, the canonical name,
+  and `keyBytes`) only when the caller's `keys` (a named key, or exact bytes: `keyBytes` alone), its `langs` (labels)
+  or the settings keys give its role; any other row is an unknown key id (`keyId`, `unknown: true`), never dropped and
+  never guessed: another writer's spelling, or a key the caller did not name.
+- **Every author ("who else set this key")** is not on chain for PROPERTY. The index keeps a position's author list
+  (`position-authors`, read by TopicLookupReader.byName and authorCount) for TAG and FOLDER only, a place's position
+  list (`place`) likewise, so neither "everyone who set key K on S" nor "every key anyone set on S" can be read, and
+  byName at a PROPERTY position answers a list it never kept (never read it as "no authors"). `propertyAuthors`
+  answers UNSUPPORTED with no request. What the contracts would need: RealmIndex's `_authorsList` (and the
+  first-statement lists) to keep `position-authors` and `place` for PROPERTY too, as a later-declared family in a new
+  index generation (coverage from its declaration). The index does keep, for every purpose, the backlink list by
+  (purpose, target): everyone whose property points at a given value. James's ruling of 2026-12-10 leaves an
+  all-authors list for any purpose "a priced question"; v1's property read was per attester too.
+
+What a contract can do (James's north star: vital things work on chain):
+
+| Function | On chain | Where |
+| --- | --- | --- |
+| `planProperty` (and `planLabel`) | contract-capable: a contract writes `EfsTopics.property(subject, EfsTopics.propertyKey(key), value, expected)`, after `EfsTopics.label` or a text/1 PUBLISH for a text | contracts-v2 `test/integration/TopicTags.t.sol` `test_property_and_label_read_back` (a test contract writes both, any subject, a record and an address value) |
+| `propertyOf` | contract-capable: `LensReader.resolve(principals, Coordinate(PROPERTY, subject, propertyKey(key)), expected)`, and `LensReader.resolveRecord` (a 255-byte cap) for a text | the same test reads all three back |
+| `propertiesAt` | contract-capable: `LensReader.list(principals, PROPERTY, subject, cursor, budget, 1, expected)` (at most 256 entries a call), then one record read per value | `test/readers/LensList.t.sol` (list, any purpose); the SDK's `test/integration/properties.test.ts` calls it on chain |
+| `propertyAuthors` | not possible on this release (no all-authors list for PROPERTY) | above |
+| the named lane (`namedKeyForm`: the split, the word fold and grammar, the ASCII-only refusal) | TypeScript only: it decides which bytes a name means. A contract writer uses the canonical bytes (or the role id) the profile gives, as constants; the chain judges no key | `test/vectors/property-keys.json` |
+| the exact-bytes lane | contract-capable: `EfsTopics.propertyKey(bytes)` on the same bytes gives the same id | the vectors' `bytes` cases; `test/property-keys.test.ts` checks the vendored formula |
+| the role-id lane, and "reserved" (a settings role) | contract-capable: the id is the role; a contract compares it with `EfsTopics.propertyKey` of the settings bytes | |
+| `labelKey` (the label helper) | contract-capable: `EfsTopics.labelKey(lang)` (the same ASCII A–Z fold) | contracts `topics.json` `labelKeys` vectors |
+| naming a listed role (`key`, `keyBytes`, `unknown`) | TypeScript only: the chain keeps the role id, never the bytes | |
+| `labelOf`'s "no usable label" and the next language | the winner per language is on chain (`LensReader.resolve`); judging its value as a text/1 record is `LensReader.resolveRecord` plus a Type check, and trying the next language is the caller's loop | |
+
+No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
+property today; the Foundry test contract above is the chain test.
+
+### 5.13 Texts at a topic (`planTextTag`, `textsAt`, `textAuthorsAt`)
+
+```ts
+planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
+textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit?, dedupMemory? }) // a page
+textAuthorsAt(efs, topic: TopicPlace, id, { cursor?: LookupCursor, limit? }) // a text's yes authors, a page at a time
+TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
+textBytes(text) // UTF-8 bytes, as the chain counts them
+type TextRow = {
+  id; author: PrincipalId | undefined; entry; text: string | undefined; unreadable?;
+  authors?: "PARTIAL"; authorsNext?: LookupCursor; // where its authors read stopped: textAuthorsAt reads on
+};
+```
+
+A short text tagged at a topic, general on purpose: a client may call it a comment on a poll, a note or a reply; the
+SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
+
+- **The write** is planTag's save with one addition: after registering the topic's missing words and path records, it
+  publishes the text/1 record when the chain lacks it (read in the plan's own `records` batch, never guessed), kept in
+  one publication with the TAG that states it there. A first post at a new three-word thread is one publication; its
+  effect is `tags.tag` naming the topic and the record. The topic is words (registered as needed), a home, or a
+  topic by id (read back to its words by `topicPath`; REFUSED `TOPIC_ABSENT` when the chain has no such topic).
+- **Refusals, before signing**, with the text's size (`bytes`) and `max`: the chain's text grammar
+  (TopicProfile.textRefusal), code for code and nothing more: 20 is `TEXT_EMPTY` (no bytes) or `TEXT_TOO_LONG` (past
+  255); 21 (not strict UTF-8), 22 (a C0 or C1 control, or DEL) and 23 (a bidi control, an invisible character or a
+  noncharacter) are `TEXT_NOT_ALLOWED`, with `chainCode`. `test/texts.test.ts` checks every vendored text vector.
+- **Duplicates never revert.** The same text by another author is the same record: the save only tags it
+  (`publishes: false`). Your own text at the same topic again, when you already say yes there, is REFUSED
+  `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
+- **The walk on save** (§5.10) is planTag's, so a text post at a topic walks it: it marks every level of the topic's
+  chain the author does not show yet, in the same save (the walk's parts first when the save does not fit one
+  publication), and its review carries planTag's walk fields (`walk`, `marks`, `hiddenAbove`, `unguarded`) and
+  `stages`; an ALREADY_TAGGED refusal names `hiddenAbove`. `walk: false` turns it off, as for planTag (the review says
+  `walk: "OFF"`). The recipe gate, when it comes, is planTag's too.
+- **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage, de-duplication; default view
+  Everyone: the Lens's yeses plus the public tier, so a stranger's text shows wherever no Lens author has a stance).
+  Each listed thing is then read in one batched round trip: its record (`LedgerReads.record`) and its authors. A record
+  names no author, so a row is one author's yes to one text (client lead, confirmed 2026-12-11):
+  - *Everyone*: the position's author list (`TopicLookupReader.byName`, newest first), every author who says yes.
+    That list also holds authors who said "not this" or took theirs back, so a text whose newest 64 authors include no
+    yes is read on, a byName page at a time, to its first yes: at most `AUTHOR_PAGES_MORE` (3) more pages, each one
+    more round trip for the page and needed only by such a text. Past them the text is still a row, its author
+    undefined. A text whose author list was not read to its end marks its rows `authors: "PARTIAL"`: it may have more
+    rows than shown. Such a row carries `authorsNext`, byName's continuation where the read stopped, as a lookup
+    cursor: `textAuthorsAt(efs, topic, id, { cursor: row.authorsNext })` reads the text's yes authors on from there, a
+    page of 64 at a time, to `finished`. So `AUTHOR_PAGES_MORE` bounds a page's cost, never what can be read. A text
+    is never dropped. An author list that is not whole and gives no resume point is the endpoint's fault (fail over).
+  - *Mine*: each Lens author's own head at the position (`LedgerViews.headsAt` over the whole Lens), so the yeses are
+    exact and whole: an endpoint can't leave a Lens author out. Rows in Lens order.
+  - Rows are newest first by the listing's entry (a text's newest filing); one text's rows share its `entry`. The row's
+    deciding Lens author is always among them. No row carries a block number: no read on the page returns one.
+- **Row checks.** The text is decoded from the body, and the id is checked as `textRecordId` of that body (whatever
+  Type the endpoint names). A body that hashes to the id under neither text/1 nor the named Type is a row with
+  `unreadable: { code: "DIGEST_MISMATCH" }`; a text/1 record with no body served is `BODY_UNREADABLE` (with the
+  status); neither is dropped. A thing that isn't a text/1 record (a file, a folder, an address, another record) is
+  skipped and counted in `other`. With a text's whole author list read, Everyone must list exactly the listing's
+  yes count, and the deciding Lens author must say yes (Everyone: listed; Mine: its head BOUND): else the endpoint
+  lies and the read fails over.
+- **Coverage and repeats.** COMPLETE only when topicItems' listing is (whole from its origin in one call) and every
+  text's authors were read to the end (`textsCoverage`, a pure function with its own unit table). A partial page is never a COMPLETE empty. `finished` and `dedup` are
+  topicItems': past `dedupMemory` (default 256, raisable) a text listed again from an older filing shows again (all
+  its rows), and `dedup.state` is BOUNDED.
+- **Bounds and cost.** `limit` is the things listed a page: default 20 (two calls a thing, so the second read is one
+  batch at the default batch size of 40), capped at the gas model's `reads.maxRows`, topicItems' per-call row bound,
+  so one list call can fill the page. A page is three round trips: the block pin every read makes, the list call, and
+  the batch (two when the page lists only addresses; one more list call each time a call meets only repeats or rows
+  that don't show, as topicItems reads on to fill a page; up to three more in Everyone for a text with no yes among
+  its newest 64 authors).
+- **Gas** (fixture, 2026-12-11; the planner's figure prices every calldata byte at 16, so compare execution only:
+  plan less 21,000 and 16 a byte, against gasUsed less 21,000 and the real calldata at 4/16). A first post at a
+  thread of three new words: plan 2,537,833, gasUsed 2,577,826, execution 2,462,497 planned against 2,532,034 used
+  (69,537 under, 2.75%). A later post (words exist): plan 1,223,098, gasUsed 1,224,020, execution 1,179,506 against
+  1,192,428 (12,922 under, 1.08%). The extra undercount comes with registering new words and paths in the same
+  publication (`publishNew` of topic/1 and topic-word/1 are flat); the send's own estimate covers it. Not changed
+  here: a gas-model question for the contracts. Counted as `test/gas-headroom.test.ts` counts a part (intrinsic
+  21,000 + 16 a calldata byte, plus E × (1 + the schedule's under-prediction), over the 2^24 cap), the first post is
+  0.1559 of the cap on prague/prague (0.1563 prague/amsterdam, 0.1557 shanghai/shanghai), against the worst part's
+  0.9154 and the 0.98 tripwire; its E is 0.173 of the planning budget (⌊2^24 × 85%⌋ = 14,260,633). The measured
+  undercount (2.75% of execution) is inside prague's stated 3.14%.
+
+| Part | On chain? | Chain test |
+| --- | --- | --- |
+| the text record and its tag | contract-capable: EfsTopics' text record and tag builders, the same two actions in one call | contracts `topics.json` vectors (ids and actions) |
+| the refusals | contract-capable: TopicProfile.textRefusal is the rule; the SDK only maps its codes | `test/texts.test.ts` on the vendored vectors |
+| ALREADY_TAGGED, the record-exists skip | contract-capable: `LedgerViews.headsAt` and `records` | `test/integration/texts.test.ts` |
+| the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
+| reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
+| one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
+
 ## 6. What this design guards against
 
 | Pitfall | Guard |
@@ -1040,5 +1301,5 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
     rules on the fold, and add a CI check that the SDK's table and the chain's agree byte for byte.
 - **Built first, once confirmed:** `fold` and the link grammar with vectors, then the planners, then the reads.
 - **Statement planners:** label, "same as" and "broader" are built (`planLabel`, `planSame`, `planBroader`).
-  "Definition" and "moved to" are property keys (`propertyKey("definition")`, `propertyKey("moved-to")`) with no
-  planner or read yet.
+  "Definition" and "moved to" are property keys (`propertyKey("definition")`, `propertyKey("moved-to")`), set and read
+  with the general property surface (section 5.12).

@@ -287,6 +287,11 @@ type SequenceEffectOf =
   | { kind: "tags.register"; topics: readonly Hex[] }
   /** A label of a topic or home in one language, or (remove) its RELEASE. */
   | { kind: "tags.label"; subject: Hex; lang: string; remove: boolean }
+  /**
+   * A property of any subject (planProperty): the subject's id, the key (its propertyKey id and its text), and what was
+   * stated (`target`), or (remove) its RELEASE.
+   */
+  | { kind: "tags.property"; subject: Hex; key: Hex; name: string; remove: boolean; target?: Hex }
   /** "Same as" or "broader than" between two topics, or (remove) its RELEASE. */
   | { kind: "tags.same" | "tags.broader"; subject: Hex; other: Hex; remove: boolean }
   /**
