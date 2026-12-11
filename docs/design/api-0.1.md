@@ -508,17 +508,20 @@ parse result's `target`) and `readPath`'s path.
 
 ```ts
 export interface Names {
-  /** files-name/3 rules. NFC normalization is the SDK's job (the contract cannot check it). */
+  /** files-name/3 rules. A name is written exactly as given: nothing normalizes it, the SDK included. */
   check(name: string): NameCheck;
-  normalize(name: string): string;      // NFC
+  normalize(name: string): string;      // NFC, for an app that offers it; never applied on write
 }
 export type NameCheck =
-  | { status: "VALID"; normalized: string; bytes: Uint8Array }
-  | { status: "INVALID"; rule: string }                  // e.g. "bidi-control", "leading-whitespace"
+  | { status: "VALID"; text: string; bytes: Uint8Array; nfc: boolean }
+  | { status: "INVALID"; rule: NameRule; at?: number }   // e.g. "dot-segment", "excluded-character"
   | { status: "UNSUPPORTED_BY_PROFILE"; profile: string };
 
 export interface PathCodec {
-  /** Wire form: RFC 3986 percent-encoding, uppercase %HH. Display form: IRI with a small escape set. */
+  /**
+   * Wire form: pure ASCII, RFC 3986 percent-encoding, uppercase %HH, a final "." as %2E. Display form: an RFC 3987
+   * IRI segment: ucschar shown unless default-ignorable or white space, the rest percent-encoded.
+   */
   parse(path: string): PathParse;                        // "/docs/read me.txt" or "/docs/read%20me.txt"
   formatWire(segments: readonly string[]): string;
   formatDisplay(segments: readonly string[]): string;
@@ -685,15 +688,35 @@ string that an app places in its route, for example after `#/files/`:
     "(public and permanent)"; a save in progress reads as the journal effect `settings.setting` (place, key, name,
     action, target). A first block where you never stated the key has no measured gas row yet, so it is priced at
     the dearest UNBIND row. `blockAction` is the raw action. Device values are the client's own and never written.
-- **Names (files-name/3, contracts 04526b1; `checkName`):** 1–255 bytes of strict UTF-8, byte-exact and
-  case-sensitive; no control, none of `/ \ # ? % < > " | : * ;` (a pasted link keeps its meaning, and EFS URL
-  syntax keeps its delimiters), no bidi, invisible or noncharacter scalar, no Unicode white space first or last, not
-  starting with `~efs`, and not ending with `.` (a chat app trims a full stop after a pasted link). Inner spaces,
-  `& ( ) ' , + = ! @ $ [ ] { } ^ ~`, a leading dot or `-` and Windows device names (`con`, `nul.txt`) are names.
-  `NameRule` gives the chain's first failed check in its own order: `empty` / `too-long`, `reserved-prefix`, then
-  from the first byte `reserved-character` (one of the twelve), `excluded-character` or `malformed-utf8` (with `at`,
-  the scalar's index), then `trailing-dot`, `leading-whitespace`, `trailing-whitespace`. Copy: "A name can't use
-  # ? % / \ < > " | : * ; or end with a dot."
+- **Names (files-name/3, contracts 06c8d97 item 101; `checkName`):** 1–255 bytes of strict UTF-8, byte-exact and
+  case-sensitive; not starting with `~efs`; not `.` or `..` (the dot segments); no C0 control (tab, LF and CR
+  included) or DEL; none of `/ \ # ? % < > " | : * ;` (a pasted link keeps its meaning, and EFS URL syntax keeps its
+  delimiters); and from U+0080 no C1 control, U+2028, U+2029 or noncharacter (the scalars text/1 refuses there). That
+  is all: a refusal needs a technical reason (James 2026-12-10). So a name may end in `.` or in white space, start with
+  white space, and hold direction controls, invisible and format characters, private use and unassigned code points;
+  inner spaces, `& ( ) ' , + = ! @ $ [ ] { } ^ ~`, a leading dot or `-` and Windows device names (`con`, `nul.txt`)
+  are names. `NameRule` gives the chain's first failed check in its own order: `empty` / `too-long`,
+  `reserved-prefix`, `dot-segment`, then from the first byte `reserved-character` (one of the twelve),
+  `excluded-character` or `malformed-utf8` (with `at`, the scalar's index). `trailing-dot`, `leading-whitespace` and
+  `trailing-whitespace` are gone (the chain admits those names). Copy: "A name can't use # ? % / \ < > " | : * ; or a
+  control character, and can't be . or ..". Every row of the contracts' `test/vectors/names.json` is asserted with
+  its reason (`test/names.test.ts`).
+  - **Nothing normalizes a name.** It is stored as given; two names that differ only in normalization are two names.
+    `checkName` reports `nfc` (whether the name is its own NFC) for an app that wants to warn about look-alikes;
+    `normalizeName` gives the NFC form for an app that offers it. The SDK never applies it.
+  - **Showing a name** is the reader's duty, as for any text/1 (docs/design/tags-0.1.md "Showing a stored text"):
+    escape it, isolate it, and balance its direction controls in a display-only copy. A name ending in white space or
+    holding invisible characters looks like another name: an app that lists names says so where it matters.
+  - **Links** (RFC 3986, RFC 3987): `link()`, `wireSegment` and every canonical form are pure ASCII. A name's bytes are
+    percent-encoded except the unreserved characters (`A–Z a–z 0–9 - . _ ~`); a space is `%20` wherever it stands,
+    and a FINAL `.` is `%2E`, because auto-linkers and chat apps drop a trailing full stop or space from a pasted link.
+    `displaySegment` writes the IRI form (RFC 3987 section 2.2): a scalar shows as itself only when it is printable
+    ASCII outside the escape set, or a `ucschar` that is neither Default_Ignorable_Code_Point nor White_Space (both
+    tables fixed in source, never read from the engine); everything else (controls, C1, U+FFFD and the specials,
+    private use, noncharacters, direction controls, zero-width and other invisible characters, variation selectors,
+    tag characters, white space) is percent-encoded, and so is a final `.`. Both forms parse back to the exact bytes
+    (`parseSegment` decodes once). `test/link-ascii.test.ts` checks that `link()` is ASCII for every valid name of
+    the vectors and 4,000 random ones.
 - **The fold:** `foldWord` (from `@efs/sdk` and `@efs/sdk/links`) is the interim fold (docs/design/tags-0.1.md
   section 2). An all-ASCII word goes through the evaluation's white-space step (trimmed; a run of white space with the
   underscores touching it becomes one underscore), then A–Z become a–z. Any other word is left as typed.
@@ -714,12 +737,13 @@ string that an app places in its route, for example after `#/files/`:
   rule: "bad-name", segment, detail }`: `detail` is the `NameRule`. Any other rule: `{ status: "INVALID", rule,
   segment? }`. For `bad-word`, `code` is the chain's own refusal code (`checkWord`: 1 length, 2 malformed UTF-8, 3 an
   ASCII character other than a–z, 0–9, `-`, `_` and `.`, 4 ends with `.`, 6 address-shaped, 7 a refused character, 9
-  starts with `-`; 5 is unused since the list release), present whenever the word grammar refused. `detail` is a
+  starts with `-`, 14 not its own NFC; 5 is unused since the list release), present whenever the word grammar
+  refused. `detail` is a
   closed union, `WordDetail` (and `WORD_DETAILS` at runtime), so a message map keyed on it (`Record<WordDetail, …>`)
   makes a rename a type error: `length`, `malformed-utf8`, `slash`, `control`, `forbidden-ascii` (code 3: `~` and every
   other ASCII symbol; letters of other scripts and emoji are not ASCII, and the word rules judge them), `unfolded` (a
-  caller's fold left a capital or a space), `trailing-dot`, `leading-dash`, `address-shaped`, `refused-character`, and
-  `fold-refused` when the caller's own fold refused the segment (its rule in `foldRule`, no `code`; `foldWord` never
+  caller's fold left a capital or a space), `trailing-dot`, `leading-dash`, `address-shaped`, `refused-character`,
+  `not-nfc` (code 14, new at contracts 06c8d97), and `fold-refused` when the caller's own fold refused the segment (its rule in `foldRule`, no `code`; `foldWord` never
   refuses).
   - **A link names only words the chain can hold:** what the fold produced must pass `checkWord`, the chain's whole
     word grammar. So a bidi override, a zero-width joiner, a no-break space, a soft hyphen, a variation selector, a
@@ -2672,7 +2696,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checksumAddress` | function | EIP-55 checksum form of an address (for display). |
 | `createEfs` | function | Create a client for one EFS deployment. |
 | `DEFAULT_ALLOW_SCHEMES` | const | The schemes read by default: content-addressed carriers, data: and web3:// (a publisher's https is left out). |
-| `displaySegment` | function | Human-friendly display segment for name text. |
+| `displaySegment` | function | Human-friendly display segment for name text (an RFC 3987 IRI segment). |
 | `EfsFault` | class | The only thing the SDK throws: caller misuse, the caller's own abort, a bad caller-supplied limit, an attempt journal that cannot be read or written, a byte stream that cannot continue (STREAM_FAILED: a stream has no other way to report), or an internal invariant failure. |
 | `EVERYONE` | const | The everyone token (James 2026-12-03; PM 2026-12-11): one more Lens entry, after every author, meaning "then anyone". |
 | `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
@@ -2687,7 +2711,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_NAME_BYTES` | const | The longest name files-name/3 admits, in UTF-8 bytes. |
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
 | `NAME_PROFILE` | const | The name profile folder and file names are checked against: files-name/3 (UTF-8, byte-exact, case-sensitive). |
-| `normalizeName` | function | NFC, the form the SDK writes. |
+| `normalizeName` | function | The NFC form of a name (String.prototype.normalize). |
 | `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `parseSegment` | function | Decode one segment (wire, display or encodeURIComponent form) to exact bytes. |
 | `positionKey` | function | A position's key: a purpose (`PURPOSES`), the subject it is about and the role within it. |
@@ -2701,7 +2725,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `typeId` | function | A Type's id: its shape, the Types its fields refer to (in order) and its rule. |
 | `validateDeploymentManifest` | function | Check an efs-deployment/2 (or /1) document field by field: `{ ok: true, deployment }` (the SDK's DeploymentInfo) or `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client. |
 | `VIEW_KINDS` | const | Every kind a listing row can be (file, folder, other, subject, revision, topic, record, address, invalid): pass a subset as `kinds` to filter a listing; a kind outside this list is MISUSE. |
-| `wireSegment` | function | Canonical wire segment for exact name bytes. |
+| `wireSegment` | function | Canonical wire segment for exact name bytes: pure ASCII, RFC 3986 percent-encoding with the unreserved characters literal, except a final "." (%2E). |
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
 | `AbortSignalLike` | interface | Minimal structural AbortSignal: the DOM and Node signals both satisfy it. |
 | `Address` | type |  |
@@ -2743,7 +2767,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ManifestCheck` | type |  |
 | `NameCheck` | type |  |
 | `NameInput` | type |  |
-| `NameRule` | type | Why a name is refused, the chain's checks in its own order (FilesName.valid): the length (`empty`, `too-long`), `reserved-prefix` (`~efs`), then scanning from the first byte the first of `reserved-character` (one of `/ \ # ? % < > " \| : *` and `;`: links and EFS URL syntax keep them), `excluded-character` (a control or another excluded scalar) or `malformed-utf8`, then `trailing-dot` (a name ending in '.', so '.' and '..' too), then `leading-whitespace` and `trailing-whitespace`. |
+| `NameRule` | type | Why a name is refused, the chain's checks in its own order (FilesName.valid; names.json `reason` in brackets): the length (`empty`, `too-long` [length]), `reserved-prefix` (starts with `~efs` [reserved-prefix]), `dot-segment` (the whole name is `.` or `..` [dot-segment]), then scanning from the first byte the first of `reserved-character` (one of `/ \ # ? % < > " \| : *` and `;`: links and EFS URL syntax keep them [ascii]), `excluded-character` (a C0 control, tab, LF and CR included, or DEL [ascii]; a C1 control, U+2028, U+2029 or a noncharacter [excluded]) or `malformed-utf8` [utf8]. |
 | `ObjectLink` | interface | An object by subject id. |
 | `ParseLinkOpts` | interface |  |
 | `PathLink` | interface | A path from a folder named by its id (`~efs/o/<folder>/<name>/…`): that folder's object link, then at least one folder or file name, which keep their case (files-name/3). |
@@ -3006,7 +3030,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | Export | Kind | Summary |
 | --- | --- | --- |
 | `ACTION` | const | The action kinds a plan may use. |
-| `actionGas` | function | The model's gas for one action (without the per-publication terms). |
+| `actionGas` | function | The model's gas for one action (without the per-publication terms and the record lists, which publicationGas and modelGas add). |
 | `actionsHash` | function | The hash of a publication's actions as the ledger checks them (keccak256 of their ABI encoding), part of its digest. |
 | `atomicBatchSupport` | function | Whether the wallet can run calls atomically on this chain (EIP-5792 wallet_getCapabilities). |
 | `createWriter` | function | A writer for one account: plan, review, send and reconcile publications, and run split saves (runSequence, resume), each sent exactly once through the durable journal. |
@@ -3060,6 +3084,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Journal` | interface |  |
 | `JournalView` | interface | Sequences without a wallet: settle and list them before anyone connects (resume still needs the writer). |
 | `KernelQuote` | interface | The kernel's own quote of a publication's floor (LedgerIngress.indexFloor's four numbers). |
+| `ListKind` | type | A list's kind (gas/model.json lists): a posting list, or an author's own list at a place (the bitmap store). |
+| `ListTerm` | type | A list term (efs-gas-model/4 constants.lists): an append to an empty list (`…New`) or one that opens a storage word (`…Open`), in a posting list (a place's shared list, a roll-up, a record list) or an author's own list at a place. |
+| `ListTerms` | type | Counts of list terms (gas-plan.mjs `lists`): each adds constants.lists[term] once per count. |
 | `LocalAccountLike` | interface | A viem LocalAccount satisfies this structurally; the SDK holds no private-key code. |
 | `PartGuardHead` | interface | A guarded head in a sequence part: a GuardHead and the index, in the part's actions, of the action it belongs to (the action that writes it, or the one it decided). |
 | `PartUnit` | interface | A run of a part's actions that must stay in one publication (a folder entry's actions, a topic's registration, one tag statement), with the effect that describes it. |
@@ -3088,6 +3115,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `WalletAnswerCode` | type |  |
 | `WalletAnswerReason` | type |  |
 | `WithLock` | type |  |
+| `WordRuleTerms` | interface | A topic word's byte terms (efs-gas-model/4 constants.wordRule; gas-plan.mjs wordRuleCost). |
 | `WriterConfig` | interface |  |
 
 #### `@efs/sdk/tags`
@@ -3099,8 +3127,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
-| `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
-| `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
+| `checkText` | function | The chain's text grammar (text/1, for labels and text tags; TopicProfile.textRefusal; the raw-text release, contracts 06c8d97 item 101): 1–255 bytes of strict UTF-8, every scalar an RFC 9839 Unicode Assignable less the four line breaks. |
+| `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the raw-text release, contracts 06c8d97): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table; its own NFC; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
@@ -3119,7 +3147,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `loadConfig` | function | One setting, cascading (James 2026-12-08, "config is local first"): at the place, the user's device value, then the user's published value, then the OS maintainer's, then EFS defaults' (FOLDER_ORDER); then one place up, to the root ("nearest", the default; `order: "author"` swaps the loops). |
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
-| `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). |
+| `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`; efs-gas-model/4, a mark's own rows). |
 | `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
@@ -3154,8 +3182,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ROOT_PLACE_WORD` | const | The root's name: `/`, the place above every one-word path. |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
 | `strengthOf` | function | The action a number takes: a BIND with strength n (n ≥ 0) or an UNBIND with strength −1 − n. |
-| `SUBFOLDER` | const | The purpose of a sub-folder mark: `BIND(SUBFOLDER, parent place, role = child place → child place)`. |
-| `SUBFOLDER_WORD` | const | The sub-folder purpose's word: the working word, which James confirms. |
+| `SUBFOLDER` | const | The purpose of a folder mark: `BIND(CHILD_MARK, parent place, role = child place → child place)` (PURPOSES.childMark). |
+| `SUBFOLDER_WORD` | const | The folder-mark purpose's word (Actions.sol CHILD_MARK; ruled 2026-12-10). |
 | `subFolders` | function | A page of the sub-folders of `parent` under a Lens: marked rows first (part 1), then, below a place, the other registered children (part 2: hidden or unmarked). |
 | `tagAction` | function | "thing is in topic, with number n ≥ 0": a TAG BIND whose target is the thing. |
 | `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |

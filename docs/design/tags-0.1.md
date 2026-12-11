@@ -218,7 +218,15 @@
   - of ASCII only `a–z`, `0–9`, `-`, `_` and `.` (code 3: capitals, space, controls and every other punctuation
     character, `~` anywhere included: so a word never needs escaping in a link and leaves every delimiter free;
     `c++`, `c#`, `don't`, `q&a` and `~tesla` are not words, `cpp`, `.net`, `sci-fi` and `model_3` are);
-  - no refused character (code 7);
+  - no refused character (code 7): from U+0080, a scalar of topics.json `refused.word` (Unicode 18.0.0, contracts
+    06c8d97; generated as `WORD_REFUSED`, cross-checked with fold.json `refusedWord`): every scalar NFKC_Casefold
+    changes, every control, format, invisible, private-use, surrogate and noncharacter code point, and every assigned
+    code point that is not a letter, mark, number or emoji (93 listed ones apart). An unassigned code point is admitted
+    (ruled 2026-12-10). So `École` and `straße` are refused (the fold changes `É` and `ß`); `école` is a word;
+  - its own NFC (code 14, contracts 06c8d97): judged by the engine's NFC, which equals the chain's Unicode 18.0 NFC
+    for every scalar the engine assigns (all of `test/vectors/nfc.json` but 15 words with a mark new in 18.0, which
+    Node 24's Unicode 17 does not know: the SDK admits those and the chain refuses them, so nothing is written). The
+    pinned NFC arrives with the fold data (`src/names/word-fold.ts`);
   - not ending with `.` (code 4: `.`, `..`, `inc.`; a chat app trims a full stop after a pasted link);
   - not starting with `-` (code 9: `-word` stays free to mean "not" in link syntax; a `-` elsewhere is fine);
   - not `0x` followed by 40 hex digits (code 6: so no word page can shadow a home). Code 5 (once a leading `~`) is
@@ -766,7 +774,8 @@ address. A label is the property `label:<lang>` to a text/1 record; a setting is
   address, given as a home or as an address target), a file (its subject), a folder (its directory record) or a
   revision (its record). A write about a file, a record or a topic by id proves it exists in its own read, or is
   REFUSED `SUBJECT_ABSENT`, so a statement about nothing is never sent.
-- **Values.** A short text (text/1 grammar: 1 to 255 bytes, no control, bidi or invisible character), published as a
+- **Values.** A short text (text/1 grammar: 1 to 255 bytes, no control but tab, no line separator, no noncharacter),
+  published as a
   text/1 record in the same save when new; or any existing file, revision, folder or topic (REFUSED `TARGET_ABSENT`
   otherwise); or an address. A read gives `text` (a text/1 record of an admitted text), `record` (any other record,
   with its Type), `file` or `address`, decided by the head's target kind; a record is read back and checked against
@@ -885,8 +894,20 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   topic by id (read back to its words by `topicPath`; REFUSED `TOPIC_ABSENT` when the chain has no such topic).
 - **Refusals, before signing**, with the text's size (`bytes`) and `max`: the chain's text grammar
   (TopicProfile.textRefusal), code for code and nothing more: 20 is `TEXT_EMPTY` (no bytes) or `TEXT_TOO_LONG` (past
-  255); 21 (not strict UTF-8), 22 (a C0 or C1 control, or DEL) and 23 (a bidi control, an invisible character or a
+  255); 21 (not strict UTF-8), 22 (a control other than tab: C0 with LF and CR, DEL, C1) and 23 (U+2028, U+2029 or a
   noncharacter) are `TEXT_NOT_ALLOWED`, with `chainCode`. `test/texts.test.ts` checks every vendored text vector.
+  Since the raw-text release (contracts 06c8d97, ruled 2026-12-10) a text is RFC 9839 Unicode Assignables less the four
+  line breaks: tab, direction controls, invisible and format characters, tag characters, U+FFF9..U+FFFD, private use
+  and unassigned code points are admitted and stored exactly as written. The SDK refuses nothing the chain admits.
+- **Showing a stored text** (the reader's duty; the chain does not make a text safe to show). For every text/1 a
+  client shows (a label, a text tag, a name from `topicName`): escape it for the place it is shown in (HTML, an
+  attribute, a URL, a terminal); draw it in its own isolating element (`<bdi>`, or `dir="auto"` with
+  `unicode-bidi: isolate`), so its direction controls cannot reorder what is around it; AND show it from a display-only
+  copy whose direction controls are balanced: an unclosed isolate (LRI, RLI, FSI) gets a PDI, an unclosed embedding or
+  override (LRE, RLE, LRO, RLO) a PDF, a stray closer is dropped. Isolation alone is not enough: a lone PDI before an
+  RLO escapes `<bdi>` in every engine. The stored text is never changed, and the balanced copy is never written back or
+  hashed. A text cut by `fitText` can end inside an isolate (an unclosed RLI) even when the whole text was balanced, so
+  balance after cutting. The SDK ships no balancing helper today.
 - **Duplicates never revert.** The same text by another author is the same record: the save only tags it
   (`publishes: false`). Your own text at the same topic again, when you already say yes there, is REFUSED
   `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
@@ -896,7 +917,8 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   true when anything was removed. It is for display and for fitting a field (a comment to `TEXT_MAX_BYTES`, say), and
   it decides no identity: where it cuts follows the runtime's Unicode version (`Intl.Segmenter`'s data), so two
   runtimes may cut one text differently. It does not check text/1's grammar: a cut text can still be refused by
-  `planTextTag` (a tag character, say). `maxBytes` is a non-negative integer, else MISUSE; a runtime with no
+  `planTextTag` (a line separator, say). It does not balance direction controls: the prefix can keep an opener (an RLI,
+  an RLO) and drop its closer, so show it as "Showing a stored text" says. `maxBytes` is a non-negative integer, else MISUSE; a runtime with no
   `Intl.Segmenter` is MISUSE ("needs Intl.Segmenter"), never a cut by code point. TypeScript only, and decides no
   meaning.
 - **No folder marks.** planTag writes none (folder marks have their own planners, §5.9), so a text post works on a
