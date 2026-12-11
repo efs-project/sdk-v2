@@ -820,9 +820,9 @@ const levelsOf = (k: Known): Set<Hex> => {
   const out = new Set<Hex>();
   for (const w of k.words) {
     const ids = pathIds(topics, w).map((x) => lower(x));
-    ids.forEach((child, i) =>
-      out.add(lower(positionKey(SUBFOLDER, i === 0 ? ROOT_PLACE : (ids[i - 1] as Hex), child))),
-    );
+    ids.forEach((child, i) => {
+      out.add(lower(positionKey(SUBFOLDER, i === 0 ? ROOT_PLACE : (ids[i - 1] as Hex), child)));
+    });
   }
   return out;
 };
