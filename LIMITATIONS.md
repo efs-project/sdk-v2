@@ -37,8 +37,8 @@ depend on anything in this repository yet.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97; joined emoji,
-  flags and Persian and Indic joiners since the emoji release (contracts cc2411b). Its data is a lazy chunk (about 41
-  KB gzipped, plus the 2.6 KB engine). `checkWord` never needs it, and a word it admits as it is folds to itself
+  flags and Persian and Indic joiners since the emoji release (contracts cc2411b). Its data is a lazy chunk (about 42
+  KB gzipped, plus the 3.4 KB engine). `checkWord` never needs it, and a word it admits as it is folds to itself
   cold (`école`, a joined emoji, a flag: every word read from the chain). Only a non-ASCII word the grammar refuses
   as typed (`École`, `Straße`, a heart with U+FE0F, a joiner out of context) needs the data: a synchronous caller
   (`foldWord`, `checkStableWord`, `parseLink`, `placeId`, `namedKeyForm`) must `await loadWordFold()` first for it
@@ -284,6 +284,10 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
   dynamic import; it shares the one NFC engine and its tables with the word grammar, so the chunk leaves them out
   (with them it was 3.3 + 58.8 KB gzip). With a bundler that splits chunks, the NFC tables become a shared chunk
   (`generated/nfc.js`, about 12 KB gzip) that the entry imports statically: the startup cost above is unchanged.
+  At the emoji release (contracts cc2411b, esbuild minified) the engine is 3.4 KB gzip and the data 42.2 KB; the
+  word rule's context tables (`generated/word-context.js`, 4.0 KB raw, 1.4 KB gzip minified) are in the startup
+  graph instead, because `checkWord` judges every stored word with them: the main entry's static graph went from
+  73.3 to 75.6 KB gzip, `@efs/sdk/links` from 25.2 to 27.5 KB.
 
 ## Residual trust
 

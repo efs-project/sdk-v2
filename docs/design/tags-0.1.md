@@ -200,7 +200,8 @@
       position);
     - the engine and the data are their own lazy chunk, never in the main entry's static graph: at 06c8d97, 5.8 KB
       for the engine (2.5 KB gzipped) and 116 KB, 41 KB gzipped, for the data (before the one NFC engine, with its
-      own NFC and the NFC tables in the chunk: 8.1 KB and 174 KB, 3.3 KB and 59 KB gzipped). The NFC tables are in
+      own NFC and the NFC tables in the chunk: 8.1 KB and 174 KB, 3.3 KB and 59 KB gzipped); at cc2411b, 8.1 KB and
+      3.4 KB gzipped for the engine, 119 KB and 42 KB gzipped for the data. The NFC tables are in
       the startup graph instead, as a shared chunk (`generated/nfc.js`, 12 KB gzipped), because the word grammar's
       code 14 needs them. The `@efs/sdk/links` startup bundle also statically includes `generated/inputs.js`
       (fold.ts reads `WORD_FOLD_DATA` from it: its provenance constant and the loader's few lines), never the engine

@@ -2932,7 +2932,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `keyPrincipal` | function | Key principal: the account's address left-padded to 32 bytes (lowercase), the author id results carry for an EOA or an exact 23-byte EIP-7702 delegation designator. efs.lens.principalOf is the same; addressOf turns one back. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
-| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 46 KB gzipped with its engine), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `MAX_NAME_BYTES` | const | The longest name files-name/3 admits, in UTF-8 bytes. |
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
@@ -3042,7 +3042,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `formatRealm` | function | The full realm form for a deployment: `eip155:<chainId>/0x<ledger, lowercase>`. |
 | `link` | function | The link string for an object or revision. |
 | `LINK_PREFIX` | const | The first segment of every system link (`~efs`); the name profile reserves it, so no path can look like a link. |
-| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. |
+| `loadWordFold` | function | Load the ruled word fold's data (its own chunk, about 46 KB gzipped with its engine), once. |
 | `MAX_LINK_LENS` | const | The most principals a link's Lens may name (the deployment may allow fewer; reads enforce its limit). |
 | `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `splitRealm` | function | Split the realm off the front of a route path (what follows `#/r/`). |

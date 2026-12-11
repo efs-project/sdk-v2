@@ -13,7 +13,7 @@
 //     their underscores). The ruled fold is exactly this on every all-ASCII word;
 //   - any other word: exactly as typed, with a write guard (interimCheckStableWord) that uses the engine's Unicode.
 //
-// The ruled fold's engine and data (2.5 KB and 41 KB gzipped at 06c8d97; the NFC tables stay in the startup graph,
+// The ruled fold's engine and data (3.4 KB and 42 KB gzipped at cc2411b; the NFC tables stay in the startup graph,
 // generated/nfc.js) are their own chunk, reached by a dynamic import on first use, never from the main entry's static
 // graph. An all-ASCII word never needs them, and neither does a word the chain's grammar admits as it is (checkWord, in
 // the startup graph: the fold is the identity on every admitted word, "école", a woman technologist emoji, a flag, a
@@ -261,7 +261,7 @@ export function checkStableWord(word: string): StableWordCheck {
 }
 
 /**
- * Load the ruled word fold's data (its own chunk, about 43 KB gzipped with its engine), once. Resolves at once under the interim fold
+ * Load the ruled word fold's data (its own chunk, about 46 KB gzipped with its engine), once. Resolves at once under the interim fold
  * and when it is loaded. The SDK's reads and planners call it themselves when a word needs it; a caller of a
  * synchronous fold (foldWord, parseLink, placeId, namedKeyForm, …) awaits it first. A failed load can be retried.
  */
