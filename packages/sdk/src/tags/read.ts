@@ -1577,7 +1577,8 @@ export async function paged<R, X>(
       `limit is 1 to ${LOOKUP_PAGE_MAX}, the lookup reader's own page (more rows by cursor)`,
     );
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await efs.at("latest", o);
+  // An inner read of a paged read (subFolders' children through the token) reads at its block: paging.ts withPin.
+  const pin = await pinOf(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.lookupPage",

@@ -205,18 +205,6 @@ export function plannerAuthors(lens: Lens, what: string): PrincipalId[] {
 }
 
 /**
- * @internal The answer of a read that will honour the token in a later slice (S2 tags and texts, S3a files in a
- * folder, S3b sub-folders, S4 a file at a path): UNKNOWN with this reason, before any request. Never a Lens-only answer
- * passed off as everyone's.
- */
-export const everyoneNotYet = (what: string, slice: string): Reason =>
-  reason(
-    "EVERYONE_NOT_YET",
-    "never",
-    `${what} does not read everyone in this SDK yet (${slice}): pass a Lens of authors`,
-  );
-
-/**
  * Paging for the everyone reads (PM 2026-12-11): every all-authors list is append-only and can't be read whole within a
  * fixed bound, so a read takes the caller's `budget` (how much to read this call) and a `cursor` from the last page,
  * and answers UNKNOWN with `next` (EveryoneUnfinished) when it stopped before the end. No fixed cap: a budget is any

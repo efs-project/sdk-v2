@@ -50,6 +50,7 @@ import { GAS_READS } from "../generated/gas.js";
 import { positionKey, scopeKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
+import { pinOf } from "./paging.js";
 import { callOf, decoded } from "./plan.js";
 import { endpointFault, MAX_BACKOFFS } from "./read.js";
 
@@ -548,7 +549,8 @@ export async function positionsAt(
     startTotal = total;
   }
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await efs.at("latest", o);
+  // A paged read's inner listing (subFolders through the token) reads at its caller's block: tags/paging.ts withPin.
+  const pin = await pinOf(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.positionsPage",
