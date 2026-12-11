@@ -305,6 +305,16 @@ describe("the flag travels only inside the seal", () => {
       expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "CURSOR_REFUSED" } });
     }
   });
+  it("a cursor this client sealed with no flag at all is not vouched: the end is PARTIAL", async () => {
+    const { efs, two } = await unvouchedSecond();
+    const { vouched: _v, seal: _s, ...rest } = two;
+    const p = (await topicItems(efs, PLACE, {
+      lens: [A],
+      entries: 1,
+      cursor: seal(efs, rest) as never,
+    })) as Page;
+    expect(p).toMatchObject({ status: "PRESENT", finished: true, coverage: "PARTIAL" });
+  });
   it("read on honestly, the end is PARTIAL", async () => {
     const { efs, two } = await unvouchedSecond();
     const p = (await topicItems(efs, PLACE, { lens: [A], entries: 1, cursor: two })) as Page;

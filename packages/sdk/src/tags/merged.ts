@@ -690,7 +690,6 @@ export async function topicItemsMerged(
             // endpointFault() above took every refusal but BASIS_STALE (returned above) and UNKNOWN.
             x.missing = { status: "UNKNOWN", reason: refused.reason };
             x.buffer = [];
-            vouched = false;
             continue;
           }
           x.calls++;

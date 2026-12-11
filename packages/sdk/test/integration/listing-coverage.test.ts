@@ -12,13 +12,18 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Address, PrincipalId } from "../../src/core/hex.ts";
-import { topicMineReaderAbi } from "../../src/generated/abis.ts";
+import { topicLookupReaderAbi, topicMineReaderAbi } from "../../src/generated/abis.ts";
+import { PURPOSES } from "../../src/generated/constants.ts";
+import { positionKey } from "../../src/protocol/keys.ts";
 import {
+  pathId,
   planTag,
   planTextTag,
+  textRecordId,
   textsAt,
   topicItems,
   topicItemsMerged,
+  topicTypesOf,
 } from "../../src/tags/index.ts";
 import { lyingEfs } from "./lying.ts";
 
@@ -191,6 +196,41 @@ describe("one unvouched call anywhere leaves the end PARTIAL; the flag is the se
       finished: true,
       coverage: "PARTIAL",
     });
+  });
+
+  it("textsAt: a first page whose text's authors were cut short leaves the end PARTIAL (the tail's word, carried)", async () => {
+    // The newest text (B's "three") is the first page's; its author list, cut short there, is the endpoint's lie.
+    const T = topicTypesOf(efs.deployment);
+    const position = positionKey(
+      PURPOSES.tag,
+      pathId(T, THREAD),
+      textRecordId(T, `three ${RUN}`),
+    ).slice(2);
+    const e = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "byName",
+      (o) => {
+        const [info, rows] = o as [Record<string, unknown>, unknown[]];
+        return [{ ...info, scanStatus: 2, next: "0x01" }, rows];
+      },
+      (calldata) => calldata.toLowerCase().includes(position.toLowerCase()),
+    );
+    const pages = await walk((cursor) =>
+      textsAt(e, THREAD, { lens: [EVERYONE], limit: 1, ...(cursor ? { cursor } : {}) }),
+    );
+    const shown = present(pages);
+    expect(shown.length).toBeGreaterThanOrEqual(3);
+    expect((shown[0]?.rows?.[0] as { authors?: string }).authors).toBe("PARTIAL");
+    expect(shown[shown.length - 1]).toMatchObject({ finished: true, coverage: "PARTIAL" });
+    // Every row after the first page was read whole: only the carried flag keeps the end PARTIAL.
+    expect(
+      shown
+        .slice(1)
+        .flatMap((p) => (p.rows ?? []) as { authors?: string }[])
+        .map((r) => r.authors),
+    ).not.toContain("PARTIAL");
   });
 
   it("a cursor changed to claim it was vouched: CURSOR_REFUSED", async () => {
