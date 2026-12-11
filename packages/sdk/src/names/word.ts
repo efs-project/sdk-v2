@@ -4,6 +4,7 @@
 // (src/names/links.ts, part of the startup router's import graph), so a link names only words the chain can hold.
 import { utf8Encode } from "../core/platform.js";
 import { TOPICS, WORD_REFUSED } from "../generated/constants.js";
+import { isNfcScalars } from "./nfc.js";
 
 export type GrammarCheck =
   | { ok: true; bytes: Uint8Array }
@@ -93,10 +94,10 @@ const fail = (code: number): GrammarCheck => ({
  * (3) or a refused scalar (7); then a word that is not its own NFC (14); then a trailing '.' (4), a leading '-' (9), an
  * address (6).
  *
- * Code 14 is judged by this engine's NFC (String.prototype.normalize), which matches the chain's Unicode 18.0.0 NFC for
- * every scalar the engine's Unicode assigns. An engine whose Unicode is older than 18.0 can admit a word with a mark
- * new in 18.0 that the chain refuses (the chain refuses it, so nothing is written); the pinned NFC arrives with the
- * fold data (src/names/word-fold.ts).
+ * Code 14 is judged by the SDK's own NFC at the chain's pinned Unicode, 18.0.0 (src/names/nfc.ts, from the vendored
+ * fold.json tables), never the engine's String.prototype.normalize: an engine at another Unicode would admit words the
+ * chain refuses (Node 24, Unicode 17.0, admitted 15 of nfc.json's). A code point the pin doesn't assign is a starter
+ * with no mapping, whatever the engine's Unicode.
  */
 export function checkWord(word: string | Uint8Array): GrammarCheck {
   const b = typeof word === "string" ? utf8Encode(word) : word;
@@ -118,10 +119,8 @@ export function checkWord(word: string | Uint8Array): GrammarCheck {
     wide = true;
     i += s.n;
   }
-  if (wide) {
-    const text = String.fromCodePoint(...cps);
-    if (text.normalize("NFC") !== text) return fail(14);
-  }
+  // NFC at the chain's pinned Unicode (18.0.0), from the vendored tables: never the engine's normalize()
+  if (wide && !isNfcScalars(cps)) return fail(14);
   if (b[b.length - 1] === 0x2e) return fail(4);
   if (b[0] === 0x2d) return fail(9);
   if (

@@ -712,7 +712,10 @@ string that an app places in its route, for example after `#/files/`:
   its reason (`test/names.test.ts`).
   - **Nothing normalizes a name.** It is stored as given; two names that differ only in normalization are two names.
     `checkName` reports `nfc` (whether the name is its own NFC) for an app that wants to warn about look-alikes;
-    `normalizeName` gives the NFC form for an app that offers it. The SDK never applies it.
+    `normalizeName` gives the NFC form for an app that offers it. The SDK never applies it. Both use the SDK's own
+    NFC at the chain's pinned Unicode, 18.0.0 (from the vendored fold.json tables), as the word grammar's code 14
+    does: the SDK never asks the engine's `String.prototype.normalize` anything the chain decides, and a code point
+    the pin doesn't assign stays a starter with no mapping whatever the engine's Unicode.
   - **Showing a name** is the reader's duty, as for any text/1 (docs/design/tags-0.1.md "Showing a stored text"):
     escape it, isolate it, and balance its direction controls in a display-only copy. A name ending in white space or
     holding invisible characters looks like another name: an app that lists names says so where it matters.
@@ -2776,7 +2779,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_NAME_BYTES` | const | The longest name files-name/3 admits, in UTF-8 bytes. |
 | `memoryByteStore` | function | In-memory byte store, least recently used first out (default 32 MiB). |
 | `NAME_PROFILE` | const | The name profile folder and file names are checked against: files-name/3 (UTF-8, byte-exact, case-sensitive). |
-| `normalizeName` | function | The NFC form of a name (String.prototype.normalize). |
+| `normalizeName` | function | The NFC form of a name, at the chain's pinned Unicode (18.0.0; never the engine's normalize(), so every engine gives the same name, and the same key). |
 | `parseLink` | function | Parse a link string from a route: its shape (`~app`, ` |
 | `parseSegment` | function | Decode one segment (wire, display or encodeURIComponent form) to exact bytes. |
 | `positionKey` | function | A position's key: a purpose (`PURPOSES`), the subject it is about and the role within it. |

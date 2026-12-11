@@ -18,6 +18,7 @@
 // (Unicode 18.0.0), and switches on here when the contracts' fold data file is vendored: foldWord becomes that fold,
 // FOLD_RULE becomes "efs/fold/1", and checkStableWord becomes "the word is its own fold" (docs/design/tags-0.1.md §2).
 import type { FoldStep } from "./links.js";
+import { isNfc } from "./nfc.js";
 
 /** The fold's name, for an app that says which fold it applied ("Saved as notes"). */
 export const FOLD_RULE = "efs-sdk/fold/interim-ascii-1";
@@ -88,14 +89,15 @@ const LEADING_MARK = /^\p{M}/u;
  *     forms, ligatures and default-ignorable characters);
  *   - it holds no private-use or unassigned character, and doesn't start with a combining mark (both rules refuse
  *     those).
- * These checks need no tables of our own: they use the engine's Unicode data (Node 24 and current browsers: Unicode
- * 16). Until a version is pinned, two engines can disagree on characters newer than one of them. The planners apply
+ * The NFC check is the SDK's own at the chain's pin, Unicode 18.0.0 (src/names/nfc.ts). The other four still use the
+ * engine's Unicode data (Node 24: Unicode 17.0), so two engines can disagree on characters newer than one of them;
+ * the check is interim and goes when the ruled fold switches on (checkStableWord becomes "its own fold"). The planners apply
  * it to writes that add a statement; reads and links still pass such a word through, and taking a statement back is
  * never refused, so anything written before can be found and cleaned up.
  */
 export function checkStableWord(word: string): StableWordCheck {
   if (asciiOnly(word)) return { ok: true };
-  if (word.normalize("NFC") !== word) return { ok: false, check: "nfc" };
+  if (!isNfc(word)) return { ok: false, check: "nfc" };
   if (word.toLowerCase() !== word) return { ok: false, check: "lowercase" };
   if (CHANGES_UNDER_NFKC_CASEFOLD.test(word)) return { ok: false, check: "nfkc-casefold" };
   if (PRIVATE_OR_UNASSIGNED.test(word)) return { ok: false, check: "unassigned-or-private" };

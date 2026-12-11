@@ -342,7 +342,7 @@ describe("the realm part of a route", () => {
 });
 
 describe("@efs/sdk/links has no runtime dependencies", () => {
-  it("its runtime import graph is ten local files (string code and the generated constants) and nothing else", async () => {
+  it("its runtime import graph is twelve local files (string code, the generated constants and the pinned NFC tables) and nothing else", async () => {
     const { readFileSync } = await import("node:fs");
     const { dirname, join, relative } = await import("node:path");
     const src = join(import.meta.dirname, "../src");
@@ -365,10 +365,12 @@ describe("@efs/sdk/links has no runtime dependencies", () => {
       "core/errors.ts",
       "core/platform.ts",
       "generated/constants.ts",
+      "generated/nfc.ts",
       "links/index.ts",
       "names/fold.ts",
       "names/links.ts",
       "names/name.ts",
+      "names/nfc.ts",
       "names/segment.ts",
       "names/shape.ts",
       "names/word.ts",

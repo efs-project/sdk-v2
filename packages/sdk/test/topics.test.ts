@@ -145,23 +145,18 @@ describe("the refused tables (the raw-text release, contracts 06c8d97)", () => {
     ] as const)
       expect(checkText(t), JSON.stringify(t)).toMatchObject({ ok: false, code });
   });
-  it("a word that is not its own NFC is code 14 (nfc.json), but for words with a mark this engine's Unicode lacks", () => {
-    const unknownToEngine = /\p{Cn}/u;
+  it("a word that is not its own NFC under the pinned Unicode 18.0.0 is code 14, every one (nfc.json)", () => {
+    // The SDK's NFC is built from fold.json's tables, never the engine's normalize(): an engine at Unicode 17 (Node 24)
+    // can't see the 15 notNfc words whose marks are new in 18.0, and admitted them before.
     for (const h of nfc.nfc) {
       const r = checkWord(bytes(h));
       expect(r.ok ? 0 : r.code, h).not.toBe(14);
     }
-    const gaps: string[] = [];
-    for (const h of nfc.notNfc) {
+    const admitted = nfc.notNfc.filter((h) => {
       const r = checkWord(bytes(h));
-      if (r.ok || r.code !== 14) {
-        // the engine's NFC can't see a mark it doesn't assign: the chain refuses the word, the SDK admits it
-        expect(unknownToEngine.test(new TextDecoder().decode(bytes(h))), h).toBe(true);
-        gaps.push(h);
-      }
-    }
-    // Node 24 is Unicode 17.0: 15 words; an engine at 18.0 has none
-    expect(gaps.length).toBeLessThanOrEqual(15);
+      return r.ok || r.code !== 14;
+    });
+    expect(admitted).toEqual([]);
   });
 });
 

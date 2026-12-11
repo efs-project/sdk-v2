@@ -197,8 +197,9 @@
     So `café`, `kırmızı`, `日本語` and `🚗` are written, and `École`, `Ｔesla`, `ﬁle`, `straße` and `οδος` are refused.
     Every non-ASCII vector of the fold evaluation is a test: the guard admits exactly when both rules give the input
     back. Taking a statement back (planUntag, `remove: true`) is never refused, and reads and links still pass such a
-    word through, so anything written before can be found and cleaned up. It uses the engine's Unicode data (Node 24
-    and current browsers: Unicode 16), so until a version is pinned two engines can disagree on very new characters.
+    word through, so anything written before can be found and cleaned up. Its NFC check is the SDK's own at the pin
+    (Unicode 18.0.0, `src/names/nfc.ts`); its other checks use the engine's Unicode data (Node 24: Unicode 17.0), so
+    two engines can disagree on very new characters until the ruled fold replaces it.
   - **It never contradicts the ruling.** Both candidates give the same word for every ASCII input: every all-ASCII
     vector of the evaluation is a test (`test/fold.test.ts`). With the guard, every word written now is one both
     rules give back as it is. So the word's text the interim writes is the text under either rule, and the ruled rule
@@ -223,10 +224,12 @@
     changes, every control, format, invisible, private-use, surrogate and noncharacter code point, and every assigned
     code point that is not a letter, mark, number or emoji (93 listed ones apart). An unassigned code point is admitted
     (ruled 2026-12-10). So `École` and `straße` are refused (the fold changes `É` and `ß`); `école` is a word;
-  - its own NFC (code 14, contracts 06c8d97): judged by the engine's NFC, which equals the chain's Unicode 18.0 NFC
-    for every scalar the engine assigns (all of `test/vectors/nfc.json` but 15 words with a mark new in 18.0, which
-    Node 24's Unicode 17 does not know: the SDK admits those and the chain refuses them, so nothing is written). The
-    pinned NFC arrives with the fold data (`src/names/word-fold.ts`);
+  - its own NFC (code 14, contracts 06c8d97) at the chain's pinned Unicode, 18.0.0: judged by the SDK's own textbook
+    NFC (UAX #15, `src/names/nfc.ts`, a port of contracts `tools/unicode/nfc-reference.mjs`) over the vendored
+    fold.json `decomposition`, `ccc` and `composition` tables, never the engine's `String.prototype.normalize`
+    (Node 24's Unicode 17 admitted 15 words of `test/vectors/nfc.json` with a mark new in 18.0). Every word of
+    nfc.json is a test. A code point the pin doesn't assign is a starter with no mapping, whatever the engine's
+    Unicode;
   - not ending with `.` (code 4: `.`, `..`, `inc.`; a chat app trims a full stop after a pasted link);
   - not starting with `-` (code 9: `-word` stays free to mean "not" in link syntax; a `-` elsewhere is fine);
   - not `0x` followed by 40 hex digits (code 6: so no word page can shadow a home). Code 5 (once a leading `~`) is

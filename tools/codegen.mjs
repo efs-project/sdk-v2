@@ -844,6 +844,98 @@ const files = {};
   files["gas.ts"] = src;
 }
 
+// ---- NFC at the chain's pinned Unicode (release.json constants.topics.nfc.unicode; test/vectors/fold.json
+// decomposition, ccc, composition). The SDK never asks the engine's String.prototype.normalize anything the chain
+// decides: an engine at another Unicode version answers differently (Node 24 is 17.0; the pin is 18.0.0). Written as
+// three short strings (base 36, deltas) that src/names/nfc.ts decodes once, on first use; decoded here again and
+// compared with fold.json, so a bad encoding fails codegen.
+{
+  const fold = json("test/vectors/fold.json");
+  const pin = json("release/release.json").constants?.topics?.nfc?.unicode;
+  const vec = json("test/vectors/nfc.json").unicode;
+  if (typeof pin !== "string" || fold.unicode !== pin || vec !== pin)
+    throw new Error(
+      `codegen: the NFC pin differs (release.json ${pin}, fold.json ${fold.unicode}, nfc.json ${vec})`,
+    );
+  const b36 = (n) => (n < 0 ? `-${(-n).toString(36)}` : n.toString(36));
+  const un36 = (t) => Number.parseInt(t, 36);
+  const isScalar = (c) =>
+    Number.isInteger(c) && c >= 0 && c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff);
+  // decomposition: per row, the key's delta from the row before, then each scalar of the mapping less the key
+  let last = 0;
+  const dec = fold.decomposition
+    .map(([k, to]) => {
+      if (!isScalar(k) || k <= last || !Array.isArray(to) || to.length === 0 || !to.every(isScalar))
+        throw new Error("codegen: fold.json decomposition is not sorted [scalar, [scalars]] rows");
+      const row = [b36(k - last), ...to.map((x) => b36(x - k))].join(",");
+      last = k;
+      return row;
+    })
+    .join(";");
+  // ccc: per row, lo less the hi before, hi less lo, the class
+  last = 0;
+  const ccc = fold.ccc
+    .map(([lo, hi, k]) => {
+      if (lo < last || (last > 0 && lo === last) || hi < lo || !(k >= 1 && k <= 254))
+        throw new Error("codegen: fold.json ccc is not sorted, disjoint [lo, hi, class] rows");
+      const row = [b36(lo - last), b36(hi - lo), b36(k)].join(",");
+      last = hi;
+      return row;
+    })
+    .join(";");
+  // composition: per row, first less the first before, second, the composite less first
+  last = 0;
+  const comp = fold.composition
+    .map(([a, b, x]) => {
+      if (a < last || ![a, b, x].every(isScalar))
+        throw new Error(
+          "codegen: fold.json composition is not sorted [first, second, composite] rows",
+        );
+      const row = [b36(a - last), b36(b), b36(x - a)].join(",");
+      last = a;
+      return row;
+    })
+    .join(";");
+  // decode, as nfc.ts does, and compare
+  const rows = (t) => t.split(";").map((r) => r.split(",").map(un36));
+  let k = 0;
+  const backDec = rows(dec).map(([d, ...to]) => {
+    k += d;
+    return [k, to.map((x) => x + k)];
+  });
+  let h = 0;
+  const backCcc = rows(ccc).map(([d, span, c]) => {
+    const lo = h + d;
+    h = lo + span;
+    return [lo, h, c];
+  });
+  let a = 0;
+  const backComp = rows(comp).map(([d, b, x]) => {
+    a += d;
+    return [a, b, a + x];
+  });
+  for (const [name, back, want] of [
+    ["decomposition", backDec, fold.decomposition],
+    ["ccc", backCcc, fold.ccc],
+    ["composition", backComp, fold.composition],
+  ])
+    if (JSON.stringify(back) !== JSON.stringify(want))
+      throw new Error(`codegen: the packed NFC ${name} does not decode to fold.json's`);
+  let src = header(["release/release.json", "test/vectors/fold.json", "test/vectors/nfc.json"]);
+  src += `/** The Unicode version the chain pins for NFC (release.json constants.topics.nfc.unicode). */\n`;
+  src += `export const NFC_UNICODE = ${JSON.stringify(pin)};\n\n`;
+  src +=
+    "/** fold.json decomposition (canonical, fully expanded; no Hangul rows), packed: rows split by ';', fields by ','; base 36; per row the scalar's delta from the row before, then each mapped scalar less the scalar. */\n";
+  src += `export const NFC_DECOMPOSITION = ${JSON.stringify(dec)};\n\n`;
+  src +=
+    "/** fold.json ccc (non-zero classes only), packed as above: per row lo less the hi before, hi less lo, the class. */\n";
+  src += `export const NFC_CCC = ${JSON.stringify(ccc)};\n\n`;
+  src +=
+    "/** fold.json composition (primary composites; no Hangul rows), packed as above: per row first less the first before, second, the composite less first. */\n";
+  src += `export const NFC_COMPOSITION = ${JSON.stringify(comp)};\n`;
+  files["nfc.ts"] = src;
+}
+
 // ---- Protocol inputs provenance (what this SDK build was generated from)
 {
   let src = header([]);

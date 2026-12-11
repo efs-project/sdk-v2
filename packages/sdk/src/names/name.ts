@@ -6,6 +6,7 @@
 // that is not. Vectors: test/vectors/names.json.
 import { utf8Encode } from "../core/platform.js";
 import { FILE_NAMES, TEXT_REFUSED } from "../generated/constants.js";
+import { isNfcScalars, toNfc } from "./nfc.js";
 import { inRanges } from "./word.js";
 
 /** The name profile folder and file names are checked against: files-name/3 (UTF-8, byte-exact, case-sensitive). */
@@ -105,7 +106,8 @@ function scalarAt(bytes: Uint8Array, i: number): { cp: number; w: number } | nul
 /**
  * Check a name against files-name/3. Strings are encoded as given: the SDK never re-normalizes a caller's text
  * here, so the result is exactly what the contract would decide, and `rule` is the chain's first failed check
- * (NameRule). `nfc` on a valid name says whether it is its own NFC: informative only, never a refusal.
+ * (NameRule). `nfc` on a valid name says whether it is its own NFC at the pinned Unicode (18.0.0): informative only,
+ * never a refusal.
  */
 export function checkName(input: NameInput, profile: string = NAME_PROFILE): NameCheck {
   if (profile !== NAME_PROFILE) return { status: "UNSUPPORTED_BY_PROFILE", profile };
@@ -131,14 +133,15 @@ export function checkName(input: NameInput, profile: string = NAME_PROFILE): Nam
     i += s.w;
   }
   const text = String.fromCodePoint(...scalars);
-  return { status: "VALID", bytes, text, nfc: text.normalize("NFC") === text };
+  return { status: "VALID", bytes, text, nfc: isNfcScalars(scalars) };
 }
 
 /**
- * The NFC form of a name (String.prototype.normalize). Nothing in the SDK calls it: a name is written exactly as the
- * caller gives it, and two names that differ only in normalization are two different names on chain. For an app that
- * chooses to offer the NFC form (when checkName says `nfc: false`).
+ * The NFC form of a name, at the chain's pinned Unicode (18.0.0; never the engine's normalize(), so every engine gives
+ * the same name, and the same key). Nothing in the SDK calls it: a name is written exactly as the caller gives it,
+ * and two names that differ only in normalization are two different names on chain. For an app that chooses to
+ * offer the NFC form (when checkName says `nfc: false`).
  */
 export function normalizeName(text: string): string {
-  return text.normalize("NFC");
+  return toNfc(text);
 }
