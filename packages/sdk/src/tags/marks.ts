@@ -42,7 +42,7 @@ import {
 } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { FILES, PURPOSES } from "../generated/constants.js";
+import { PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -51,6 +51,7 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
+import { isMarkOf } from "./markOf.js";
 import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
@@ -423,14 +424,8 @@ async function plan(
   });
   // A yes is the author's mark of this child only when it points at the child's record (§5.2: the reader hides any
   // other yes). One that doesn't is not a mark: the writer binds it again, at its own revision (PM ruling, 2026-12-10).
-  const marks = (k: number): boolean => {
-    const a = seen.heads.get(k) as Head;
-    return (
-      headState(a.state) === "BOUND" &&
-      a.targetKind === FILES.targetKind.RECORD &&
-      a.target === (levels[k]?.child as string)
-    );
-  };
+  const marks = (k: number): boolean =>
+    isMarkOf(seen.heads.get(k) as Head, levels[k]?.child as Hex);
 
   // ---- the statements
   const statements: { k: number; action: ActionData; after: number | null }[] = [];

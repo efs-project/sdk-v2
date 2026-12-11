@@ -44,9 +44,9 @@ import {
   writtenTerm,
 } from "../files/guardheads.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
-import { FILES } from "../generated/constants.js";
 import { bindingKey, positionKey } from "../protocol/keys.js";
 import { headConsistent, headState } from "../protocol/status.js";
+import { isMarkOf } from "./markOf.js";
 import { type FolderMarkReview, markAction, markRow } from "./marks.js";
 import { ROOT_PLACE, SUBFOLDER } from "./subfolders.js";
 import { pathIds, type TopicId, type TopicTypes } from "./topics.js";
@@ -132,7 +132,6 @@ export interface WalkReview {
   unguarded: readonly WalkLevelRef[];
 }
 
-const TARGET_RECORD = FILES.targetKind.RECORD;
 const refOf = (l: WalkLevel): WalkLevelRef => ({ words: l.words, id: l.child });
 
 /**
@@ -164,13 +163,8 @@ export function walkVerdict(level: Pick<WalkLevel, "child">, h: FolderMarkHead):
   const st = headState(h.state);
   if (st === "UNRECOGNIZED") throw new EfsFault("INVARIANT", "a walk on a head of unknown state");
   if (st === "MASKED") return "HIDDEN";
-  if (
-    st === "BOUND" &&
-    Number(h.targetKind) === TARGET_RECORD &&
-    lower(h.target) === lower(level.child)
-  )
-    return "YES";
-  return "MARK";
+  // One rule for a folder mark (markOf.ts): a yes that points at the child's record. Any other yes is re-bound.
+  return isMarkOf(h, level.child) ? "YES" : "MARK";
 }
 
 const numberOf = (h: FolderMarkHead): number | null => {
