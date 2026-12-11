@@ -26,10 +26,16 @@ import {
   reservedHeads,
 } from "../src/actions/prior.ts";
 import { noticeKey, partUnguarded, sizePieces, withPrior } from "../src/actions/sequence.ts";
-import { gasPlanFor, type PlannedAction, reservePriorHeads } from "../src/actions/split.ts";
+import {
+  gasPlanFor,
+  type PlannedAction,
+  reservePriorHeads,
+  splitPublications,
+} from "../src/actions/split.ts";
 import type { ActionData } from "../src/actions/types.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import type { ChainFacts, DeploymentInfo } from "../src/deployment/manifest.ts";
+import { partReadsOf } from "../src/files/guardheads.ts";
 import { GAS_PLANNING } from "../src/generated/gas.ts";
 import { positionKey } from "../src/protocol/keys.ts";
 import { markAction, notThisAction, unmarkAction } from "../src/tags/marks.ts";
@@ -448,6 +454,40 @@ describe("reservePriorHeads: a planner prices the heads its later parts add", ()
     const added = priorGas(plan.model.guard, [], 0, reservedHeads([], 2));
     expect(once[2]?.gas).toBe(1_000 + Math.ceil(added));
     expect(reservePriorHeads(once, o as never)).toEqual(once);
+  });
+});
+
+describe("PlannedAction.reads through the split and the stand-ins", () => {
+  const plan = gasPlanFor(dep(chainFacts("osaka", "prague")));
+  if (!plan.ok) throw new Error("no model");
+  it("splitPublications and reservePriorHeads keep each action's reads; a part carries those of its actions, each once", () => {
+    const r1 = { principal: me, position: w(0x701), expected: w(0x801), term: "oneWord" as const };
+    const r2 = { principal: me, position: w(0x702), expected: w(0x802), term: "oneWord" as const };
+    const reads = [[], [r1], [], [r2, r1]];
+    const acts = reads.map(
+      (r) =>
+        ({
+          action: entry(4),
+          body: "0x",
+          bindRow: "bindHeadFresh",
+          ...(r.length ? { reads: r } : {}),
+        }) as unknown as PlannedAction,
+    );
+    const o = {
+      model: plan.model,
+      limits: { ...GAS_PLANNING.limits, maxActionsPerPublication: 2, maxBodyBytes: 8192 },
+      txGasCap: 16_000_000n,
+    };
+    const split = splitPublications(acts, o);
+    if (!split.ok) throw new Error(JSON.stringify(split));
+    const positions = (parts: readonly { actions: readonly PlannedAction[] }[]) =>
+      parts.map((x) => partReadsOf(x.actions).map((h) => h.position));
+    expect(positions(split.parts)).toEqual([[w(0x701)], [w(0x702), w(0x701)]]);
+    const priced = reservePriorHeads(split.parts, o as never);
+    expect(positions(priced)).toEqual([[w(0x701)], [w(0x702), w(0x701)]]);
+    expect(priced.flatMap((x) => x.actions.map((a) => a.reads))).toEqual(
+      reads.map((r) => (r.length ? r : undefined)),
+    );
   });
 });
 
