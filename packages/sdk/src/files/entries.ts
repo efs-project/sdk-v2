@@ -19,12 +19,14 @@
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { GuardHead, GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
+import type { PlaceLink } from "../actions/prior.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  reservePriorHeads,
   type SplitOptions,
   type SplitPart,
   splitPublications,
@@ -83,6 +85,7 @@ import {
   type WalkState,
   walkAt,
   walkLevelAt,
+  walkLinks,
   walkMarkEffect,
   walkRegisterEffect,
   walkReview,
@@ -930,10 +933,12 @@ async function toParts<R extends FolderReviewBase>(
     for (const a of u.actions) owner.set(a, i);
   });
   const splitOpts = splitOptsOf(d, gas);
+  const links = walkLinks(walk);
   const first = splitWalkFirst(
     walkUnits.flatMap((u) => u.actions),
     units.flatMap((u) => u.actions),
     splitOpts,
+    links,
   );
   if (!first.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: first.reason };
   // The levels the walk relied on without a statement: each part that places data carries those its own entries rely
@@ -945,7 +950,7 @@ async function toParts<R extends FolderReviewBase>(
     const unit = all[u] as Unit;
     all[u] = { ...unit, actions: unit.actions.map((a) => (a === old ? next : a)) };
   };
-  const split = withOwnDecisions(first.parts, walk, swap, splitOpts);
+  const split = withOwnDecisions(first.parts, walk, swap, splitOpts, links);
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -996,6 +1001,7 @@ async function toParts<R extends FolderReviewBase>(
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
       ...batchGasOf(part),
+      ...(i === 0 && links.length ? { levels: links } : {}),
     };
   });
   return {
@@ -1048,6 +1054,7 @@ function withOwnDecisions(
   walk: Walk,
   swap: (old: PlannedAction, next: PlannedAction) => void,
   o: SplitOptions,
+  links: readonly PlaceLink[],
 ): { ok: true; parts: SplitPart[]; unguarded: WalkLevelRef[] } | { ok: false; reason: Reason } {
   if (walk.decisions.length === 0) return { ok: true, parts: [...parts], unguarded: [] };
   const room = readSetRoom(o.limits);
@@ -1100,7 +1107,12 @@ function withOwnDecisions(
   }
   if (carried.size !== decisionAt.size)
     throw new EfsFault("INVARIANT", "a walk's decision heads with no entry to ride on");
-  return { ok: true, parts: out, unguarded: unguardedAt(walk, dropped) };
+  // a part priced again on its own sees no earlier part: the stand-in heads are priced over the whole save again
+  return {
+    ok: true,
+    parts: reservePriorHeads(out, o, links),
+    unguarded: unguardedAt(walk, dropped),
+  };
 }
 
 /** Pin, read and plan on one endpoint, at one basis. */

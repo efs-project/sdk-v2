@@ -97,6 +97,7 @@ import {
   type WalkState,
   walkAt,
   walkLevelAt,
+  walkLinks,
   walkMarkEffect,
   walkRegisterEffect,
   walkReview,
@@ -867,11 +868,13 @@ async function plan(
     }
   }
   const walking = walk.actions.length > 0;
+  const links = walkLinks(walk);
   const splitOf = (list: readonly PlannedAction[]) =>
     splitWalkFirst(
       walking ? [...registration, ...walk.actions] : [],
       walking ? withRecords(list) : [...registration, ...withRecords(list)],
       splitOpts,
+      links,
     );
   let split = splitOf(data);
   if (bare && split.ok && split.parts.length > 1) {
@@ -969,6 +972,7 @@ async function plan(
       ...(heads.length ? { guard: heads } : {}),
       // The planner's own pricing (rows and per-level terms) is what an atomic batch is packed by.
       ...batchGasOf(part),
+      ...(k === 0 && links.length ? { levels: links } : {}),
       // Registration first, then the statements: the order the actions already have.
       ...(regCount === 0 || part.actions.slice(0, regCount).every((a) => regSet.has(a))
         ? { units }

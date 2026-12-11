@@ -45,8 +45,6 @@ export interface Reason {
    * (`part`, 0-based), the mark (`parent` shows `child`; `position`), the head that part wrote (`revision`) and the
    * head read now (`found`: its state and revision).
    */
-  /** Set on UNGUARDED_HEADS: the positions of the heads left out of the part's guard. */
-  unguarded?: readonly Hex[];
   prior?: {
     index: number;
     part: number;
@@ -56,6 +54,13 @@ export interface Reason {
     revision: bigint;
     found: { state: number; revision: bigint };
   };
+  /**
+   * Set on UNGUARDED_HEADS. For a part sent with heads it relies on left out of its guard: which part (`index`,
+   * 0-based), its attempt (`planId`) and the heads' positions, each read just before the send. With `off`: once per
+   * save, this writer adds no read-set heads on this chain (its guard is off, or the chain has none); the earlier
+   * parts' marks are read before each send, and no positions are named.
+   */
+  unguarded?: { index?: number; planId?: Hex; positions: readonly Hex[]; off?: true };
   /**
    * Set on CHAIN_STALLED: the chain's latest block, its timestamp, and how long ago that was by this device's clock
    * (seconds).
@@ -167,19 +172,24 @@ export type ReasonCode =
    */
   | "RESPLIT"
   /**
-   * A folder mark an earlier part of this save wrote, and this part relies on, is not what that part wrote any more
-   * (released or changed since, e.g. by a tidy-up on another device): this part was not sent (`prior` names the earlier
+   * A folder mark an earlier part of this save wrote, and this part relies on, no longer shows its folder (released or
+   * hidden since, e.g. by a tidy-up on another device): this part was not sent (`prior` names the earlier
    * part and the place). The save stops there (PARTIAL; the earlier parts stay saved): plan the save again, and it
    * marks the folders again. Say "A folder this save needs changed since it started. Review it again?".
    */
   | "PRIOR_PART_MOVED"
   /**
-   * A notice (not a refusal): a part of a save was sent with heads it relies on read just before its send but left out
-   * of its guard (`unguarded`: their positions), for room in its read set, for another principal's grid, or because it
-   * alone was over the cap with them. A change there between that read and admission is not refused.
+   * A notice (not a refusal), told once a part is submitted: it was sent with heads it relies on read just before its
+   * send but left out of its guard (`unguarded`: the part, the attempt, the positions), for room in its read set, for
+   * another principal's grid, or because it alone was over the cap with them. A change there between that read and
+   * admission is not refused. With `unguarded.off`, once per save: this writer adds no read-set heads on this chain.
    */
   | "UNGUARDED_HEADS"
-  /** The ledger refuses the plan as it stands (see `revert`); plan again from fresh state. */
+  /**
+   * The ledger refuses the plan as it stands (see `revert`); or, before a part of a save is sent, a head its planner
+   * decided on that is left out of its guard (read at the send instead) is not the head it was planned on (no
+   * `revert`; the detail names the positions). Plan again from fresh state.
+   */
   | "STALE"
   /** The wallet is on another chain or account than the plan (see `wallet`). Nothing was sent. */
   | "WALLET_MISMATCH"

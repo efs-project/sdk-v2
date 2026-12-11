@@ -21,6 +21,7 @@
 // is a library that, given (author, path ids), reads the same heads with LedgerViews.heads and returns the same marks.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { GuardHead } from "../actions/guard.js";
+import type { PlaceLink } from "../actions/prior.js";
 import {
   type PlannedAction,
   reservePriorHeads,
@@ -456,6 +457,7 @@ export function splitWalkFirst(
   walkActions: readonly PlannedAction[],
   dataActions: readonly PlannedAction[],
   o: SplitOptions,
+  levels: readonly PlaceLink[] = [],
 ): { ok: true; parts: SplitPart[]; walkParts: number } | { ok: false; reason: Reason } {
   const all = splitPublications([...walkActions, ...dataActions], o);
   if (!all.ok) return { ok: false, reason: all.reason };
@@ -469,10 +471,17 @@ export function splitWalkFirst(
   // the data's parts rely on the walk's marks: price the heads they add at their send over the whole save
   return {
     ok: true,
-    parts: reservePriorHeads([...w.parts, ...rest.parts], o),
+    parts: reservePriorHeads([...w.parts, ...rest.parts], o, levels),
     walkParts: w.parts.length,
   };
 }
+
+/**
+ * The links of a walk's levels (a place and the place above it): carried on a save's first part (SequencePart.levels),
+ * so a part's send climbs past a level that stood before the save to the marks earlier parts wrote above it.
+ */
+export const walkLinks = (w: { levels: readonly { parent: Hex; child: Hex }[] }): PlaceLink[] =>
+  w.levels.map((l) => ({ parent: lower(l.parent) as Hex, child: lower(l.child) as Hex }));
 
 /** A walk mark's effect: the folder shown, for the part that carries it (stage "folders"). */
 export const walkMarkEffect = (

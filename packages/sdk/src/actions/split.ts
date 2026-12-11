@@ -43,7 +43,7 @@ import {
   guardOver,
   type PartGuardHead,
 } from "./guard.js";
-import { priorGas, priorMarks, reservedHeads } from "./prior.js";
+import { type PlaceLink, priorGas, priorMarks, reservedHeads } from "./prior.js";
 import type { ActionData } from "./types.js";
 
 /** The per-level terms a first TAG statement pays at each proper ancestor of its topic (tagLists). */
@@ -515,7 +515,11 @@ export function batchGasOf(p: SplitPart): { gas: number; total?: number; priorHe
  * stand-ins with the heads it reads. Idempotent: a second pass over the same parts (splitWalkFirst's whole save)
  * replaces the first's.
  */
-export function reservePriorHeads(parts: SplitPart[], o: SplitOptions): SplitPart[] {
+export function reservePriorHeads(
+  parts: SplitPart[],
+  o: SplitOptions,
+  levels: readonly PlaceLink[] = [],
+): SplitPart[] {
   const m = o.model;
   const terms = m.guard;
   const room = Math.min(
@@ -532,7 +536,7 @@ export function reservePriorHeads(parts: SplitPart[], o: SplitOptions): SplitPar
       delete out.priorHeads;
     }
     if (!terms) return out;
-    const { guarded } = priorMarks(bare, i, { assumeCommitted: true });
+    const { guarded } = priorMarks(bare, i, { assumeCommitted: true, levels });
     if (guarded.length === 0) return out;
     const own: PartGuardHead[] = guardHeadsOf(p.actions).map((h) => ({ ...h, action: 0 }));
     const writes = new Set(
@@ -543,7 +547,7 @@ export function reservePriorHeads(parts: SplitPart[], o: SplitOptions): SplitPar
     const gas = Math.ceil(priorGas(terms, own, 0, [...own, ...reservedHeads(own, n)]));
     const total =
       out.total !== undefined
-        ? Math.ceil(priorGas(m.total?.guard ?? terms, own, 0, [...own, ...reservedHeads(own, n)]))
+        ? Math.ceil(priorGas((m.total ?? m).guard, own, 0, [...own, ...reservedHeads(own, n)]))
         : 0;
     out.gas += gas;
     if (out.total !== undefined) out.total += total;

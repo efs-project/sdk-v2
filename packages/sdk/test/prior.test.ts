@@ -21,10 +21,11 @@ import {
   priorGas,
   priorGuard,
   priorMarks,
+  priorRoom,
   priorStands,
   reservedHeads,
 } from "../src/actions/prior.ts";
-import { withPrior } from "../src/actions/sequence.ts";
+import { noticeKey, partUnguarded, sizePieces, withPrior } from "../src/actions/sequence.ts";
 import { gasPlanFor, type PlannedAction, reservePriorHeads } from "../src/actions/split.ts";
 import type { ActionData } from "../src/actions/types.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
@@ -116,6 +117,26 @@ describe("priorMarks: what a part relies on", () => {
     expect(two.guarded.map((m) => m.position).sort()).toEqual([pos(2, 3), pos(9, 10)].sort());
   });
 
+  it("a level that stood before the save is climbed by the save's links: the mark above the gap is relied on", () => {
+    // part 1 marks root(1) → 2; 2 → 3 stood before the save; part 2 marks 3 → 4; the data is at 4
+    const g1 = part([markAction(w(1), w(2), 0n, 0)]);
+    const g2 = part([markAction(w(3), w(4), 0n, 0)]);
+    const gap = [g1, g2];
+    const data = part([entry(4)], false);
+    // without the links the climb stops at 3, and root → 2 is neither read nor guarded
+    expect(priorMarks([...gap, data], 2).all.map((m) => m.position)).toEqual([pos(3, 4)]);
+    const links = [
+      { parent: w(1), child: w(2) },
+      { parent: w(2), child: w(3) },
+      { parent: w(3), child: w(4) },
+    ];
+    const withLinks = priorMarks([{ ...g1, levels: links }, g2, data], 2);
+    expect(withLinks.all.map((m) => m.position)).toEqual([pos(3, 4), pos(1, 2)]);
+    expect(withLinks.guarded.map((m) => m.position)).toEqual([pos(3, 4), pos(1, 2)]);
+    // the same from a planner's links (reservePriorHeads)
+    expect(priorMarks([...gap, data], 2, { levels: links }).guarded).toHaveLength(2);
+  });
+
   it("none for uncommitted earlier parts, or for marks taken back or written here", () => {
     // an earlier part not committed is not relied on (unless a planner prices them all as landed)
     expect(priorMarks([part(head0, false), part([entry(3)], false)], 1).all).toEqual([]);
@@ -204,94 +225,104 @@ const head = (k: number, term: PartGuardHead["term"], principal: Hex = me): Part
   action: 0,
 });
 
-describe("priorDecision: what the part is sent with", () => {
+describe("priorRoom: the read set shared out before anything is read", () => {
   const two = [mk(1, 1), mk(2, 0)];
-  const read = [at(1), at(2)];
-  it("refused, naming the mark, when one no longer shows its folder", () => {
-    const x = priorDecision({
-      me,
-      all: two,
-      guarded: two,
-      heads: [at(1), { ...at(2), state: 3 }],
-      own: [],
-      room: 128,
-      on: true,
-    });
-    expect(x).toEqual({ ok: false, moved: two[1], head: { ...at(2), state: 3 } });
-  });
-
-  it("guarded: the earlier parts' marks after the part's own heads, as read", () => {
-    const own = [head(1, "written"), head(2, "oneWord")];
-    const x = priorDecision({ me, all: two, guarded: two, heads: read, own, room: 128, on: true });
-    expect(x).toEqual({
-      ok: true,
-      guard: [...own, ...priorGuard(me, two, read)],
-      prior: priorGuard(me, two, read),
-      dropped: [],
-      unguarded: [],
-    });
-  });
-
-  it("not guarding, or another principal's grid: the read is the check, and what it could not guard is named", () => {
-    const off = priorDecision({
-      me,
-      all: two,
-      guarded: two,
-      heads: read,
-      own: [],
-      room: 128,
-      on: false,
-    });
-    expect(off).toMatchObject({
-      ok: true,
-      guard: [],
-      prior: [],
-      unguarded: two.map((m) => m.position),
-    });
-    const other = [head(1, "written", w(0xb2))];
-    const theirs = priorDecision({
-      me,
-      all: two,
-      guarded: two,
-      heads: read,
-      own: other,
-      room: 128,
-      on: true,
-    });
-    expect(theirs).toMatchObject({
-      ok: true,
-      guard: other,
-      prior: [],
-      unguarded: two.map((m) => m.position),
-    });
-  });
-
-  it("room: the earlier parts' marks before the part's decision heads; with none left, named unguarded", () => {
+  it("room: the part's writes, then the earlier parts' marks, then its decision heads (nearest the data kept)", () => {
     const own = [head(1, "written"), head(2, "oneWord"), head(3, "twoWords")];
     // room 4: the write, both marks, and the decision head nearest the data (last)
-    const some = priorDecision({ me, all: two, guarded: two, heads: read, own, room: 4, on: true });
-    expect(some).toMatchObject({ ok: true, dropped: [w(0x502)], unguarded: [] });
-    if (!some.ok) throw new Error("refused");
-    expect(some.guard.map((h) => h.position)).toEqual([w(0x501), w(0x503), w(0x901), w(0x902)]);
+    const some = priorRoom({ me, guarded: two, own, room: 4, on: true });
+    expect(some).toEqual({ kept: two, dropped: [head(2, "oneWord")], unguarded: [], off: false });
     // room 2: the write and one mark; every decision head and the other mark left out
-    const none = priorDecision({ me, all: two, guarded: two, heads: read, own, room: 2, on: true });
-    expect(none).toMatchObject({
-      ok: true,
-      prior: priorGuard(me, [mk(1, 1)], [at(1)]),
-      dropped: [w(0x502), w(0x503)],
+    const none = priorRoom({ me, guarded: two, own, room: 2, on: true });
+    expect(none).toEqual({
+      kept: [mk(1, 1)],
+      dropped: [head(2, "oneWord"), head(3, "twoWords")],
       unguarded: [w(0x902)],
+      off: false,
     });
     // a position the part already guards is not named twice
-    const dup = priorDecision({
+    const dup = priorRoom({
       me,
-      all: two,
       guarded: two,
-      heads: read,
       own: [{ ...head(9, "twoWords"), position: w(0x901) }],
       room: 128,
       on: true,
     });
-    expect(dup).toMatchObject({ prior: priorGuard(me, [mk(2, 0)], [at(2)]), unguarded: [] });
+    expect(dup).toMatchObject({ kept: [mk(2, 0)], unguarded: [] });
+  });
+
+  it("not guarding: nothing added, the marks named and `off`; another principal's grid: named, not `off`", () => {
+    expect(priorRoom({ me, guarded: two, own: [], room: 128, on: false })).toEqual({
+      kept: [],
+      dropped: [],
+      unguarded: two.map((m) => m.position),
+      off: true,
+    });
+    const other = [head(1, "written", w(0xb2))];
+    expect(priorRoom({ me, guarded: two, own: other, room: 128, on: true })).toEqual({
+      kept: [],
+      dropped: [],
+      unguarded: two.map((m) => m.position),
+      off: false,
+    });
+  });
+});
+
+describe("priorDecision: what the part is sent with, from the reads at its send", () => {
+  const two = [mk(1, 1), mk(2, 0)];
+  const read = [at(1), at(2)];
+  const own = [head(1, "written"), head(2, "oneWord"), head(3, "twoWords")];
+  it("refused, naming the mark, when one no longer shows its folder", () => {
+    const room = priorRoom({ me, guarded: two, own: [], room: 128, on: true });
+    const x = priorDecision({
+      me,
+      all: two,
+      heads: [at(1), { ...at(2), state: 3 }],
+      own: [],
+      room,
+      snapshots: [],
+    });
+    expect(x).toEqual({ ok: false, moved: two[1], head: { ...at(2), state: 3 } });
+  });
+
+  it("a decision head left out of the guard is read: refused (stale) when it is not the head planned on", () => {
+    const room = priorRoom({ me, guarded: two, own, room: 2, on: true });
+    const planned = room.dropped.map((h) => h.expected);
+    const moved = priorDecision({
+      me,
+      all: two,
+      heads: read,
+      own,
+      room,
+      snapshots: [planned[0] as Hex, w(0xdead)],
+    });
+    expect(moved).toEqual({ ok: false, stale: [w(0x503)] });
+    const stands = priorDecision({ me, all: two, heads: read, own, room, snapshots: planned });
+    expect(stands).toMatchObject({
+      ok: true,
+      dropped: [w(0x502), w(0x503)],
+      unguarded: [w(0x902)],
+    });
+  });
+
+  it("guarded: the kept marks after the part's own heads (less those left out), as read", () => {
+    const room = priorRoom({ me, guarded: two, own, room: 4, on: true });
+    const x = priorDecision({
+      me,
+      all: two,
+      heads: read,
+      own,
+      room,
+      snapshots: room.dropped.map((h) => h.expected),
+    });
+    expect(x).toEqual({
+      ok: true,
+      guard: [head(1, "written"), head(3, "twoWords"), ...priorGuard(me, two, read)],
+      prior: priorGuard(me, two, read),
+      dropped: [w(0x502)],
+      unguarded: [],
+      off: false,
+    });
   });
 });
 
@@ -416,5 +447,86 @@ describe("reservePriorHeads: a planner prices the heads its later parts add", ()
     const added = priorGas(plan.model.guard, [], 0, reservedHeads([], 2));
     expect(once[2]?.gas).toBe(1_000 + Math.ceil(added));
     expect(reservePriorHeads(once, o as never)).toEqual(once);
+  });
+});
+
+describe("sizePieces: a part cut after a refusal over the cap, priced bare", () => {
+  const d = dep(chainFacts("osaka", "prague"));
+  const plan = gasPlanFor(d);
+  if (!plan.ok || !plan.model.guard) throw new Error("no model");
+  const g = plan.model.guard;
+  const own = [head(1, "written")];
+  const prior = priorGuard(me, [mark], [stands]);
+  const sent: SequencePart = {
+    ...seqPart({ guard: own, priorHeads: 1, priorGuard: prior }),
+    actions: [entry(4), entry(4), entry(4), entry(4)],
+    gas: 400_000 + Math.ceil(priorGas(g, own, 0, [...own, ...reservedHeads(own, 1)])),
+    total: 0,
+  };
+  it("the added heads come out of the estimate and the stand-ins out of the figures: no piece counts them", () => {
+    const added = priorGas(g, own, 0, [...own, ...prior]);
+    const pieces = [
+      { ...sent, actions: sent.actions.slice(0, 2), guard: own },
+      { ...sent, actions: sent.actions.slice(2), guard: [] },
+    ].map(({ priorGuard: _p, ...x }) => x as SequencePart);
+    const sized = sizePieces(d, sent, pieces, BigInt(Math.round(800_000 + added)));
+    // each piece its share of the estimate less the added heads (within rounding), never their cost again
+    const want = [400_000 + g.guardFixed, 400_000];
+    for (const [k, p] of sized.entries())
+      expect(Math.abs((p.gas as number) - (want[k] as number))).toBeLessThanOrEqual(1);
+    expect(sized.every((p) => p.priorHeads === undefined)).toBe(true);
+    // the piece's send adds the heads it adds, once
+    expect(withPrior(d, sized[1] as SequencePart, prior).gas).toBe(
+      Math.round(((sized[1] as SequencePart).gas as number) + priorGas(g, [], 0, prior)),
+    );
+  });
+});
+
+describe("reservePriorHeads and withPrior agree on the whole gas's terms", () => {
+  it("a model whose total has no guard terms adds nothing to `total` in either", () => {
+    const plan = gasPlanFor(dep(chainFacts("amsterdam", "amsterdam")));
+    if (!plan.ok || !plan.model.total) throw new Error("no amsterdam model");
+    const { guard: _g, ...noGuard } = plan.model.total;
+    const model = { ...plan.model, total: noGuard as typeof plan.model.total };
+    const o = { model, budget: 16_000_000, limits: GAS_PLANNING.limits };
+    const planned = (a: ActionData): PlannedAction => ({ action: a }) as PlannedAction;
+    const out = reservePriorHeads(
+      [
+        { actions: head0.map(planned), gas: 1_000, total: 2_000, rule: { E: 1_000, V: 1_000 } },
+        { actions: [planned(entry(3))], gas: 1_000, total: 2_000, rule: { E: 1_000, V: 1_000 } },
+      ] as unknown as Parameters<typeof reservePriorHeads>[0],
+      o as never,
+    );
+    expect(out[1]?.priorHeads).toBe(1);
+    expect(out[1]?.gas).toBeGreaterThan(1_000);
+    expect(out[1]?.total).toBe(2_000);
+    expect(priorGas(model.total.guard, [], 0, reservedHeads([], 1))).toBe(0);
+  });
+});
+
+describe("UNGUARDED_HEADS: told per part and attempt, or once per save with the guard off", () => {
+  const u = { positions: [w(0x901)] };
+  it("two parts with the same heads left out are two notices; `off` is one; a malformed record none", () => {
+    const a = partUnguarded({ ...seqPart({}), planId: w(0xa), unguarded: u }, 3);
+    const b = partUnguarded({ ...seqPart({}), planId: w(0xb), unguarded: u }, 4);
+    expect(a).toMatchObject({
+      code: "UNGUARDED_HEADS",
+      unguarded: { index: 3, planId: w(0xa), positions: [w(0x901)] },
+    });
+    expect(noticeKey(a as never)).not.toBe(noticeKey(b as never));
+    // another attempt of the same part is news too
+    const again = partUnguarded({ ...seqPart({}), planId: w(0xc), unguarded: u }, 3);
+    expect(noticeKey(again as never)).not.toBe(noticeKey(a as never));
+    const off1 = partUnguarded({ ...seqPart({}), unguarded: { ...u, off: true } }, 3);
+    const off2 = partUnguarded(
+      { ...seqPart({}), unguarded: { positions: [w(0x902)], off: true } },
+      4,
+    );
+    expect(off1).toMatchObject({ unguarded: { positions: [], off: true } });
+    expect(noticeKey(off1 as never)).toBe(noticeKey(off2 as never));
+    expect(
+      partUnguarded({ ...seqPart({}), unguarded: { positions: ["0x12"] } } as never, 0),
+    ).toBeUndefined();
+    expect(partUnguarded({ ...seqPart({}), unguarded: [w(1)] } as never, 0)).toBeUndefined();
   });
 });

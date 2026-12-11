@@ -15,11 +15,13 @@ import { estimate } from "../../src/actions/send.ts";
 import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
+import type { Reason } from "../../src/core/errors.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
 import {
   planCreateFile,
   planCreateFolder,
+  planLinkEntries,
   planMoveEntries,
   planRemoveEntries,
 } from "../../src/files/entries.ts";
@@ -664,7 +666,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(added?.at(-1)).toBeGreaterThan(1);
     // the planner priced as many stand-in heads per part (its review's gas, fees and batches count them)
     expect(p.parts.map((x) => (x as { priorHeads?: number }).priorHeads ?? 0)).toEqual(added);
-    expect(rec?.parts.some((x) => x.unguarded?.length)).toBe(false);
+    expect(rec?.parts.some((x) => x.unguarded)).toBe(false);
     expect(done.notices).toBeUndefined();
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
@@ -865,15 +867,20 @@ describe("the cascade on removal (fixture)", () => {
         limits: { ...deployment.limits, maxReadSetPositions: writes + 1 },
       },
     });
-    const notices: {
-      parts: readonly number[];
-      reason: { code: string; unguarded?: readonly Hex[] };
-    }[] = [];
-    const done = await (await annWriter(s.wallet, s.journal, small)).resume(s.first.sequenceId, {
-      onProgress: (_p, e) => {
-        if (e.kind === "notice") notices.push(e as never);
-      },
-    });
+    const notices: { parts: readonly number[]; reason: Reason }[] = [];
+    const onProgress = (_p: unknown, e: { kind: string }) => {
+      if (e.kind === "notice") notices.push(e as never);
+    };
+    const smallWriter = await annWriter(s.wallet, s.journal, small);
+    // The person refuses the part in the wallet: nothing went out, so nothing is announced (E5).
+    const sends = s.wallet.sends;
+    s.wallet.refuse = (k) => k === sends + 1;
+    const refused = await smallWriter.resume(s.first.sequenceId, { onProgress });
+    expect(refused.reason?.code).toBe("USER_REJECTED");
+    expect(notices).toEqual([]);
+    expect(refused.notices).toBeUndefined();
+    s.wallet.refuse = () => false;
+    const done = await smallWriter.resume(s.first.sequenceId, { onProgress });
     expect(done.state).toBe("COMPLETE");
     const rec = await s.journal.getSequence(done.sequenceId);
     const part = rec?.parts[s.walkParts];
@@ -887,15 +894,21 @@ describe("the cascade on removal (fixture)", () => {
     const { guarded } = priorMarks(rec?.parts ?? [], s.walkParts);
     expect(guarded.length).toBeGreaterThanOrEqual(2);
     expect(part?.priorGuard?.[0]?.position).toBe(guarded[0]?.position); // the latest part's, first
-    expect(part?.unguarded).toEqual([
-      ...guarded.slice(1).map((m) => m.position),
-      ...(part?.guardDropped ?? []),
-    ]);
+    expect(part?.unguarded).toEqual({
+      positions: [...guarded.slice(1).map((m) => m.position), ...(part?.guardDropped ?? [])],
+    });
     expect(notices).toEqual([
       {
         kind: "notice",
         parts: [s.walkParts],
-        reason: expect.objectContaining({ code: "UNGUARDED_HEADS", unguarded: part?.unguarded }),
+        reason: expect.objectContaining({
+          code: "UNGUARDED_HEADS",
+          unguarded: {
+            index: s.walkParts,
+            planId: part?.planId,
+            positions: part?.unguarded?.positions,
+          },
+        }),
       },
     ]);
     expect(done.notices?.map((x) => x.code)).toEqual(["UNGUARDED_HEADS"]);
@@ -953,7 +966,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(done.state).toBe("COMPLETE");
     const after = (await s.journal.getSequence(done.sequenceId))?.parts[s.walkParts];
     expect(after?.priorGuard).toBeUndefined();
-    expect(after?.unguarded).toEqual(guarded.map((m) => m.position));
+    expect(after?.unguarded).toEqual({ positions: guarded.map((m) => m.position) });
     expect(done.notices?.map((x) => x.code)).toEqual(["UNGUARDED_HEADS"]);
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
@@ -1151,6 +1164,165 @@ describe("the cascade on removal (fixture)", () => {
     expect(p.review.cascade).toMatchObject({ releases: [] });
     expect(stops(p.review.cascade as never)).toEqual([["cx1/cx2", "NOT_A_MARK"]]);
   });
+
+  // Re-review of 29f5ed5 (PM 2026-12-11), item A: a save under an EXISTING folder (its root level a decision head, so
+  // the files planner prices its parts again with the decisions on) keeps the stand-in heads on every part.
+  it("a split save under an existing folder: the planner's stand-ins equal the heads each part adds", async () => {
+    const top = "cra0";
+    await file(wa, [top], "cra.txt");
+    const P = [top, ...Array.from({ length: 30 }, (_, k) => `cra${k + 1}`)];
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "cra.txt", content: text("cra\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThanOrEqual(2);
+    // the data part carries the root level's decision head (the folder stood before the save)
+    const rootPos = positionKey(SUBFOLDER, ROOT_PLACE, id([top])).toLowerCase();
+    const data = p.parts.at(-1) as unknown as { guard?: { position: Hex; term: string }[] };
+    expect(
+      data.guard?.some(
+        (h) => h.position.toLowerCase() === rootPos && !h.term.startsWith("written"),
+      ),
+    ).toBe(true);
+    const stand = p.parts.map((x) => (x as { priorHeads?: number }).priorHeads ?? 0);
+    expect(stand.at(-1)).toBeGreaterThan(0);
+    const done = await w.runSequence(p.parts);
+    expect(done.state).toBe("COMPLETE");
+    const rec = await j.getSequence(done.sequenceId);
+    expect(rec?.parts.map((x) => x.priorGuard?.length ?? 0)).toEqual(stand);
+    expect(await pathShows(P)).toBe(true);
+  }, 300_000);
+
+  // Item B: a decision head left out of the guard for room is read at the send like the earlier parts' marks. A part
+  // with two paths, one of them a chain that stood before the save; that chain moves between parts: refused unsent.
+  it("a two-path part short of room: its left-out pre-existing chain moved between parts, refused unsent (STALE)", async () => {
+    const old = ["crb0", "crb1"];
+    const made = await file(wa, old, "crb-target.txt");
+    const target = (made.review as unknown as { file: { kind: "file"; subject: Hex } }).file;
+    const P = Array.from({ length: 30 }, (_, k) => `crb${k + 2}`);
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const w = await annWriter(wallet, j);
+    const p = planned(
+      await planLinkEntries(
+        efs,
+        w,
+        {
+          entries: [
+            { folder: path(...old), name: "crb-a.txt", target },
+            { folder: path(...P), name: "crb-b.txt", target },
+          ],
+        },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThanOrEqual(2);
+    const data = p.parts.at(-1) as unknown as { guard?: { position: Hex; term: string }[] };
+    const oldPos = [
+      positionKey(SUBFOLDER, ROOT_PLACE, id(old.slice(0, 1))),
+      positionKey(SUBFOLDER, id(old.slice(0, 1)), id(old)),
+    ].map((x) => x.toLowerCase());
+    const decisions = (data.guard ?? []).filter((h) => !h.term.startsWith("written"));
+    for (const q of oldPos) expect(decisions.map((h) => h.position.toLowerCase())).toContain(q);
+    const writes = new Set(
+      (data.guard ?? [])
+        .filter((h) => h.term.startsWith("written"))
+        .map((h) => h.position.toLowerCase()),
+    ).size;
+    wallet.refuse = (k) => k === p.parts.length;
+    const first = await w.runSequence(p.parts);
+    expect(first).toMatchObject({ state: "PARTIAL", committed: p.parts.length - 1 });
+    // From another device, the old chain's top folder is pinned: its head moves (it still shows).
+    const key = bindingKey(A, oldPos[0] as Hex);
+    const [h] = (await headsOf([key])) as unknown as PriorHeadRead[];
+    await state(wa, [
+      markAction(ROOT_PLACE, id(old.slice(0, 1)), BigInt((h as PriorHeadRead).revision), 1),
+    ]);
+    // A document that states a read set with room for the writes alone: every decision head is left out.
+    const small = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: { ...deployment, limits: { ...deployment.limits, maxReadSetPositions: writes } },
+    });
+    wallet.refuse = () => false;
+    const sends = wallet.sends;
+    const again = await (await annWriter(wallet, j, small)).resume(first.sequenceId);
+    expect(again).toMatchObject({
+      state: "PARTIAL",
+      reason: { code: "STALE", retry: "after-replan" },
+    });
+    expect(again.reason?.detail).toContain(oldPos[0] as string);
+    expect(wallet.sends).toBe(sends);
+    // with room, the same head rides the guard: the kernel refuses it after the send (E_READSET_STALE), never lands
+    const roomy = await (await annWriter(wallet, j)).resume(first.sequenceId);
+    expect(roomy.reason).toMatchObject({ code: "STALE" });
+  }, 300_000);
+
+  // Item D: each part (and attempt) that leaves heads out is told, not only the first. Item E4: a writer that adds no
+  // heads is told once per save.
+  it("two parts short of room are two notices; a writer with the guard off is told once per save", async () => {
+    const P = Array.from({ length: 40 }, (_, k) => `crd${k}`);
+    const wallet = annWallet();
+    const j = memoryJournal();
+    const p = planned(
+      await planCreateFile(
+        efs,
+        await annWriter(wallet, j),
+        { folder: path(...P), name: "crd.txt", content: text("crd\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const small = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: { ...deployment, limits: { ...deployment.limits, maxReadSetPositions: 1 } },
+    });
+    const notices: { parts: readonly number[]; reason: Reason }[] = [];
+    const done = await (await annWriter(wallet, j, small)).runSequence(p.parts, {
+      onProgress: (_p, e) => {
+        if (e.kind === "notice") notices.push(e as never);
+      },
+    });
+    expect(done.state).toBe("COMPLETE");
+    const rec = await j.getSequence(done.sequenceId);
+    const short = (rec?.parts ?? []).flatMap((x, k) => (x.unguarded ? [k] : []));
+    expect(short.length).toBeGreaterThanOrEqual(2);
+    expect(notices.map((n) => n.parts)).toEqual(short.map((k) => [k]));
+    expect(notices.map((n) => n.reason.unguarded?.index)).toEqual(short);
+    expect(done.notices?.map((x) => x.unguarded?.index)).toEqual(short);
+    // the guard off: nothing added, one notice for the save
+    const Q = Array.from({ length: 40 }, (_, k) => `cre${k}`);
+    const off = planned(
+      await planCreateFile(
+        efs,
+        { principal: A, guard: "never" },
+        { folder: path(...Q), name: "cre.txt", content: text("cre\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const told: Reason[] = [];
+    const offDone = await (await annWriter(annWallet(), memoryJournal())).runSequence(off.parts, {
+      onProgress: (_p, e) => {
+        if (e.kind === "notice") told.push((e as unknown as { reason: Reason }).reason);
+      },
+    });
+    expect(offDone.state).toBe("COMPLETE");
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({
+      code: "UNGUARDED_HEADS",
+      unguarded: { positions: [], off: true },
+    });
+    expect(offDone.notices).toHaveLength(1);
+    expect(await pathShows(P)).toBe(true);
+    expect(await pathShows(Q)).toBe(true);
+  }, 600_000);
 });
 
 describe("the cascade on a move and an untag (fixture)", () => {

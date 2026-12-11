@@ -54,12 +54,15 @@ import {
 } from "./journal.js";
 import { actionsHash, type PlanInput } from "./plan.js";
 import {
+  type PlaceLink,
   type PriorDecision,
   type PriorHeadRead,
   type PriorMark,
   priorDecision,
   priorGas,
   priorMarks,
+  priorRoom,
+  reservedHeads,
 } from "./prior.js";
 import { waitForReceipt } from "./receipt.js";
 import { reconcileAttempt } from "./reconcile.js";
@@ -130,10 +133,17 @@ export type SequenceEvent =
 
 /**
  * @internal What makes a notice news within a save: its code, and for TIP_OVER_CEILING its figures (a part that meets
- * 5,000 gwei after one met 250 is reported again; the same figures are not).
+ * 5,000 gwei after one met 250 is reported again; the same figures are not); for UNGUARDED_HEADS the part, its attempt
+ * and the positions (each part and attempt that leaves heads out is told), or, with `off`, the code alone (once).
  */
 export const noticeKey = (n: Reason): string =>
-  n.tip ? `${n.code}:${n.tip.suggested}:${n.tip.ceiling}:${n.tip.used}` : n.code;
+  n.tip
+    ? `${n.code}:${n.tip.suggested}:${n.tip.ceiling}:${n.tip.used}`
+    : n.unguarded
+      ? n.unguarded.off
+        ? `${n.code}:off`
+        : `${n.code}:${n.unguarded.index}:${n.unguarded.planId}:${n.unguarded.positions.join(",")}`
+      : n.code;
 
 /**
  * @internal Which notices a writer has reported, per save: `first(sequenceId, key)` is true the first time that save
@@ -248,6 +258,11 @@ export type SequencePartInput = Omit<PlanInput, "account" | "nonce"> & {
    * reservePriorHeads): the send prices the heads it adds against these. Absent: none.
    */
   priorHeads?: number;
+  /**
+   * Links of the save's paths (the walk's levels), on one part: how the send climbs past a level that stood before the
+   * save to the marks earlier parts wrote above it (SequencePart.levels).
+   */
+  levels?: readonly PlaceLink[];
 };
 
 interface Deps {
@@ -298,6 +313,7 @@ export function partsHashOf(parts: readonly SequencePart[]): Hex {
           // only when present: a part without a guard hashes exactly as before the guard (older journals resume)
           ...(p.guard ? { guard: p.guard } : {}),
           ...(p.priorHeads ? { priorHeads: p.priorHeads } : {}),
+          ...(p.levels?.length ? { levels: p.levels } : {}),
         })),
       ),
     ),
@@ -698,17 +714,33 @@ async function genesisOf(efs: Efs, o: CallOpts): Promise<Hex | undefined> {
 }
 
 /**
- * The notice for a part sent with heads it relies on left out of its guard (no room in its read set, another
- * principal's grid, or over the cap with them): the read just before its send is the only check there.
+ * The UNGUARDED_HEADS notice of part `index` (stored data: only a well-formed record counts), or none. Per part and
+ * attempt: heads it relies on, left out of its guard (no room in its read set, another principal's grid, or over the
+ * cap with them), read just before its send. With `off`: the writer adds no read-set heads on this chain, told once.
  */
-export const unguardedNotice = (positions: readonly Hex[]): Reason => ({
-  ...reason(
-    "UNGUARDED_HEADS",
-    "never",
-    `${positions.length} head(s) this part relies on were read just before its send but are not in its guard: a change between that read and admission is not refused`,
-  ),
-  unguarded: [...positions],
-});
+export function partUnguarded(p: SequencePart | undefined, index: number): Reason | undefined {
+  const u = p?.unguarded as { positions?: unknown; off?: unknown } | undefined;
+  if (!u || !Array.isArray(u.positions) || u.positions.length === 0) return undefined;
+  if (!u.positions.every((x) => typeof x === "string" && WORD.test(x))) return undefined;
+  if (u.off === true)
+    return {
+      ...reason(
+        "UNGUARDED_HEADS",
+        "never",
+        "this chain has no read-set guard for this writer: the folder marks earlier parts of a save wrote are read before each send, and a change after that read is not refused",
+      ),
+      unguarded: { positions: [], off: true },
+    };
+  const positions = u.positions as Hex[];
+  return {
+    ...reason(
+      "UNGUARDED_HEADS",
+      "never",
+      `part ${index + 1}: ${positions.length} head(s) it relies on were read just before its send but are not in its guard: a change between that read and admission is not refused`,
+    ),
+    unguarded: { index, ...(p?.planId ? { planId: p.planId } : {}), positions: [...positions] },
+  };
+}
 
 /**
  * A save's notices, from its record alone (SequenceProgress.notices): every part's, in part order, each code and figures
@@ -717,12 +749,10 @@ export const unguardedNotice = (positions: readonly Hex[]): Reason => ({
 function saveNotices(r: SequenceRecord): Reason[] {
   const seen = new Set<string>();
   const out: Reason[] = [];
-  for (const part of r.parts)
+  for (const [i, part] of r.parts.entries())
     for (const n of [
       ...storedNotices(part.notices),
-      ...(Array.isArray(part.unguarded) && part.unguarded.length
-        ? [unguardedNotice(part.unguarded)]
-        : []),
+      ...[partUnguarded(part, i)].filter((x) => !!x),
     ]) {
       const key = noticeKey(n);
       if (seen.has(key)) continue;
@@ -860,6 +890,10 @@ function sequenceCore(efs: Efs, all: Journal) {
           if (!p.committed) {
             delete p.planId;
             delete p.notices;
+            // what that attempt would have added or left out (it never went out: nothing to announce)
+            delete p.priorGuard;
+            delete p.guardDropped;
+            delete p.unguarded;
           }
           continue;
         }
@@ -1076,10 +1110,13 @@ export function sequenceOps(d: Deps) {
 
   /**
    * The marks earlier parts of the save wrote that part `i` relies on (actions/prior.ts), read at the latest block just
-   * before it is planned for its send: one read, and none when it relies on none. One that no longer shows its folder
-   * refuses the part unsent (PRIOR_PART_MOVED, naming the earlier part and the place); otherwise the part is sent with
-   * priorDecision's guard (the deepest mark of each earlier part, with the snapshot just read, when this writer guards).
-   * `bare`: the read is the only check (the part alone is over the cap with the added heads): none are added.
+   * before it is planned for its send, with every decision head its guard will leave out for room (priorRoom: what is
+   * left out depends on no head's value): one request, none when it relies on no earlier mark. A mark that no longer
+   * shows its folder refuses the part unsent (PRIOR_PART_MOVED, naming the earlier part and the place); a decision head
+   * left out that is not the head it was planned on refuses it too (STALE, after-replan, naming the positions);
+   * otherwise the part is sent with priorDecision's guard (the deepest mark of each earlier part, with the snapshot
+   * just read, when this writer guards). `bare`: the read is the only check (the part alone is over the cap with the
+   * added heads): none are added, none of its own left out.
    */
   const priorCheck = async (
     r: SequenceRecord,
@@ -1093,25 +1130,37 @@ export function sequenceOps(d: Deps) {
     const part = r.parts[i] as SequencePart;
     const own = [...(part.guard ?? [])];
     const { all: marks, guarded } = priorMarks(r.parts, i);
-    if (marks.length === 0) return { ok: true, guard: own, prior: [], dropped: [], unguarded: [] };
+    if (marks.length === 0)
+      return { ok: true, guard: own, prior: [], dropped: [], unguarded: [], off: false };
     const dep = efs.deployment;
+    const on = guardingOn(d.guard, dep.nativeGuard);
+    const room = priorRoom({
+      me: d.principal,
+      guarded: bare ? [] : guarded,
+      own,
+      room: Math.min(dep.limits.maxReadSetPositions, dep.limits.maxReadCount),
+      on: on.ok && on.on,
+    });
     const pin = await efs.at("latest", o);
     if (pin.status !== "VERIFIED")
       return {
         ok: false,
         reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
       };
+    const left = room.dropped.map((h) => lower(h.position) as Hex);
     const read = await onEndpoint(
       efs._internal.pool,
       async (s) => {
-        // One request: the keys in chunks of limits.maxReadIds, sent together.
+        // One request: the marks' heads in chunks of limits.maxReadIds, and the left-out heads' snapshots in chunks
+        // headSnapshots takes (all the author's: priorRoom leaves out heads only from the author's own grid).
         const chunks: PriorMark[][] = [];
         for (let k = 0; k < marks.length; k += dep.limits.maxReadIds)
           chunks.push(marks.slice(k, k + dep.limits.maxReadIds));
-        const outs = await callsAt(
-          s,
-          pin.basis.blockHash,
-          chunks.map((c) => ({
+        const per = Math.max(1, Math.min(dep.limits.maxReadSetPositions, dep.limits.maxReadCount));
+        const snaps: Hex[][] = [];
+        for (let k = 0; k < left.length; k += per) snaps.push(left.slice(k, k + per));
+        const outs = await callsAt(s, pin.basis.blockHash, [
+          ...chunks.map((c) => ({
             to: dep.readers.ledgerViews,
             data: encodeFunctionData({
               abi: ledgerViewsAbi,
@@ -1119,9 +1168,17 @@ export function sequenceOps(d: Deps) {
               args: [dep.ledger, c.map((m) => bindingKey(d.principal, m.position))],
             }),
           })),
-        );
+          ...snaps.map((c) => ({
+            to: dep.readers.ledgerViews,
+            data: encodeFunctionData({
+              abi: ledgerViewsAbi,
+              functionName: "headSnapshots",
+              args: [dep.ledger, [d.principal], c],
+            }),
+          })),
+        ]);
         const bad = outs.find((out) => !out?.ok);
-        if (bad || outs.length !== chunks.length)
+        if (bad || outs.length !== chunks.length + snaps.length)
           return {
             ok: false as const,
             retryElsewhere: true,
@@ -1131,6 +1188,16 @@ export function sequenceOps(d: Deps) {
                 : reason("RPC_UNAVAILABLE", "transient", "the heads of earlier parts' marks"),
           };
         try {
+          const snapshots: Hex[] = [];
+          snaps.forEach((c, k) => {
+            const [got] = decodeFunctionResult({
+              abi: ledgerViewsAbi,
+              functionName: "headSnapshots",
+              data: (outs[chunks.length + k] as { result: Hex }).result,
+            }) as unknown as [readonly Hex[]];
+            if (got.length !== c.length) throw new Error("one snapshot per head");
+            snapshots.push(...got.map((x) => lower(x) as Hex));
+          });
           const value: PriorHeadRead[] = [];
           chunks.forEach((c, k) => {
             const [hs] = decodeFunctionResult({
@@ -1156,7 +1223,7 @@ export function sequenceOps(d: Deps) {
                 target: lower(h.target),
               });
           });
-          return { ok: true as const, value };
+          return { ok: true as const, value: { heads: value, snapshots } };
         } catch {
           return {
             ok: false as const,
@@ -1172,16 +1239,23 @@ export function sequenceOps(d: Deps) {
       o,
     );
     if (!read.ok) return { ok: false, reason: read.reason };
-    const on = guardingOn(d.guard, dep.nativeGuard);
     const x = priorDecision({
       me: d.principal,
       all: marks,
-      guarded: bare ? [] : guarded,
-      heads: read.value,
+      heads: read.value.heads,
       own,
-      room: Math.min(dep.limits.maxReadSetPositions, dep.limits.maxReadCount),
-      on: on.ok && on.on,
+      room,
+      snapshots: read.value.snapshots,
     });
+    if (!x.ok && "stale" in x)
+      return {
+        ok: false,
+        reason: reason(
+          "STALE",
+          "after-replan",
+          `part ${i + 1} was not sent: ${x.stale.length} head(s) its planner decided on, left out of its guard for room and read before the send, changed since it was planned (${x.stale.join(", ")})`,
+        ),
+      };
     if (!x.ok)
       return {
         ok: false,
@@ -1207,33 +1281,46 @@ export function sequenceOps(d: Deps) {
   };
 
   /**
-   * Record on part `i` (of `parts`, a copy about to be saved) what its send adds and leaves out, per attempt, and tell
-   * the app once when a head it relies on is not in its guard (UNGUARDED_HEADS: the read at the send is the only check
-   * there).
+   * Record on part `i` (of `parts`, a copy about to be saved) what its attempt adds and leaves out: `priorGuard`,
+   * `guardDropped`, and `unguarded` (every head it relies on that its guard does not carry, each read before the send).
    */
   const notePrior = (
-    o: SequenceOpts,
-    rr: SequenceRecord,
     parts: SequencePart[],
     i: number,
-    x: { prior: readonly PartGuardHead[]; dropped: readonly Hex[]; unguarded: readonly Hex[] },
+    x: {
+      prior: readonly PartGuardHead[];
+      dropped: readonly Hex[];
+      unguarded: readonly Hex[];
+      off: boolean;
+    },
   ): void => {
     const p = parts[i] as SequencePart;
     if (x.prior.length) p.priorGuard = x.prior;
     else delete p.priorGuard;
     if (x.dropped.length) p.guardDropped = x.dropped;
     else delete p.guardDropped;
-    const off = [...x.unguarded, ...x.dropped];
-    if (off.length) {
-      p.unguarded = off;
-      const n = unguardedNotice(off);
-      if (o.onProgress && firstNotice(rr.sequenceId, noticeKey(n)))
-        tell(o, () => snapshot({ ...rr, parts }), {
-          kind: "notice",
-          parts: [i],
-          reason: n,
-        });
-    } else delete p.unguarded;
+    const positions = [...x.unguarded, ...x.dropped];
+    if (positions.length) p.unguarded = { positions, ...(x.off ? { off: true as const } : {}) };
+    else delete p.unguarded;
+  };
+
+  /**
+   * Tell the app, once each, the UNGUARDED_HEADS notice of each of `indexes` whose attempt was submitted (or may have
+   * gone out): per part and attempt, or once per save when this writer adds no heads (`off`). A send refused before it
+   * went out announces nothing.
+   */
+  const tellUnguarded = (
+    o: SequenceOpts,
+    rr: SequenceRecord,
+    indexes: readonly number[],
+    sent: { status: string },
+  ): void => {
+    if (!o.onProgress || (sent.status !== "SUBMITTED" && sent.status !== "AMBIGUOUS")) return;
+    for (const i of indexes) {
+      const n = partUnguarded(rr.parts[i], i);
+      if (n && firstNotice(rr.sequenceId, noticeKey(n)))
+        tell(o, () => snapshot(rr), { kind: "notice", parts: [i], reason: n });
+    }
   };
 
   /** Send what is left: gas-packed atomic EIP-5792 batches when the wallet runs calls atomically, else part by part. */
@@ -1347,7 +1434,7 @@ export function sequenceOps(d: Deps) {
       if (planned.status !== "PLANNED") return { done: false, reason: planned.reason };
       const parts = r.parts.map((p) => ({ ...p }));
       g.forEach((i, k) => {
-        notePrior(o, r, parts, i, priors[k] as Prior);
+        notePrior(parts, i, priors[k] as Prior);
         (parts[i] as SequencePart).planId = (planned.plans[k] as Plan).id;
         (parts[i] as SequencePart).deadline = (planned.plans[k] as Plan).deadline;
         delete (parts[i] as SequencePart).checkedAt;
@@ -1369,6 +1456,7 @@ export function sequenceOps(d: Deps) {
         asking(o, r, g, "batch"),
       );
       answered(o, r, g, "batch", sent);
+      tellUnguarded(o, r, g, sent);
       const status =
         sent.status === "SUBMITTED"
           ? await waitForBatch(a.provider, sent.batchId, { timeoutMs: settleMs })
@@ -1438,33 +1526,7 @@ export function sequenceOps(d: Deps) {
             : why,
         };
       }
-      // Each piece's share of the part's measured gas (by actions), so a batch can still be packed with it: the pieces
-      // of one part never fit one batch together (their sum is over the cap), but a piece and a neighbour may.
-      const estimate = why.gas ? Number(why.gas.estimate) : undefined;
-      const share = (n: number, of: number | undefined) =>
-        of === undefined ? undefined : Math.ceil((of * n) / part.actions.length);
-      const scale = estimate !== undefined && part.gas ? estimate / part.gas : undefined;
-      // A guarded piece pays the guard's fixed term once more on its own (the part's estimate holds it once): added
-      // to each guarded piece's share, the safe side.
-      const plan = gasPlanFor(efs.deployment);
-      const fixedOf = (p: SequencePart, all: boolean) =>
-        p.guard?.length && plan.ok
-          ? ((all ? (plan.model.total ?? plan.model) : plan.model).guard?.guardFixed ?? 0)
-          : 0;
-      const sized = pieces.map((p) => {
-        const g = share(p.actions.length, estimate);
-        const gas = g === undefined ? undefined : g + fixedOf(p, false);
-        const t =
-          part.total !== undefined && scale !== undefined
-            ? share(p.actions.length, part.total * scale)
-            : undefined;
-        const total = t === undefined ? undefined : t + fixedOf(p, true);
-        return {
-          ...p,
-          ...(gas !== undefined ? { gas } : {}),
-          ...(total !== undefined ? { total } : {}),
-        };
-      });
+      const sized = sizePieces(efs.deployment, part, pieces, why.gas?.estimate);
       const parts = renumber([...r.parts.slice(0, i), ...sized, ...r.parts.slice(i + 1)]);
       const before = await approvalsOf(r.parts, o);
       r = await save(
@@ -1499,7 +1561,7 @@ export function sequenceOps(d: Deps) {
       const planned = await d.plan(withPrior(efs.deployment, part, prior.guard), o);
       if (planned.status !== "PLANNED") return { done: false, reason: planned.reason };
       const parts = r.parts.map((p) => ({ ...p }));
-      notePrior(o, r, parts, i, prior);
+      notePrior(parts, i, prior);
       (parts[i] as SequencePart).planId = planned.plan.id;
       (parts[i] as SequencePart).deadline = planned.plan.deadline;
       delete (parts[i] as SequencePart).checkedAt;
@@ -1523,6 +1585,7 @@ export function sequenceOps(d: Deps) {
         return overCap(i, planned.plan.id, sent.reason);
       }
       answered(o, r, [i], "sequential", sent);
+      tellUnguarded(o, r, [i], sent);
       // Bounded by settleMs, like the batch wait: when it runs out the part stays SUBMITTED (in flight, journaled),
       // never failed; reconcile settles it later from the ledger.
       if (sent.status === "SUBMITTED") await waitForReceipt(efs, sent.txHash, o, settleMs);
@@ -1620,6 +1683,7 @@ export function sequenceOps(d: Deps) {
             ...(validUnits(p) ? { units: p.units } : {}),
             ...(p.guard?.length ? { guard: p.guard } : {}),
             ...(p.priorHeads ? { priorHeads: p.priorHeads } : {}),
+            ...(p.levels?.length ? { levels: p.levels } : {}),
           })),
           state: "NOT_STARTED",
           history: [{ state: "NOT_STARTED", at: Date.now() }],
@@ -1761,12 +1825,62 @@ export function resplit(part: SequencePart, pieces: number): SequencePart[] | nu
       units: mine,
       ...(part.deadlineSeconds !== undefined ? { deadlineSeconds: part.deadlineSeconds } : {}),
       ...(guard.length ? { guard } : {}),
+      ...(i === 0 && part.levels?.length ? { levels: part.levels } : {}),
       splitDepth: (part.splitDepth ?? 0) + 1,
     });
     unit += take;
     action += n;
   }
   return out;
+}
+
+/**
+ * The pieces of a part refused as over the cap (resplit), each given its share of the part's measured gas (by actions),
+ * so a batch can still be packed with it: the pieces of one part never fit one batch together (their sum is over the
+ * cap), but a piece and a neighbour may. The heads its send added for earlier parts' marks are taken out first (the
+ * chain's `estimate` holds them, and the part's figures its planner's stand-ins): each piece is priced bare, carries
+ * no stand-ins, and its own send adds what it adds (withPrior), so nothing is counted twice.
+ */
+export function sizePieces(
+  d: DeploymentInfo,
+  part: SequencePart,
+  pieces: readonly SequencePart[],
+  chainEstimate: bigint | undefined,
+): SequencePart[] {
+  const plan = gasPlanFor(d);
+  const own = part.guard ?? [];
+  const stand = reservedHeads(own, part.priorHeads ?? 0);
+  const exec = plan.ok ? plan.model.guard : undefined;
+  const all = plan.ok ? (plan.model.total ?? plan.model).guard : undefined;
+  const addedExec = priorGas(exec, own, 0, sentGuard(part));
+  const standExec = priorGas(exec, own, 0, [...own, ...stand]);
+  const standAll = priorGas(all, own, 0, [...own, ...stand]);
+  const estimate = chainEstimate !== undefined ? Number(chainEstimate) - addedExec : undefined;
+  const share = (n: number, of: number | undefined) =>
+    of === undefined ? undefined : Math.ceil((of * n) / part.actions.length);
+  const bareGas = part.gas !== undefined ? part.gas - standExec : undefined;
+  const scale = estimate !== undefined && bareGas ? estimate / bareGas : undefined;
+  // A guarded piece pays the guard's fixed term once more on its own (the part's estimate holds it once): added to
+  // each guarded piece's share, the safe side.
+  const fixedOf = (p: SequencePart, whole: boolean) =>
+    p.guard?.length && plan.ok
+      ? ((whole ? (plan.model.total ?? plan.model) : plan.model).guard?.guardFixed ?? 0)
+      : 0;
+  return pieces.map((p) => {
+    const g = share(p.actions.length, estimate);
+    const gas = g === undefined ? undefined : g + fixedOf(p, false);
+    const t =
+      part.total !== undefined && scale !== undefined
+        ? share(p.actions.length, (part.total - standAll) * scale)
+        : undefined;
+    const total = t === undefined ? undefined : t + fixedOf(p, true);
+    const { priorHeads: _ph, ...rest } = p;
+    return {
+      ...rest,
+      ...(gas !== undefined ? { gas } : {}),
+      ...(total !== undefined ? { total } : {}),
+    };
+  });
 }
 
 /** Every effect's `part` / `parts` arguments (where it has them) set to its part's place in `parts`. */

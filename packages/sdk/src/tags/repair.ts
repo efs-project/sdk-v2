@@ -12,6 +12,7 @@ import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
   batchGasOf,
+  reservePriorHeads,
   type SplitOptions,
   splitPublications,
 } from "../actions/split.js";
@@ -51,6 +52,7 @@ import {
   type WalkReview,
   walkAt,
   walkLevelAt,
+  walkLinks,
   walkMarkEffect,
   walkReview,
   wordsByChild,
@@ -562,7 +564,8 @@ export async function planRepair(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderRepairPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const split = splitPublications(actions, {
+  const links = walkLinks(walk);
+  const markOpts: SplitOptions = {
     model: gas.model,
     limits: d.limits,
     txGasCap: gas.txGasCap,
@@ -570,7 +573,8 @@ export async function planRepair(
     ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
     typeNames: gas.typeNames,
     firstWrite: true,
-  });
+  };
+  const split = splitPublications(actions, markOpts);
   if (!split.ok) return { kind: "efs.folderRepairPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -586,10 +590,12 @@ export async function planRepair(
         parts: { maxParts, partsNeeded: split.parts.length },
       },
     };
+  // a part climbs past a level that stood before the repair to the marks earlier parts wrote above it
+  const priced = reservePriorHeads(split.parts, markOpts, links);
   const total = split.parts.length;
   const childWords = wordsByChild(walk);
   // Top level down, each mark its own unit: a run cut anywhere leaves only levels above shown (never a hidden place).
-  const parts = split.parts.map((part, k): SequencePartInput => {
+  const parts = priced.map((part, k): SequencePartInput => {
     const effects = part.actions.map((a) => walkMarkEffect(a, childWords, k + 1, total));
     const units: PartUnit[] = effects.map((effect) => ({ actions: 1, effect }));
     const heads = partGuardOf(part.actions);
@@ -601,6 +607,7 @@ export async function planRepair(
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
       ...batchGasOf(part),
+      ...(k === 0 && links.length ? { levels: links } : {}),
     };
   });
   const dropped = new Set(capped.dropped.map((h) => lower(h.position)));
@@ -624,7 +631,7 @@ export async function planRepair(
       }),
       parts: total,
       prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
-      gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+      gas: { perPart: priced.map((p) => p.gas), schedule: gas.model.schedule },
     },
     basis,
   };

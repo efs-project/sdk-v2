@@ -6,6 +6,7 @@ import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
 import type { PartGuardHead } from "./guard.js";
+import type { PlaceLink } from "./prior.js";
 import type { ActionData, EffectView, Plan } from "./types.js";
 
 export type AttemptStage =
@@ -224,10 +225,16 @@ export interface SequencePart {
   guardDropped?: readonly Hex[];
   /**
    * Positions of heads this part relies on that its current attempt's guard does not carry (earlier parts' marks with
-   * no room, or with the part over the cap with them; decision heads left out): read just before the send, not
-   * refused by the kernel after it. The save's notices name them (UNGUARDED_HEADS). Absent when none.
+   * no room, or with the part over the cap with them; decision heads left out; `off`: this writer adds no heads on this
+   * chain): each read just before the send, not refused by the kernel after it. The save's notices name them
+   * (UNGUARDED_HEADS). Absent when none.
    */
-  unguarded?: readonly Hex[];
+  unguarded?: { positions: readonly Hex[]; off?: true };
+  /**
+   * Links of the save's paths (the walk's levels: a place and the place above it), on one part of the save: how a part
+   * climbs past a level that stood before the save to the marks earlier parts wrote above it (actions/prior.ts).
+   */
+  levels?: readonly PlaceLink[];
   /**
    * The stand-in heads its planner priced into `gas` and `total` for earlier parts' marks (split.ts reservePriorHeads):
    * the send prices what it adds against these. Absent: none.

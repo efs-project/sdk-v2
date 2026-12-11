@@ -37,6 +37,15 @@ import { ACTION, type ActionData } from "./types.js";
 const MARK_PURPOSE: Hex = keccak256(utf8Encode("efs/purpose/subfolder/1"));
 const BOUND = 1;
 
+/**
+ * A link of a save's path, a place and the place above it (the walk's levels, WalkLevel parent and child): how a part
+ * climbs past a level that stood before the save, which no earlier part marked (SequencePart.levels).
+ */
+export interface PlaceLink {
+  parent: Hex;
+  child: Hex;
+}
+
 /** A folder mark an earlier part of the save wrote, as that part's action wrote it. */
 export interface PriorMark {
   /** The earlier part's index in the save (0-based). */
@@ -72,9 +81,13 @@ const isMark = (a: ActionData): boolean => lower(a.purpose) === lower(MARK_PURPO
  * relies on none: no read is made then.
  */
 export function priorMarks(
-  parts: readonly { actions: readonly ActionData[]; committed?: boolean }[],
+  parts: readonly {
+    actions: readonly ActionData[];
+    committed?: boolean;
+    levels?: readonly PlaceLink[];
+  }[],
   index: number,
-  o: { assumeCommitted?: boolean } = {},
+  o: { assumeCommitted?: boolean; levels?: readonly PlaceLink[] } = {},
 ): { all: PriorMark[]; guarded: PriorMark[] } {
   const mine = parts[index]?.actions ?? [];
   const marks = new Map<string, PriorMark>();
@@ -101,13 +114,20 @@ export function priorMarks(
   const own = new Set(mine.map((a) => lower(positionKey(a.purpose, a.subject, a.role))));
   const byChild = new Map<string, PriorMark>();
   for (const m of marks.values()) if (!own.has(m.position)) byChild.set(m.child, m);
-  // Up the chain from every place this part writes at, through the marks earlier parts wrote.
+  // Up the chain from every place this part writes at, by the save's path links (the walk's levels: a level that stood
+  // before the save is a link with no earlier part's mark) and the marks earlier parts wrote.
+  const up = new Map<string, string>();
+  for (const l of [...(o.levels ?? []), ...parts.flatMap((p) => p.levels ?? [])])
+    up.set(lower(l.child), lower(l.parent));
   const relied = new Set<PriorMark>();
+  const seen = new Set<string>();
   for (const a of mine) {
-    let m = byChild.get(lower(a.subject));
-    while (m && !relied.has(m)) {
-      relied.add(m);
-      m = byChild.get(m.parent);
+    let x: string | undefined = lower(a.subject);
+    while (x !== undefined && !seen.has(x)) {
+      seen.add(x);
+      const m = byChild.get(x);
+      if (m) relied.add(m);
+      x = m ? m.parent : up.get(x);
     }
   }
   const all = [...marks.values()].filter((m) => relied.has(m)).reverse();
@@ -145,71 +165,107 @@ export const priorGuard = (
 /** A guarded head the part writes (its own write: never left out). */
 const written = (h: PartGuardHead): boolean => h.term === "written" || h.term === "writtenUnread";
 
+/** How a part's read set is shared out at its send, before anything is read (it depends on no head's value). */
+export interface PriorRoom {
+  /** The earlier parts' marks the kernel guard carries. */
+  kept: PriorMark[];
+  /** The part's own decision heads left out for room (the earlier parts' marks come first): read at the send. */
+  dropped: PartGuardHead[];
+  /** Positions of earlier parts' marks the kernel guard does not carry (read at the send only). */
+  unguarded: Hex[];
+  /** This writer adds no read-set heads on this chain (its guard is off, or the chain has none). */
+  off: boolean;
+}
+
+/**
+ * Room, by priority, within `room` positions: the heads the part writes, then the earlier parts' marks (`guarded`: they
+ * cover every level the save marked), then the part's own decision heads (levels that stood before the save; those
+ * nearest the data, last in a planner's list, kept). Nothing is added when this writer doesn't guard (`on`) or the
+ * part's guard is not the author's alone (a grid of another principal would need its heads at these positions too).
+ */
+export function priorRoom(x: {
+  me: PrincipalId;
+  guarded: readonly PriorMark[];
+  own: readonly PartGuardHead[];
+  room: number;
+  on: boolean;
+}): PriorRoom {
+  const mine = x.own.every((h) => lower(h.principal) === lower(x.me));
+  if (!x.on || !mine)
+    return { kept: [], dropped: [], unguarded: x.guarded.map((m) => m.position), off: !x.on };
+  const pos = (h: PartGuardHead) => lower(h.position);
+  const writes = new Set(x.own.filter(written).map(pos));
+  const decisions = [...new Set(x.own.filter((h) => !written(h)).map(pos))].filter(
+    (p) => !writes.has(p),
+  );
+  // a position the part already guards is not named twice
+  const named = new Set(x.own.map(pos));
+  const extra = x.guarded.filter((m) => !named.has(lower(m.position)));
+  const kept = extra.slice(0, Math.max(0, x.room - writes.size));
+  const left = Math.max(0, x.room - writes.size - kept.length);
+  const off = new Set(decisions.slice(0, Math.max(0, decisions.length - left)));
+  return {
+    kept,
+    dropped: x.own.filter((h) => off.has(pos(h))),
+    unguarded: extra.slice(kept.length).map((m) => m.position),
+    off: false,
+  };
+}
+
 export type PriorDecision =
+  /** An earlier part's mark no longer shows its folder. */
   | { ok: false; moved: PriorMark; head: PriorHeadRead }
+  /** A decision head left out of the guard is not the head the part was planned on (positions). */
+  | { ok: false; stale: Hex[] }
   | {
       ok: true;
       /** The guard the part is sent with: its own heads (less any dropped), then the earlier parts' marks. */
       guard: PartGuardHead[];
       /** The heads added for earlier parts' marks. */
       prior: PartGuardHead[];
-      /** Positions of the part's own decision heads left out for room (the earlier parts' marks come first). */
+      /** Positions of the part's own decision heads left out for room (read at the send). */
       dropped: Hex[];
-      /** Positions of earlier parts' marks the kernel guard does not carry (read at the send only). */
+      /** Positions of earlier parts' marks the kernel guard does not carry (read at the send). */
       unguarded: Hex[];
+      /** This writer adds no read-set heads on this chain (its guard is off, or the chain has none). */
+      off: boolean;
     };
 
 /**
- * What the part is sent with, from the read of `all` (`heads`, in that order): refused when one no longer shows its
- * folder; else the `guarded` marks join the part's guard when this writer guards (`on`) and the part's guard is the
- * author's alone (a grid of another principal would need its heads at these positions too). Room, by priority: the
- * heads the part writes, then the earlier parts' marks (they cover every level the save marked), then the part's own
- * decision heads (levels that stood before the save), within `room` positions. What goes unguarded is named.
+ * What the part is sent with, from the reads at its send: `heads`, the heads of `all` in that order; `snapshots`, the
+ * snapshot of each of `room.dropped` in that order. Refused when an earlier part's mark no longer shows its folder, or
+ * when a decision head left out of the guard is not the one the part was planned on (every head left out of the guard
+ * is read, so nothing it relies on goes unchecked up to the send); else the kept marks join the guard with the
+ * snapshot just read.
  */
 export function priorDecision(x: {
   me: PrincipalId;
   all: readonly PriorMark[];
-  guarded: readonly PriorMark[];
   heads: readonly PriorHeadRead[];
   own: readonly PartGuardHead[];
-  room: number;
-  on: boolean;
+  room: PriorRoom;
+  snapshots: readonly Hex[];
 }): PriorDecision {
   const moved = x.all.findIndex((m, k) => !priorStands(m, x.heads[k] as PriorHeadRead));
   if (moved >= 0)
-    return {
-      ok: false,
-      moved: x.all[moved] as PriorMark,
-      head: x.heads[moved] as PriorHeadRead,
-    };
-  const own = [...x.own];
-  const none = { ok: true as const, guard: own, prior: [], dropped: [] };
-  const mine = own.every((h) => lower(h.principal) === lower(x.me));
-  if (!x.on || !mine || x.guarded.length === 0)
-    return { ...none, unguarded: x.guarded.map((m) => m.position) };
-  const pos = (h: PartGuardHead) => lower(h.position);
-  const writes = new Set(own.filter(written).map(pos));
-  const decisions = [...new Set(own.filter((h) => !written(h)).map(pos))].filter(
-    (p) => !writes.has(p),
-  );
-  // a position the part already guards is not named twice
-  const named = new Set(own.map(pos));
-  const extra = x.guarded.filter((m) => !named.has(lower(m.position)));
-  const kept = extra.slice(0, Math.max(0, x.room - writes.size));
-  const left = Math.max(0, x.room - writes.size - kept.length);
-  // the decision heads nearest the data are last in a planner's list (top down): keep those
-  const dropped = new Set(decisions.slice(0, Math.max(0, decisions.length - left)));
+    return { ok: false, moved: x.all[moved] as PriorMark, head: x.heads[moved] as PriorHeadRead };
+  const stale = x.room.dropped
+    .filter((h, k) => lower(x.snapshots[k] ?? "0x") !== lower(h.expected))
+    .map((h) => h.position);
+  if (stale.length) return { ok: false, stale };
   const prior = priorGuard(
     x.me,
-    kept,
-    kept.map((m) => x.heads[x.all.indexOf(m)] as PriorHeadRead),
+    x.room.kept,
+    x.room.kept.map((m) => x.heads[x.all.indexOf(m)] as PriorHeadRead),
   );
+  const off = new Set(x.room.dropped.map((h) => lower(h.position)));
   return {
     ok: true,
-    guard: [...own.filter((h) => !dropped.has(pos(h))), ...prior],
+    guard: [...x.own.filter((h) => !off.has(lower(h.position))), ...prior],
     prior,
-    dropped: [...dropped] as Hex[],
-    unguarded: extra.slice(kept.length).map((m) => m.position),
+    dropped: [...off] as Hex[],
+    unguarded: x.room.unguarded,
+    off: x.room.off,
   };
 }
 

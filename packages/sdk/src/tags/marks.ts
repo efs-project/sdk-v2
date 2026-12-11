@@ -14,12 +14,14 @@
 // a Lens reader, which gives no revision for a released head (a BIND from it fails E_CAS). A head state this SDK does
 // not know stops the plan. Each statement is priced by the row the contracts' vectors name (`pricing`), from the head.
 import type { GuardMode } from "../actions/guard.js";
+import type { PlaceLink } from "../actions/prior.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  reservePriorHeads,
   type SplitOptions,
   splitPublications,
 } from "../actions/split.js";
@@ -680,6 +682,12 @@ async function plan(
     split = splitPublications([...registration, ...planned], splitOpts);
   }
   if (!split.ok) return { kind: "efs.folderMarkPlan", status: "TOO_LARGE", reason: split.reason };
+  // the path's links: a part climbs past a level that stood before the save to the marks earlier parts wrote above it
+  const links: PlaceLink[] = levels.map((l) => ({
+    parent: l.parent as Hex,
+    child: l.child as Hex,
+  }));
+  const priced = reservePriorHeads(split.parts, splitOpts, links);
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
@@ -699,7 +707,7 @@ async function plan(
   const total = split.parts.length;
   const folder = levels[X] as (typeof levels)[number];
   const parentWords = words.slice(0, X);
-  const parts = split.parts.map((part, k): SequencePartInput => {
+  const parts = priced.map((part, k): SequencePartInput => {
     const stmts = part.actions.filter((a) => !regSet.has(a));
     const effects: EffectView[] = stmts.length
       ? stmts.map((a) => ({
@@ -728,6 +736,7 @@ async function plan(
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
       ...batchGasOf(part),
+      ...(k === 0 && links.length > 1 ? { levels: links } : {}),
     };
   });
   const before = (k: number): number | null => {
@@ -784,7 +793,7 @@ async function plan(
     ...(unpin ? { unpin } : {}),
     parts: total,
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
-    gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+    gas: { perPart: priced.map((p) => p.gas), schedule: gas.model.schedule },
   };
   return { kind: "efs.folderMarkPlan", status: "PLANNED", parts, review, basis };
 }
