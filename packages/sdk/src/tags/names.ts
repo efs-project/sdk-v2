@@ -8,15 +8,30 @@
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
+import { ledgerViewsAbi } from "../generated/abis.js";
+import { PURPOSES } from "../generated/constants.js";
 import { foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
-import { valuesAt } from "./properties.js";
+import { decodeScalars } from "../names/name.js";
+import { positionKey } from "../protocol/keys.js";
+import { chainStatus, headState } from "../protocol/status.js";
+import { callsIn } from "./filenames.js";
+import { badReply, callOf, decoded } from "./plan.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
 import { langTag } from "./statements.js";
-import { checkWord, labelKey, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
+import {
+  checkText,
+  checkWord,
+  labelKey,
+  pathIds,
+  type TopicId,
+  topicTypesOf,
+  wordPageId,
+} from "./topics.js";
 
 export interface NameOpts extends CallOpts {
   /** Whose labels count, in order (default: the client's default Lens). */
@@ -96,11 +111,11 @@ const langsOf = (langs: readonly string[] | undefined): string[] => {
   return [...new Set(langs.map(langTag))];
 };
 
+type RawHead = { state: number; target: Hex };
+
 /**
- * @internal Each subject's label under the Lens, in language order, on one endpoint at the basis: the property read
- * (valuesAt) at (subject, labelKey(lang)) for every pair, taking a candidate only when its value is an admitted text/1
- * record (one that isn't is skipped, counted, and the next Lens author is asked); an earlier author's MASKED "no label"
- * stops that language.
+ * @internal Each subject's label under the Lens, in language order, on one endpoint at the basis: one headsAt per
+ * (subject, language), then the candidates' bodies, round by round (a round only when a candidate was not a text).
  */
 export async function labelsAt(
   ctx: Ctx,
@@ -110,25 +125,117 @@ export async function labelsAt(
   subjects: readonly Hex[],
   langs: readonly string[],
 ): Promise<Step<{ labels: (Label | null)[]; skipped: number }>> {
+  const d = ctx.efs.deployment;
+  const textType = topicTypesOf(d).text;
   const keys = langs.map((l) => labelKey(l));
-  const cells = subjects.flatMap((subject) => keys.map((key) => ({ subject, key })));
-  const r = await valuesAt(ctx, s, basis, principals, cells, (v) => v.kind === "text");
-  if (!r.ok) return r;
+  const cells = subjects.flatMap((subject) =>
+    keys.map((key, li) => ({
+      subject,
+      li,
+      position: lower(positionKey(PURPOSES.property, subject, key)),
+    })),
+  );
+  ctx.requests += cells.length;
+  const outs = await callsIn(
+    s,
+    basis.blockHash,
+    cells.map((c) =>
+      callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
+        d.ledger,
+        principals as Hex[],
+        c.position,
+      ]),
+    ),
+  );
+  // Each cell's candidates in Lens order: BOUND authors up to the first MASKED one.
+  const candidates: { author: PrincipalId; target: Hex }[][] = [];
+  for (const out of outs) {
+    const h = decoded<[number, unknown, number, readonly RawHead[]]>(
+      ledgerViewsAbi,
+      "headsAt",
+      out,
+    );
+    if (!h.ok) return h;
+    const st = chainStatus(h.value[0]);
+    if (st !== "PRESENT" && st !== "MASKED" && st !== "ABSENT_PROVEN")
+      return {
+        ok: false,
+        retryElsewhere: true,
+        reason: reason("RPC_ERROR", "transient", `headsAt reads ${st}`),
+      };
+    const all = h.value[3];
+    if (all.length !== principals.length) return badReply("headsAt (one head per Lens author)");
+    const list: { author: PrincipalId; target: Hex }[] = [];
+    for (const [i, head] of all.entries()) {
+      const hs = headState(Number(head.state));
+      if (hs === "MASKED") break;
+      if (hs === "BOUND")
+        list.push({ author: principals[i] as PrincipalId, target: lower(head.target) });
+    }
+    candidates.push(list);
+  }
+  const at = cells.map(() => 0);
+  const found: (Label | null)[] = cells.map(() => null);
+  const done = cells.map((_, i) => (candidates[i] as unknown[]).length === 0);
+  let skipped = 0;
+  const bodies = new Map<Hex, string | null>(); // record id → its text, or null when it isn't an admitted text
+  for (let round = 0; done.some((x) => !x); round++) {
+    if (round > principals.length) return badReply("label candidates (rounds)");
+    const want = [
+      ...new Set(
+        cells
+          .map((_, i) =>
+            done[i] ? null : (candidates[i] as { target: Hex }[])[at[i] as number]?.target,
+          )
+          .filter((x): x is Hex => !!x && !bodies.has(x)),
+      ),
+    ];
+    if (want.length) {
+      ctx.requests += want.length;
+      // Each target's type and body, hash-checked against its id (readRecords fails over on a body that doesn't hash):
+      // only a verified record that isn't an admitted text is skipped, never a forged one.
+      const got = await readRecords(s, d, basis.blockHash, want, ctx.efs._internal.cache.records);
+      if (!got.ok) return got;
+      for (const [k, id] of want.entries()) {
+        const rec = got.value[k];
+        // The kernel admits a BIND only to an existing record: anything but PRESENT is a reply to refuse.
+        if (rec?.status !== "PRESENT" || !rec.body)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason("RPC_ERROR", "transient", "a label names no record"),
+          };
+        const isText = lower(rec.typeId) === lower(textType) && checkText(rec.body).ok;
+        bodies.set(id, isText ? (decodeScalars(rec.body)?.text ?? null) : null);
+      }
+    }
+    for (const [i] of cells.entries()) {
+      if (done[i]) continue;
+      const c = (candidates[i] as { author: PrincipalId; target: Hex }[])[at[i] as number];
+      if (!c) {
+        done[i] = true;
+        continue;
+      }
+      const text = bodies.get(c.target);
+      if (text) {
+        const cell = cells[i] as { li: number };
+        found[i] = { text, lang: langs[cell.li] as string, author: c.author, record: c.target };
+        done[i] = true;
+      } else {
+        skipped++;
+        at[i] = (at[i] as number) + 1;
+      }
+    }
+  }
   // Per subject: the first language with a label.
   const labels = subjects.map((_, si) => {
     for (let li = 0; li < langs.length; li++) {
-      const f = r.value.found[si * langs.length + li];
-      if (f?.value.kind === "text")
-        return {
-          text: f.value.text,
-          lang: langs[li] as string,
-          author: f.author,
-          record: f.value.record,
-        };
+      const f = found[si * langs.length + li];
+      if (f) return f;
     }
     return null;
   });
-  return { ok: true, value: { labels, skipped: r.value.skipped } };
+  return { ok: true, value: { labels, skipped } };
 }
 
 /** What a topic or home is called under a Lens: its label in the reader's first language that has one. */

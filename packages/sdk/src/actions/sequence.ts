@@ -454,20 +454,6 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
       });
       return v ? { kind: "tags.label", ...v } : undefined;
     }
-    case "tags.property": {
-      const v = same((e) => {
-        const subject = word(e, "subject");
-        const key = word(e, "key");
-        const name = text(e, "name");
-        const remove = flag(e, "remove");
-        if (!subject || !key || !name || remove === undefined) return undefined;
-        if (remove)
-          return e.args["target"] === undefined ? { subject, key, name, remove } : undefined;
-        const target = word(e, "target");
-        return target ? { subject, key, name, remove, target } : undefined;
-      });
-      return v ? { kind: "tags.property", ...v } : undefined;
-    }
     case "files.addLocation": {
       const v = same((e) => {
         const descriptor = word(e, "descriptor");

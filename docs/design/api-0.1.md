@@ -2904,7 +2904,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
-| `checkPropertyKey` | function | A property key, checked by the rule every planner and reader shares: a string of 1–255 bytes in the chain's text grammar (text/1), in Unicode NFC, taken as its bytes (no case fold: `Color` and `color` are two keys). |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
@@ -2939,17 +2938,13 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planFolderMark` | const | Unmark (unpin), "not this" (hide) or unhide one folder in its parent. |
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
-| `planProperty` | function | Plan a property: your value for `key` on `subject` (any node: a place by its words, registered as needed; a home; a file, revision, folder or topic that exists), or with `remove` take yours back (RELEASE). |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
-| `propertiesAt` | function | A page of a subject's properties under a Lens: every key a Lens author states a value for, once, under the author who decides it (an earlier author's "no value here" hides it), with the value read back. |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
-| `propertyAuthors` | function | Everyone who set one key on a subject (every author, not a Lens): UNSUPPORTED on every deployment of this release. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
-| `propertyOf` | function | One property of a subject under a Lens: the first Lens author who has spoken at (subject, key) decides; a yes is the value, a "no value here" (MASKED) is ABSENT_PROVEN with `blockedBy`. |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
 | `ROOT_PLACE` | const | The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. |
@@ -3025,20 +3020,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PositionsPage` | type |  |
 | `PositionsPolicy` | type | Which author decides a position: "mask" (an earlier author's "not this" hides it) or "silence" (only a yes). |
 | `PositionTargetKind` | type | What a row's target is (FILES.targetKind): a record id, a created subject, or a padded address. |
-| `PropertiesAtOpts` | interface |  |
-| `PropertiesPage` | type |  |
-| `PropertyAuthorsResult` | type |  |
-| `PropertyFound` | interface | A property the Lens decided: the key, who stated it, the stated word and the value it reads as. |
-| `PropertyInput` | type | What planProperty states: a value for `key` on `subject`, or with `remove` takes yours back. |
-| `PropertyOpts` | interface |  |
-| `PropertyPlanResult` | type |  |
-| `PropertyResult` | type |  |
-| `PropertyReview` | interface | What a property plan does, for the person to read before they sign. |
-| `PropertyRow` | interface | One key of the subject and its value, decided by the Lens author `author`. |
-| `PropertySubject` | type | What a property is about: a topic by its words (registered as needed by a write) or a home, or any existing record or created subject: a file, a revision, a folder or a topic by id. |
-| `PropertySubjectView` | type | What a property is about, as planned: a topic (its words) or a home, or a record or created subject (`thing`). |
-| `PropertyValue` | type | A value to state: a short text (published as a text/1 record in the same save), or any record, file or address. |
-| `PropertyValueRead` | type | A value as read: the target's kind decides it; a record is read back and checked against its id. |
 | `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
 | `SameInput` | interface |  |

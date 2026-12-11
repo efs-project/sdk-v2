@@ -61,11 +61,6 @@
 >   that language. A label is used only when its target really is an admitted text/1 record (its id recomputed from
 >   the body read back); one that is not is skipped, counted, and the next author is tried. A failed read is UNKNOWN,
 >   never "no name";
-> - properties (section 5.10): `planProperty` sets or takes back any key on any node (a place, a home, a file, a folder
->   or a record) to a text, a record, a file or an address; `propertyOf` reads one key and `propertiesAt` a subject's
->   keys under a Lens (the first author who has spoken decides); a label is the property `label:<lang>`, and
->   `planLabel` and `labelsAt` go through the same code. Every author's statements of one key are not on chain for
->   PROPERTY (`propertyAuthors` is UNSUPPORTED);
 > - a file's name in a topic (spec §3.7): `fileNames(files, { lens, scan })` reads each file's FOLDER backlink list
 >   itself (no chain reader serves its entries): the newest `scan` (default 16, up to the index's uint16) entries, each one's author, position, the
 >   author's current head there (an entry counts only while it still binds the file) and its name record. Order: the
@@ -678,86 +673,6 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   their Solidity twins are asked of the contracts dev (a New folder that walks, a sub-folders read that filters).
   The outcomes, `unpin`, `mine`, the tally and `folderRefusal` are presentation.
 
-### 5.10 Properties (`planProperty`, `propertyOf`, `propertiesAt`)
-
-```ts
-planProperty(efs, w, { subject, key, value } | { subject, key, remove: true }, opts) // set or take back one key
-propertyOf(efs, subject, key, { lens?, fold? })                                      // one key, under a Lens
-propertiesAt(efs, subject, { lens?, keys?, langs?, rows?, entries?, cursor? })        // a page of a subject's keys
-propertyAuthors(efs, subject, key)                                                   // every author: UNSUPPORTED
-type PropertySubject = readonly string[] | { kind: "home"; address } | TagTarget;     // any node
-type PropertyValue = { kind: "text"; text } | TagTarget;                             // a value to state
-```
-
-James, 2026-12-10: properties are core in v2, guaranteed on-chain data a contract can rely on, and a node's display
-name is a property. A property is one author's PROPERTY statement (subject, propertyKey(key)) → a value, one value
-per author per key (EfsTopics.property). The chain does not judge it: any subject, any value that exists, or an
-address. A label is the property `label:<lang>` to a text/1 record; a setting is a property at a place.
-
-- **Layer.** Graph (`@efs/sdk/tags`): a property is a statement about a node, as tags, "same as" and labels are. It
-  applies to a file's subject as it does to a place, and nothing in it is a file-system rule (names, entries,
-  versions). A file's own metadata (its name, size, sha256 and media type) belongs to the file record, never to a
-  property.
-- **Subjects.** A place by its words (registered in the same save, as a label's is), a topic by id, a home (an
-  address, given as a home or as an address target), a file (its subject), a folder (its directory record) or a
-  revision (its record). A write about a file, a record or a topic by id proves it exists in its own read, or is
-  REFUSED `SUBJECT_ABSENT`, so a statement about nothing is never sent.
-- **Values.** A short text (text/1 grammar: 1 to 255 bytes, no control, bidi or invisible character), published as a
-  text/1 record in the same save when new; or any existing file, revision, folder or topic (REFUSED `TARGET_ABSENT`
-  otherwise); or an address. A read gives `text` (a text/1 record of an admitted text), `record` (any other record,
-  with its Type), `file` or `address`, decided by the head's target kind; a record is read back and checked against
-  its id (Type and body), as a label's is.
-- **The key rule**, one for the planner and every reader, so a key written is a key read: the key's bytes as given
-  (no case fold: `Color` and `color` are two keys), 1 to 255 bytes in the text grammar, in Unicode NFC (two
-  spellings of `é` would be two hashes); else MISUSE (`checkPropertyKey`). The text grammar keeps a key publishable
-  as a text/1 record, which a later index needs to name a listed hash. `planProperty` refuses `label:` keys (use
-  `planLabel`, whose language fold the readers share) and the settings keys `efs/view`, `efs/lenslist`,
-  `efs/community` and `efs/osmaintainer` (use `planSetting`, which checks their values and can block). The
-  readers refuse a `label:` key with an ASCII capital (MISUSE): label writers fold A–Z, so `label:EN` names a hash
-  nobody writes and would quietly read as nothing; read labels with `labelsAt` or `propertiesAt`'s `langs`. The
-  properties proposal (`properties-proposal.md`) asks for tag-word keys and a reserved list; nothing there is ruled,
-  and tag-word keys would refuse the settings keys, so this rule is the smaller one.
-- **The planner** is the label planner's core (`planLabel` is a thin caller): your head read at one block with the
-  records and the subject, the guard, typed outcomes PLANNED, REFUSED (`UNCHANGED`, `NOT_STATED`,
-  `TARGET_ABSENT`, `SUBJECT_ABSENT`), TOO_LARGE and UNKNOWN, and each statement priced by its measured Property row
-  (`bindPropertyFresh`, `bindPropertyRebind`, `bindPropertyAfterNo`, `restoreProperty`, `releaseProperty`). The
-  review names the subject, the key and its id, the value and the word it states, and your
-  statement before. Effect: `tags.property` (subject, key id, key text, remove, target).
-- **The Lens law** is the labels' and settings' (LensReader's mask-beats-fall-through): the first Lens author who
-  has spoken at (subject, key) decides. A yes is the value; a "no value here" (MASKED) is ABSENT_PROVEN with
-  `blockedBy`; a release says nothing and the next author is asked. `labelOf` keeps its own extra rule on top: a
-  label whose value is not a text is skipped for the next author. (Before properties, a label bound to an address or
-  a file made every label read of that subject UNKNOWN, since the reader asked for it as a record; it is now skipped.)
-  A headsAt reply whose own status or selected index is not what the law gives for its heads is UNKNOWN
-  (`selectionAgrees`, as the tag and folder readers check), never a value or a proven absence.
-- **Listing a subject's keys** (`propertiesAt`) is `positionsAt` over (PROPERTY, subject): each Lens author's own
-  list of the positions they stated at that subject, which the index keeps for every purpose. Its page laws,
-  cursor and coverage are `positionsAt`'s; each row is a key, its deciding author and the value read back at the
-  page's block. The chain stores a key's hash, never its text, so a row names its key only when the caller's `keys`,
-  its `langs` (labels) or the settings keys hash to it.
-- **Every author ("who else set this key")** is not on chain for PROPERTY. The index keeps a position's author list
-  (`position-authors`, read by TopicLookupReader.byName and authorCount) for TAG and FOLDER only, a place's position
-  list (`place`) likewise, so neither "everyone who set key K on S" nor "every key anyone set on S" can be read, and
-  byName at a PROPERTY position answers a list it never kept (never read it as "no authors"). `propertyAuthors`
-  answers UNSUPPORTED with no request. What the contracts would need: RealmIndex's `_authorsList` (and the
-  first-statement lists) to keep `position-authors` and `place` for PROPERTY too, as a later-declared family in a new
-  index generation (coverage from its declaration). The index does keep, for every purpose, the backlink list by
-  (purpose, target): everyone whose property points at a given value. James's ruling of 2026-12-10 leaves an
-  all-authors list for any purpose "a priced question"; v1's property read was per attester too.
-
-What a contract can do (James's north star: vital things work on chain):
-
-| Function | On chain | Where |
-| --- | --- | --- |
-| `planProperty` (and `planLabel`) | contract-capable: a contract writes `EfsTopics.property(subject, EfsTopics.propertyKey(key), value, expected)`, after `EfsTopics.label` or a text/1 PUBLISH for a text | contracts-v2 `test/integration/TopicTags.t.sol` `test_property_and_label_read_back` (a test contract writes both, any subject, a record and an address value) |
-| `propertyOf` | contract-capable: `LensReader.resolve(principals, Coordinate(PROPERTY, subject, propertyKey(key)), expected)`, and `LensReader.resolveRecord` (a 255-byte cap) for a text | the same test reads all three back |
-| `propertiesAt` | contract-capable: `LensReader.list(principals, PROPERTY, subject, cursor, budget, 1, expected)` (at most 256 entries a call), then one record read per value | `test/readers/LensList.t.sol` (list, any purpose); the SDK's `test/integration/properties.test.ts` calls it on chain |
-| `propertyAuthors` | not possible on this release (no all-authors list for PROPERTY) | above |
-| key text from a hash, `checkPropertyKey`'s NFC rule | TypeScript only: a contract computes `propertyKey(bytes)` from the bytes it is given and never sees text | |
-
-No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
-property today; the Foundry test contract above is the chain test.
-
 ## 6. What this design guards against
 
 | Pitfall | Guard |
@@ -911,5 +826,5 @@ property today; the Foundry test contract above is the chain test.
     rules on the fold, and add a CI check that the SDK's table and the chain's agree byte for byte.
 - **Built first, once confirmed:** `fold` and the link grammar with vectors, then the planners, then the reads.
 - **Statement planners:** label, "same as" and "broader" are built (`planLabel`, `planSame`, `planBroader`).
-  "Definition" and "moved to" are property keys (`propertyKey("definition")`, `propertyKey("moved-to")`), set and read
-  with the general property surface (section 5.10).
+  "Definition" and "moved to" are property keys (`propertyKey("definition")`, `propertyKey("moved-to")`) with no
+  planner or read yet.

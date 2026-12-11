@@ -4,8 +4,7 @@
  * planners (registration before the tag, the 16-bit number, pricing by the gas model's tag rows), and the topic
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
- * give (labelOf, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
- * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
+ * give (labelOf, topicName) under a Lens. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * See docs/design/tags-0.1.md.
@@ -98,19 +97,6 @@ export type {
 } from "./positions.js";
 export { LIST_MAX_BUDGET, positionsAt } from "./positions.js";
 export type {
-  PropertiesAtOpts,
-  PropertiesPage,
-  PropertyAuthorsResult,
-  PropertyFound,
-  PropertyOpts,
-  PropertyResult,
-  PropertyRow,
-  PropertySubject,
-  PropertyValue,
-  PropertyValueRead,
-} from "./properties.js";
-export { checkPropertyKey, propertiesAt, propertyAuthors, propertyOf } from "./properties.js";
-export type {
   CountResult,
   Decider,
   FiledRow,
@@ -140,10 +126,6 @@ export {
 export type {
   BroaderInput,
   LabelInput,
-  PropertyInput,
-  PropertyPlanResult,
-  PropertyReview,
-  PropertySubjectView,
   SameInput,
   SettingInput,
   SettingPlanResult,
@@ -151,14 +133,7 @@ export type {
   TopicStatementPlanResult,
   TopicStatementReview,
 } from "./statements.js";
-export {
-  langTag,
-  planBroader,
-  planLabel,
-  planProperty,
-  planSame,
-  planSetting,
-} from "./statements.js";
+export { langTag, planBroader, planLabel, planSame, planSetting } from "./statements.js";
 export type {
   SubfolderGroup,
   SubfolderMine,
