@@ -21,7 +21,7 @@ import { planNewFolder } from "../../src/tags/marks.ts";
 import { displayName, topicName } from "../../src/tags/names.ts";
 import { planTag } from "../../src/tags/plan.ts";
 import { planBroader, planLabel, planSetting } from "../../src/tags/statements.ts";
-import { labelKey, pathId, topicTypesOf, wordPageId } from "../../src/tags/topics.ts";
+import { labelKey, pathId, textRecordId, topicTypesOf, wordPageId } from "../../src/tags/topics.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Record<string, unknown>;
@@ -178,7 +178,17 @@ describe("planTag keeps the typed form (fixture)", () => {
     // Typed another way: rewritten (a re-bind), and the name follows.
     const other = `TY${RUN}`;
     const re = await run(wt, planTag(efs, wt, { topic: [other], targets: [files[0] as never] }));
-    expect(re.review.typedLabels).toMatchObject([{ word: words[0], typed: other, write: true }]);
+    // The review says what the rewrite replaces: the text A's und label is bound to now (from the head it read).
+    expect(re.review.typedLabels).toEqual([
+      {
+        word: words[0],
+        typed: other,
+        page: lower(wordPageId(T, words[0] as string)),
+        record: lower(textRecordId(T, other)),
+        write: true,
+        replaces: lower(textRecordId(T, top)),
+      },
+    ]);
     expect(re.undBinds).toBe(1);
     expect(await displayName(efs, [words[0] as string], { lens: lens(A) })).toMatchObject({
       name: { text: other, source: "typed" },
@@ -281,5 +291,58 @@ describe("what a typed form costs (fixture, prague; logged, not asserted)", () =
     );
     expect(first).toBeGreaterThan(0n);
     expect(again).toBeGreaterThan(0n);
+  });
+});
+
+describe("the review counts what it publishes, and keepTyped: false opts out (fixture)", () => {
+  type Reviewed = {
+    status: string;
+    review?: { records: number; typedLabels: unknown[]; place?: unknown };
+  };
+  it("TagReview.records counts the typed forms' text records; keepTyped: false keeps none, and reads none", async () => {
+    const typed = [`Kt${RUN}`, `\u00c9k${RUN}`];
+    const keep = (await planTag(efs, wt, {
+      topic: typed,
+      targets: [files[0] as never],
+    })) as Reviewed;
+    const skip = (await planTag(
+      efs,
+      wt,
+      { topic: typed, targets: [files[0] as never] },
+      { keepTyped: false },
+    )) as Reviewed;
+    expect([keep.status, skip.status]).toEqual(["PLANNED", "PLANNED"]);
+    // Two new text records (one per differing word), beside the same registration.
+    expect(keep.review?.records).toBe((skip.review?.records ?? 0) + 2);
+    expect(keep.review?.typedLabels).toHaveLength(2);
+    // Opted out: no typed form, but the review still says what was typed.
+    expect(skip.review?.typedLabels).toEqual([]);
+    expect(skip.review?.place).toMatchObject({ typed });
+    const ran = await run(
+      wt,
+      planTag(efs, wt, { topic: typed, targets: [files[0] as never] }, { keepTyped: false }),
+    );
+    expect(ran.undBinds).toBe(0);
+    expect(await displayName(efs, [`kt${RUN}`], { lens: lens(A) })).toMatchObject({
+      name: { text: `kt${RUN}`, source: "word" },
+    });
+  });
+  it("planNewFolder and planLabel count their typed text records too, and honour keepTyped: false", async () => {
+    const nfKeep = (await planNewFolder(efs, wt, { path: [`Kf${RUN}`] })) as Reviewed;
+    const nfSkip = (await planNewFolder(
+      efs,
+      wt,
+      { path: [`Kf${RUN}`] },
+      { keepTyped: false },
+    )) as Reviewed;
+    expect(nfKeep.review?.records).toBe((nfSkip.review?.records ?? 0) + 1);
+    expect(nfSkip.review?.typedLabels).toEqual([]);
+    const lbSkip = (await planLabel(
+      efs,
+      wt,
+      { topic: [`Kl${RUN}`], lang: "en", text: "x" },
+      { keepTyped: false },
+    )) as Reviewed;
+    expect(lbSkip.review?.typedLabels).toEqual([]);
   });
 });

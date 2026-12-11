@@ -4,11 +4,11 @@
 // word also writes the typed form as the label of the language `und` on the WORD's page, in the same save, through the
 // label path (a text/1 record, published when the chain lacks it, then the PROPERTY bind; EfsTopics.label's actions).
 // Never on the paths that use the word: displayName reads a path's last word's page. The form kept is what was typed,
-// its ends trimmed of white space (as the fold trims: "  Todo " keeps "Todo"). Only when it differs from the word,
-// only when it is a text the chain admits, and only when the writer's own `und` label there is not that text already
-// (read at the plan's block, never guessed): no needless rewrite. A path that holds one word twice, typed two ways,
-// writes the last occurrence's form (the one displayName shows for this path). The writer's own form only: the typed
-// form is per author (display-name.md, row h9).
+// its ends trimmed of white space by the fold's own table (as the fold trims: "  Todo " keeps "Todo"). Only when it
+// differs from the word after NFC, only when it is a text the chain admits, and only when the writer's own `und`
+// label there is not that text already (read at the plan's block, never guessed): no needless rewrite. A path that
+// holds one word twice: its last occurrence decides. The writer's own form only: the typed form is per author
+// (display-name.md, row h9). A caller opts out with `keepTyped: false` (TagPlanOpts).
 import type { PartUnit } from "../actions/journal.js";
 import type { BindRow, PlannedAction } from "../actions/split.js";
 import { ACTION, type EffectView } from "../actions/types.js";
@@ -29,6 +29,8 @@ import {
 } from "../files/guardheads.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
+import { toNfc } from "../names/nfc.js";
+import { trimFoldWhiteSpace } from "../names/segment.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -51,9 +53,6 @@ import {
 /** The language a typed form is stored under (BCP 47 "undetermined"). */
 export const TYPED_LANG = "und";
 
-/** White_Space at either end of a typed form (the fold's white-space step trims the same). */
-const OUTER_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
-
 /** @internal One word whose typed form differs from it: where its `und` label goes, and the text record it states. */
 export interface TypedLabel {
   word: string;
@@ -73,11 +72,23 @@ export interface TypedLabelReview {
   page: Hex;
   record: Hex;
   write: boolean;
+  /**
+   * A rewrite: the text record your `und` label there is bound to now, which this save replaces (the head the plan
+   * read; absent when you had none there, or had taken it back).
+   */
+  replaces?: Hex;
 }
 
 /**
  * @internal The typed forms a save keeps: each word whose typed form differs from it and is a text the chain admits,
- * one per word page (a word typed twice in one path: its last form).
+ * one per word page. A word typed twice in one path: its LAST occurrence decides, so a last one typed as stored (or
+ * not a text) keeps none ("Art/Music/art" keeps only "Music"). The form is trimmed of White_Space at its ends by the
+ * fold's own table (names/segment.ts, fold.json whiteSpace), never the engine's Unicode: the trimmed text decides the
+ * record id on chain. White space at a typed word's ends is padding between path parts; the fold drops it, and a
+ * label kept for it would cost a save to show the same thing (a caller who wants the exact text uses planLabel
+ * "und"). It is compared with the word after NFC, since canonically equivalent sequences are the same text (Unicode
+ * conformance clause C6): a pasted decomposed "café" (macOS file names are NFD) is the stored "café", and keeps
+ * nothing. A form that is kept is written exactly as typed (trimmed), never normalized.
  */
 export function typedLabelsOf(
   t: TopicTypes,
@@ -86,11 +97,12 @@ export function typedLabelsOf(
 ): TypedLabel[] {
   const byPage = new Map<string, TypedLabel>();
   for (const [i, word] of words.entries()) {
-    // The typed form without the white space at its ends (the fold trims it too: "  Todo " keeps "Todo").
-    const form = typed[i]?.replace(OUTER_SPACE, "");
-    if (form === undefined || form === word || !checkText(form).ok) continue;
     const page = lower(wordPageId(t, word));
-    byPage.delete(page); // the last occurrence's form, in its own place in the order
+    byPage.delete(page); // the last occurrence decides, in its own place in the order
+    // The typed form without the white space at its ends (the fold trims it too: "  Todo " keeps "Todo").
+    const raw = typed[i];
+    const form = raw === undefined ? undefined : trimFoldWhiteSpace(raw);
+    if (form === undefined || toNfc(form) === word || !checkText(form).ok) continue;
     byPage.set(page, {
       word,
       typed: form,
@@ -250,7 +262,14 @@ export function typedLabelActions(
     const head = seen.heads[i] as HeadRead;
     const state = headState(head.state);
     const write = !(state === "BOUND" && lower(head.target) === l.record);
-    review.push({ word: l.word, typed: l.typed, page: l.page, record: l.record, write });
+    review.push({
+      word: l.word,
+      typed: l.typed,
+      page: l.page,
+      record: l.record,
+      write,
+      ...(write && state === "BOUND" ? { replaces: lower(head.target) } : {}),
+    });
     if (!write) continue;
     const g = group++;
     if (!seen.present.has(l.record) && !published.has(l.record)) {

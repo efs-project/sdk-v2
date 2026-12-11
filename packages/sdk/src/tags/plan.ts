@@ -111,6 +111,13 @@ export interface TagPlanOpts extends CallOpts, GasOpts {
   maxParts?: number;
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;
+  /**
+   * Keep each word typed other than it is stored as the word page's `und` label, in the same save (default true; PM
+   * ruling B). False: no typed form, no read for it, and the review's `typedLabels` is empty. It costs: on prague a
+   * first tag bind is 393,105 gas by the vendored model, and a first typed form adds 553,193 measured (its text
+   * record and its bind). planUntag never keeps one.
+   */
+  keepTyped?: boolean;
 }
 
 export interface TagRefusal {
@@ -149,7 +156,7 @@ export interface TagReview {
     | { kind: "home"; address: Address; id: Hex };
   /** The topics this save registers (each missing prefix, root first), with their ids. */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
-  /** Records the save publishes (word pages and path records). */
+  /** Records the save publishes: word pages and path records, and the typed forms' new text records (typedLabels). */
   records: number;
   statements: readonly TagStatementReview[];
   /**
@@ -407,7 +414,8 @@ async function plan(
   }
   const { place, words, typed, ids } = placeOf(t, input.topic, o.fold, mode !== "untag");
   // The typed forms this save keeps (PM ruling B): a word typed other than it is stored gets its und label.
-  const typedLabels = mode === "untag" ? [] : typedLabelsOf(t, words, typed);
+  const typedLabels =
+    mode === "untag" || o.keepTyped === false ? [] : typedLabelsOf(t, words, typed);
   const placeId = place.id;
   // Every word's page, so a tag on an existing topic republishes nothing.
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
@@ -886,7 +894,8 @@ async function plan(
     author: me,
     place,
     newTopics,
-    records: registration.length,
+    // Every record the save publishes: the registration, and the typed forms' new text records.
+    records: registration.length + kept.records,
     statements: reviews,
     typedLabels: kept.review,
     parts: total,

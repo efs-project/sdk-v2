@@ -136,6 +136,7 @@ export interface FolderReview {
   parent: { words: readonly string[]; id: Hex };
   /** The topics this save registers (each missing prefix, root first). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
+  /** Records the save publishes: the registration, and the typed forms' new text records (typedLabels). */
   records: number;
   /** Every mark statement, in publication order: the walk's (top down), then the folder's own. */
   marks: readonly FolderMarkReview[];
@@ -283,7 +284,7 @@ async function plan(
   }
   const { words, typed, ids } = placeOf(t, path, o.fold, adds);
   // The typed forms this save keeps (PM ruling B): a word typed other than it is stored gets its und label.
-  const typedLabels = adds ? typedLabelsOf(t, words, typed) : [];
+  const typedLabels = adds && o.keepTyped !== false ? typedLabelsOf(t, words, typed) : [];
   // Level k: the folder of the first k + 1 words in its parent (the root for k = 0).
   const levels = ids.map((id, k) => ({
     parent: k === 0 ? lower(ROOT_PLACE) : lower(ids[k - 1] as Hex),
@@ -723,7 +724,7 @@ async function plan(
     },
     parent: { words: parentWords, id: folder.parent },
     newTopics,
-    records: registration.length,
+    records: registration.length + kept.records,
     marks: statements.map((x) => ({
       parent: { words: words.slice(0, x.k), id: levels[x.k]?.parent as Hex },
       child: { words: levels[x.k]?.words as string[], id: levels[x.k]?.child as TopicId },

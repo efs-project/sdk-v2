@@ -395,16 +395,33 @@ type TagTarget =
     page, in the same save, through the label path: a text/1 record (published when the chain lacks it and the save
     publishes it nowhere else) and the PROPERTY bind at (word page, `labelKey("und")`), priced by its row from the
     head (`bindPropertyFresh`, `bindPropertyRebind`, `bindPropertyAfterNo`, `restoreProperty`), guarded when the
-    writer's plans are. Never on the paths that use the word: displayName reads a path's last word's page. The form
-    kept is what was typed with its ends trimmed of White_Space (the fold trims them too: "  Todo " keeps "Todo"). It
-    is written only when it differs from the word, only when it is a text/1 the chain admits (else skipped), and
-    only when the writer's own `und` label there (read at the plan's block) is not that text already: no needless
-    rewrite, and a different form is rewritten. A path that holds one word twice keeps its last form. A statement the
-    save makes at the same position (planLabel with `lang: "und"` on a word page) is the caller's own text: no typed
-    form over it. Only writes that add a statement keep it (not planUntag, a removal, unhide or unmark). Each is
-    listed in the review's `typedLabels` (`word`, `typed`, `page`, `record`, `write`: false when yours is that text
-    already), and each part shows it as a `tags.typed` effect (`subject` the page, `word`, `record`), which rides with
-    the save's statements and never sets the save's kind (`sequenceEffect` leaves it out, as it does a registration).
+    writer's plans are. Never on the paths that use the word: displayName reads a path's last word's page.
+    - **Trimmed by the fold's table.** The form kept is what was typed with the White_Space at its ends removed by
+      the fold's own table (fold.json `whiteSpace`, the fixed table `names/segment.ts` holds: `trimFoldWhiteSpace`),
+      never the engine's `\p{White_Space}`: the trimmed text decides the text record's id on chain, and no engine's
+      Unicode decides stored bytes in this SDK. White space at a typed word's ends is padding between path parts; the
+      fold drops it, and a label kept for it would cost a save to show the same thing ("  Todo " keeps "Todo"). A
+      caller who wants the exact text sets it with planLabel, `lang: "und"`.
+    - **Compared after NFC.** A form that is the word in another normalization is not kept: its NFC (`names/nfc.ts`)
+      is compared with the word, since canonically equivalent sequences are the same text (Unicode conformance clause
+      C6). A pasted decomposed "café" (macOS file names are NFD) against the stored `café` writes nothing. A form
+      that is kept is written exactly as typed (trimmed), never normalized.
+    - It is written only when it differs from the word, only when it is a text/1 the chain admits (else skipped), and
+      only when the writer's own `und` label there (read at the plan's block) is not that text already: no needless
+      rewrite, and a different form is rewritten. A path that holds one word twice: its LAST occurrence decides, so
+      "Art/Music/art" keeps a typed form for `music` only. A statement the save makes at the same position
+      (planLabel with `lang: "und"` on a word page) is the caller's own text: no typed form over it. Only writes that
+      add a statement keep it (not planUntag, a removal, unhide or unmark).
+    - Each is listed in the review's `typedLabels` (`word`, `typed`, `page`, `record`, `write`: false when yours is
+      that text already; `replaces`: on a rewrite, the text record your `und` label there is bound to now, from the
+      head the plan read), and the review's `records` counts its new text records (TagReview, FolderReview and the
+      statement reviews: a review never under-counts what a save writes). Each part shows it as a `tags.typed`
+      effect (`subject` the page, `word`, `record`), which rides with the save's statements and never sets the
+      save's kind (`sequenceEffect` leaves it out, as it does a registration).
+    - **Opting out.** `keepTyped: false` (TagPlanOpts, every planner that keeps a typed form; default true): no typed
+      form, no read for it, and `typedLabels` is empty; the review still says what was typed (`place.typed`). The
+      cost it saves: on prague a first tag bind is 393,105 gas by the vendored model (`bindTagFresh`), and a first
+      typed form adds 553,193 measured.
   - What it costs, measured on the fixture chain (`prague`, receipts; `test/integration/typed-names.test.ts`, logged,
     not asserted): a first typed form (a new text/1 record and a fresh `und` bind) adds 553,193 gas to its save; a
     rewrite (a new text and a re-bind) adds 458,194. Beside it, the chain's read of it (display-name.md, one cold

@@ -770,13 +770,14 @@ async function plan(
   const position = lower(positionKey(purpose, subjectId, role));
   // The typed forms this save keeps (PM ruling B): both ends' words typed other than they are stored. Not for a
   // removal, and never over the statement itself (a label the caller asks for at a word's und: the caller's text).
-  const typedLabels = remove
-    ? []
-    : typedLabelsOf(
-        t,
-        [...subject.words, ...(other?.words ?? [])],
-        [...subject.typed, ...(other?.typed ?? [])],
-      );
+  const typedLabels =
+    remove || o.keepTyped === false
+      ? []
+      : typedLabelsOf(
+          t,
+          [...subject.words, ...(other?.words ?? [])],
+          [...subject.typed, ...(other?.typed ?? [])],
+        );
   // Both ends' chains of topics, root first, each id once: the registration order.
   const chains = [subject, ...(other ? [other] : [])];
   const topics: { words: string[]; id: Hex; pageOf: Hex; parent: Hex | null }[] = [];

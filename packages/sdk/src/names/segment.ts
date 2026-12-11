@@ -61,6 +61,22 @@ const within = (t: readonly number[], cp: number): boolean => {
   return false;
 };
 
+/** Whether `cp` is White_Space by the fold's own table (fold.json whiteSpace): fixed here, never the engine's. */
+export const isFoldWhiteSpace = (cp: number): boolean => within(WHITE_SPACE, cp);
+
+/**
+ * `text` with the White_Space at its ends removed, by the fold's own table (the fold's white-space step trims the
+ * same): a fixed table, so the bytes a caller stores never depend on the engine's Unicode.
+ */
+export function trimFoldWhiteSpace(text: string): string {
+  const cps = [...text];
+  let lo = 0;
+  let hi = cps.length;
+  while (lo < hi && isFoldWhiteSpace(cps[lo]?.codePointAt(0) as number)) lo++;
+  while (hi > lo && isFoldWhiteSpace(cps[hi - 1]?.codePointAt(0) as number)) hi--;
+  return cps.slice(lo, hi).join("");
+}
+
 const pct = (b: number): string => `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
 const FULL_STOP = 0x2e;
 

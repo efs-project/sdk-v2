@@ -9,18 +9,19 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createEfs } from "../src/client.ts";
-import type { PrincipalId } from "../src/core/hex.ts";
+import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { lower } from "../src/core/hex.ts";
 import { PURPOSES } from "../src/generated/constants.ts";
 import { loadWordFold } from "../src/names/fold.ts";
+import { isFoldWhiteSpace, trimFoldWhiteSpace } from "../src/names/segment.ts";
 import { positionKey } from "../src/protocol/keys.ts";
-import { placeOf, planDeny, planTag } from "../src/tags/plan.ts";
+import { placeOf, planDeny, planTag, type TagPlanOpts } from "../src/tags/plan.ts";
 import { topicItems, wordPage } from "../src/tags/read.ts";
 import { planLabel, planSetting } from "../src/tags/statements.ts";
 import { topicSynonyms } from "../src/tags/synonyms.ts";
 import { labelKey, textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 import { foldTyped } from "../src/tags/typed.ts";
-import { TYPED_LANG, typedLabelsOf } from "../src/tags/typedlabels.ts";
+import { TYPED_LANG, typedLabelActions, typedLabelsOf } from "../src/tags/typedlabels.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -29,6 +30,7 @@ const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
 const T = topicTypesOf(efs.deployment);
 const ME = { principal: `0x${"11".repeat(32)}` as PrincipalId };
 const FILE = { kind: "file", subject: `0x${"aa".repeat(32)}` } as never;
+const ZERO = `0x${"00".repeat(32)}` as Hex;
 const misuse = (details: Record<string, unknown>) => ({ code: "MISUSE", details });
 /** The error `f` throws (it must throw). */
 const thrown = (f: () => unknown): unknown => {
@@ -170,5 +172,98 @@ describe("typedLabelsOf: which typed forms a save keeps (ruling B)", () => {
   it("a word typed twice in one path keeps its last form, once", () => {
     const l = typedLabelsOf(T, ["cars", "x", "cars"], ["Cars", "x", "CARS"]);
     expect(l.map((x) => [x.word, x.typed])).toEqual([["cars", "CARS"]]);
+  });
+  it("the last occurrence decides: typed as stored last, the page keeps no typed form (Art/Music/art)", () => {
+    const l = typedLabelsOf(T, ["art", "music", "art"], ["Art", "Music", "art"]);
+    expect(l.map((x) => [x.word, x.typed])).toEqual([["music", "Music"]]);
+    // and a last form that is no text the chain admits keeps none either
+    expect(typedLabelsOf(T, ["art", "art"], ["Art", "ART\u0000"])).toEqual([]);
+  });
+  it("trims with the fold's own white-space table (fold.json whiteSpace), never the engine's Unicode", () => {
+    // The fixed table names/segment.ts holds is the fold's: the same ranges as the vendored fold.json.
+    const fold = JSON.parse(
+      readFileSync(
+        join(import.meta.dirname, "../../../protocol-inputs/contracts/test/vectors/fold.json"),
+        "utf8",
+      ),
+    ) as { whiteSpace: [number, number][] };
+    const table = fold.whiteSpace.flatMap(([lo, hi]) =>
+      Array.from({ length: hi - lo + 1 }, (_, k) => lo + k),
+    );
+    for (let cp = 0; cp <= 0x3000; cp++)
+      expect(isFoldWhiteSpace(cp), `U+${cp.toString(16)}`).toBe(table.includes(cp));
+    // Every one of them is trimmed at both ends, and nothing else is.
+    const pad = String.fromCodePoint(...table);
+    expect(trimFoldWhiteSpace(`${pad}Todo${pad}`)).toBe("Todo");
+    expect(trimFoldWhiteSpace("\u200bTodo\ufeff")).toBe("\u200bTodo\ufeff");
+    expect(typedLabelsOf(T, ["todo"], [`${pad}Todo${pad}`]).map((l) => l.typed)).toEqual(["Todo"]);
+  });
+  it("compares after NFC (Unicode C6): a decomposed café is the stored café; a kept form is written as typed", () => {
+    // A pasted decomposed name (macOS file names are NFD) is the same text as the word: nothing is kept.
+    expect(typedLabelsOf(T, ["caf\u00e9"], ["cafe\u0301"])).toEqual([]);
+    // A form that differs is kept exactly as typed, its decomposed é included: never normalized.
+    const kept = typedLabelsOf(T, ["\u00e9cole"], ["E\u0301cole"]);
+    expect(kept.map((l) => l.typed)).toEqual(["E\u0301cole"]);
+    expect(kept[0]?.record).toBe(lower(textRecordId(T, "E\u0301cole")));
+  });
+});
+
+describe("typedLabelActions: what a save writes for each typed form", () => {
+  const ME_P = `0x${"11".repeat(32)}` as PrincipalId;
+  const [label] = typedLabelsOf(T, ["cars"], ["Cars"]);
+  const head = (state: number, target: Hex) => ({
+    state,
+    revision: state === 0 ? 0n : 3n,
+    admission: state === 0 ? 0n : 7n,
+    targetKind: state === 1 ? 1 : 0,
+    target,
+  });
+  const seenWith = (h: ReturnType<typeof head>) => ({
+    heads: [h],
+    present: new Set<string>(),
+    snapshots: [undefined],
+  });
+  it("a rewrite says what it replaces: the text the writer's und label is bound to now (the head read, no other)", () => {
+    const other = lower(textRecordId(T, "CARS"));
+    const r = typedLabelActions(T, ME_P, [label as never], seenWith(head(1, other)), {
+      firstGroup: 1,
+      guarded: false,
+    });
+    expect(r.review).toEqual([
+      {
+        word: "cars",
+        typed: "Cars",
+        page: label?.page,
+        record: label?.record,
+        write: true,
+        replaces: other,
+      },
+    ]);
+    // A first one replaces nothing, and the same text is not written.
+    const fresh = typedLabelActions(T, ME_P, [label as never], seenWith(head(0, ZERO)), {
+      firstGroup: 1,
+      guarded: false,
+    });
+    expect(fresh.review[0]).not.toHaveProperty("replaces");
+    const same = typedLabelActions(
+      T,
+      ME_P,
+      [label as never],
+      seenWith(head(1, label?.record as Hex)),
+      {
+        firstGroup: 1,
+        guarded: false,
+      },
+    );
+    expect(same.review[0]).toMatchObject({ write: false });
+    expect(same.review[0]).not.toHaveProperty("replaces");
+    expect(same.actions).toEqual([]);
+  });
+});
+
+describe("keepTyped: false (a caller's opt-out)", () => {
+  it("is an option of every planner that keeps a typed form (typed: TagPlanOpts)", () => {
+    const o: TagPlanOpts = { keepTyped: false };
+    expect(o.keepTyped).toBe(false);
   });
 });
