@@ -406,6 +406,13 @@ type TagTarget =
       is compared with the word, since canonically equivalent sequences are the same text (Unicode conformance clause
       C6). A pasted decomposed "café" (macOS file names are NFD) against the stored `café` writes nothing. A form
       that is kept is written exactly as typed (trimmed), never normalized.
+    - **Variation selectors alone keep nothing.** Before that comparison the form loses its variation selectors
+      U+FE0F (emoji style) and U+FE0E (text style): a form that differs from its word only by them is not kept
+      (U+2764 U+FE0F on the word U+2764; 1 U+FE0F U+20E3 on 1 U+20E3; U+2764 U+FE0E). Most emoji keyboards send
+      U+FE0F and the word never holds it (contracts `docs/design/emoji-ids.md` 2.4, at the word-rule release), so
+      keeping it would add about 553k gas to nearly every emoji tag for a selector a reader can put back by rule. A
+      form kept for another reason ("Love" with a capital, then U+2764 U+FE0F, on `love` U+2764) is written exactly
+      as typed, its selectors included.
     - It is written only when it differs from the word, only when it is a text/1 the chain admits (else skipped), and
       only when the writer's own `und` label there (read at the plan's block) is not that text already: no needless
       rewrite, and a different form is rewritten. A path that holds one word twice: its LAST occurrence decides, so

@@ -51,11 +51,11 @@ describe("foldTyped: fold, and refuse only text that cannot be a word (rule and 
   });
   it("a fold refusal names the rule and the character in what was typed", async () => {
     await loadWordFold();
-    expect(thrown(() => foldTyped("a‮b", 2, undefined))).toMatchObject(
+    expect(thrown(() => foldTyped("a\u202eb", 2, undefined))).toMatchObject(
       misuse({
         index: 2,
         rule: "bidi-control",
-        typed: "a‮b",
+        typed: "a\u202eb",
         char: { in: "typed", index: 1, codePoint: 0x202e },
       }),
     );
@@ -109,17 +109,21 @@ describe("planners fold and say so (ruling A)", () => {
       rule: "bidi-control",
       char: { in: "typed", index: 1, codePoint: 0x202e },
     });
-    await expect(planTag(efs, ME, { topic: ["ok", "a‮b"], targets: [FILE] })).rejects.toMatchObject({
+    await expect(
+      planTag(efs, ME, { topic: ["ok", "a\u202eb"], targets: [FILE] }),
+    ).rejects.toMatchObject({
       ...bidi,
       details: { ...bidi.details, index: 1 },
     });
-    await expect(planDeny(efs, ME, { topic: ["a‮b"], targets: [FILE] })).rejects.toMatchObject(bidi);
+    await expect(planDeny(efs, ME, { topic: ["a\u202eb"], targets: [FILE] })).rejects.toMatchObject(
+      bidi,
+    );
     await expect(
       planLabel(efs, ME, { topic: ["c++"], lang: "en", text: "C++" }),
     ).rejects.toMatchObject(misuse({ code: 3, char: { in: "word", index: 1, codePoint: 0x2b } }));
     await expect(
       planSetting(efs, ME, {
-        place: { kind: "path", words: ["a‮b"] },
+        place: { kind: "path", words: ["a\u202eb"] },
         key: "efs/view",
         value: FILE,
       } as never),
@@ -141,9 +145,9 @@ describe("reads refuse text that cannot be a word (ruling C)", () => {
       rule: "bidi-control",
       char: { in: "typed", index: 1, codePoint: 0x202e },
     });
-    await expect(topicItems(efs, ["a‮b"])).rejects.toMatchObject(bidi);
-    await expect(wordPage(efs, "a‮b")).rejects.toMatchObject(bidi);
-    await expect(topicSynonyms(efs, ["a‮b"])).rejects.toMatchObject(bidi);
+    await expect(topicItems(efs, ["a\u202eb"])).rejects.toMatchObject(bidi);
+    await expect(wordPage(efs, "a\u202eb")).rejects.toMatchObject(bidi);
+    await expect(topicSynonyms(efs, ["a\u202eb"])).rejects.toMatchObject(bidi);
     const grammar = misuse({ code: 3, char: { in: "word", index: 1, codePoint: 0x2b } });
     await expect(topicItems(efs, ["c++"])).rejects.toMatchObject(grammar);
     await expect(wordPage(efs, "c++")).rejects.toMatchObject(grammar);
@@ -167,7 +171,7 @@ describe("typedLabelsOf: which typed forms a save keeps (ruling B)", () => {
   });
   it("the typed form's ends are trimmed of white space, as the fold trims; trimmed to the word, nothing", () => {
     expect(typedLabelsOf(T, ["todo"], ["  Todo "]).map((l) => l.typed)).toEqual(["Todo"]);
-    expect(typedLabelsOf(T, ["todo"], [" todo　"])).toEqual([]);
+    expect(typedLabelsOf(T, ["todo"], [" todo\u3000"])).toEqual([]);
   });
   it("a word typed twice in one path keeps its last form, once", () => {
     const l = typedLabelsOf(T, ["cars", "x", "cars"], ["Cars", "x", "CARS"]);
@@ -205,6 +209,23 @@ describe("typedLabelsOf: which typed forms a save keeps (ruling B)", () => {
     const kept = typedLabelsOf(T, ["\u00e9cole"], ["E\u0301cole"]);
     expect(kept.map((l) => l.typed)).toEqual(["E\u0301cole"]);
     expect(kept[0]?.record).toBe(lower(textRecordId(T, "E\u0301cole")));
+  });
+});
+
+describe("typedLabelsOf: variation selectors alone keep nothing (PM change 9)", () => {
+  it("a form that differs from its word only by U+FE0F or U+FE0E keeps nothing", () => {
+    // U+2764 U+FE0F on the word U+2764, 1 U+FE0F U+20E3 on 1 U+20E3, and U+2764 U+FE0E.
+    expect(typedLabelsOf(T, ["\u2764"], ["\u2764\ufe0f"])).toEqual([]);
+    expect(typedLabelsOf(T, ["1\u20e3"], ["1\ufe0f\u20e3"])).toEqual([]);
+    expect(typedLabelsOf(T, ["\u2764"], ["\u2764\ufe0e"])).toEqual([]);
+  });
+  it("a form kept for another reason is written exactly as typed, its selectors included", () => {
+    const kept = typedLabelsOf(T, ["love\u2764"], ["Love\u2764\ufe0f"]);
+    expect(kept.map((l) => l.typed)).toEqual(["Love\u2764\ufe0f"]);
+    expect(kept[0]?.record).toBe(lower(textRecordId(T, "Love\u2764\ufe0f")));
+    expect([...new TextEncoder().encode(kept[0]?.typed)]).toEqual([
+      ...new TextEncoder().encode("Love\u2764\ufe0f"),
+    ]);
   });
 });
 
