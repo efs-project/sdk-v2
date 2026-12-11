@@ -677,4 +677,32 @@ describe("folderChain: the repair's read (fixture)", () => {
       code: "UNCHANGED",
     });
   });
+
+  it("the repair of a path whose records don't exist (a typo, never registered): PATH_ABSENT, before anything is sent", async () => {
+    // frpa1 is registered (a file there), frpa1/frpa-typo never was.
+    await file(wa, ["frpa1"], "a.txt", false);
+    expect(await planRepair(efs, wa, { path: ["frpa1", "frpa-typo"] })).toMatchObject({
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "PATH_ABSENT",
+      absent: [{ words: ["frpa1", "frpa-typo"], id: id(["frpa1", "frpa-typo"]) }],
+    });
+  });
+
+  it("the repair where your data is gone: NOTHING_TO_REPAIR, never a mark of an empty folder", async () => {
+    // A file saved without the walk (both levels unmarked), then removed: no data of ann's left at the place.
+    const P = ["frpn1", "frpn2"];
+    await file(wa, P, "n.txt", false);
+    expect(await folderChain(efs, P, { me: ann.address })).toMatchObject({ repair: true });
+    await run(wa, planRemoveEntries(efs, wa, { entries: [{ folder: path(...P), name: "n.txt" }] }));
+    expect(await folderChain(efs, P, { me: ann.address })).toMatchObject({
+      dataAt: false,
+      repair: false,
+    });
+    expect(await planRepair(efs, wa, { path: P })).toMatchObject({
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "NOTHING_TO_REPAIR",
+    });
+  });
 });

@@ -10,24 +10,28 @@ import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import { atomicApprovals, batchGasOf, splitPublications } from "../actions/split.js";
+import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, isAddress, lower, type PrincipalId } from "../core/hex.js";
-import type { Ctx } from "../files/bytes.js";
+import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
 import { guardingOf, partGuardOf } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
+import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
+import { PURPOSES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
-import { headState } from "../protocol/status.js";
+import { chainStatus, headState } from "../protocol/status.js";
 import { readCascade } from "./cascade.js";
 import { isMarkOf } from "./markOf.js";
-import { placeOf, type TagPlanOpts } from "./plan.js";
-import { PINNED_BIT, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
+import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
+import { PINNED_BIT, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import { type TopicId, topicTypesOf } from "./topics.js";
 import {
   capDecisions,
   carryDecisions,
   readSetRoom,
+  type Walk,
   type WalkReview,
   walkAt,
   walkLevelAt,
@@ -196,6 +200,21 @@ export type FolderRepairPlanResult =
       hiddenAbove: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
+  /** PATH_ABSENT: a level's path record does not exist (a typo, or a path never registered): `absent`, top down. */
+  | {
+      kind: "efs.folderRepairPlan";
+      status: "REFUSED";
+      code: "PATH_ABSENT";
+      absent: readonly { words: readonly string[]; id: TopicId }[];
+      basis: Basis;
+    }
+  /** NOTHING_TO_REPAIR: you have no live data at the place (entries, tags or marks): a mark would show an empty folder. */
+  | {
+      kind: "efs.folderRepairPlan";
+      status: "REFUSED";
+      code: "NOTHING_TO_REPAIR";
+      basis: Basis;
+    }
   | { kind: "efs.folderRepairPlan"; status: "TOO_LARGE"; reason: Reason }
   | { kind: "efs.folderRepairPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
@@ -204,8 +223,11 @@ export type FolderRepairPlanResult =
  * the root's included, that is not a mark of its own place gets a mark of 0 (the walk's rule, walk.ts: never set,
  * released, or a yes naming another target); a level the author hides is left (only they may unhide). The levels it
  * relies on (already marks) ride as guarded heads on its last mark, as many as the read set has room for (never a
- * refusal for depth). It does not read the data: offer it where folderChain says `repair`. A level whose path record
- * is missing is the kernel's E_TARGET_MISSING at send (a place with data has its records; the walk registers none).
+ * refusal for depth). It reads, on the walk's endpoint at its basis, every level's path record (PATH_ABSENT when one
+ * is missing: the walk registers none, and the kernel would refuse the mark E_TARGET_MISSING) and the author's live
+ * data at the place (NOTHING_TO_REPAIR when there is none: a mark would show an empty folder that no cascade takes
+ * back; a count that is not PRESENT and COMPLETE is UNKNOWN, never a mark on unknown). The count is an index read,
+ * not a head: data removed between this plan and its publication is not seen (the race of §7.5, the other way).
  */
 export async function planRepair(
   efs: Efs,
@@ -232,13 +254,109 @@ export async function planRepair(
     };
   const basis = pin.basis;
   const ctx: Ctx = { efs, requests: 0 };
-  const r = await onEndpoint(
+  const lookup = d.readers.topicLookup;
+  if (!lookup)
+    throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
+  type Seen =
+    | { absent: { words: readonly string[]; id: TopicId }[] }
+    | { empty: true }
+    | { walk: Walk };
+  const r = await onEndpoint<Seen>(
     efs._internal.pool,
-    (s) => walkAt(efs, s, basis, me, t, [words], { guard: guard.on, ctx }),
+    async (s) => {
+      // The path's records and the data at the place, at the plan's basis.
+      const calls: CallRequest[] = [];
+      const chunks: { at: number; from: number; ids: Hex[] }[] = [];
+      for (let k = 0; k < ids.length; k += READ_IDS) {
+        const chunk = ids.slice(k, k + READ_IDS).map((x) => lower(x) as Hex);
+        chunks.push({
+          at:
+            calls.push(
+              callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, chunk]),
+            ) - 1,
+          from: k,
+          ids: chunk,
+        });
+      }
+      const countIdx = [PURPOSES.folder, PURPOSES.tag, SUBFOLDER].map(
+        (p) =>
+          calls.push(
+            callOf(lookup, topicLookupReaderAbi, "entryCount", [
+              me,
+              p,
+              place.id,
+              false,
+              EMPTY_BASIS,
+            ]),
+          ) - 1,
+      );
+      ctx.requests += calls.length;
+      const outs = await callsAt(s, basis.blockHash, calls);
+      const absent: { words: readonly string[]; id: TopicId }[] = [];
+      for (const c of chunks) {
+        const rec = decoded<[readonly number[], readonly unknown[]]>(
+          ledgerViewsAbi,
+          "records",
+          outs[c.at],
+        );
+        if (!rec.ok) return rec;
+        const [statuses] = rec.value;
+        if (statuses.length !== c.ids.length) return badReply("records (one per id)");
+        for (const [i, st] of statuses.entries()) {
+          const cs = chainStatus(st);
+          if (cs === "ABSENT_PROVEN")
+            absent.push({ words: words.slice(0, c.from + i + 1), id: c.ids[i] as TopicId });
+          else if (cs !== "PRESENT")
+            return {
+              ok: false,
+              retryElsewhere: true,
+              reason: reason("NOT_YET_DECIDABLE", "transient", `records answered ${cs}`),
+            };
+        }
+      }
+      if (absent.length) return { ok: true, value: { absent } };
+      let data = 0n;
+      for (const k of countIdx) {
+        const c = decoded<[{ status: number }, number, bigint, bigint]>(
+          topicLookupReaderAbi,
+          "entryCount",
+          outs[k],
+        );
+        if (!c.ok) return c;
+        const [q, cov, all, live] = c.value;
+        const st = chainStatus(Number(q.status));
+        if (st !== "PRESENT" || Number(cov) !== 3)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason(
+              "NOT_YET_DECIDABLE",
+              "transient",
+              `the data count at the place is ${st === "PRESENT" ? "not complete" : st}: never a mark on unknown`,
+            ),
+          };
+        if (BigInt(live) > BigInt(all))
+          return badReply("entryCount (more live entries than entries)");
+        if (k !== countIdx[1] || TAGS_ARE_DATA_INSIDE) data += BigInt(live);
+      }
+      if (data === 0n) return { ok: true, value: { empty: true } };
+      const w = await walkAt(efs, s, basis, me, t, [words], { guard: guard.on, ctx });
+      return w.ok ? { ok: true, value: { walk: w.value } } : w;
+    },
     o,
   );
   if (!r.ok) return { kind: "efs.folderRepairPlan", status: "UNKNOWN", reason: r.reason, basis };
-  const walk = r.value;
+  if ("absent" in r.value)
+    return {
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "PATH_ABSENT",
+      absent: r.value.absent,
+      basis,
+    };
+  if ("empty" in r.value)
+    return { kind: "efs.folderRepairPlan", status: "REFUSED", code: "NOTHING_TO_REPAIR", basis };
+  const walk = r.value.walk;
   if (walk.actions.length === 0)
     return {
       kind: "efs.folderRepairPlan",

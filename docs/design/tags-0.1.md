@@ -824,8 +824,12 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   is left. The levels it relies on (already marks) ride as guarded heads on its last mark, within the read set's room
   (never a refusal for depth; the rest named in `unguarded`). Kind `"efs.folderRepairPlan"`, review
   `"efs.folderRepairReview"` (the walk's review: `marks`, `hiddenAbove`, `unguarded`, `walk`); REFUSED `UNCHANGED` when
-  every level already shows the place. Its effect is `folders.mark`. It does not read the data: offer it where
-  `folderChain` says `repair`. A level whose path record is missing is the kernel's `E_TARGET_MISSING` at send.
+  every level already shows the place. Its effect is `folders.mark`. Before the walk it reads, on the same endpoint
+  at the same basis, every level's path record and the author's live data at the place (the three `entryCount`
+  counts): REFUSED `PATH_ABSENT` (with `absent`, the levels whose record does not exist: a typo, or a path never
+  registered; the walk registers none, and the kernel would refuse the mark `E_TARGET_MISSING`), REFUSED
+  `NOTHING_TO_REPAIR` when the author has no live data there (a mark would show an empty folder no cascade takes
+  back), UNKNOWN when a count is not PRESENT and COMPLETE (never a mark on unknown).
 
 ## 6. What this design guards against
 
