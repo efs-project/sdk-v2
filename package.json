@@ -17,7 +17,7 @@
     }
   },
   "scripts": {
-    "check": "pnpm lint && pnpm inputs:verify && pnpm generate:check && pnpm typecheck && pnpm test && pnpm checks && pnpm build && pnpm pack:all && pnpm lint:package && pnpm test:package",
+    "check": "pnpm lint && pnpm inputs:verify && pnpm generate:check && pnpm typecheck && pnpm test && pnpm checks && pnpm build && node --test tools/conformance.test.mjs && pnpm pack:all && pnpm lint:package && pnpm test:package",
     "lint": "biome ci .",
     "format": "biome format --write .",
     "typecheck": "pnpm -r typecheck",
