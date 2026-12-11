@@ -443,6 +443,64 @@ export async function topicItems(
   place: TopicPlace,
   o: TopicItemsOpts = {},
 ): Promise<TopicPage> {
+  const { filter, exact } = kindsQuery(o);
+  return (await listing<TopicRow>(efs, place, o, {
+    // A filter is applied per call, so only kept rows count toward `rows`; without one, every row's kind is read
+    // once, at the end of the page.
+    perCall: filter !== null,
+    // A filter changes which rows a listing holds (and the things its cursor remembers), so it is part of it.
+    query: filter ? [{ kinds: filter, exact }] : [],
+    run: async (s, basis, ctx, fresh) => {
+      const k = await kindsOf(
+        s,
+        basis,
+        ctx,
+        fresh.map((x) => x.thing),
+        exact,
+      );
+      if (!k.ok) return k;
+      const rows: TopicRow[] = [];
+      let filtered = 0;
+      for (const x of fresh) {
+        const got = k.value.get(x.thing) as Kinded;
+        if (!filter || filter.includes(got.kind)) rows.push({ ...x, ...got });
+        else filtered++;
+      }
+      return { ok: true, value: { rows, filtered } };
+    },
+  })) as TopicPage;
+}
+
+/** @internal A listing's row before its tail reads anything about the thing. */
+export type BareRow = Omit<TopicRow, "kind" | "typeId">;
+/**
+ * @internal What a listing does with the rows it lists, on the same endpoint at the same block: once at the end of
+ * the page (one more round trip a page), or after each call (a filter: only kept rows count toward `rows`, and the
+ * ones it leaves out are counted in `counts.filtered`). `query` is added to the cursor's query, so a cursor of one
+ * read is never taken by another.
+ */
+export type ListingTail<R> = {
+  perCall: boolean;
+  query: readonly unknown[];
+  run: (
+    s: Session,
+    basis: Basis,
+    ctx: Ctx,
+    rows: BareRow[],
+  ) => Promise<Step<{ rows: R[]; filtered: number }>>;
+};
+/** @internal A topic page whose rows are a tail's. */
+export type ListingPage<R> =
+  | (Omit<Extract<TopicPage, { status: "PRESENT" }>, "rows"> & { rows: readonly R[] })
+  | Exclude<TopicPage, { status: "PRESENT" }>;
+
+/** @internal topicItems' listing (view, Lens, cursor, coverage, bounds, page laws), with a tail of the caller's. */
+export async function listing<R>(
+  efs: Efs,
+  place: TopicPlace,
+  o: Omit<TopicItemsOpts, "kinds" | "kindsExact">,
+  tail: ListingTail<R>,
+): Promise<ListingPage<R>> {
   const view = o.view ?? "everyone";
   const { id, topic, at } = placeId(efs, place, o.fold);
   checkViewLensAt(o.lens, at, "topicItems");
@@ -456,7 +514,6 @@ export async function topicItems(
   if (view !== "raw" && lensList.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, lensList.length);
   const memory = dedupMemoryOf(o.dedupMemory);
-  const { filter, exact } = kindsQuery(o);
   const query = keccak256(
     utf8Encode(
       JSON.stringify([
@@ -469,8 +526,7 @@ export async function topicItems(
         o.below === true,
         lensList,
         o.sample ?? 0,
-        // A filter changes which rows a listing holds (and the things its cursor remembers), so it is part of it.
-        ...(filter ? [{ kinds: filter, exact }] : []),
+        ...tail.query,
       ]),
     ),
   );
@@ -508,7 +564,7 @@ export async function topicItems(
   type Out =
     | {
         kind: "page";
-        rows: TopicRow[];
+        rows: R[];
         scan: ScanStatus;
         next: Hex;
         complete: boolean;
@@ -534,9 +590,9 @@ export async function topicItems(
       const seen = new Set<string>(seenList);
       let bounded = o.cursor?.bounded ?? false;
       let next: Hex = o.cursor?.next ?? "0x";
-      const rows: TopicRow[] = [];
-      // Without a filter, every row's kind is read once, at the end of the page.
-      const unkinded: Omit<TopicRow, "kind" | "typeId">[] = [];
+      const rows: R[] = [];
+      // Without a per-call tail, the rows go to the tail once, at the end of the page.
+      const unkinded: BareRow[] = [];
       let read = 0;
       let calls = 0;
       let dropped = 0;
@@ -687,7 +743,7 @@ export async function topicItems(
             hidden = h.value;
           }
         }
-        const fresh: Omit<TopicRow, "kind" | "typeId">[] = [];
+        const fresh: BareRow[] = [];
         for (const x of raw) {
           if (hidden.has(lower(x.topic))) {
             counts.hiddenByChild++;
@@ -702,36 +758,23 @@ export async function topicItems(
           seenList.push(thing);
           fresh.push(rowOf(view, x, lensList));
         }
-        // A filter is applied per call, so only kept rows count toward `rows`. A left-out thing stays in `seen`.
-        if (filter) {
-          const k = await kindsOf(
-            s,
-            basis,
-            ctx,
-            fresh.map((x) => x.thing),
-            exact,
-          );
+        // A per-call tail: only kept rows count toward `rows`. A left-out thing stays in `seen`.
+        if (tail.perCall) {
+          const k = await tail.run(s, basis, ctx, fresh);
           if (!k.ok) return k;
-          for (const x of fresh) {
-            const got = k.value.get(x.thing) as Kinded;
-            if (filter.includes(got.kind)) rows.push({ ...x, ...got });
-            else counts.filtered++;
-          }
+          rows.push(...k.value.rows);
+          counts.filtered += k.value.filtered;
         } else unkinded.push(...fresh);
         scan = st;
         next = st === "EXHAUSTED" ? "0x" : info.next;
         if (st === "EXHAUSTED") break;
       }
-      if (unkinded.length) {
-        const k = await kindsOf(
-          s,
-          basis,
-          ctx,
-          unkinded.map((x) => x.thing),
-          exact,
-        );
+      // Run on every attempt, rows or none, so a tail's own state is never left from a failed-over attempt.
+      if (!tail.perCall) {
+        const k = await tail.run(s, basis, ctx, unkinded);
         if (!k.ok) return k;
-        for (const x of unkinded) rows.push({ ...x, ...(k.value.get(x.thing) as Kinded) });
+        rows.push(...k.value.rows);
+        counts.filtered += k.value.filtered;
       }
       if (seenList.length > memory) {
         bounded = true;
@@ -975,7 +1018,9 @@ export async function hiddenBelow(
 /** @internal */
 export type Kinded = { kind: ThingKind; typeId?: Hex };
 /** A padded address: 12 zero bytes, then a nonzero address. */
-const isAddressWord = (word: Hex): boolean => /^0x0{24}/.test(word) && !/^0x0{64}$/.test(word);
+/** @internal */
+export const isAddressWord = (word: Hex): boolean =>
+  /^0x0{24}/.test(word) && !/^0x0{64}$/.test(word);
 const unsure = (detail: string): Step<never> => ({
   ok: false,
   retryElsewhere: true,

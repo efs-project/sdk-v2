@@ -22,7 +22,7 @@ import {
   priceAsNew,
   splitPublications,
 } from "../actions/split.js";
-import type { EffectView } from "../actions/types.js";
+import type { ActionData, EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
@@ -157,6 +157,16 @@ export type TagPlanResult =
   | { kind: "efs.tagPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
 type Mode = "tag" | "deny" | "untag";
+
+/**
+ * @internal What planTextTag adds to a tag plan: records the save publishes when the chain lacks them (read in the
+ * plan's own records() batch, never guessed), each kept in one publication with the statement about it; and `once`:
+ * a yes you already state there, whatever its number, is UNCHANGED (never a number change).
+ */
+export interface TagExtra {
+  publish?: readonly { id: Hex; action: ActionData; body: Hex; shape: string }[];
+  once?: boolean;
+}
 
 /** Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). */
 export const planTag = (
@@ -312,12 +322,22 @@ type RawHead = {
 /** The most ids one records() call takes (Limits.maxReadIds). */
 export const READ_IDS = 64;
 
+/** @internal planTag with planTextTag's additions (TagExtra). */
+export const planTagWith = (
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: TagInput,
+  extra: TagExtra,
+  o: TagPlanOpts = {},
+): Promise<TagPlanResult> => plan(efs, writer, input, "tag", o, extra);
+
 async function plan(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: TagInput,
   mode: Mode,
   o: TagPlanOpts,
+  extra: TagExtra = {},
 ): Promise<TagPlanResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
@@ -558,6 +578,19 @@ async function plan(
     .map((id, i) => ({ words: words.slice(0, i + 1), id }))
     .filter((x) => !seen.present.has(x.id));
 
+  // ---- records this save publishes (TagExtra): only those the chain lacks at the basis, each grouped with the
+  // statement about it, so no split ever sends one without the other
+  const publishing = new Map(
+    (extra.publish ?? []).map((p, k) => [lower(p.id), { ...p, group: k + 1 }]),
+  );
+  const published: PlannedAction[] = [];
+  const groupOf = new Map<string, number>();
+  for (const [id, p] of publishing)
+    if (!seen.present.has(id)) {
+      published.push({ action: p.action, body: p.body, shape: p.shape, group: p.group });
+      groupOf.set(id, p.group);
+    }
+
   // ---- the statements
   const refused: TagRefusal[] = [];
   const statements: PlannedAction[] = [];
@@ -586,7 +619,9 @@ async function plan(
     const before = numberOf(head.state, head.strength);
     const exists =
       x.proof === "address" ||
-      (x.proof === "record" ? seen.present.has(x.thing) : seen.created.get(i) === true);
+      (x.proof === "record"
+        ? seen.present.has(x.thing) || publishing.has(x.thing)
+        : seen.created.get(i) === true);
     if (!exists) {
       refused.push({ index: i, code: "TARGET_ABSENT", target: x.target });
       continue;
@@ -605,7 +640,7 @@ async function plan(
         bindRow: "releaseTag",
         firstStatement: false,
       };
-    } else if (before !== null && before === n) {
+    } else if ((before !== null && before === n) || (extra.once && state === "BOUND")) {
       refused.push({ index: i, code: "UNCHANGED", target: x.target });
       continue;
     } else if (mode === "tag") {
@@ -648,7 +683,8 @@ async function plan(
         guard: [guardHead(me, positions[i] as Hex, snap, writtenTerm(a.action.kind, head))],
       };
     }
-    statements.push(a);
+    const group = groupOf.get(x.thing);
+    statements.push(group === undefined ? a : { ...a, group });
     reviews.push({
       target: x.target,
       thing: x.thing,
@@ -664,7 +700,14 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const all = [...registration, ...statements];
+  // Each published record sits just before its statement (one unit); the registration runs first, as ever.
+  const all = [
+    ...registration,
+    ...statements.flatMap((a) => {
+      const p = a.group === undefined ? undefined : published.find((r) => r.group === a.group);
+      return p ? [p, a] : [a];
+    }),
+  ];
   const split = splitPublications(all, {
     model: gas.model,
     limits: d.limits,
@@ -693,7 +736,8 @@ async function plan(
   const code = mode === "tag" ? "tags.tag" : mode === "deny" ? "tags.deny" : "tags.untag";
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
-    const stmts = part.actions.filter((a) => !regSet.has(a));
+    const pubSet = new Set(published);
+    const stmts = part.actions.filter((a) => !regSet.has(a) && !pubSet.has(a));
     const effects: EffectView[] = stmts.length
       ? stmts.map((a) => ({
           code,
@@ -727,8 +771,12 @@ async function plan(
           text: `Register /${words.join("/")}`,
         },
       });
+    // A record published here rides in its statement's unit (the record, then the statement).
     for (let j = 0; j < stmts.length; j++)
-      units.push({ actions: 1, effect: effects[j] as EffectView });
+      units.push({
+        actions: stmts[j]?.group !== undefined ? 2 : 1,
+        effect: effects[j] as EffectView,
+      });
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
