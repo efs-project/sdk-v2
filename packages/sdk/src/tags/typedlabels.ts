@@ -79,6 +79,19 @@ export interface TypedLabelReview {
   replaces?: Hex;
 }
 
+/** The variation selectors U+FE0F (emoji style) and U+FE0E (text style): never in a word (emoji-ids.md 2.4). */
+const SELECTORS = /[\uFE0E\uFE0F]/g;
+
+/**
+ * Whether a typed form says nothing its word doesn't: equal after its variation selectors U+FE0F and U+FE0E are
+ * removed and NFC is taken. Most emoji keyboards send U+FE0F and the word never holds it (contracts
+ * docs/design/emoji-ids.md 2.4, at the word-rule release), so keeping it would add about 607k gas (display-name.md
+ * row a2) to nearly every emoji tag for a selector a reader can put back by rule. A form kept for another reason keeps
+ * its selectors.
+ */
+const sameText = (form: string, word: string): boolean =>
+  toNfc(form.replace(SELECTORS, "")) === word;
+
 /**
  * @internal The typed forms a save keeps: each word whose typed form differs from it and is a text the chain admits,
  * one per word page. A word typed twice in one path: its LAST occurrence decides, so a last one typed as stored (or
@@ -88,7 +101,8 @@ export interface TypedLabelReview {
  * label kept for it would cost a save to show the same thing (a caller who wants the exact text uses planLabel
  * "und"). It is compared with the word after NFC, since canonically equivalent sequences are the same text (Unicode
  * conformance clause C6): a pasted decomposed "café" (macOS file names are NFD) is the stored "café", and keeps
- * nothing. A form that is kept is written exactly as typed (trimmed), never normalized.
+ * nothing. A form that differs only by the variation selectors U+FE0F or U+FE0E keeps nothing either (U+2764 U+FE0F on the
+ * word U+2764). A form that is kept is written exactly as typed (trimmed), selectors included, never normalized.
  */
 export function typedLabelsOf(
   t: TopicTypes,
@@ -102,7 +116,7 @@ export function typedLabelsOf(
     // The typed form without the white space at its ends (the fold trims it too: "  Todo " keeps "Todo").
     const raw = typed[i];
     const form = raw === undefined ? undefined : trimFoldWhiteSpace(raw);
-    if (form === undefined || toNfc(form) === word || !checkText(form).ok) continue;
+    if (form === undefined || sameText(form, word) || !checkText(form).ok) continue;
     byPage.set(page, {
       word,
       typed: form,
