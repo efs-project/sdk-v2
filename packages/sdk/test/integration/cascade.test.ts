@@ -156,7 +156,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(stops(c)).toEqual([["cp1/cp2", "PINNED"]]);
     // The guard: the release's own head (written) and the pin's (read), on the publication.
     const pin = positionKey(SUBFOLDER, id(["cp1"]), id(["cp1", "cp2"])).toLowerCase();
-    const guards = (p.parts as { guard?: { position: Hex; term: string }[] }[]).flatMap(
+    const guards = (p.parts as unknown as { guard?: { position: Hex; term: string }[] }[]).flatMap(
       (x) => x.guard ?? [],
     );
     expect(guards.find((g) => g.position === pin)?.term).toMatch(/twoWords|oneWord/);
