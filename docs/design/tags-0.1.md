@@ -991,6 +991,15 @@ people share a path; a file in a home or a created folder has none, so it gets i
   word page `talk` is registered once per chain, by the first commenter ever (on any file). The id word's page and the
   path record `[talk, id]` are registered by each file's first commenter, in the same publication as the comment.
   Every later comment, by anyone, registers nothing.
+- **When a file gets a new subject, and so a new thread.** Only a CREATE makes a subject, so:
+  - removing a file and creating one at the same name (`planRemoveEntries`, then `planCreateFile`) makes a new file
+    with a new subject: its thread starts empty, and the old file's comments stay on the old subject's thread, which
+    that name no longer reaches;
+  - a client's "upload over" done that way orphans the comments in the same way. To replace a file's content and keep
+    its thread, the client saves a new revision of the same file (`planEditFile`);
+  - two authors' files at one path are two subjects (each author's entry names their own file), so two readers whose
+    Lenses pick different authors there see different threads for the same path. The thread follows the file a
+    reader opened, never the path.
 - **Anywhere.** The same for a file in a home, a created folder or a shared place, since it depends on the file alone.
 - **Open to anyone.** Anyone can comment on any subject id, as anyone can tag at any topic: the thread is a shared
   place, read through a Lens like every other (`textsAt`, §5.11). A file's owner has no say over who posts there;
