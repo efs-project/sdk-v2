@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The ruled word fold, switched on (the next release's fold data injected as generated WORD_FOLD_DATA, as in
 // test/fold-flipped.test.ts), reading words FROM THE CHAIN: topicChildren's `fold` filter folds every child word it
-// reads. Under an all-ASCII place nothing is readied for the place itself, so a non-ASCII child must load the data
-// mid-read (review D1), never fail with FOLD_NOT_LOADED; and a load that fails is UNKNOWN, reason FOLD_UNAVAILABLE.
+// reads. Under an all-ASCII place nothing is readied for the place itself. A child word the chain holds is one its word
+// grammar admits, and such a word is its own fold before the data loads (the cold fold, PM 2026-12-11): so the read
+// never needs the data, never fails with FOLD_NOT_LOADED (review D1), and a chunk that would not load can't make it
+// UNKNOWN. (The mid-read load itself is still held by fold-flipped.test.ts, for typed words that need it.)
 // One account of anvil's public development mnemonic (index 870, used by no other test file), funded here.
 import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
@@ -92,14 +94,14 @@ async function fresh() {
 }
 
 describe("topicChildren folds the words it reads (switched on)", () => {
-  it("a non-ASCII child under an all-ASCII place: the data loads mid-read, and the child is its own fold", async () => {
+  it("a non-ASCII child under an all-ASCII place is its own fold, cold: nothing loads", async () => {
     const { fold, topicChildren, efs: e } = await fresh();
     expect(fold.wordFoldLoaded()).toBe(false);
     const page = await topicChildren(e, PLACE, { fold: fold.foldWord });
     expect(page).toMatchObject({ status: "PRESENT" });
     expect((page as { notOwnFold?: number }).notOwnFold ?? 0).toBe(0);
     expect(page.status === "PRESENT" && page.rows.map((r) => r.word)).toEqual([CHILD]);
-    expect(fold.wordFoldLoaded()).toBe(true);
+    expect(fold.wordFoldLoaded()).toBe(false);
   });
 
   it("without the filter nothing is folded, so nothing loads", async () => {
@@ -109,16 +111,16 @@ describe("topicChildren folds the words it reads (switched on)", () => {
     expect(fold.wordFoldLoaded()).toBe(false);
   });
 
-  it("a load that fails is UNKNOWN, reason FOLD_UNAVAILABLE (transient); the next read loads", async () => {
+  it("a chunk that would not load can't make the read UNKNOWN: it is never asked for", async () => {
     const { fold, topicChildren, efs: e } = await fresh();
     failing.loads = 1;
-    expect(await topicChildren(e, PLACE, { fold: fold.foldWord })).toMatchObject({
-      status: "UNKNOWN",
-      reason: { code: "FOLD_UNAVAILABLE", retry: "transient" },
-    });
-    expect(await topicChildren(e, PLACE, { fold: fold.foldWord })).toMatchObject({
-      status: "PRESENT",
-    });
-    expect(fold.wordFoldLoaded()).toBe(true);
+    try {
+      const page = await topicChildren(e, PLACE, { fold: fold.foldWord });
+      expect(page.status === "PRESENT" && page.rows.map((r) => r.word)).toEqual([CHILD]);
+      expect(failing.loads).toBe(1); // the loader was never called
+      expect(fold.wordFoldLoaded()).toBe(false);
+    } finally {
+      failing.loads = 0;
+    }
   });
 });
