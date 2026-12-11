@@ -401,6 +401,45 @@ describe("remove what is mine in a folder (fixture)", () => {
     });
   });
 
+  it("an unknown count inside keeps that folder's mark, and every level up to the folder (INSIDE_KEPT)", async () => {
+    const W = ["rmw"];
+    const inner = ["rmw", "rmx"];
+    await run(wa, planNewFolder(efs, wa, { path: W }));
+    await file(wa, W, "w.txt");
+    await file(wa, inner, "x.txt");
+    await state(wa, [markAction(id(W), id(inner), 0n, 0)]);
+    // Only the counts at rmw/rmx are unknown.
+    const e = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "entryCount",
+      (out) => {
+        const o = [...out];
+        o[1] = 2;
+        return o;
+      },
+      (data) => data.toLowerCase().includes(id(inner).slice(2)),
+    );
+    const w = await createWriter(e, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const p = planned(await planRemoveMine(e, w, { path: W }));
+    expect(p.review).toMatchObject({
+      ownMark: null,
+      cascade: null,
+      kept: [
+        { words: inner, why: "COUNT_UNKNOWN" },
+        { words: W, why: "INSIDE_KEPT" },
+      ],
+      totals: { entries: 2, tags: 0, marks: 0 },
+    });
+    // rmx's mark is not among the releases: its folder may still hold data.
+    const acts = actionsOf(p as never);
+    expect(acts.some((a) => a.purpose === SUBFOLDER)).toBe(false);
+  });
+
   it("nothing of yours inside and no mark: NOT_STATED", async () => {
     await file(wb, ["rmn"], "b.txt");
     expect(await planRemoveMine(efs, wa, { path: ["rmn"] })).toMatchObject({
