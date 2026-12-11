@@ -17,10 +17,18 @@
 //   restore        BIND(FOLDER, at → the target it had before it was removed), read from the binding's history
 //   link           the name record if new, BIND(FOLDER, at → an existing file): a hardlink, with no RELEASE anywhere
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
-import type { GuardMode } from "../actions/guard.js";
+import type { GuardHead, GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
-import { atomicApprovals, type BindRow, batchGasOf, type PlannedAction } from "../actions/split.js";
+import {
+  atomicApprovals,
+  type BindRow,
+  batchGasOf,
+  type PlannedAction,
+  type SplitOptions,
+  type SplitPart,
+  splitPublications,
+} from "../actions/split.js";
 import { type PartStage, partStage } from "../actions/stage.js";
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
@@ -52,7 +60,6 @@ import {
   wordPageId,
 } from "../tags/topics.js";
 import {
-  carryDecisions,
   NO_WALK,
   splitWalkFirst,
   type Walk,
@@ -864,36 +871,30 @@ async function toParts<R extends FolderReviewBase>(
     units = units.map(guard);
     walkUnits.splice(0, walkUnits.length, ...walkUnits.map(guard));
   }
-  // The levels the walk relied on without a statement ride on the first entry bind: the data lands only while they
-  // still show it.
-  if (walk.decisions.length > 0) {
-    const at = units.findIndex((u) => u.actions.some(isEntryBind));
-    const u = units[at];
-    if (!u) throw new EfsFault("INVARIANT", "a walk's decision heads with no entry to ride on");
-    const k = u.actions.findIndex(isEntryBind);
-    units = units.map((x, i) =>
-      i === at ? { ...x, actions: carryDecisions(x.actions, k, walk) } : x,
-    );
-  }
   // Tag each action with its unit so the parts' effects can say what each part carries.
   const all = [...walkUnits, ...units];
   const owner = new Map<PlannedAction, number>();
   all.forEach((u, i) => {
     for (const a of u.actions) owner.set(a, i);
   });
-  const split = splitWalkFirst(
+  const splitOpts: SplitOptions = {
+    model: gas.model,
+    limits: d.limits,
+    txGasCap: gas.txGasCap,
+    headroom: gas.headroom,
+    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+    typeNames: gas.typeNames,
+    firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
+  };
+  const first = splitWalkFirst(
     walkUnits.flatMap((u) => u.actions),
     units.flatMap((u) => u.actions),
-    {
-      model: gas.model,
-      limits: d.limits,
-      txGasCap: gas.txGasCap,
-      headroom: gas.headroom,
-      ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-      typeNames: gas.typeNames,
-      firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
-    },
+    splitOpts,
   );
+  if (!first.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: first.reason };
+  // The levels the walk relied on without a statement: each part that places data carries those its own entries rely
+  // on, on its first entry bind, so every part lands only while its levels still show it.
+  const split = withOwnDecisions(first.parts, walk, owner, splitOpts);
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -966,6 +967,72 @@ async function toParts<R extends FolderReviewBase>(
 /** A BIND of a named entry (the action that places the data). */
 const isEntryBind = (a: PlannedAction): boolean =>
   a.action.kind === ACTION.BIND && lower(a.action.purpose) === lower(PURPOSES.folder);
+
+/**
+ * The walk's decision heads (levels relied on without a statement), each on the parts that place data under it: a
+ * part's first entry bind carries the decision heads of every level above its entries' folders, once. A part they no
+ * longer fit is cut again (alone), and each piece carries its own. INVARIANT when a decision head rides on no part.
+ */
+function withOwnDecisions(
+  parts: readonly SplitPart[],
+  walk: Walk,
+  owner: Map<PlannedAction, number>,
+  o: SplitOptions,
+): { ok: true; parts: SplitPart[] } | { ok: false; reason: Reason } {
+  if (walk.decisions.length === 0) return { ok: true, parts: [...parts] };
+  const decisionAt = new Map(walk.decisions.map((g) => [lower(g.position), g]));
+  const levelOf = new Map(walk.levels.map((l) => [lower(l.child), l]));
+  /** The decision heads of the levels above (and at) a folder, top level down. */
+  const reliedBy = (folder: Hex): GuardHead[] => {
+    const out: GuardHead[] = [];
+    for (let l = levelOf.get(lower(folder)); l; l = levelOf.get(lower(l.parent))) {
+      const g = decisionAt.get(lower(l.position));
+      if (g) out.unshift(g);
+    }
+    return out;
+  };
+  const carried = new Set<string>();
+  const own = (list: readonly PlannedAction[]): PlannedAction[] | null => {
+    const at = list.findIndex(isEntryBind);
+    if (at < 0) return null;
+    const have = new Set(list.flatMap((a) => (a.guard ?? []).map((g) => lower(g.position))));
+    const need = new Map<string, GuardHead>();
+    for (const a of list)
+      if (isEntryBind(a))
+        for (const g of reliedBy(a.action.subject))
+          if (!have.has(lower(g.position))) need.set(lower(g.position), g);
+    for (const a of list)
+      for (const g of a.guard ?? [])
+        if (decisionAt.has(lower(g.position))) carried.add(lower(g.position));
+    if (need.size === 0) return null;
+    for (const k of need.keys()) carried.add(k);
+    const carrier = list[at] as PlannedAction;
+    const next: PlannedAction = { ...carrier, guard: [...(carrier.guard ?? []), ...need.values()] };
+    owner.set(next, owner.get(carrier) as number);
+    return list.map((a, i) => (i === at ? next : a));
+  };
+  const out: SplitPart[] = [];
+  const queue: SplitPart[] = [...parts];
+  while (queue.length) {
+    const p = queue.shift() as SplitPart;
+    const list = own(p.actions);
+    if (!list) {
+      out.push(p);
+      continue;
+    }
+    // Priced again with its new guard: still one part, or cut, each piece then given its own.
+    const r = splitPublications(list, {
+      ...o,
+      firstWrite: out.length === 0 && o.firstWrite === true,
+    });
+    if (!r.ok) return { ok: false, reason: r.reason };
+    out.push(r.parts[0] as SplitPart);
+    queue.unshift(...r.parts.slice(1));
+  }
+  if (carried.size !== decisionAt.size)
+    throw new EfsFault("INVARIANT", "a walk's decision heads with no entry to ride on");
+  return { ok: true, parts: out };
+}
 
 /** Pin, read and plan on one endpoint, at one basis. */
 async function atOneBasis<R>(
