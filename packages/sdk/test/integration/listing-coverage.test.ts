@@ -222,7 +222,7 @@ describe("one unvouched call anywhere leaves the end PARTIAL; the flag is the se
     );
     const shown = present(pages);
     expect(shown.length).toBeGreaterThanOrEqual(3);
-    expect((shown[0]?.rows?.[0] as { authors?: string }).authors).toBe("PARTIAL");
+    expect(shown[0]?.rows?.[0]).toMatchObject({ authors: "PARTIAL" });
     expect(shown[shown.length - 1]).toMatchObject({ finished: true, coverage: "PARTIAL" });
     // Every row after the first page was read whole: only the carried flag keeps the end PARTIAL.
     expect(
