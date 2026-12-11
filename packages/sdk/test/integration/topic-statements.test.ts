@@ -12,7 +12,7 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import type { PartGuardHead } from "../../src/actions/guard.ts";
 import { ACTION, type ActionData, createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { type BindRow, type PlannedAction, publicationGas } from "../../src/actions/split.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import { type Address, type Hex, lower, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { planCreateFile, planRemoveEntries } from "../../src/files/entries.ts";
 import { gasSetup, plain, publish } from "../../src/files/plan.ts";
@@ -26,10 +26,10 @@ import { PURPOSES } from "../../src/generated/constants.ts";
 import { parseLink } from "../../src/names/links.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { fileNames } from "../../src/tags/filenames.ts";
-import { lensTagsOf } from "../../src/tags/lenstags.ts";
+import { lensTagsOf, type ThingTagRow } from "../../src/tags/lenstags.ts";
 import { labelOf, topicName } from "../../src/tags/names.ts";
 import { planDeny, planTag, planUntag } from "../../src/tags/plan.ts";
-import { topicItems } from "../../src/tags/read.ts";
+import { type TopicCursor, topicItems } from "../../src/tags/read.ts";
 import { planBroader, planLabel, planSame } from "../../src/tags/statements.ts";
 import { topicBroader, topicSynonyms } from "../../src/tags/synonyms.ts";
 import {
@@ -710,10 +710,22 @@ describe("lensTagsOf: a thing's tags as a Lens sees them (fixture)", () => {
     await run(wd, planDeny(efs, wd, { topic: ["lt1"], targets: [thing()] }));
     const lt1 = lower(pathId(T, ["lt1"]));
     const lt2 = lower(pathId(T, ["lt2"]));
-    const cleoView = await lensTagsOf(efs, X(), { lens: lens(C) });
-    if (cleoView.status !== "PRESENT") throw new Error(cleoView.status);
-    expect(cleoView.finished).toBe(true);
-    const byTopic = Object.fromEntries(cleoView.rows.map((x) => [x.topic, x]));
+    // Cleo then everyone: her places (the Lens tier), then the places nobody she lists decides (the everyone tier).
+    const cleoRows: ThingTagRow[] = [];
+    let page = await lensTagsOf(efs, X(), { lens: { principals: [C, EVERYONE] } });
+    for (let i = 0; i < 20; i++) {
+      if (page.status !== "PRESENT") {
+        if (page.reason.code !== "UNFINISHED") throw new Error(page.status);
+      } else cleoRows.push(...page.rows);
+      const next =
+        page.status === "PRESENT"
+          ? page.next
+          : (page.reason as unknown as { next: TopicCursor }).next;
+      if (!next) break;
+      page = await lensTagsOf(efs, X(), { lens: { principals: [C, EVERYONE] }, cursor: next });
+    }
+    expect(page).toMatchObject({ status: "PRESENT", tier: "everyone", finished: true });
+    const byTopic = Object.fromEntries(cleoRows.map((x) => [x.topic, x]));
     expect(byTopic[lt1]).toMatchObject({
       number: 5,
       decider: { kind: "lens", index: 0, author: C, number: 5 },
@@ -731,7 +743,7 @@ describe("lensTagsOf: a thing's tags as a Lens sees them (fixture)", () => {
     });
     expect(dovFirst.counts.deniedByLens).toBeGreaterThanOrEqual(1);
     // Mine: only what a Lens author says yes to.
-    const mine = await lensTagsOf(efs, X(), { view: "mine", lens: lens(C) });
+    const mine = await lensTagsOf(efs, X(), { lens: lens(C) });
     expect(ofX(mine)).toContain(lt1);
     expect(ofX(mine)).not.toContain(lt2);
   });
@@ -908,8 +920,8 @@ describe("the interim fold on a real chain (fixture)", () => {
     if (p.status !== "PLANNED") throw new Error(p.status);
     expect(p.review.place).toMatchObject({ kind: "topic", words: ["my_notes", "todo"] });
     expect((await wc.runSequence(p.parts)).state).toBe("COMPLETE");
-    const typed = await topicItems(efs, ["MY NOTES", "Todo"], { view: "mine", lens: lens(C) });
-    const folded = await topicItems(efs, ["my_notes", "todo"], { view: "mine", lens: lens(C) });
+    const typed = await topicItems(efs, ["MY NOTES", "Todo"], { lens: lens(C) });
+    const folded = await topicItems(efs, ["my_notes", "todo"], { lens: lens(C) });
     expect(typed.status === "PRESENT" && typed.place).toBe(pathId(T, ["my_notes", "todo"]));
     expect(typed.status === "PRESENT" && typed.rows.map((r) => r.thing)).toEqual(
       folded.status === "PRESENT" ? folded.rows.map((r) => r.thing) : null,
@@ -927,9 +939,7 @@ describe("the interim fold on a real chain (fixture)", () => {
     await expect(planTag(efs, wc, { topic: ["École"], targets: [fileRef] })).rejects.toThrow(
       /can't be used until the tag text rule is chosen/,
     );
-    expect((await topicItems(efs, ["École"], { view: "mine", lens: lens(C) })).status).toBe(
-      "PRESENT",
-    );
+    expect((await topicItems(efs, ["École"], { lens: lens(C) })).status).toBe("PRESENT");
     expect(parseLink("École")).toMatchObject({ status: "OK", target: { words: ["École"] } });
   });
 });

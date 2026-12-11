@@ -29,7 +29,7 @@
 | `@efs/sdk/links` | the route and link grammar alone (`link`, `parseLink`, `formatRealm`, `splitRealm`): no runtime dependencies, for startup routers | yes |
 | `@efs/sdk/files` | the Files reader (`resolve`, `list`, `lookup`, `open`, `read`, `stream`, `history`, `folderNames`, …) | yes |
 | `@efs/sdk/actions` | `createWriter`, plans, `review`, `send`, `reconcile`, `memoryJournal` | no |
-| `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
+| `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (the Lens decides: its authors, then everyone with the token; Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
 | `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `checkPollFile`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
@@ -352,14 +352,14 @@ token: an empty list never means everyone (PM ruling 2).
   on what its Lens's listed authors said, and planning against the writer alone would plan against data the person's
   view doesn't show first.
 - **Still refused.** A malformed Lens; `positionsAt` (a generic read of LensReader.list: UNKNOWN
-  `UNSUPPORTED_PROFILE`); `suggestLens` with the token (a link's suggested view names authors; see S2 below). A view
+  `UNSUPPORTED_PROFILE`); `suggestLens` with the token anywhere but last (S2 below). A view
   SOURCE that is the token: `applyViewSources` returns the explicit Lens with `refused` (`VIEW_NAMES_EVERYONE`) and
   adds none of that view's sources, never a thrown MISUSE (a stored view is data a stranger may have written; the page
   shows why and reads on). A config list (`lensAt`'s `base`) MAY name the token, last ("ours first, then everyone");
   view sources go before it.
 - **Rows say where they came from.** `fromEveryone: true` marks a row or result by an author who is not one of the
-  Lens's listed authors, token or no token. Set today: `topicItems` / `topicItemsMerged` / `lensTagsOf` public-tier rows
-  (decider `public`), `textsAt` rows by an author outside the Lens in Everyone, `fileVersions` public-tier rows and the
+  Lens's listed authors, token or no token. Set today: `topicItems` / `topicItemsMerged` / `lensTagsOf` everyone-tier
+  rows (decider `public`), `textsAt` everyone-tier rows, `tagAt` answered by everyone's count, `fileVersions` public-tier rows and the
   creator's row when the creator is not in the Lens, and `otherLocations` rows by a publisher outside the Lens (a
   stranger's, the file's author's, or an on-chain copy's). Declared, set from their slices: `FolderRow`,
   `SubfolderRow`, `EntryLookup` and `OpenResult` (PRESENT).
@@ -372,7 +372,8 @@ token: an empty list never means everyone (PM ruling 2).
 
 | Read | `[A, EVERYONE]` | `[EVERYONE]` |
 | --- | --- | --- |
-| `topicItems` (Everyone, Mine), `textsAt`, `topicItemsMerged`, `tagAt`, `lensTagsOf` | UNKNOWN `EVERYONE_NOT_YET`: S2 | the same |
+| `topicItems`, `textsAt`, `topicItemsMerged`, `lensTagsOf` (S2) | A's rows first (the Lens tier), then everyone's rows A doesn't decide (`fromEveryone`; textsAt: every yes by an author other than A); A's "not this" hides a row from both | everyone's rows, newest first, nothing hidden |
+| `tagAt` (S2) | A's stance decides; with none, `applies` when anyone says yes (`everyone` counts, `fromEveryone`) | everyone's count alone |
 | `topicItems` view `raw` | reads (Raw reads no Lens) | reads |
 | `listFolder` | UNKNOWN `EVERYONE_NOT_YET`: S3a | the same |
 | `subFolders` with `marked` or `unmarked` | UNKNOWN `EVERYONE_NOT_YET`: S3b | the same |
@@ -390,14 +391,65 @@ token: an empty list never means everyone (PM ruling 2).
 | every write planner (`planHideEntries`, folder planners, `planEditFile`, `planAdoptRevision`, `planReadme`) | as `[A]` | MISUSE: the Lens lists no author |
 | `positionsAt` | UNKNOWN `UNSUPPORTED_PROFILE` "never" | the same |
 | `otherLocations` | as `[A]`: the digest list is everyone's already | as `[]` |
-| `suggestLens` | MISUSE | MISUSE |
+| `suggestLens` (S2) | `{ sender: [A], everyone: true }` (`@A,everyone`) | `{ sender: [], everyone: true }` (`@everyone`) |
 
   `EVERYONE_NOT_YET` is a reason of its own (retry "never" in this SDK) rather than `UNSUPPORTED_PROFILE`: the
   deployment can answer these, this SDK can't yet, and a client keys "coming" apart from "never" on it.
-- **S2 note: a link to a tag's everyone view.** The Everyone view of a tag should keep a link. Proposal (not built):
-  the link's suggested view may end with the token (`suggestLens` keeps it last, as `place` does), and the reader
-  accepts it as any suggested view (`acceptSuggestedLens`), so a link never switches a reader into strangers' data
-  unasked; a reader who declines reads under their own Lens.
+- **S2: tags and texts through the token** (PM rulings 2026-12-11). The token decides what `view` decided:
+  - **Removed:** `topicItems`' `view` values `"mine"` and `"everyone"` (Mine is a Lens of authors; Everyone is the
+    Lens ending with `EVERYONE`), and the default `"everyone"` (a Lens without the token now reads its authors alone);
+    `view: "raw"` stays. `textsAt`', `topicItemsMerged`' and `lensTagsOf`' `view` option is gone. A Mine or Everyone
+    view is MISUSE saying the Lens decides. Each page's `view` is now `tier` (`"lens"`, `"everyone"`, or `"raw"`).
+    `TopicView` is `"raw"` only. `entries` stays (list entries a page reads, every tier). New: `budget` (below),
+    `counts.givenByLens`, a cursor's `tier` and `basis`, `TagAt`'s `fromEveryone` and `everyone`.
+  - **Order:** a Lens ending with the token reads in two tiers. First the listed authors' rows (the Mine readers,
+    unchanged). Then everyone's: the everyone reader with the listed authors as its lens, which walks them first at
+    every row, so a listed author's "not this" hides the row from everyone's tier too (policy 1), keeping only the
+    rows no listed author decides (`decider` `public`, `fromEveryone`); rows a listed author decides were given by
+    the first tier (`counts.givenByLens`). One de-duplication set runs across both. A page never spans tiers: the
+    Lens tier's last page has `finished: false` and a `next` with `tier: "everyone"`, read from the list's start.
+    `[EVERYONE]` alone is the everyone tier with no lens. `textsAt`: a row is one author's yes, so the everyone tier
+    holds every yes by an author outside the listed authors: to a text no listed author decides, and to one a listed
+    author showed (its own row, `fromEveryone`). `topicItemsMerged`: synonyms come from the listed authors only, in
+    both tiers (a Lens that is the token alone merges nothing). `tagAt`: no listed author's stance, then the
+    position's exact counts (`authorCount`, the same batch and block): `applies` when `everyone.yes > 0`.
+  - **Paging** (under the token; without it, as before): `budget` and `cursor`.
+    - `budget` is the most reads (eth_calls, each call of a batch counted) one call makes, default `DEFAULT_TAG_BUDGET`
+      (256: a default page of the costliest tail fits). It is checked before each step: a step is one list call
+      with the reads its rows need (records, author lists, heads, kinds; a roll-up's walk), and the list call asks
+      for no more rows than the budget left can read. An attempt's first step always goes (the merge's first round
+      whole), so a read always moves on. Optional reads (textsAt's reads on to a first yes) stop at the budget and
+      leave the row PARTIAL with `authorsNext`. A budget that is not a whole number of at least 1 is MISUSE under
+      the token, and ignored without it (never refused, never checked).
+    - A page with rows and more to read is PRESENT with `next`; an everyone-tier page that found no row is UNKNOWN
+      `UNFINISHED` with `next` (`EveryoneUnfinished`): read on from it. The last page is PRESENT with
+      `finished: true` (and no `next`).
+    - Every page of one read is read at its first page's block, both tiers and the merged view's synonym set: the
+      cursor carries it (`basis`). A block that is no longer canonical, or that an endpoint no longer serves, is
+      UNKNOWN `BASIS_STALE`, "read again from the start".
+    - A cursor is never trusted: every field is checked (MISUSE for one that is not this read's). `[A]` and
+      `[A, EVERYONE]` never share a cursor (`lensKey`). TODO(S4 merge): S4 adds an HMAC-SHA256 over a cursor's
+      canonical bytes with a per-client key; the tag cursors are checked in one function each (checkTopicCursor,
+      checkMergedCursor), ready to be wrapped by it.
+  - **A stranger's odd statement is never a fault.** A tag's place is a registered topic or a home (final validator
+    code 9) and its target its role (code 14), so a head that says otherwise contradicts the chain and stays the
+    endpoint's fault. Nothing checks what a tag names: a stranger's tag of an address, a record of another Type or an
+    id nothing has is a row of its kind (topicItems) or skipped and counted in `other` (textsAt), never UNKNOWN. A
+    `text/1` record is well-formed by its Type's rule (TextRule, codes 20 to 24); a body that doesn't match its id is
+    a row with `unreadable`, never dropped.
+  - **Never through the token:** names, labels, hides, joins and effects, as S1. No SDK read that feeds one of those
+    calls these reads.
+  - **A link keeps an Everyone view.** A suggested view may end with the token, last (`@0x…,everyone`, or
+    `@everyone`; `?lenses=` reads it too): `SuggestedLens.lens` gains `everyone: true`. `suggestLens` keeps it,
+    `acceptSuggestedLens` returns the Lens ending with `EVERYONE`, so a link never moves a reader into strangers'
+    data until the reader accepts it; a reader who declines reads under their own Lens. The token anywhere else, or
+    twice, is `bad-lens`.
+  - **On chain:** a contract can make the same reads today: `TopicMineReader.mine` for the Lens tier,
+    `TopicEveryoneReader.everyone` with the listed authors (or an empty lens) for the everyone tier, keeping the rows
+    whose decider is `NO_DECIDER` (textsAt: every row, with `TopicLookupReader.byName` for its authors), and
+    `TopicLookupReader.authorCount` for tagAt's count. Splitting the tiers, the cross-page de-duplication, the
+    budget, the block pin and the merged view's synonym merge are TypeScript; each decides no meaning a contract
+    can't reproduce from those calls (a contract reads at one block by construction).
 - **On chain.** `TopicEveryoneReader.everyone` takes an empty lens (its all-authors lists for TAG, FOLDER and the folder
   mark; `TopicLookupReader.byName` and `authorCount` for a position's authors, HEAD's `head-authors` included).
   `LensReader`, `FilesPageReader` and `TopicMineReader` refuse an empty list (INVALID), and no `EfsRead` library
@@ -2662,7 +2714,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
-| `acceptSuggestedLens` | function | The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's `{ lens }`. |
+| `acceptSuggestedLens` | function | The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, then the everyone token when the suggestion ends with it, for a read's `{ lens }`. |
 | `addressOf` | function | The account of a key principal: the address it pads, lowercase (as every id in a result), or null for a principal that is not a key principal. |
 | `canonicalLocator` | function | The one spelling a writer publishes for a locator (efs/locators/1), or null when a writer may not publish it. |
 | `checkGatewayUrl` | function | Check one gateway entry (for gateways.ipfs, arweave or swarm) as createEfs will, for a settings screen: the normalized URL, or why it is refused (never repeating the entry). |
@@ -2784,7 +2836,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 
 | Export | Kind | Summary |
 | --- | --- | --- |
-| `acceptSuggestedLens` | function | The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's `{ lens }`. |
+| `acceptSuggestedLens` | function | The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, then the everyone token when the suggestion ends with it, for a read's `{ lens }`. |
 | `checkStableWord` | function | Whether a word reads the same under both candidate fold rules, so writing it now can never leave text a ruling would fold differently. |
 | `FOLD_RULE` | const | The fold's name, for an app that says which fold it applied ("Saved as notes"). |
 | `foldWord` | const | Fold one typed word (see the header). |
@@ -3103,6 +3155,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
+| `DEFAULT_TAG_BUDGET` | const | The default budget of a tag read under the token: the most reads (eth_calls) one call makes when `budget` is left out. |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
 | `fitText` | function | The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. |
@@ -3305,10 +3358,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementPlanResult` | type |  |
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
-| `TopicView` | type |  |
+| `TopicView` | type | The one view left (S2, PM 2026-12-11): "raw", every row, no Lens, no rule. |
 | `UnreadableText` | type | Why a listed text could not be shown. |
 | `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
+| `WireBasis` | interface | A block as a cursor carries it: the Basis with its numbers as decimal strings (plain JSON). |
 | `WordSynonyms` | interface |  |
 
 #### `@efs/sdk/records`

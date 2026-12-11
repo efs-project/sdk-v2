@@ -159,7 +159,7 @@ describe("a part over the cap is re-split, never lost", () => {
     });
     for (const p of rec?.parts ?? [])
       expect((await journal.get(p.planId as Hex))?.stage).toBe("COMMITTED");
-    const items = await topicItems(efs, words, { view: "mine", lens: efs.lens.from([ME]) });
+    const items = await topicItems(efs, words, { lens: efs.lens.from([ME]) });
     expect(items.status).toBe("PRESENT");
     if (items.status === "PRESENT") expect(items.rows).toHaveLength(30);
   }, 240_000);

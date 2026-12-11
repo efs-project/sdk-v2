@@ -11,7 +11,7 @@ import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult } from "
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId } from "../../src/core/hex.ts";
 import {
   topicEveryoneReaderAbi,
@@ -90,18 +90,38 @@ const present = (p: MergedPage) => {
   return p;
 };
 const rowsOf = (p: MergedPage) => present(p).rows.map((r) => [r.thing, r.via.how]);
+type Present = Extract<MergedPage, { status: "PRESENT" }>;
+/** Every PRESENT page of a listing; an everyone-tier page that found nothing (UNKNOWN UNFINISHED) reads on. */
 const all = async (
   first: () => Promise<MergedPage>,
   more: (next: never) => Promise<MergedPage>,
 ) => {
-  const pages = [present(await first())];
-  for (let i = 0; i < 50; i++) {
-    const last = pages[pages.length - 1] as Extract<MergedPage, { status: "PRESENT" }>;
-    if (last.finished) break;
-    pages.push(present(await more(last.next as never)));
+  const pages: Present[] = [];
+  let p = await first();
+  for (let i = 0; i < 80; i++) {
+    if (p.status === "PRESENT") {
+      pages.push(p);
+      if (p.finished) break;
+      p = await more(p.next as never);
+    } else if (p.reason.code === "UNFINISHED")
+      p = await more((p.reason as unknown as { next: never }).next);
+    else throw new Error(`${p.status}: ${p.reason.detail}`);
   }
-  return { pages, rows: pages.flatMap((p) => p.rows) };
+  return { pages, rows: pages.flatMap((x) => x.rows) };
 };
+/** A Lens of these authors, then everyone (the token). */
+const ev = (...ps: PrincipalId[]) => ({ principals: [...ps, EVERYONE] as const });
+/** Every page at a place under a Lens: its rows, and a count summed over the pages. */
+const merged = async (place: string[], o: Parameters<typeof topicItemsMerged>[2] = {}) => {
+  const r = await all(
+    () => topicItemsMerged(efs, place, o),
+    (next) => topicItemsMerged(efs, place, { ...o, cursor: next }),
+  );
+  const sum = (k: keyof Present["counts"]) => r.pages.reduce((n, x) => n + x.counts[k], 0);
+  return { ...r, sum, last: r.pages[r.pages.length - 1] as Present };
+};
+const rowsOfAll = (rows: readonly { thing: Hex; via: { how: string } }[]) =>
+  rows.map((r) => [r.thing, r.via.how]);
 
 beforeAll(async () => {
   for (const a of [ella, finn, gus])
@@ -121,23 +141,24 @@ describe("topicItemsMerged (fixture)", () => {
     await same(we, ["ma1"], ["ma2"]);
     await tag(we, ["ma1"], 3);
     await tag(we, ["ma2"], 4);
-    for (const view of ["mine", "everyone"] as const) {
-      const page = present(await topicItemsMerged(efs, ["ma1"], { view, lens: lens(E) }));
-      expect(rowsOf(page)).toEqual([
+    // The Lens alone, and the Lens then everyone (Ella's rows all come from the Lens tier).
+    for (const l of [lens(E), ev(E)]) {
+      const { rows, pages, last } = await merged(["ma1"], { lens: l });
+      expect(rowsOfAll(rows)).toEqual([
         [thing(4), "same"],
         [thing(3), "self"],
         [thing(2), "same"],
         [thing(1), "self"],
       ]);
-      expect(page.rows[0]?.via).toEqual({ place: pathId(T, ["ma2"]), how: "same", hops: 1 });
-      expect(page.lists.map((l) => [l.place, l.how])).toEqual([
+      expect(rows[0]?.via).toEqual({ place: pathId(T, ["ma2"]), how: "same", hops: 1 });
+      expect(pages[0]?.lists.map((x) => [x.place, x.how])).toEqual([
         [pathId(T, ["ma1"]), "self"],
         [pathId(T, ["ma2"]), "same"],
       ]);
-      expect(page.missing).toEqual([]);
-      expect(page.complete).toBe(true);
-      expect(page.finished).toBe(true);
-      expect(page.rows.every((r) => r.kind === "address")).toBe(true);
+      for (const x of pages) expect(x.missing).toEqual([]);
+      expect(last.complete).toBe(true);
+      expect(last.finished).toBe(true);
+      expect(rows.every((r) => r.kind === "address")).toBe(true);
     }
   });
 
@@ -145,7 +166,7 @@ describe("topicItemsMerged (fixture)", () => {
     await same(we, ["mb1"], ["mb2"]);
     await tag(we, ["mb1"], 10);
     await tag(we, ["mb2"], 10);
-    const page = present(await topicItemsMerged(efs, ["mb1"], { view: "mine", lens: lens(E) }));
+    const page = present(await topicItemsMerged(efs, ["mb1"], { lens: lens(E) }));
     expect(rowsOf(page)).toEqual([[thing(10), "same"]]);
     expect(page.dedup).toEqual({ state: "COMPLETE", dropped: 1 });
   });
@@ -153,11 +174,10 @@ describe("topicItemsMerged (fixture)", () => {
   it("pages through the merge with a cursor: the same rows in the same order, never repeated", async () => {
     await same(we, ["mc1"], ["mc2"]);
     for (let n = 20; n < 26; n++) await tag(we, [n % 2 ? "mc1" : "mc2"], n);
-    const one = present(await topicItemsMerged(efs, ["mc1"], { view: "mine", lens: lens(E) }));
+    const one = present(await topicItemsMerged(efs, ["mc1"], { lens: lens(E) }));
     const { pages, rows } = await all(
-      () => topicItemsMerged(efs, ["mc1"], { view: "mine", lens: lens(E), rows: 1 }),
-      (next) =>
-        topicItemsMerged(efs, ["mc1"], { view: "mine", lens: lens(E), rows: 1, cursor: next }),
+      () => topicItemsMerged(efs, ["mc1"], { lens: lens(E), rows: 1 }),
+      (next) => topicItemsMerged(efs, ["mc1"], { lens: lens(E), rows: 1, cursor: next }),
     );
     expect(rows.map((r) => r.thing)).toEqual(one.rows.map((r) => r.thing));
     expect(rows.map((r) => r.thing)).toEqual([25, 24, 23, 22, 21, 20].map(thing));
@@ -167,9 +187,8 @@ describe("topicItemsMerged (fixture)", () => {
     expect(pages.every((p) => p.dedup.dropped === 0)).toBe(true);
     // Two rows a page: each list returns two, one of each is shown, and the resumed list re-reads the one shown.
     const two = await all(
-      () => topicItemsMerged(efs, ["mc1"], { view: "mine", lens: lens(E), rows: 2 }),
-      (next) =>
-        topicItemsMerged(efs, ["mc1"], { view: "mine", lens: lens(E), rows: 2, cursor: next }),
+      () => topicItemsMerged(efs, ["mc1"], { lens: lens(E), rows: 2 }),
+      (next) => topicItemsMerged(efs, ["mc1"], { lens: lens(E), rows: 2, cursor: next }),
     );
     expect(two.rows.map((r) => r.thing)).toEqual([25, 24, 23, 22, 21, 20].map(thing));
     expect(two.pages.every((p) => p.dedup.dropped === 0)).toBe(true);
@@ -178,21 +197,18 @@ describe("topicItemsMerged (fixture)", () => {
   it("the merge waits for a list that may still hold a newer row: padding ahead of it never reorders the merge", async () => {
     // In ordinal order: /mi2 gets 93, /mi1 gets 95, then two of Gus's lone negatives at /mi1 (entries nobody says
     // yes to), /mi2 gets 97, /mi1 gets 98. With 2 entries a list, /mi1 reads 98 and a negative (its floor is 98, and
-    // 95 is unread), while /mi2 reads 97 and 93: 97 and 93 must wait for /mi1 to reach 95.
+    // 95 is unread), while /mi2 reads 97 and 93: 97 and 93 must wait for /mi1 to reach 95. Finn files them, so
+    // Ella's Lens then everyone reads them in the everyone tier (the everyone reader, through Ella's synonyms).
     await same(we, ["mi1"], ["mi2"]);
-    await tag(we, ["mi2"], 93);
-    await tag(we, ["mi1"], 95);
+    await tag(wf, ["mi2"], 93);
+    await tag(wf, ["mi1"], 95);
     await deny(wg, ["mi1"], 94);
     await deny(wg, ["mi1"], 96);
-    await tag(we, ["mi2"], 97);
-    await tag(we, ["mi1"], 98);
-    const o = { view: "everyone" as const, lens: lens(E), entries: 4 };
-    const { pages, rows } = await all(
-      () => topicItemsMerged(efs, ["mi1"], o),
-      (next) => topicItemsMerged(efs, ["mi1"], { ...o, cursor: next }),
-    );
+    await tag(wf, ["mi2"], 97);
+    await tag(wf, ["mi1"], 98);
+    const { pages, rows } = await merged(["mi1"], { lens: ev(E), entries: 4 });
     expect(rows.map((r) => r.thing)).toEqual([98, 97, 95, 93].map(thing));
-    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.filter((p) => p.tier === "everyone").length).toBeGreaterThan(1);
   });
 
   it("a 'not this' at another synonym hides only that synonym's own row", async () => {
@@ -201,10 +217,11 @@ describe("topicItemsMerged (fixture)", () => {
     await deny(we, ["md2"], 30);
     await tag(wf, ["md2"], 30);
     await tag(we, ["md3"], 30);
-    const page = present(await topicItemsMerged(efs, ["md1"], { view: "everyone", lens: lens(E) }));
-    expect(rowsOf(page)).toEqual([[thing(30), "same"]]);
-    expect(page.rows[0]?.via.place).toBe(pathId(T, ["md3"]));
-    expect(page.counts.hiddenAtViewed).toBe(0);
+    // Ella then everyone: Ella's own /md3 row; Finn's /md2 row is hidden by Ella's "not this" there.
+    const { rows, sum } = await merged(["md1"], { lens: ev(E) });
+    expect(rowsOfAll(rows)).toEqual([[thing(30), "same"]]);
+    expect(rows[0]?.via.place).toBe(pathId(T, ["md3"]));
+    expect(sum("hiddenAtViewed")).toBe(0);
   });
 
   it("a 'not this' at the viewed topic hides a row from a synonym, asked of lens[0..decider] only", async () => {
@@ -217,13 +234,13 @@ describe("topicItemsMerged (fixture)", () => {
     // so Ella's own yes beats a later Lens author's "not this".
     await tag(we, ["me2"], 41);
     await deny(wf, ["me1"], 41);
-    for (const view of ["mine", "everyone"] as const) {
-      const page = present(await topicItemsMerged(efs, ["me1"], { view, lens: lens(E, F) }));
-      expect(rowsOf(page)).toEqual([[thing(41), "same"]]);
-      expect(page.counts.hiddenAtViewed).toBe(1);
+    for (const l of [lens(E, F), ev(E, F)]) {
+      const { rows, sum } = await merged(["me1"], { lens: l });
+      expect(rowsOfAll(rows)).toEqual([[thing(41), "same"]]);
+      expect(sum("hiddenAtViewed")).toBe(1);
     }
     // The plain read of /me2 still shows both: the check is the merged view's, at the viewed topic.
-    const plain = await topicItems(efs, ["me2"], { view: "mine", lens: lens(E, F) });
+    const plain = await topicItems(efs, ["me2"], { lens: lens(E, F) });
     expect(plain.status === "PRESENT" && plain.rows.map((r) => r.thing).sort()).toEqual(
       [thing(40), thing(41)].sort(),
     );
@@ -235,7 +252,7 @@ describe("topicItemsMerged (fixture)", () => {
     await deny(wf, ["mf1"], 50);
     await tag(we, ["mf2"], 50); // older, decided by Ella (lens 0): shown
     await tag(wf, ["mf3"], 50); // newer, decided by Finn (lens 1): Finn's own "not this" at /mf1 hides it
-    const page = present(await topicItemsMerged(efs, ["mf1"], { view: "mine", lens: lens(E, F) }));
+    const page = present(await topicItemsMerged(efs, ["mf1"], { lens: lens(E, F) }));
     expect(rowsOf(page)).toEqual([[thing(50), "same"]]);
     expect(page.rows[0]?.via.place).toBe(pathId(T, ["mf2"]));
     expect(page.counts.hiddenAtViewed).toBe(1);
@@ -250,24 +267,25 @@ describe("topicItemsMerged (fixture)", () => {
     await tag(we, ["mn1"], 110);
     await deny(wf, ["mn1"], 110);
     await tag(wf, ["mn2"], 110);
-    for (const view of ["mine", "everyone"] as const) {
-      const page = present(await topicItemsMerged(efs, ["mn1"], { view, lens: lens(E, F) }));
-      expect(rowsOf(page)).toEqual([[thing(110), "self"]]);
-      expect(page.rows[0]?.decider).toMatchObject({ kind: "lens", index: 0, author: E });
-      expect(page.counts.hiddenAtViewed).toBe(1);
-      expect(page.dedup.dropped).toBe(0);
+    for (const l of [lens(E, F), ev(E, F)]) {
+      const { rows, sum, pages } = await merged(["mn1"], { lens: l });
+      expect(rowsOfAll(rows)).toEqual([[thing(110), "self"]]);
+      expect(rows[0]?.decider).toMatchObject({ kind: "lens", index: 0, author: E });
+      expect(sum("hiddenAtViewed")).toBe(1);
+      expect(pages.every((p) => p.dedup.dropped === 0)).toBe(true);
     }
   });
 
-  it("Everyone: a public-tier row from a synonym is asked of the whole Lens at the viewed topic", async () => {
+  it("the everyone tier: a public-tier row from a synonym is asked of the whole Lens at the viewed topic", async () => {
     await same(we, ["mg1"], ["mg2"]);
     await tag(wg, ["mg2"], 60); // Gus is in nobody's Lens: the public tier
     await tag(wg, ["mg2"], 61);
     await deny(we, ["mg1"], 60);
-    const page = present(await topicItemsMerged(efs, ["mg1"], { view: "everyone", lens: lens(E) }));
-    expect(rowsOf(page)).toEqual([[thing(61), "same"]]);
-    expect(page.rows[0]?.decider).toEqual({ kind: "public" });
-    expect(page.counts.hiddenAtViewed).toBe(1);
+    const { rows, sum } = await merged(["mg1"], { lens: ev(E) });
+    expect(rowsOfAll(rows)).toEqual([[thing(61), "same"]]);
+    expect(rows[0]?.decider).toEqual({ kind: "public" });
+    expect(rows[0]?.fromEveryone).toBe(true);
+    expect(sum("hiddenAtViewed")).toBe(1);
   });
 
   it("the nobody-here shortcut trusts only a COMPLETE zero: any other coverage asks the heads", async () => {
@@ -292,14 +310,10 @@ describe("topicItemsMerged (fixture)", () => {
           },
         }),
       });
-    const partial = present(
-      await topicItemsMerged(countSays(2), ["me1"], { view: "mine", lens: lens(E, F) }),
-    );
+    const partial = present(await topicItemsMerged(countSays(2), ["me1"], { lens: lens(E, F) }));
     expect(rowsOf(partial)).toEqual([[thing(41), "same"]]);
     // A COMPLETE zero is the index vouching that nobody is there: no heads are asked, so x shows.
-    const complete = present(
-      await topicItemsMerged(countSays(3), ["me1"], { view: "mine", lens: lens(E, F) }),
-    );
+    const complete = present(await topicItemsMerged(countSays(3), ["me1"], { lens: lens(E, F) }));
     expect(
       rowsOf(complete)
         .map(([t]) => t)
@@ -310,14 +324,12 @@ describe("topicItemsMerged (fixture)", () => {
   it("synonyms come only from the Lens: a stranger's 'same' merges nothing into the view", async () => {
     await same(wg, ["mh1"], ["mh2"]);
     await tag(wg, ["mh2"], 70);
-    for (const view of ["mine", "everyone"] as const) {
-      const page = present(await topicItemsMerged(efs, ["mh1"], { view, lens: lens(E) }));
-      expect(page.lists.map((l) => l.how)).toEqual(["self"]);
-      expect(page.rows).toEqual([]);
+    for (const l of [lens(E), ev(E), ev()]) {
+      const { rows, pages } = await merged(["mh1"], { lens: l });
+      for (const p of pages) expect(p.lists.map((x) => x.how)).toEqual(["self"]);
+      expect(rows).toEqual([]);
     }
-    const withGus = present(
-      await topicItemsMerged(efs, ["mh1"], { view: "everyone", lens: lens(E, G) }),
-    );
+    const withGus = present(await topicItemsMerged(efs, ["mh1"], { lens: lens(E, G) }));
     expect(rowsOf(withGus)).toEqual([[thing(70), "same"]]);
   });
 
@@ -329,9 +341,7 @@ describe("topicItemsMerged (fixture)", () => {
     await tag(we, ["mcar", "mtsl"], 81); // one swap (the first word)
     await tag(we, ["mcarz", "mtslz"], 82); // one swap (the last word)
     await tag(we, ["mcar", "mtslz"], 83); // two swaps
-    const page = present(
-      await topicItemsMerged(efs, ["mcarz", "mtsl"], { view: "mine", lens: lens(E) }),
-    );
+    const page = present(await topicItemsMerged(efs, ["mcarz", "mtsl"], { lens: lens(E) }));
     expect(page.lists.map((l) => [l.place, l.how, l.hops])).toEqual([
       [pathId(T, ["mcarz", "mtsl"]), "self", 0],
       [pathId(T, ["mcarz", "mtslz"]), "swap", 1],
@@ -347,7 +357,6 @@ describe("topicItemsMerged (fixture)", () => {
     // Under a cap of two lists, the last word's swap is kept, and the cut is reported.
     const capped = present(
       await topicItemsMerged(efs, ["mcarz", "mtsl"], {
-        view: "mine",
         lens: lens(E),
         synonyms: { maxLists: 2 },
       }),
@@ -361,7 +370,6 @@ describe("topicItemsMerged (fixture)", () => {
     // One hop allowed: the two-swap path is left out.
     const near = present(
       await topicItemsMerged(efs, ["mcarz", "mtsl"], {
-        view: "mine",
         lens: lens(E),
         synonyms: { maxHops: 1 },
       }),
@@ -371,7 +379,6 @@ describe("topicItemsMerged (fixture)", () => {
     expect(page.synonyms.limited).toBe(false);
     const short = present(
       await topicItemsMerged(efs, ["mcarz", "mtsl"], {
-        view: "mine",
         lens: lens(E),
         synonyms: { swapWalk: 1 },
       }),
@@ -385,9 +392,7 @@ describe("topicItemsMerged (fixture)", () => {
     await same(we, ["mjx"], ["mjy"]);
     await same(we, ["mj1", "mjx"], ["mk1", "mk2"]);
     await same(we, ["mk1", "mk2"], ["mj1", "mjy"]);
-    const page = present(
-      await topicItemsMerged(efs, ["mj1", "mjx"], { view: "mine", lens: lens(E) }),
-    );
+    const page = present(await topicItemsMerged(efs, ["mj1", "mjx"], { lens: lens(E) }));
     expect(page.lists.map((l) => [l.place, l.how, l.hops])).toEqual([
       [pathId(T, ["mj1", "mjx"]), "self", 0],
       [pathId(T, ["mk1", "mk2"]), "same", 1],
@@ -420,7 +425,7 @@ describe("topicItemsMerged (fixture)", () => {
       });
     };
     const synonymRefused = present(
-      await topicItemsMerged(refuse(pathId(T, ["ma2"])), ["ma1"], { view: "mine", lens: lens(E) }),
+      await topicItemsMerged(refuse(pathId(T, ["ma2"])), ["ma1"], { lens: lens(E) }),
     );
     expect(rowsOf(synonymRefused)).toEqual([
       [thing(3), "self"],
@@ -438,12 +443,11 @@ describe("topicItemsMerged (fixture)", () => {
     expect(synonymRefused.coverage).toBe("PARTIAL");
     expect(synonymRefused.finished).toBe(true);
     expect(
-      await topicItemsMerged(refuse(pathId(T, ["ma1"])), ["ma1"], { view: "mine", lens: lens(E) }),
+      await topicItemsMerged(refuse(pathId(T, ["ma1"])), ["ma1"], { lens: lens(E) }),
     ).toMatchObject({ status: "UNKNOWN", reason: { code: "NOT_YET_DECIDABLE" } });
     // LIMIT_EXCEEDED on a synonym's list: the endpoint's fault, the whole read fails over (never a missing list)
     expect(
       await topicItemsMerged(refuse(pathId(T, ["ma2"]), 12), ["ma1"], {
-        view: "mine",
         lens: lens(E),
       }),
     ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR", retry: "transient" } });
@@ -452,7 +456,6 @@ describe("topicItemsMerged (fixture)", () => {
     // INVALID (the endpoint-fault refusals of then); resumed, it is UNKNOWN, as every missing list now is.
     const first = present(
       await topicItemsMerged(refuse(pathId(T, ["ma2"])), ["ma1"], {
-        view: "mine",
         lens: lens(E),
         rows: 1,
       }),
@@ -474,7 +477,7 @@ describe("topicItemsMerged (fixture)", () => {
       ),
     } as unknown as MergedCursor;
     const resumed = present(
-      await topicItemsMerged(efs, ["ma1"], { view: "mine", lens: lens(E), cursor: earlier }),
+      await topicItemsMerged(efs, ["ma1"], { lens: lens(E), cursor: earlier }),
     );
     expect(resumed.missing).toMatchObject([
       { place: pathId(T, ["ma2"]), status: "UNKNOWN", reason: { retry: "transient" } },
@@ -503,14 +506,14 @@ describe("topicItemsMerged (fixture)", () => {
         },
       }),
     });
-    expect(await topicItemsMerged(swapped, ["ma1"], { view: "mine", lens: lens(E) })).toMatchObject(
-      { status: "UNKNOWN" },
-    );
+    expect(await topicItemsMerged(swapped, ["ma1"], { lens: lens(E) })).toMatchObject({
+      status: "UNKNOWN",
+    });
   });
 
   it("kinds filter the merged rows too, counting what they leave out", async () => {
     const page = present(
-      await topicItemsMerged(efs, ["ma1"], { view: "mine", lens: lens(E), kinds: ["folder"] }),
+      await topicItemsMerged(efs, ["ma1"], { lens: lens(E), kinds: ["folder"] }),
     );
     expect(page.rows).toEqual([]);
     expect(page.counts.filtered).toBe(4);
@@ -525,8 +528,8 @@ describe("topicItemsMerged (fixture)", () => {
     const traced = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: rec.fetch });
     const upper = `0x${E.slice(2).toUpperCase()}` as PrincipalId;
     const twice = { principals: [E, F, upper, E] };
-    const merged = present(await topicItemsMerged(traced, ["mo1"], { view: "mine", lens: twice }));
-    const plain = await topicItems(traced, ["mo1"], { view: "mine", lens: twice });
+    const merged = present(await topicItemsMerged(traced, ["mo1"], { lens: twice }));
+    const plain = await topicItems(traced, ["mo1"], { lens: twice });
     expect(plain.status).toBe("PRESENT");
     const lenses = rec.calls
       .flatMap((c) => (Array.isArray(c.request) ? c.request : [c.request]))
@@ -543,31 +546,29 @@ describe("topicItemsMerged (fixture)", () => {
 
   it("MISUSE: Raw (no Lens, so no synonyms), a home, and a cursor from another listing", async () => {
     await expect(
-      topicItemsMerged(efs, ["ma1"], { view: "raw" as never, lens: lens(E) }),
+      topicItemsMerged(efs, ["ma1"], { view: "raw", lens: lens(E) } as never),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(
       topicItemsMerged(efs, { kind: "home", address: ella.address }, { lens: lens(E) }),
     ).rejects.toMatchObject({ code: "MISUSE" });
-    const first = present(
-      await topicItemsMerged(efs, ["mc1"], { view: "mine", lens: lens(E), rows: 1 }),
-    );
+    const first = present(await topicItemsMerged(efs, ["mc1"], { lens: lens(E), rows: 1 }));
     await expect(
-      topicItemsMerged(efs, ["ma1"], { view: "mine", lens: lens(E), cursor: first.next as never }),
+      topicItemsMerged(efs, ["ma1"], { lens: lens(E), cursor: first.next as never }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(
       topicItemsMerged(otherChain, ["mc1"], {
-        view: "mine",
         lens: lens(E),
         cursor: first.next as never,
       }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(
-      topicItemsMerged(efs, ["mc1"], {
-        view: "everyone",
-        lens: lens(E),
-        cursor: first.next as never,
-      }),
+      topicItemsMerged(efs, ["mc1"], { lens: ev(E), cursor: first.next as never }),
     ).rejects.toMatchObject({ code: "MISUSE" });
+    // `view` is gone: Mine and Everyone are the Lens's to decide.
+    for (const view of ["mine", "everyone"])
+      await expect(
+        topicItemsMerged(efs, ["ma1"], { view, lens: lens(E) } as never),
+      ).rejects.toMatchObject({ code: "MISUSE" });
   });
 });
 
@@ -603,26 +604,36 @@ const forgeList = (
 };
 
 describe("the reader frontier (fixture)", () => {
-  // /mp1 and /mp2 are the same to Ella. In ordinal order: Ella files 130 at /mp2, Gus's four lone negatives pad
-  // /mp2 (131 to 134: entries nobody says yes to), then Ella files 135 and 136 at /mp1.
+  // /mp1 and /mp2 are the same to Ella. In ordinal order: Finn files 130 at /mp2, Gus's four lone negatives pad
+  // /mp2 (131 to 134: entries nobody says yes to), then Finn files 135 and 136 at /mp1. Read under Ella then everyone:
+  // Ella has no rows here, so her Lens tier ends on its first page, and these are the everyone tier's (the everyone
+  // reader, with Ella as its lens, through her synonym): each read starts from that tier's cursor.
   const mp1 = () => pathId(T, ["mp1"]);
   const mp2 = () => pathId(T, ["mp2"]);
+  let intoEveryone: MergedCursor;
+  let intoEveryoneItems: unknown;
   beforeAll(async () => {
     await same(we, ["mp1"], ["mp2"]);
-    await tag(we, ["mp2"], 130);
+    await tag(wf, ["mp2"], 130);
     for (let n = 131; n < 135; n++) await deny(wg, ["mp2"], n);
-    await tag(we, ["mp1"], 135);
-    await tag(we, ["mp1"], 136);
+    await tag(wf, ["mp1"], 135);
+    await tag(wf, ["mp1"], 136);
+    const m = present(await topicItemsMerged(efs, ["mp1"], { lens: ev(E) }));
+    expect(m).toMatchObject({ tier: "lens", rows: [], finished: false });
+    intoEveryone = m.next as MergedCursor;
+    const t = await topicItems(efs, ["mp1"], { lens: ev(E) });
+    expect(t).toMatchObject({ tier: "lens", rows: [], finished: false });
+    intoEveryoneItems = t.status === "PRESENT" ? t.next : undefined;
   });
 
   it("a padded synonym list no longer holds the merge back: its frontier moves the floor with no rows", async () => {
     // Two entries a list: /mp2 reads two negatives and no row, but its frontier (the next unread entry) is below
     // 135, so /mp1's rows are decided on the first page.
-    const o = { view: "everyone" as const, lens: lens(E), entries: 4 };
-    const first = present(await topicItemsMerged(efs, ["mp1"], o));
+    const o = { lens: ev(E), entries: 4 };
+    const first = present(await topicItemsMerged(efs, ["mp1"], { ...o, cursor: intoEveryone }));
     expect(first.rows.map((r) => r.thing)).toEqual([136, 135].map(thing));
     const { rows } = await all(
-      () => topicItemsMerged(efs, ["mp1"], o),
+      () => topicItemsMerged(efs, ["mp1"], { ...o, cursor: intoEveryone }),
       (next) => topicItemsMerged(efs, ["mp1"], { ...o, cursor: next }),
     );
     expect(rows.map((r) => r.thing)).toEqual([136, 135, 130].map(thing));
@@ -634,7 +645,7 @@ describe("the reader frontier (fixture)", () => {
       rows,
     ]);
     const page = present(
-      await topicItemsMerged(refused, ["mp1"], { view: "everyone", lens: lens(E) }),
+      await topicItemsMerged(refused, ["mp1"], { lens: ev(E), cursor: intoEveryone }),
     );
     expect(rowsOf(page)).toEqual([
       [thing(136), "self"],
@@ -647,9 +658,9 @@ describe("the reader frontier (fixture)", () => {
   it("a frontier that breaks the page laws is the endpoint's fault: UNKNOWN, never rows", async () => {
     const reads = [
       (e: ReturnType<typeof createEfs>, o: object) =>
-        topicItems(e, ["mp1"], { view: "everyone", lens: lens(E), ...o }),
+        topicItems(e, ["mp1"], { lens: ev(E), cursor: intoEveryoneItems as never, ...o }),
       (e: ReturnType<typeof createEfs>, o: object) =>
-        topicItemsMerged(e, ["mp1"], { view: "everyone", lens: lens(E), ...o }),
+        topicItemsMerged(e, ["mp1"], { lens: ev(E), cursor: intoEveryone, ...o }),
     ];
     for (const read of reads) {
       // 0 on a page that is not the end (one entry a page: /mp1 does not end on the first).
@@ -681,7 +692,7 @@ describe("the reader frontier (fixture)", () => {
       n === 0 && Number(info["scanStatus"]) !== 1 ? [{ ...info, frontier: 1n }, rows] : null,
     );
     expect(
-      await topicItemsMerged(rising, ["mp1"], { view: "everyone", lens: lens(E), entries: 6 }),
+      await topicItemsMerged(rising, ["mp1"], { lens: ev(E), entries: 6, cursor: intoEveryone }),
     ).toMatchObject({ status: "UNKNOWN" });
   });
 });

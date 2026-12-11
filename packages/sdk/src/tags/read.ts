@@ -21,8 +21,9 @@ import {
   checkLensSize,
   checkViewLensAt,
   type Efs,
-  everyoneNotYet,
+  type EveryoneUnfinished,
   type LensInput,
+  type LensSplit,
   lensArg,
   lensKey,
   NO_AUTHORS,
@@ -49,6 +50,21 @@ import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
+import {
+  basisToWire,
+  blockServed,
+  budgetOf,
+  canRead,
+  checkWireBasis,
+  leftOf,
+  type Meter,
+  meterOf,
+  pagedPin,
+  pinAt,
+  prunedState,
+  staleStep,
+  type WireBasis,
+} from "./paging.js";
 import { badReply, READ_IDS } from "./plan.js";
 import {
   checkWord,
@@ -65,7 +81,18 @@ export type TopicPlace =
   | readonly string[]
   | { kind: "topic"; id: Hex }
   | { kind: "home"; address: Address };
-export type TopicView = "mine" | "everyone" | "raw";
+/**
+ * The one view left (S2, PM 2026-12-11): "raw", every row, no Lens, no rule. Mine and Everyone are gone: the Lens
+ * decides (a Lens of authors reads them alone; a Lens ending with EVERYONE reads them, then everyone).
+ */
+export type TopicView = "raw";
+/**
+ * Which tier a page read: "lens" the listed authors' rows (the Mine readers), "everyone" the rows no listed author
+ * decides (a Lens ending with EVERYONE, after the listed authors' tier), "raw" the raw view.
+ */
+export type TopicTier = "lens" | "everyone" | "raw";
+/** @internal The reader a tier calls: TopicMineReader.mine for the Lens tier, TopicEveryoneReader.everyone else. */
+export type ReaderMode = "mine" | "everyone" | "raw";
 /** Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). */
 export type ScanStatus = "EXHAUSTED" | "LIMIT" | "GAS" | "ROWS";
 
@@ -139,12 +166,23 @@ export interface TopicCursor {
   seen: readonly Hex[];
   /** More things were returned than `seen` holds: de-duplication past it is bounded. */
   bounded: boolean;
+  /** The everyone tier (a Lens ending with EVERYONE, past its listed authors' rows); absent: the listing's first tier. */
+  tier?: "everyone";
+  /**
+   * A Lens ending with EVERYONE: the block every page of this listing reads at (its first page's, both tiers), so
+   * the two tiers never mix two states of the chain. Absent without the token (each page reads its own block).
+   */
+  basis?: WireBasis;
 }
 
 export interface TopicItemsOpts extends CallOpts {
-  /** Default "everyone". */
+  /**
+   * "raw" (every row, no Lens, no rule), or left out: the Lens decides. Mine and Everyone are gone (S2): a Lens of
+   * authors reads their rows alone; a Lens ending with EVERYONE reads them first, then everyone's rows no listed author
+   * decides (`fromEveryone`); `[EVERYONE]` alone reads everyone with no Lens.
+   */
   view?: TopicView;
-  /** Mine and Everyone: the Lens (default: the client's default Lens). Raw reads none. */
+  /** The Lens (default: the client's default Lens). Raw reads none. */
   lens?: LensInput;
   /** Everything below the place too (topics only). */
   below?: boolean;
@@ -152,6 +190,12 @@ export interface TopicItemsOpts extends CallOpts {
   rows?: number;
   /** List entries this page may read at most (default: 4 × the per-call entry bound). */
   entries?: number;
+  /**
+   * A Lens ending with EVERYONE: the most reads (eth_calls, each call of a batch counted) this call makes, a whole
+   * number of at least 1, no cap (default DEFAULT_TAG_BUDGET). Checked before each read; a call always makes at least
+   * one step (one list call and its rows' reads), so a read always moves on. Ignored without the token.
+   */
+  budget?: number;
   cursor?: TopicCursor;
   /**
    * The things the cursor remembers to remove repeats across pages (default 256, at least 1): raisable, and the cursor
@@ -177,7 +221,8 @@ export type TopicPage =
   | {
       kind: "efs.topicPage";
       status: "PRESENT";
-      view: TopicView;
+      /** The tier this page read (a Lens ending with EVERYONE reads "lens", then "everyone"). */
+      tier: TopicTier;
       place: Hex;
       rows: readonly TopicRow[];
       /** True only when the chain said the list ended (EXHAUSTED). A short or empty page is not the end. */
@@ -200,17 +245,22 @@ export type TopicPage =
         backoffs: number;
         /** Things the `kinds` filter left out (each once: a left-out thing is remembered like a returned one). */
         filtered: number;
+        /** The everyone tier: rows a listed author decides, left out (the Lens tier gave them). */
+        givenByLens: number;
       };
       basis: Basis;
       evidence: Evidence;
     }
   | {
       kind: "efs.topicPage";
-      /** UNKNOWN: nothing decided (never an empty page). INVALID: the reader refused the query. */
+      /**
+       * UNKNOWN: nothing decided (never an empty page). INVALID: the reader refused the query. An everyone-tier page
+       * that stopped before its list's end and found no row is UNKNOWN with reason UNFINISHED and `next` (read on).
+       */
       status: "UNKNOWN" | "INVALID";
-      view: TopicView;
+      tier: TopicTier;
       place: Hex;
-      reason: Reason;
+      reason: Reason | EveryoneUnfinished<TopicCursor>;
       basis?: Basis;
       evidence: Evidence;
     };
@@ -490,11 +540,26 @@ export type BareRow = Omit<TopicRow, "kind" | "typeId">;
 export type ListingTail<R> = {
   perCall: boolean;
   query: readonly unknown[];
+  /** The read's name, for its refusals (default "topicItems"). */
+  what?: string;
+  /**
+   * The most reads (eth_calls) `run` makes for one row: the budget holds them back before the list call that lists
+   * the row (default 0). A tail with optional reads past these checks `meter` before each (canRead).
+   */
+  rowCost?: number;
+  /**
+   * The everyone tier keeps the rows a listed author decides too (textsAt: strangers' yeses to a text the Lens tier
+   * showed are rows of their own), seen apart from the Lens tier's, instead of counting them in `givenByLens`.
+   */
+  everyoneKeepsDecided?: boolean;
+  /** `mode`: the reader the page's tier called (the Lens tier's rows are the listed authors' alone). */
   run: (
     s: Session,
     basis: Basis,
     ctx: Ctx,
     rows: BareRow[],
+    mode: ReaderMode,
+    meter: Meter | null,
   ) => Promise<Step<{ rows: R[]; filtered: number }>>;
 };
 /** @internal A topic page whose rows are a tail's. */
@@ -502,63 +567,160 @@ export type ListingPage<R> =
   | (Omit<Extract<TopicPage, { status: "PRESENT" }>, "rows"> & { rows: readonly R[] })
   | Exclude<TopicPage, { status: "PRESENT" }>;
 
-/** @internal topicItems' listing (view, Lens, cursor, coverage, bounds, page laws), with a tail of the caller's. */
+/**
+ * @internal The `view` option of the tag reads, checked (S2, PM 2026-12-11): true for "raw", false when left out. Mine
+ * and Everyone are gone (the Lens decides), so either is MISUSE saying what replaces it, never read as something else.
+ */
+export function rawView(view: unknown, what: string, raw = true): boolean {
+  if (view === undefined) return false;
+  if (raw && view === "raw") return true;
+  throw misuse(
+    `${what}: view is ${raw ? '"raw" or ' : ""}left out: the Lens decides (Mine and Everyone are gone: a Lens of authors reads their rows alone; end it with EVERYONE to read everyone's after them)`,
+  );
+}
+
+/**
+ * @internal Which tier a Lens read is on (S2): its listed authors' ("lens", the Mine readers, unchanged) first, then,
+ * for a Lens ending with EVERYONE, everyone's ("everyone": the rows no listed author decides). A Lens that is the
+ * token alone has only the everyone tier. A cursor names the everyone tier once the Lens tier ended.
+ */
+export function tierAt(split: LensSplit, cursorTier: unknown): "lens" | "everyone" {
+  if (cursorTier !== undefined && cursorTier !== "everyone")
+    throw misuse("this cursor's tier is not one a listing has");
+  if (cursorTier === "everyone" && !split.everyone)
+    throw misuse(
+      "this cursor belongs to another listing (its everyone tier is a Lens ending with EVERYONE's)",
+    );
+  return split.authors.length === 0 || cursorTier === "everyone" ? "everyone" : "lens";
+}
+
+/**
+ * @internal Reads a roll-up (`below`) promises a row before its list call: its topic's path walk and the hidden-child
+ * stance there, one each at most for a topic not yet walked this call (a deeper walk is read whole once begun: path
+ * depth has no cap, and a walk is never cut in two).
+ */
+export const ROLLUP_ROW_COST = 2;
+
+/** @internal A listing cursor, checked whole (never trusted as given), its block decoded. */
+export interface CheckedCursor {
+  next: Hex;
+  seen: readonly Hex[];
+  bounded: boolean;
+  tier?: "everyone";
+  basis?: Basis;
+}
+
+/**
+ * @internal A listing's cursor, every field checked (MISUSE for one that is not this listing's, or not a cursor):
+ * the version and query (the read, place, Lens with its token, options), the resume point, the things remembered
+ * (32-byte ids, or "+id" for a stranger's yes to a thing the Lens tier gave), the tier, and under the token the block
+ * (required there, refused elsewhere). The one place a cursor is read, so a MAC over its bytes can wrap it.
+ */
+export function checkTopicCursor(
+  c: unknown,
+  query: Hex,
+  pinned: boolean,
+  what: string,
+): CheckedCursor {
+  const x = c as TopicCursor | null;
+  const notOurs = (): never => {
+    throw misuse(
+      `${what}: this cursor belongs to another listing (view, place, below, Lens, sample or kinds)`,
+    );
+  };
+  if (x === null || typeof x !== "object" || x.v !== 1 || x.query !== query) return notOurs();
+  if (typeof x.next !== "string" || !/^0x([0-9a-f]{2})*$/i.test(x.next)) notOurs();
+  if (!Array.isArray(x.seen) || !x.seen.every((t) => typeof t === "string" && SEEN.test(t)))
+    notOurs();
+  if (typeof x.bounded !== "boolean") notOurs();
+  if (x.tier !== undefined && x.tier !== "everyone") notOurs();
+  if (pinned !== (x.basis !== undefined)) notOurs();
+  return {
+    next: x.next as Hex,
+    seen: x.seen,
+    bounded: x.bounded,
+    ...(x.tier ? { tier: x.tier } : {}),
+    ...(x.basis !== undefined ? { basis: checkWireBasis(x.basis, what) } : {}),
+  };
+}
+const SEEN = /^\+?0x[0-9a-f]{64}$/;
+
+/**
+ * @internal An everyone-tier page that stopped before its list's end (its entries, rows or budget) and found no row (PM
+ * 2026-12-11 paging): UNKNOWN, reason
+ * UNFINISHED with `next`, never an empty answer. The everyone lists are append-only and anyone can pad them, so such a
+ * page is ordinary: read on from `next`.
+ */
+export const unfinished = <C>(what: string, next: C): EveryoneUnfinished<C> => ({
+  ...reason(
+    "UNFINISHED",
+    "transient",
+    `${what}: this page stopped before the end of everyone's rows and found none to show: read on from next`,
+  ),
+  code: "UNFINISHED",
+  retry: "transient",
+  next,
+});
+
+/**
+ * @internal topicItems' listing (Lens and tier, cursor, coverage, bounds, page laws), with a tail of the caller's.
+ * A Lens of authors is one tier (the Mine reader). A Lens ending with EVERYONE is two (S2, PM 2026-12-11): the listed
+ * authors' rows first (the Mine reader, unchanged), then the everyone reader with the listed authors as its lens, which
+ * walks them first at every row (so a listed author's "not this" hides the row from everyone's tier too, policy 1)
+ * and keeps only rows no listed author decides (the public tier); rows a listed author decides were given by the first
+ * tier and are counted in `givenByLens`. A page never spans tiers: the Lens tier's last page carries `next` into the
+ * everyone tier. The de-duplication set runs across both. Raw reads no Lens.
+ */
 export async function listing<R>(
   efs: Efs,
   place: TopicPlace,
   o: Omit<TopicItemsOpts, "kinds" | "kindsExact">,
   tail: ListingTail<R>,
 ): Promise<ListingPage<R>> {
-  const view = o.view ?? "everyone";
+  const what = tail.what ?? "topicItems";
+  const isRaw = rawView(o.view, what);
   const { id, topic, at } = placeId(efs, place, o.fold);
-  checkViewLensAt(o.lens, at, "topicItems");
+  checkViewLensAt(o.lens, at, what);
   if (o.below && !topic) throw misuse("a home has nothing below it: `below` is for topics");
   const d = efs.deployment;
-  const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
-  if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
   // Resolved in every view, so a wrong shape is MISUSE in Raw too; Raw reads no Lens.
   const split = splitLens(lensArg(efs, o.lens));
-  if (view !== "raw") checkLensSize(efs, split.authors.length);
-  // The everyone token: S2 makes the token decide what `view` decides today. Until then, Everyone and Mine answer
-  // not-yet rather than read the Lens's authors alone as if they were everyone. Raw reads no Lens: the token changes
-  // nothing there.
-  if (split.everyone && view !== "raw")
-    return {
-      kind: "efs.topicPage",
-      status: "UNKNOWN",
-      view,
-      place: id,
-      reason: everyoneNotYet("topicItems", "S2: tags and texts"),
-      evidence: { attempts: [], requests: 0 },
-    };
-  const lensList = view === "raw" ? [] : split.authors;
-  if (view !== "raw" && lensList.length === 0) throw misuse(NO_AUTHORS);
+  if (!isRaw) checkLensSize(efs, split.authors.length);
+  if (!isRaw && split.authors.length === 0 && !split.everyone) throw misuse(NO_AUTHORS);
+  const tier: TopicTier = isRaw ? "raw" : tierAt(split, o.cursor?.tier);
+  const mode: ReaderMode = isRaw ? "raw" : tier === "lens" ? "mine" : "everyone";
+  // The listing's last tier: its end is the listing's end.
+  const last = tier !== "lens" || !split.everyone;
+  const reader = mode === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
+  if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
+  const lensList = isRaw ? [] : split.authors;
   const memory = dedupMemoryOf(o.dedupMemory);
   const query = keccak256(
     utf8Encode(
       JSON.stringify([
-        "efs-sdk/topic-cursor/1",
+        "efs-sdk/topic-cursor/2",
         // The chain and Realm: one ledger address serves every chain (CREATE3), so a place id alone is not enough.
         d.chainId,
         d.realmId,
-        view,
+        isRaw ? "raw" : "lens",
         id,
         o.below === true,
         // The Lens with its token (lensKey): [A] and [A, everyone] never share a cursor. Raw reads no Lens.
-        view === "raw" ? [] : lensKey(split),
+        isRaw ? [] : lensKey(split),
         o.sample ?? 0,
         ...tail.query,
       ]),
     ),
   );
-  if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
-    throw misuse(
-      "this cursor belongs to another listing (view, place, below, Lens, sample or kinds)",
-    );
+  // Under the token, one block for every page (the cursor carries the first page's); a cursor is checked whole.
+  const pinned = !isRaw && split.everyone;
+  const cursor =
+    o.cursor === undefined ? undefined : checkTopicCursor(o.cursor, query, pinned, what);
+  const budget = isRaw ? null : budgetOf(split, o.budget, what);
   const b = bounds(efs);
   const ptl = b.pageTimesLens;
   const perLens =
-    view === "mine"
+    mode === "mine"
       ? o.below
         ? ptl.mineBelow
         : ptl.mineExact
@@ -570,17 +732,19 @@ export async function listing<R>(
   const rowsWanted = Math.max(1, o.rows ?? 50);
   const entriesWanted = Math.max(1, o.entries ?? 4 * callEntries);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await efs.at("latest", o);
-  if (pin.status !== "VERIFIED")
+  const pin = await pagedPin(efs, cursor?.basis, o);
+  if (!pin.ok)
     return {
       kind: "efs.topicPage",
       status: "UNKNOWN",
-      view,
+      tier,
       place: id,
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence ?? none,
     };
   const basis = pin.basis;
+  // Reads a tail makes for each row it is given, at most (reserved before the list call that lists the row).
+  const rowCost = (tail.rowCost ?? 0) + (o.below === true ? ROLLUP_ROW_COST : 0);
   const ctx: Ctx = { efs, requests: 0 };
   type Out =
     | {
@@ -592,6 +756,7 @@ export async function listing<R>(
         dropped: number;
         seen: Hex[];
         bounded: boolean;
+        metered: boolean;
         counts: {
           scanned: number;
           rawTotal: bigint;
@@ -601,16 +766,25 @@ export async function listing<R>(
           hiddenByChild: number;
           backoffs: number;
           filtered: number;
+          givenByLens: number;
         };
       }
     | { kind: "refused"; status: "UNKNOWN" | "INVALID"; reason: Reason };
   const r = await onEndpoint<Out>(
     efs._internal.pool,
     async (s: Session) => {
-      const seenList: Hex[] = [...(o.cursor?.seen ?? [])];
+      const seenList: Hex[] = [...(cursor?.seen ?? [])];
       const seen = new Set<string>(seenList);
-      let bounded = o.cursor?.bounded ?? false;
-      let next: Hex = o.cursor?.next ?? "0x";
+      let bounded = cursor?.bounded ?? false;
+      let next: Hex = cursor?.next ?? "0x";
+      // A later page reads at its first page's block: an endpoint that no longer has it is BASIS_STALE there.
+      if (cursor?.basis) {
+        const served = await blockServed(s, basis);
+        if (!served.ok) return served;
+      }
+      const meter = meterOf(budget, ctx);
+      // The budget stopped the page before its list ended (its next step's reads didn't fit).
+      let metered = false;
       const rows: R[] = [];
       // Without a per-call tail, the rows go to the tail once, at the end of the page.
       const unkinded: BareRow[] = [];
@@ -630,6 +804,7 @@ export async function listing<R>(
         hiddenByChild: 0,
         backoffs: 0,
         filtered: 0,
+        givenByLens: 0,
       };
       // A call the node refuses (out of gas, most likely) is tried again with half the bounds, a few times, before the
       // page is UNKNOWN: a big Lens never turns into UNKNOWN just because one call was too large.
@@ -639,10 +814,18 @@ export async function listing<R>(
       let lastFrontier: bigint | null = null;
       while (calls < MAX_CALLS) {
         const limit = Math.min(entryCap, entriesWanted - read);
-        const maxRows = Math.min(rowCap, rowsWanted - rows.length - unkinded.length);
+        let maxRows = Math.min(rowCap, rowsWanted - rows.length - unkinded.length);
         if (limit <= 0 || maxRows <= 0) break;
+        // The budget, before each list call: the call and its rows' reads must fit what is left (at least one step a
+        // call: an attempt's first call always goes, with one row).
+        if (!canRead(meter, ctx, 1 + rowCost)) {
+          metered = true;
+          break;
+        }
+        if (meter && rowCost > 0)
+          maxRows = Math.max(1, Math.min(maxRows, Math.floor((leftOf(meter, ctx) - 1) / rowCost)));
         const call =
-          view === "mine"
+          mode === "mine"
             ? callOf(reader, topicMineReaderAbi, "mine", [
                 lensList,
                 id,
@@ -658,7 +841,7 @@ export async function listing<R>(
                   purpose: PURPOSES.tag,
                   place: id,
                   below: o.below === true,
-                  raw: view === "raw",
+                  raw: isRaw,
                   sample: o.sample ?? 0,
                 },
                 lensList,
@@ -670,6 +853,8 @@ export async function listing<R>(
               ]);
         ctx.requests += 1;
         const [out] = await callsAt(s, basis.blockHash, [call]);
+        if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
+          return staleStep();
         if (
           out &&
           !out.ok &&
@@ -685,8 +870,8 @@ export async function listing<R>(
           rowCap = Math.max(1, Math.floor(maxRows / 2));
           continue;
         }
-        const fn = view === "mine" ? "mine" : "everyone";
-        const abi = view === "mine" ? topicMineReaderAbi : topicEveryoneReaderAbi;
+        const fn = mode === "mine" ? "mine" : "everyone";
+        const abi = mode === "mine" ? topicMineReaderAbi : topicEveryoneReaderAbi;
         const dec = decoded<[RawInfo, readonly (RawMine | RawPlace)[]]>(abi, fn, out);
         if (!dec.ok) return dec;
         const [info, raw] = dec.value;
@@ -742,7 +927,7 @@ export async function listing<R>(
         for (const x of raw) {
           // Every row is checked before it is used: its position must be its own (topic, thing); an exact read's
           // topic must be the place; a decider must be a Lens index naming that author, with a number of 0 or more.
-          const bad = rowFault(view, x, id, o.below === true, lensList);
+          const bad = rowFault(mode, x, id, o.below === true, lensList);
           if (bad)
             return {
               ok: false,
@@ -758,7 +943,8 @@ export async function listing<R>(
           const topics = [...new Set(raw.map((x) => lower(x.topic)).filter((t) => t !== id))];
           const below = await chainsBelow(s, basis, ctx, id, topics, parents);
           if (!below.ok) return below;
-          if (view !== "raw") {
+          // Hidden child topics are a Lens's: none for Raw, or for everyone with no listed author.
+          if (!isRaw && lensList.length > 0) {
             const h = await hiddenBelow(s, basis, ctx, id, below.value, lensList, decided);
             if (!h.ok) return h;
             hidden = h.value;
@@ -766,33 +952,46 @@ export async function listing<R>(
         }
         const fresh: BareRow[] = [];
         for (const x of raw) {
+          // The everyone tier: a row a listed author decides was given by the Lens tier (never marked seen here),
+          // unless the tail keeps it (seen apart: "+thing", so the Lens tier's sighting doesn't drop it).
+          const decidedByLens =
+            tier === "everyone" && Number((x as RawPlace).decider) !== NO_DECIDER;
+          if (decidedByLens && !tail.everyoneKeepsDecided) {
+            counts.givenByLens++;
+            continue;
+          }
           if (hidden.has(lower(x.topic))) {
             counts.hiddenByChild++;
             continue;
           }
-          const thing = lower(x.thing);
+          const thing = (decidedByLens ? `+${lower(x.thing)}` : lower(x.thing)) as Hex;
           if (seen.has(thing)) {
             dropped++;
             continue;
           }
           seen.add(thing);
           seenList.push(thing);
-          fresh.push(rowOf(view, x, lensList));
+          fresh.push(rowOf(mode, x, lensList));
         }
         // A per-call tail: only kept rows count toward `rows`. A left-out thing stays in `seen`.
         if (tail.perCall) {
-          const k = await tail.run(s, basis, ctx, fresh);
+          const k = await tail.run(s, basis, ctx, fresh, mode, meter);
           if (!k.ok) return k;
           rows.push(...k.value.rows);
           counts.filtered += k.value.filtered;
-        } else unkinded.push(...fresh);
+        } else {
+          unkinded.push(...fresh);
+          // Their reads are made at the end of the page: promised now, so no later call spends them.
+          if (meter) meter.reserved += fresh.length * (tail.rowCost ?? 0);
+        }
         scan = st;
         next = st === "EXHAUSTED" ? "0x" : info.next;
         if (st === "EXHAUSTED") break;
       }
       // Run on every attempt, rows or none, so a tail's own state is never left from a failed-over attempt.
       if (!tail.perCall) {
-        const k = await tail.run(s, basis, ctx, unkinded);
+        if (meter) meter.reserved = 0;
+        const k = await tail.run(s, basis, ctx, unkinded, mode, meter);
         if (!k.ok) return k;
         rows.push(...k.value.rows);
         counts.filtered += k.value.filtered;
@@ -815,6 +1014,7 @@ export async function listing<R>(
           seen: seenList,
           bounded,
           counts,
+          metered,
         },
       };
     },
@@ -828,7 +1028,7 @@ export async function listing<R>(
     return {
       kind: "efs.topicPage",
       status: "UNKNOWN",
-      view,
+      tier,
       place: id,
       reason: r.reason,
       basis,
@@ -839,23 +1039,47 @@ export async function listing<R>(
     return {
       kind: "efs.topicPage",
       status: v.status,
-      view,
+      tier,
       place: id,
       reason: v.reason,
       basis,
       evidence,
     };
-  const finished = v.scan === "EXHAUSTED";
+  const ended = v.scan === "EXHAUSTED";
+  // The listing ends only at its last tier's end: the Lens tier's end leads into everyone's.
+  const finished = ended && last;
+  const onward: TopicCursor | undefined = finished
+    ? undefined
+    : {
+        v: 1,
+        query,
+        next: ended ? "0x" : v.next,
+        seen: v.seen,
+        bounded: v.bounded,
+        ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
+        ...(pinned ? { basis: basisToWire(basis) } : {}),
+      };
+  if (tier === "everyone" && onward && v.rows.length === 0)
+    return {
+      kind: "efs.topicPage",
+      status: "UNKNOWN",
+      tier,
+      place: id,
+      reason: unfinished(what, onward),
+      basis,
+      evidence,
+    };
   return {
     kind: "efs.topicPage",
     status: "PRESENT",
-    view,
+    tier,
     place: id,
     rows: v.rows,
     finished,
     scan: v.scan,
-    ...(finished ? {} : { next: { v: 1, query, next: v.next, seen: v.seen, bounded: v.bounded } }),
-    coverage: v.complete ? "COMPLETE" : "PARTIAL",
+    ...(onward ? { next: onward } : {}),
+    // COMPLETE only for the whole listing: never a Lens tier that everyone's follows.
+    coverage: v.complete && last ? "COMPLETE" : "PARTIAL",
     dedup: { state: v.bounded ? "BOUNDED" : "COMPLETE", dropped: v.dropped },
     counts: v.counts,
     basis,
@@ -863,11 +1087,6 @@ export async function listing<R>(
   };
 }
 
-/**
- * @internal Why a served page's `frontier` breaks the page laws, or null: it is 0 exactly at EXHAUSTED; every row of
- * the page is above it; every row is at or below the frontier of the call before it in the same listing (`last`), and
- * the frontier falls from call to call. A refused page carries 0 too, so this is asked only of served pages.
- */
 export function frontierFault(
   scan: ScanStatus,
   info: { frontier: bigint },
@@ -889,7 +1108,7 @@ export function frontierFault(
 /** Why a reader's row can't be what it says, or null when it holds together. */
 /** @internal */
 export function rowFault(
-  view: TopicView,
+  view: ReaderMode,
   x: RawMine | RawPlace,
   place: Hex,
   below: boolean,
@@ -943,6 +1162,9 @@ export async function chainsBelow(
     if (!recs.ok) return recs;
     for (const [i, node] of need.entries()) {
       const body = recs.value[i] as Uint8Array;
+      // A topic/1 record is exactly [parent, word page], its parent a topic/1 or topic-word/1 record (TopicRule,
+      // E_TOPIC_REFUSED codes 11 and 12), and a tag's place a registered topic (FilesFinalValidator code 9): a walk
+      // that breaks off contradicts the chain, whoever tagged, so it stays the endpoint's fault.
       if (body.length !== 64 || lower(recordId(t.path, body)) !== node)
         return {
           ok: false,
@@ -1179,7 +1401,7 @@ function recordKinds(
 
 /** @internal */
 export function rowOf(
-  view: TopicView,
+  view: ReaderMode,
   x: RawMine | RawPlace,
   lens: readonly PrincipalId[],
 ): Omit<TopicRow, "kind" | "typeId"> {
@@ -1683,7 +1905,7 @@ export type TopicPathResult =
 export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<TopicPathResult> {
   const t = topicTypesOf(efs.deployment);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await efs.at("latest", o);
+  const pin = await pinAt(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.topicPath",

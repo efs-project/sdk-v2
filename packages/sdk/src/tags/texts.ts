@@ -4,8 +4,9 @@
 //   planTextTag  the write: register the topic's missing words and paths (planTag's registration), publish the text/1
 //                record unless the chain already has it (read in the plan's own records() batch), then TAG it there.
 //                Refused before signing, in the chain's own grammar (TopicProfile.textRefusal, codes 20 to 23).
-//   textsAt      the read: topicItems' listing (view, Lens, cursor, coverage, bounds, page laws), with each listed
-//                thing's record and its authors read in one more batched round trip. A record has no author: two
+//   textsAt      the read: topicItems' listing (Lens and tier, cursor, coverage, bounds, page laws), with each listed
+//                thing's record and its authors read in one more batched round trip. A Lens of authors reads their
+//                yeses alone; a Lens ending with EVERYONE reads them, then everyone's texts no listed author decides. A record has no author: two
 //                authors who post the same text publish one record and tag it twice, so a row is one author's yes to
 //                one text, and both authors show.
 //   textAuthorsAt  a text's authors who say yes at a topic, a page at a time: reads on from a row's `authorsNext`.
@@ -15,7 +16,13 @@ import type { SequencePartInput } from "../actions/sequence.js";
 import type { CallRequest } from "../chain/basis.js";
 import type { Basis, Session, Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg, splitLens } from "../client.js";
+import {
+  type Efs,
+  type EveryoneUnfinished,
+  type LensInput,
+  lensArg,
+  splitLens,
+} from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
@@ -27,6 +34,7 @@ import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
+import { canRead, type Meter } from "./paging.js";
 import { planTagWith, type TagPlace, type TagPlanOpts, type TagReview } from "./plan.js";
 import {
   type BareRow,
@@ -40,10 +48,12 @@ import {
   paged,
   placeId,
   type RawInfo,
+  rawView,
   refusal,
   SCAN,
   type TopicCursor,
   type TopicPlace,
+  type TopicTier,
   topicPath,
 } from "./read.js";
 import {
@@ -305,11 +315,19 @@ async function tagPlaceOf(
 // ---- the read
 
 export interface TextsOpts extends CallOpts {
-  /** The Lens: whose yeses decide (Mine), or who may hide a text from Everyone ("not this"). */
+  /**
+   * The Lens: whose yeses show (its listed authors'), and, ending with EVERYONE, then everyone's texts no listed author
+   * decides (a listed author's "not this" hides a text from everyone's tier too). `view` is gone (S2): the Lens decides.
+   */
   lens: LensInput;
-  /** "everyone" (default): the Lens's yeses plus the public tier (shown wherever no Lens author has a stance). */
-  view?: "everyone" | "mine";
   cursor?: TopicCursor;
+  /** List entries this page may read at most (topicItems' `entries`). */
+  entries?: number;
+  /**
+   * A Lens ending with EVERYONE: the most reads (eth_calls) this call makes (topicItems' `budget`: default
+   * DEFAULT_TAG_BUDGET; at least one step a call). Ignored without the token.
+   */
+  budget?: number;
   /**
    * The things the cursor remembers to remove repeats across pages (topicItems' `dedupMemory`: default 256, at least
    * 1, raisable). Past it a text listed again from an older filing shows again, and `dedup.state` says BOUNDED.
@@ -334,8 +352,8 @@ export type UnreadableText =
 
 export interface TextRow {
   /**
-   * By an author who is not one of the Lens's listed authors, token or no token: in the Everyone view, an author
-   * outside the Lens (or, with no author read, a text no Lens author decided).
+   * By an author who is not one of the Lens's listed authors: in the everyone tier (a Lens ending with EVERYONE), an
+   * author outside the Lens (or, with no author read, a text no listed author decided).
    */
   fromEveryone?: true;
   /** The text/1 record id. */
@@ -350,7 +368,7 @@ export interface TextRow {
   /** The text, from the record's body (checked against the id); undefined when `unreadable`. */
   text: string | undefined;
   unreadable?: UnreadableText;
-  /** Everyone: the text's authors were not all read (past byName's pages), so it may have more rows than shown. */
+  /** The everyone tier: the text's authors were not all read (past byName's pages), so it may have more rows. */
   authors?: "PARTIAL";
   /** With `authors: "PARTIAL"`: where the authors read stopped. textAuthorsAt reads on from it (its `cursor`). */
   authorsNext?: LookupCursor;
@@ -360,7 +378,8 @@ export type TextsPage =
   | {
       kind: "efs.textsPage";
       status: "PRESENT";
-      view: "everyone" | "mine";
+      /** The tier this page read: "lens" the listed authors' texts, "everyone" everyone's (topicItems' tiers). */
+      tier: TopicTier;
       place: Hex;
       rows: readonly TextRow[];
       /** True only when the chain said the listing ended. A short or empty page is not the end. */
@@ -384,11 +403,14 @@ export type TextsPage =
     }
   | {
       kind: "efs.textsPage";
-      /** UNKNOWN: nothing decided (never an empty page). INVALID: the reader refused the query. */
+      /**
+       * UNKNOWN: nothing decided (never an empty page). INVALID: the reader refused the query. An everyone-tier page
+       * that stopped before its list's end and found no text is UNKNOWN UNFINISHED with `next`, as topicItems'.
+       */
       status: "UNKNOWN" | "INVALID";
-      view: "everyone" | "mine";
+      tier: TopicTier;
       place: Hex;
-      reason: Reason;
+      reason: Reason | EveryoneUnfinished<TopicCursor>;
       basis?: Basis;
       evidence: Evidence;
     };
@@ -415,16 +437,18 @@ export const textsCoverage = (
 ): "COMPLETE" | "PARTIAL" => (listed === "COMPLETE" && !authorsPartial ? "COMPLETE" : "PARTIAL");
 
 /**
- * A page of texts tagged at a place, newest first, under a Lens. The listing is topicItems' (its view, Lens, cursor,
- * coverage and bounds); each listed thing's record and its authors are then read in one batched round trip. A thing
- * that isn't a text/1 record is skipped and counted in `other`. A text whose body can't be read, or doesn't match its
- * id, is a row with `unreadable`, never dropped. A row is one author's yes: in Everyone every author who says yes
- * (strangers included), in Mine only the Lens's authors who do.
+ * A page of texts tagged at a place, newest first, under a Lens. The listing is topicItems' (its Lens and tiers,
+ * cursor, coverage and bounds); each listed thing's record and its authors are then read in one batched round trip. A
+ * thing that isn't a text/1 record is skipped and counted in `other`. A text whose body can't be read, or doesn't match
+ * its id, is a row with `unreadable`, never dropped. A row is one author's yes: in the Lens tier only the listed
+ * authors who say yes; in the everyone tier (a Lens ending with EVERYONE, after the listed authors' texts) every author
+ * outside them who says yes, each `fromEveryone`: to a text no listed author decides, and to one a listed author
+ * showed (a row of its own: the Lens tier gave the listed authors' rows only). A listed author's "not this" hides a
+ * text from both tiers.
  */
 export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promise<TextsPage> {
   if (!o || o.lens === undefined) throw misuse("textsAt needs a Lens");
-  const view = o.view ?? "everyone";
-  if (view !== "everyone" && view !== "mine") throw misuse('a texts view is "everyone" or "mine"');
+  rawView((o as { view?: unknown }).view, "textsAt", false);
   const limit = o.limit ?? DEFAULT_LIMIT;
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw misuse("limit is a whole number of at least 1");
@@ -434,8 +458,8 @@ export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promis
   const lookup = d.readers.topicLookup;
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
-  // The listing resolves the same Lens (and refuses a bad one as MISUSE before any read). Its token is the listing's
-  // (not yet: S2); the tail reads the authors.
+  // The listing resolves the same Lens (and refuses a bad one as MISUSE before any read) and takes its token (the
+  // tiers); the tail reads the authors.
   const lens = splitLens(lensArg(efs, o.lens)).authors;
   // Set by the tail on each attempt (a failed-over attempt's values never survive: the tail runs once per attempt).
   let state = { other: 0, partial: false };
@@ -444,26 +468,40 @@ export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promis
     place,
     {
       ...o,
-      view,
       rows,
       ...(o.cursor ? { cursor: o.cursor } : {}),
     },
     {
       perCall: false,
       query: [{ read: "texts" }],
-      run: async (s, basis, ctx, bare) => {
-        const got = await textRowsAt(s, basis, ctx, t, lookup, bare, view, lens);
+      what: "textsAt",
+      // A record and its authors a row; the reads on to a first yes are optional, each checked against the budget.
+      rowCost: 2,
+      // A stranger's yes to a text a listed author shows is a row of its own, in the everyone tier.
+      everyoneKeepsDecided: true,
+      run: async (s, basis, ctx, bare, mode, meter) => {
+        const got = await textRowsAt(
+          s,
+          basis,
+          ctx,
+          t,
+          lookup,
+          bare,
+          mode === "mine" ? "mine" : "everyone",
+          lens,
+          meter,
+        );
         if (!got.ok) return got;
         state = { other: got.value.other, partial: got.value.partial };
         return { ok: true, value: { rows: got.value.rows, filtered: 0 } };
       },
     },
   );
-  if (page.status !== "PRESENT") return { ...page, kind: "efs.textsPage", view };
+  if (page.status !== "PRESENT") return { ...page, kind: "efs.textsPage" };
   return {
     kind: "efs.textsPage",
     status: "PRESENT",
-    view,
+    tier: page.tier,
     place: page.place,
     rows: page.rows,
     finished: page.finished,
@@ -488,6 +526,8 @@ export async function textRowsAt(
   bare: readonly BareRow[],
   view: "everyone" | "mine",
   lens: readonly PrincipalId[],
+  /** The read's budget (a Lens ending with EVERYONE): the reads on to a first yes stop where it runs out. */
+  meter: Meter | null = null,
 ): Promise<Step<{ rows: TextRow[]; other: number; partial: boolean }>> {
   const d = ctx.efs.deployment;
   // An address is never a record: no read.
@@ -529,6 +569,8 @@ export async function textRowsAt(
       .map((a, i) => ({ a, i }))
       .filter(({ a, i }) => bodies[i]?.kind !== "other" && a.yes.length === 0 && !a.complete);
     if (more.length === 0) break;
+    // Past the budget, a row keeps where its authors stopped (PARTIAL, authorsNext): never a read past it.
+    if (!canRead(meter, ctx, more.length)) break;
     const mc = more.map(({ a, i }) =>
       byNameCall(lookup, (asked[i] as BareRow).position, a.next ?? "0x"),
     );
@@ -791,9 +833,12 @@ export function decodeAuthors(out: RpcOutcome | undefined): Step<AuthorsRead> {
 
 /**
  * @internal A page's rows from its listing and the reads of each asked thing (`asked`: the listed things that are not
- * addresses, in order). Each text is one row per author who says yes (Mine: only the Lens's authors), the row's own
- * deciding Lens author always among them; a thing that isn't a text counts in `other`. With every author read, Everyone
- * must list exactly the row's `yes` count and Mine its deciding author: else the endpoint lies (fail over).
+ * addresses, in order). A thing that isn't a text counts in `other`. The Lens tier ("mine"): one row per listed author
+ * who says yes, the row's own deciding Lens author always among them. The everyone tier ("everyone"): one row per
+ * author outside the listed authors who says yes (the listed authors' rows were the Lens tier's), each `fromEveryone`;
+ * a text no one outside them says yes to is no row there, and a text whose authors weren't read to a yes is one row,
+ * its author unknown. With every author read, the everyone list must hold exactly the row's `yes` count and the deciding
+ * author: else the endpoint lies (fail over).
  */
 export function textRows(
   bare: readonly BareRow[],
@@ -806,7 +851,11 @@ export function textRows(
   cursorOf: (position: Hex, next: Hex) => LookupCursor,
 ): Step<{ rows: TextRow[]; other: number; partial: boolean }> {
   const rows: TextRow[] = [];
-  let other = bare.length - asked.length;
+  const listed = new Set(lens.map((p) => lower(p)));
+  // The everyone tier keeps the things a listed author decides (for strangers' yeses): one that isn't a text was
+  // counted in `other` by the Lens tier already.
+  const counted = (r: BareRow) => view === "mine" || r.decider.kind !== "lens";
+  let other = bare.filter((r) => isAddressWord(r.thing) && counted(r)).length;
   let partial = false;
   const lie = (detail: string): Step<never> => ({
     ok: false,
@@ -816,7 +865,7 @@ export function textRows(
   for (const [i, r] of asked.entries()) {
     const b = bodies[i] as TextBody;
     if (b.kind === "other") {
-      other++;
+      if (counted(r)) other++;
       continue;
     }
     const a = authors[i] as AuthorsRead;
@@ -829,17 +878,26 @@ export function textRows(
     } else if (a.next === undefined || a.next.length <= 2)
       return lie("an author list that is not whole gave no resume point");
     else partial = true;
-    const who: (PrincipalId | undefined)[] =
-      view === "mine" ? a.yes.filter((p) => lens.includes(p)) : [...a.yes];
-    if (decider !== undefined && !who.includes(decider)) who.push(decider);
-    // A text shows: with no yes among the authors read (past the pages read), once, its author unknown.
-    if (who.length === 0) who.push(undefined);
+    const who: (PrincipalId | undefined)[] = [];
+    if (view === "mine") {
+      const inWho = new Set<string>();
+      for (const p of a.yes)
+        if (listed.has(lower(p)) && !inWho.has(lower(p))) {
+          inWho.add(lower(p));
+          who.push(p);
+        }
+      if (decider !== undefined && !inWho.has(lower(decider))) who.push(decider);
+      // A text shows: with no yes among the authors read (past the pages read), once, its author unknown.
+      if (who.length === 0) who.push(undefined);
+    } else {
+      for (const p of a.yes) if (!listed.has(lower(p))) who.push(p);
+      // No stranger's yes among the authors read: a text no listed author decides shows once, its author unknown;
+      // one a listed author decides is no row here (the Lens tier showed it) unless its authors were cut short.
+      if (who.length === 0 && (decider === undefined || !a.complete)) who.push(undefined);
+    }
     for (const author of who)
       rows.push({
-        ...(view === "everyone" &&
-        (author === undefined ? r.decider.kind === "public" : !lens.includes(lower(author)))
-          ? { fromEveryone: true as const }
-          : {}),
+        ...(view === "everyone" ? { fromEveryone: true as const } : {}),
         id: r.thing,
         author,
         entry: r.entry,

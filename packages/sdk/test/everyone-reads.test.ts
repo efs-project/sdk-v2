@@ -4,9 +4,11 @@
 //     with an effect) the token is skipped: [A, everyone] reads as [A]. A Lens that is the token alone answers what
 //     the read answers when no listed author said anything, with no request, and reason NO_LISTED_AUTHORS; a planner
 //     refuses it (MISUSE: a write stands on its Lens's listed authors, and there are none).
-//   - NOT YET: the reads a later slice makes honour the token (S2 tags and texts, S3a files in a folder, S3b sub-folders,
-//     S4 a file at a path). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this SDK), naming the slice: never a Lens-only
-//     answer passed off as everyone's.
+//   - READ (S2): the tag and text reads (topicItems, textsAt, topicItemsMerged, tagAt, lensTagsOf) read everyone after
+//     the listed authors; their `view` is gone but for Raw (the Lens decides), and a Mine or Everyone view is MISUSE.
+//   - NOT YET: the reads a later slice makes honour the token (S3a files in a folder, S3b sub-folders, S4 a file at a
+//     path). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this SDK), naming the slice: never a Lens-only answer passed
+//     off as everyone's.
 //   - REFUSED: positionsAt (a generic read of LensReader.list). UNKNOWN, UNSUPPORTED_PROFILE "never".
 //   - An empty list is no one, never everyone (ruling 2): it reads as on main.
 // The reads here reach an unreachable RPC: a read that goes on answers UNKNOWN after counted requests.
@@ -305,9 +307,18 @@ describe("an empty list is no one, never everyone (ruling 2)", () => {
 });
 
 describe("still refused", () => {
-  it("suggestLens: a link's suggested view names authors only", () => {
-    expect(() => suggestLens({ principals: [A, EVERYONE] })).toThrow(
-      /never reads through everyone/,
+  it("suggestLens: a link's suggested view may end with the token (S2), never have it elsewhere", () => {
+    expect(suggestLens({ principals: [A, EVERYONE] })).toEqual({
+      from: "link",
+      lens: { sender: [A], everyone: true },
+    });
+    expect(suggestLens({ principals: [EVERYONE] })).toEqual({
+      from: "link",
+      lens: { sender: [], everyone: true },
+    });
+    expect(() => suggestLens({ principals: [EVERYONE, A] })).toThrow(/only ever the last/);
+    expect(() => suggestLens({ principals: [A, EVERYONE, EVERYONE] })).toThrow(
+      /only ever the last/,
     );
   });
 
@@ -350,12 +361,6 @@ describe("still refused", () => {
 });
 
 const notYet: Record<string, [string, (lens: unknown) => Promise<unknown>]> = {
-  topicItems: ["S2", (lens) => topicItems(efs, ["a"], { lens } as never)],
-  "topicItems (mine)": ["S2", (lens) => topicItems(efs, ["a"], { view: "mine", lens } as never)],
-  textsAt: ["S2", (lens) => textsAt(efs, ["a"], { lens } as never)],
-  topicItemsMerged: ["S2", (lens) => topicItemsMerged(efs, ["a"], { lens } as never)],
-  tagAt: ["S2", (lens) => tagAt(efs, ["a"], W, { lens } as never)],
-  lensTagsOf: ["S2", (lens) => lensTagsOf(efs, W, { lens } as never)],
   listFolder: ["S3a", (lens) => listFolder(efs, folder, { lens } as never)],
   "subFolders (marked, unmarked)": [
     "S3b",
@@ -397,6 +402,56 @@ describe("not yet: UNKNOWN EVERYONE_NOT_YET naming the slice, before any request
     });
 });
 
+const s2: Record<string, (lens: unknown, more?: object) => Promise<unknown>> = {
+  topicItems: (lens, more) => topicItems(efs, ["a"], { lens, ...more } as never),
+  textsAt: (lens, more) => textsAt(efs, ["a"], { lens, ...more } as never),
+  topicItemsMerged: (lens, more) => topicItemsMerged(efs, ["a"], { lens, ...more } as never),
+  tagAt: (lens, more) => tagAt(efs, ["a"], W, { lens, ...more } as never),
+  lensTagsOf: (lens, more) => lensTagsOf(efs, W, { lens, ...more } as never),
+};
+
+describe("S2: the tag and text reads read through the token (no not-yet)", () => {
+  for (const [name, call] of Object.entries(s2))
+    it(name, async () => {
+      for (const [label, lens] of TOKENS) {
+        const r = await summary(() => call(lens));
+        expect(r.what, `${name} ${label}`).not.toMatch(/EVERYONE_NOT_YET|MISUSE/);
+        expect(r.requests, `${name} ${label} reads`).toBeGreaterThan(0);
+      }
+    });
+
+  for (const name of ["topicItems", "textsAt", "topicItemsMerged", "lensTagsOf"])
+    it(`${name}: the Mine and Everyone views are gone (MISUSE naming the token, no request)`, async () => {
+      for (const view of ["mine", "everyone"]) {
+        requests = 0;
+        const e = await outcome(() =>
+          (s2[name] as (l: unknown, m: object) => unknown)([A], { view }),
+        );
+        expect(e instanceof EfsFault && e.code === "MISUSE", `${name} ${view}: ${String(e)}`).toBe(
+          true,
+        );
+        expect((e as Error).message).toMatch(/the Lens decides/);
+        expect((e as Error).message).toMatch(/EVERYONE/);
+        expect(requests).toBe(0);
+      }
+    });
+
+  for (const name of ["topicItems", "textsAt", "topicItemsMerged", "lensTagsOf"])
+    it(`${name}: a budget is a whole number of at least 1 under the token (MISUSE, no request), ignored without it`, async () => {
+      const call = s2[name] as (l: unknown, m: object) => Promise<unknown>;
+      for (const budget of [0, 1.5, -2, "3"]) {
+        requests = 0;
+        await expect(outcome(() => call([A, EVERYONE], { budget }))).resolves.toMatchObject({
+          message: expect.stringMatching(/budget is a whole number of at least 1/),
+        });
+        expect(requests).toBe(0);
+        // Without the token the budget is not this read's: never refused, never checked.
+        const r = await summary(() => call([A], { budget }));
+        expect(r.what, `${name} [A] budget ${String(budget)}`).not.toMatch(/MISUSE/);
+      }
+    });
+});
+
 describe("topicItems raw reads no Lens: the token changes nothing there (a)", () => {
   it("raw with the token reads as raw without it", async () => {
     const plain = await summary(() => topicItems(efs, ["a"], { view: "raw", lens: [A] }));
@@ -424,11 +479,10 @@ describe("positionsAt stays refused: a generic read of LensReader.list, which ta
 
 describe("a Lens of 64 authors and the token is not refused for its size", () => {
   const authors = Array.from({ length: 64 }, (_, i) => pid(i + 1));
-  it("topicItems answers not-yet, not MISUSE; 65 authors and the token is MISUSE", async () => {
-    const r = (await topicItems(efs, ["a"], { lens: [...authors, EVERYONE] })) as {
-      reason?: { code: string };
-    };
-    expect(r.reason?.code).toBe("EVERYONE_NOT_YET");
+  it("topicItems reads, not MISUSE; 65 authors and the token is MISUSE", async () => {
+    const r = await summary(() => topicItems(efs, ["a"], { lens: [...authors, EVERYONE] }));
+    expect(r.what).not.toMatch(/MISUSE/);
+    expect(r.requests).toBeGreaterThan(0);
     await expect(topicItems(efs, ["a"], { lens: [...authors, pid(65), EVERYONE] })).rejects.toThrow(
       /at most 64/,
     );

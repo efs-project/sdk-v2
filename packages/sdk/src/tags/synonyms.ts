@@ -39,6 +39,7 @@ import { decodeScalars } from "../names/name.js";
 import { positionKey, scopeKey } from "../protocol/keys.js";
 import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../protocol/status.js";
 import { callsIn, scanOf } from "./filenames.js";
+import { pinAt } from "./paging.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import { topicPath } from "./read.js";
 import { checkWord, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
@@ -425,7 +426,7 @@ export async function topicSynonyms(
       ...(named.basis ? { basis: named.basis } : {}),
       evidence: extra,
     };
-  const pin = await efs.at("latest", o);
+  const pin = await pinAt(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.synonyms",
@@ -679,7 +680,7 @@ export async function topicBroader(
       ...(named.basis ? { basis: named.basis } : {}),
       evidence: extra,
     };
-  const pin = await efs.at("latest", o);
+  const pin = await pinAt(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.broader",

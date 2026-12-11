@@ -305,12 +305,20 @@ describe("textRows: a page's rows", () => {
       bare,
       [{ kind: "unreadable", unreadable: { code: "DIGEST_MISMATCH" } }],
       [{ yes: [A], complete: true }],
+      // The everyone tier of [EVERYONE] alone: A is no listed author.
       "everyone",
-      [A],
+      [],
       cursorOf,
     );
     expect(r.ok && r.value.rows).toEqual([
-      { id: t2, author: A, entry: 9n, text: undefined, unreadable: { code: "DIGEST_MISMATCH" } },
+      {
+        fromEveryone: true,
+        id: t2,
+        author: A,
+        entry: 9n,
+        text: undefined,
+        unreadable: { code: "DIGEST_MISMATCH" },
+      },
     ]);
   });
   it("Mine shows only the Lens's authors; the row's deciding author always shows", () => {
@@ -365,6 +373,35 @@ describe("textRows: a page's rows", () => {
       textRows(bare, bare, [text("one")], [{ yes: [], complete: false }], "everyone", [A], cursorOf)
         .ok,
     ).toBe(false);
+  });
+  it("the everyone tier: strangers' yeses only, to a text a listed author decides too; none of them, no row", () => {
+    const decided = [
+      row(t1, { yes: 3n, decider: { kind: "lens", index: 0, author: A, number: 0 } }),
+    ];
+    const r = textRows(
+      decided,
+      decided,
+      [text("one")],
+      [{ yes: [S, A, B], complete: true }],
+      "everyone",
+      [A],
+      cursorOf,
+    );
+    // A is listed (the Lens tier's row); S and B are strangers' rows, from everyone.
+    expect(r.ok && r.value.rows.map((x) => [x.author, x.fromEveryone])).toEqual([
+      [S, true],
+      [B, true],
+    ]);
+    const alone = textRows(
+      [row(t1, { yes: 1n, decider: { kind: "lens", index: 0, author: A, number: 0 } })],
+      [row(t1, { yes: 1n, decider: { kind: "lens", index: 0, author: A, number: 0 } })],
+      [text("one")],
+      [{ yes: [A], complete: true }],
+      "everyone",
+      [A],
+      cursorOf,
+    );
+    expect(alone.ok && alone.value.rows).toEqual([]);
   });
   it("authors that contradict the listing fail over: Everyone's yes count, a deciding author not listed", () => {
     const bare = [row(t1, { yes: 2n })];
