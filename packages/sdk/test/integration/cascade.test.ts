@@ -7,6 +7,7 @@ import { decodeFunctionData, decodeFunctionResult, encodeFunctionData } from "vi
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { planGasLimit } from "../../src/actions/gaslimit.ts";
+import { headSnapshotHash } from "../../src/actions/guard.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { SequencePart } from "../../src/actions/journal.ts";
 import { type PriorHeadRead, priorGuard, priorMarks } from "../../src/actions/prior.ts";
@@ -1008,6 +1009,14 @@ describe("the cascade on removal (fixture)", () => {
     wallet.refuse = (k) => k === f + 2;
     const first = await w.runSequence(p.parts);
     expect(first).toMatchObject({ state: "PARTIAL", committed: f + 1 });
+    // From another device, the committed part's deepest folder is pinned: a change of number that still shows it, so
+    // no refusal; the guard is built from the head as read then (a new snapshot, not the refused attempt's).
+    const deepest = marksIn(p.parts[f]).at(-1) as ActionData;
+    await state(wa, [markAction(deepest.subject, deepest.role, deepest.expectedRevision + 1n, 1)]);
+    const key = bindingKey(A, positionKey(deepest.purpose, deepest.subject, deepest.role));
+    const [now] = (await headsOf([key])) as unknown as PriorHeadRead[];
+    const h = now as PriorHeadRead;
+    expect(Number(h.strength)).toBe(1);
     const atomic = annWallet({ atomic: true });
     const done = await (await annWriter(atomic, j)).resume(first.sequenceId);
     expect(done.state).toBe("COMPLETE");
@@ -1019,6 +1028,9 @@ describe("the cascade on removal (fixture)", () => {
     // parts after it hang under marks in the same request, which land with them or not at all (none to guard)
     expect(rec?.parts.slice(f + 1, f + 1 + inFirst).map((x) => x.priorGuard?.length ?? 0)).toEqual(
       Array.from({ length: inFirst }, (_, k) => (k === 0 ? 1 : 0)),
+    );
+    expect(rec?.parts[f + 1]?.priorGuard?.[0]?.expected).toBe(
+      headSnapshotHash(Number(h.state), h.revision, h.admission, h.target.toLowerCase() as Hex),
     );
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
