@@ -380,3 +380,46 @@ describe("@efs/sdk/links has no runtime dependencies", () => {
     ]);
   });
 });
+
+describe("a link keeps an Everyone view (S2, PM 2026-12-11): the token ends a suggested view", () => {
+  const rule = (s: string) => {
+    const p = parseLink(s);
+    return p.status === "INVALID" ? p.rule : p.status;
+  };
+  const everyone = { from: "link", lens: { sender: [KEY], everyone: true } };
+
+  it("writes the token last, reads it back in both forms, and accepting it ends the Lens with it", () => {
+    const suggested = suggestLens({ principals: [KEY, "everyone"] });
+    expect(suggested).toEqual(everyone);
+    const s = link({ kind: "topic", segments: ["cars"], words: ["cars"], suggested });
+    expect(s).toBe(`@${A},everyone/cars`);
+    for (const input of [s, `cars?lenses=${A},everyone`, `cars?lens=${A},everyone`])
+      expect(parseLink(input)).toMatchObject({
+        status: "OK",
+        target: { kind: "topic", suggested: everyone },
+        canonical: s,
+      });
+    expect(acceptSuggestedLens(suggested as never).principals).toEqual([KEY, "everyone"]);
+    // Everyone's view alone.
+    const alone = suggestLens({ principals: ["everyone"] });
+    expect(alone).toEqual({ from: "link", lens: { sender: [], everyone: true } });
+    expect(link({ kind: "object", subject: S, suggested: alone })).toBe(`@everyone/~efs/o/${S}`);
+    expect(parseLink(`@everyone/~efs/o/${S}`)).toMatchObject({
+      status: "OK",
+      target: { suggested: { from: "link", lens: { sender: [], everyone: true } } },
+    });
+    expect(acceptSuggestedLens(alone).principals).toEqual(["everyone"]);
+  });
+
+  it("the token anywhere but last, twice, or in another case is a bad Lens; a suggestion with no one is refused", () => {
+    expect(rule(`@everyone,${A}/cars`)).toBe("bad-lens");
+    expect(rule(`@${A},everyone,everyone/cars`)).toBe("bad-lens");
+    expect(rule(`@everyone,everyone/cars`)).toBe("bad-lens");
+    expect(rule(`@${A},Everyone/cars`)).toBe("lens-name-unsupported");
+    expect(() => suggestLens({ principals: ["everyone", KEY] as never })).toThrow(/last/);
+    expect(() =>
+      acceptSuggestedLens({ from: "link", lens: { sender: [], everyone: "yes" } } as never),
+    ).toThrow(/everyone is true or absent/);
+    expect(() => acceptSuggestedLens({ from: "link", lens: { sender: [] } })).toThrow(/1 to 64/);
+  });
+});

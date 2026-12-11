@@ -96,6 +96,7 @@ export type {
   UnusableLabel,
 } from "./names.js";
 export { labelOf, topicName } from "./names.js";
+export { DEFAULT_TAG_BUDGET } from "./paging.js";
 export type {
   TagInput,
   TagPlace,

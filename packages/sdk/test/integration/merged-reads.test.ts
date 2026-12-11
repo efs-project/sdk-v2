@@ -74,15 +74,12 @@ describe("merged coverage", () => {
   it("a page that leaves rows for its cursor is PARTIAL, though every list was read whole", async () => {
     await same(["mr-cov-1"], ["mr-cov-2"]);
     for (let n = 1; n <= 4; n++) await tag([n % 2 ? "mr-cov-1" : "mr-cov-2"], n);
-    const p1 = present(
-      await topicItemsMerged(efs, ["mr-cov-1"], { view: "mine", lens: mine(), rows: 2 }),
-    );
+    const p1 = present(await topicItemsMerged(efs, ["mr-cov-1"], { lens: mine(), rows: 2 }));
     expect(p1.rows.map((r) => r.thing)).toEqual([thing(4), thing(3)]);
     expect(p1.finished).toBe(false);
     expect(p1.coverage).toBe("PARTIAL");
     const p2 = present(
       await topicItemsMerged(efs, ["mr-cov-1"], {
-        view: "mine",
         lens: mine(),
         rows: 2,
         cursor: p1.next as MergedCursor,
@@ -91,7 +88,7 @@ describe("merged coverage", () => {
     expect(p2.rows.map((r) => r.thing)).toEqual([thing(2), thing(1)]);
     expect(p2.finished).toBe(true);
     // Read whole on one page: COMPLETE.
-    const all = present(await topicItemsMerged(efs, ["mr-cov-1"], { view: "mine", lens: mine() }));
+    const all = present(await topicItemsMerged(efs, ["mr-cov-1"], { lens: mine() }));
     expect(all.rows).toHaveLength(4);
     expect(all.coverage).toBe("COMPLETE");
   });
@@ -161,7 +158,6 @@ describe("merged reads honour atLeast", () => {
     e.lag.by = 1; // the first endpoint is one block behind the save
     const page = present(
       await topicItemsMerged(other, ["mr-at-1"], {
-        view: "mine",
         lens: mine(),
         atLeast: { blockNumber: saved },
       }),

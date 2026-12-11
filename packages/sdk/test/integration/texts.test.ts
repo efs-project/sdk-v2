@@ -13,7 +13,7 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { sequenceEffect } from "../../src/actions/sequence.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
 import { EMPTY_BASIS } from "../../src/files/bytes.ts";
 import { ledgerReadsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
@@ -125,6 +125,28 @@ const present = (p: TextsPage) => {
   if (p.status !== "PRESENT") throw new Error(`${p.status}: ${p.reason.detail}`);
   return p;
 };
+type Present = Extract<TextsPage, { status: "PRESENT" }>;
+/**
+ * Every page of a textsAt listing (a Lens ending with EVERYONE reads two tiers): the PRESENT pages, read on through
+ * `next` and through an everyone-tier page that found nothing (UNKNOWN UNFINISHED, its `next`).
+ */
+const walk = async (e: typeof efs, o: Omit<Parameters<typeof textsAt>[2], "cursor">) => {
+  const pages: Present[] = [];
+  let p = await textsAt(e, THREAD, o);
+  for (let i = 0; i < 60; i++) {
+    let next: TopicCursor | undefined;
+    if (p.status === "PRESENT") {
+      pages.push(p);
+      next = p.next;
+    } else if (p.reason.code === "UNFINISHED")
+      next = (p.reason as unknown as { next: TopicCursor }).next;
+    else throw new Error(`${p.status}: ${p.reason.detail}`);
+    if (!next) break;
+    p = await textsAt(e, THREAD, { ...o, cursor: next });
+  }
+  return { pages, rows: pages.flatMap((x) => x.rows) };
+};
+const withEveryone = (...ps: PrincipalId[]) => ({ principals: [...ps, EVERYONE] as const });
 
 beforeAll(async () => {
   for (const a of [ann, ben, sam])
@@ -227,14 +249,16 @@ describe("texts at a topic (fixture)", () => {
   it("another author's same text is the same record, tagged twice: both rows show", async () => {
     const { plan } = await post(wb, ben, FIRST);
     expect(plan.review).toMatchObject({ record: first(), publishes: false, records: 0 });
-    const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
-    const rows = page.rows.filter((r) => r.id === first());
-    expect(rows.map((r) => [r.author, r.text])).toEqual([
-      [B, FIRST],
-      [A, FIRST],
+    // Ann's Lens, then everyone: her row first (the Lens tier), then Ben's yes to the same text (the everyone tier).
+    const { rows: all } = await walk(efs, { lens: withEveryone(A) });
+    const rows = all.filter((r) => r.id === first());
+    expect(rows.map((r) => [r.author, r.text, r.fromEveryone])).toEqual([
+      [A, FIRST, undefined],
+      [B, FIRST, true],
     ]);
     // The listing has one thing for it (one record, one position): its two tags are its authors.
-    const items = await topicItems(efs, THREAD, { lens: { principals: [A] } });
+    // Everyone's rows (the token alone) carry the yes count.
+    const items = await topicItems(efs, THREAD, { lens: { principals: [EVERYONE] } });
     expect(
       items.status === "PRESENT" && items.rows.filter((r) => r.thing === first()),
     ).toMatchObject([{ yes: 2n }]);
@@ -243,16 +267,30 @@ describe("texts at a topic (fixture)", () => {
   it("Everyone shows a stranger's text through the public tier; Mine shows only the Lens's", async () => {
     await post(ws, sam, STRANGER);
     const id = textRecordId(T, STRANGER);
-    const everyone = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
-    expect(everyone.rows[0]).toEqual({
+    const everyone = await walk(efs, { lens: withEveryone(A) });
+    // The Lens tier first (Ann's texts, newest first), then everyone's: the stranger's newest.
+    const tiers = everyone.pages.map((p) => p.tier);
+    expect(tiers[0]).toBe("lens");
+    expect(tiers.at(-1)).toBe("everyone");
+    const fromEveryone = everyone.rows.filter((r) => r.fromEveryone);
+    expect(
+      everyone.rows
+        .slice(0, everyone.rows.length - fromEveryone.length)
+        .every((r) => r.author === A),
+    ).toBe(true);
+    expect(fromEveryone[0]).toEqual({
       id,
       author: S,
       entry: expect.any(BigInt),
       text: STRANGER,
       fromEveryone: true,
     });
-    const items = await topicItems(efs, THREAD, { lens: { principals: [A] } });
-    const row = items.status === "PRESENT" ? items.rows.find((r) => r.thing === id) : undefined;
+    const items = await topicItems(efs, THREAD, { lens: withEveryone(A) });
+    const onward = items.status === "PRESENT" ? items.next : undefined;
+    const tier2 = onward
+      ? await topicItems(efs, THREAD, { lens: withEveryone(A), cursor: onward })
+      : items;
+    const row = tier2.status === "PRESENT" ? tier2.rows.find((r) => r.thing === id) : undefined;
     expect(row?.decider).toEqual({ kind: "public" });
     expect(row?.fromEveryone).toBe(true);
     // A row a Lens author decided is not from everyone.
@@ -260,7 +298,7 @@ describe("texts at a topic (fixture)", () => {
       items.status === "PRESENT" &&
         items.rows.filter((r) => r.decider.kind === "lens").map((r) => r.fromEveryone),
     ).not.toContain(true);
-    const mine = present(await textsAt(efs, THREAD, { view: "mine", lens: { principals: [A] } }));
+    const mine = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
     expect(mine.rows.some((r) => r.author !== A)).toBe(false);
     expect(mine.rows.map((r) => r.text)).toEqual([SECOND, FIRST]);
   });
@@ -272,10 +310,12 @@ describe("texts at a topic (fixture)", () => {
     });
     if (r.status !== "PLANNED") throw new Error(r.status);
     expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
-    const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
-    expect(page.other).toBe(1);
-    // the stranger's, the first (by B, then A) and the second (by B, then A): no row for the address
-    expect(page.rows.length).toBe(5);
+    const { pages, rows } = await walk(efs, { lens: withEveryone(A) });
+    // Counted once, by the tier that decides it (Ann's tag of the address: the Lens tier).
+    expect(pages.reduce((n, p) => n + p.other, 0)).toBe(1);
+    // Ann's second and first (the Lens tier), then the stranger's, and Ben's yeses to the first and the second
+    // (the everyone tier): no row for the address
+    expect(rows.length).toBe(5);
   });
 
   it("a page is three round trips: the block pin, the list call and one batch of bodies and authors", async () => {
@@ -317,21 +357,12 @@ describe("texts at a topic (fixture)", () => {
 
   it("a page carries the listing's dedup and finished; past dedupMemory a text may show again, and BOUNDED says so", async () => {
     const pages = async (dedupMemory?: number) => {
-      const out: Extract<TextsPage, { status: "PRESENT" }>[] = [];
-      let next: TopicCursor | undefined;
-      for (let i = 0; i < 12; i++) {
-        const p = present(
-          await textsAt(efs, THREAD, {
-            lens: { principals: [A] },
-            limit: 1,
-            ...(dedupMemory ? { dedupMemory } : {}),
-            ...(next ? { cursor: next } : {}),
-          }),
-        );
-        out.push(p);
-        if (!p.next) break;
-        next = p.next;
-      }
+      // Everyone's texts alone (the token: one tier, every author's yes), a row a page.
+      const { pages: out } = await walk(efs, {
+        lens: { principals: [EVERYONE] },
+        limit: 1,
+        ...(dedupMemory ? { dedupMemory } : {}),
+      });
       return out;
     };
     const whole = await pages();
@@ -350,7 +381,7 @@ describe("texts at a topic (fixture)", () => {
       const [info] = o as [Record<string, unknown>, unknown[]];
       return [info, []];
     });
-    const p = present(await textsAt(empty, THREAD, { view: "mine", lens: { principals: [A, B] } }));
+    const p = present(await textsAt(empty, THREAD, { lens: { principals: [A, B] } }));
     expect(p.rows.filter((r) => r.id === first()).map((r) => r.author)).toEqual([A, B]);
   });
 
@@ -359,7 +390,8 @@ describe("texts at a topic (fixture)", () => {
       const [info, rows] = o as [Record<string, unknown>, unknown[]];
       return [{ ...info, scanStatus: 2, next: "0x01" }, rows];
     });
-    const p = present(await textsAt(short, THREAD, { lens: { principals: [A] } }));
+    // Everyone's texts alone: every row's authors come from byName.
+    const p = present(await textsAt(short, THREAD, { lens: { principals: [EVERYONE] } }));
     expect(p.coverage).toBe("PARTIAL");
     expect(p.rows.length).toBe(5);
     expect(p.rows.every((r) => r.authors === "PARTIAL")).toBe(true);
@@ -367,7 +399,7 @@ describe("texts at a topic (fixture)", () => {
       const [st, h, body, b] = o as [number, unknown, Hex, unknown];
       return [st, h, body === "0x" ? body : (`${body.slice(0, -2)}00` as Hex), b];
     });
-    const f = present(await textsAt(forged, THREAD, { lens: { principals: [A] } }));
+    const f = present(await textsAt(forged, THREAD, { lens: { principals: [EVERYONE] } }));
     expect(f.rows.length).toBe(5);
     expect(f.rows.every((r) => r.text === undefined)).toBe(true);
     expect(f.rows[0]?.unreadable).toEqual({ code: "DIGEST_MISMATCH" });
@@ -434,7 +466,10 @@ describe("texts at a topic (fixture)", () => {
       },
       (calldata) => calldata.toLowerCase().includes(position.slice(2).toLowerCase()),
     );
-    const p = present(await textsAt(liar, THREAD, { lens: { principals: [S] } }));
+    // Sam's Lens then everyone: Sam has no stance on the note, so it is the everyone tier's, its authors from byName.
+    const { pages } = await walk(liar, { lens: withEveryone(S) });
+    const p = pages.find((x) => x.rows.some((r) => r.id === id));
+    if (!p) throw new Error("the note never showed");
     expect(p.coverage).toBe("PARTIAL");
     const marked = p.rows.filter((r) => r.id === id);
     expect(marked).toMatchObject([{ author: undefined, text: NOTE, authors: "PARTIAL" }]);

@@ -56,6 +56,7 @@ import {
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
+import type { LiveDeployment } from "../deployment/pin.js";
 import {
   indexAbi,
   ledgerAbi,
@@ -914,7 +915,13 @@ export function unfinished(
 }
 
 type Pinned =
-  | { ok: true; basis: Basis; evidence: { attempts: readonly Attempt[]; requests: number } }
+  | {
+      ok: true;
+      basis: Basis;
+      /** The deployment the pin verified (an inner read at this block reads it: tags/paging.ts withPin). */
+      live: LiveDeployment;
+      evidence: { attempts: readonly Attempt[]; requests: number };
+    }
   | { ok: false; reason: Reason; evidence: { attempts: readonly Attempt[]; requests: number } };
 
 /**
@@ -951,7 +958,7 @@ export async function pinAt(efs: Efs, at: CursorBasis | undefined, o: CallOpts):
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
       evidence: pin.evidence,
     };
-  if (!at) return { ok: true, basis: pin.basis, evidence: pin.evidence };
+  if (!at) return { ok: true, basis: pin.basis, live: pin.live, evidence: pin.evidence };
   if (pin.basis.reorgedSince || at.chainId !== pin.basis.chainId)
     return {
       ok: false,
@@ -975,7 +982,7 @@ export async function pinAt(efs: Efs, at: CursorBasis | undefined, o: CallOpts):
     o,
   );
   const evidence = { attempts: [...pin.evidence.attempts, ...probe.attempts], requests };
-  if (probe.ok) return { ok: true, basis: cursorBasis(at), evidence };
+  if (probe.ok) return { ok: true, basis: cursorBasis(at), live: pin.live, evidence };
   const answered = probe.attempts.filter((x) => x.outcome === "FAILED");
   const gone =
     answered.length > 0 &&

@@ -97,7 +97,7 @@ export interface TagInput {
 }
 
 export interface TagPlanOpts extends CallOpts, GasOpts {
-  /** Folds each typed word before the chain's grammar checks it. Default: foldWord (interim until the rule is ruled). */
+  /** Folds each typed word before the chain's grammar checks it. Default: foldWord (efs/fold/1). */
   fold?: FoldStep;
   /** Refuse (TOO_LARGE) rather than plan more parts than this. Default 64. */
   maxParts?: number;

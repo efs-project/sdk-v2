@@ -75,15 +75,15 @@ describe("planTag with a record target (fixture)", () => {
     if (planned.status !== "PLANNED") throw new Error(planned.status);
     expect(planned.review.statements).toMatchObject([{ thing: record, number: 0, first: true }]);
     expect((await w.runSequence(planned.parts)).state).toBe("COMPLETE");
-    const page = await topicItems(efs, place, { view: "mine", ...lens() });
+    const page = await topicItems(efs, place, { ...lens() });
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.rows.map((r) => [r.thing, r.kind, r.typeId])).toEqual([
       [record, "record", textType],
     ]);
     // the kinds filter selects it by that kind, and "other" no longer catches it
-    const only = await topicItems(efs, place, { view: "mine", ...lens(), kinds: ["record"] });
+    const only = await topicItems(efs, place, { ...lens(), kinds: ["record"] });
     expect(only.status === "PRESENT" && only.rows.map((r) => r.thing)).toEqual([record]);
-    const others = await topicItems(efs, place, { view: "mine", ...lens(), kinds: ["other"] });
+    const others = await topicItems(efs, place, { ...lens(), kinds: ["other"] });
     expect(others.status === "PRESENT" && others.rows).toEqual([]);
   });
 
@@ -115,7 +115,7 @@ describe("planTag with a record target (fixture)", () => {
     });
     if (planned.status !== "PLANNED") throw new Error(planned.status);
     expect((await w.runSequence(planned.parts)).state).toBe("COMPLETE");
-    const page = await topicItems(efs, elsewhere, { view: "mine", ...lens() });
+    const page = await topicItems(efs, elsewhere, { ...lens() });
     expect(page.status === "PRESENT" && page.rows.map((r) => [r.thing, r.kind])).toEqual([
       [topic, "topic"],
     ]);

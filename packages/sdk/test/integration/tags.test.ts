@@ -11,7 +11,7 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { budgetOf, gasPlanFor, packBatches } from "../../src/actions/split.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import {
   planCreateFile,
@@ -99,11 +99,17 @@ const run = async (
   return p.review as Record<string, unknown>;
 };
 /** Every row of a listing, page by page, with the pages' shapes. */
+/** Every page of a listing, read on through `next`, and through an everyone-tier page that found nothing (UNFINISHED). */
 const all = async (first: () => Promise<TopicPage>, more: (next: never) => Promise<TopicPage>) => {
   const pages: TopicPage[] = [await first()];
   for (let i = 0; i < 50; i++) {
     const last = pages[pages.length - 1] as TopicPage;
-    if (last.status !== "PRESENT") throw new Error(`${last.status}: ${last.reason.detail}`);
+    if (last.status !== "PRESENT") {
+      if (last.reason.code !== "UNFINISHED")
+        throw new Error(`${last.status}: ${last.reason.detail}`);
+      pages.push(await more((last.reason as unknown as { next: never }).next));
+      continue;
+    }
     if (last.finished) break;
     pages.push(await more(last.next as never));
   }
@@ -145,7 +151,7 @@ describe("tags (fixture)", () => {
     ]);
     expect(review["records"]).toBe(5); // three word pages, two path records
     expect(review["statements"]).toMatchObject([{ number: 75, before: null, first: true }]);
-    const mine = await topicItems(efs, words, { view: "mine", lens: { principals: [A] } });
+    const mine = await topicItems(efs, words, { lens: { principals: [A] } });
     expect(mine).toMatchObject({ status: "PRESENT", finished: true });
     expect(mine.status === "PRESENT" && mine.rows).toMatchObject([
       {
@@ -154,14 +160,22 @@ describe("tags (fixture)", () => {
         decider: { kind: "lens", index: 0, author: A, number: 75 },
       },
     ]);
-    // Everyone through a Lens of a stranger: someone says yes, so the public tier decides.
-    const ev = await topicItems(efs, words, { view: "everyone", lens: { principals: [B] } });
-    expect(ev.status === "PRESENT" && ev.rows).toMatchObject([
-      { thing: files[0]?.subject, decider: { kind: "public" }, yes: 1n, statements: 1n },
+    // Everyone through a Lens of a stranger and the token: someone says yes, so the public tier decides.
+    const ev = await all(
+      () => topicItems(efs, words, { lens: { principals: [B, EVERYONE] } }),
+      (next) => topicItems(efs, words, { lens: { principals: [B, EVERYONE] }, cursor: next }),
+    );
+    expect(ev.rows).toMatchObject([
+      {
+        thing: files[0]?.subject,
+        decider: { kind: "public" },
+        fromEveryone: true,
+        yes: 1n,
+        statements: 1n,
+      },
     ]);
     // The roll-up of /cars shows it, filed under /cars/tesla/model_y.
     const below = await topicItems(efs, ["cars"], {
-      view: "mine",
       lens: { principals: [A] },
       below: true,
     });
@@ -195,7 +209,7 @@ describe("tags (fixture)", () => {
       wb,
       planDeny(efs, wb, { topic: words, targets: [files[1] as never], number: -5 }) as never,
     );
-    const ev = await topicItems(efs, words, { lens: { principals: [A] } });
+    const ev = await topicItems(efs, words, { lens: { principals: [EVERYONE] } });
     expect(ev.status === "PRESENT" && ev.rows.map((r) => r.thing)).toEqual([files[0]?.subject]);
     const raw2 = await topicItems(efs, words, { view: "raw" });
     expect(raw2.status === "PRESENT" && raw2.rows.map((r) => r.thing).sort()).toEqual(
@@ -217,7 +231,7 @@ describe("tags (fixture)", () => {
       await planTag(efs, wa, { topic: words, targets: [files[0] as never], number: 3 }),
     ).toMatchObject({ status: "REFUSED", refused: [{ index: 0, code: "UNCHANGED" }] });
     await run(wa, planUntag(efs, wa, { topic: words, targets: [files[0] as never] }) as never);
-    const mine = await topicItems(efs, words, { view: "mine", lens: { principals: [A] } });
+    const mine = await topicItems(efs, words, { lens: { principals: [A] } });
     expect(mine.status === "PRESENT" && mine.rows).toEqual([]);
     expect(await planUntag(efs, wa, { topic: words, targets: [files[0] as never] })).toMatchObject({
       status: "REFUSED",
@@ -252,25 +266,27 @@ describe("tags (fixture)", () => {
       address: `0x${(i + 1).toString(16).padStart(40, "0")}` as Hex,
     }));
     await run(wb, planDeny(efs, wb, { topic: words, targets: others as never }) as never);
+    // Everyone's rows (the token alone): the everyone list holds Ben's lone negatives, read first.
+    const lens = { principals: [EVERYONE] } as const;
     const { pages, rows } = await all(
-      () => topicItems(efs, words, { lens: { principals: [A] }, entries: 3 }),
-      (next) => topicItems(efs, words, { lens: { principals: [A] }, entries: 3, cursor: next }),
+      () => topicItems(efs, words, { lens, entries: 3 }),
+      (next) => topicItems(efs, words, { lens, entries: 3, cursor: next }),
     );
     expect(rows.map((r) => r.thing)).toEqual([files[2]?.subject]);
     expect(pages.length).toBeGreaterThan(2);
-    const cursor = (pages[0] as { next?: unknown }).next;
+    // A page that read only negatives is UNFINISHED with `next` (never an empty end).
+    const first = pages[0] as TopicPage;
+    const cursor =
+      first.status === "PRESENT" ? first.next : (first.reason as unknown as { next: unknown }).next;
     await expect(
-      topicItems(otherChain, words, {
-        lens: { principals: [A] },
-        entries: 3,
-        cursor: cursor as never,
-      }),
+      topicItems(otherChain, words, { lens, entries: 3, cursor: cursor as never }),
     ).rejects.toThrow(/another listing/);
-    for (const p of pages.slice(0, -1)) {
-      expect(p).toMatchObject({ status: "PRESENT", finished: false });
-      expect(p.status === "PRESENT" && p.next).toBeTruthy();
-    }
-    expect(pages.slice(0, -1).some((p) => p.status === "PRESENT" && p.rows.length === 0)).toBe(
+    for (const p of pages.slice(0, -1))
+      if (p.status === "PRESENT") {
+        expect(p.finished).toBe(false);
+        expect(p.next).toBeTruthy();
+      } else expect(p).toMatchObject({ status: "UNKNOWN", reason: { code: "UNFINISHED" } });
+    expect(pages.slice(0, -1).some((p) => p.status !== "PRESENT" || p.rows.length === 0)).toBe(
       true,
     );
     expect(pages[pages.length - 1]).toMatchObject({ finished: true, scan: "EXHAUSTED" });
@@ -293,14 +309,12 @@ describe("tags (fixture)", () => {
     const { rows, pages } = await all(
       () =>
         topicItems(efs, ["brands"], {
-          view: "mine",
           lens: { principals: [A] },
           below: true,
           rows: 1,
         }),
       (next) =>
         topicItems(efs, ["brands"], {
-          view: "mine",
           lens: { principals: [A] },
           below: true,
           rows: 1,
@@ -313,7 +327,6 @@ describe("tags (fixture)", () => {
     expect(pages.every((p) => p.status === "PRESENT" && p.dedup.state === "COMPLETE")).toBe(true);
     // The cursor's memory is a raisable default (PM 2026-12-08): remembering one thing, the walk says it is bounded.
     const opts = {
-      view: "mine" as const,
       lens: { principals: [A] },
       below: true,
       rows: 1,
@@ -357,7 +370,7 @@ describe("tags (fixture)", () => {
     );
     expect(review["place"]).toMatchObject({ kind: "home", id: homeId(ann.address) });
     expect(review["records"]).toBe(0);
-    const page = await topicItems(efs, home, { view: "mine", lens: { principals: [A] } });
+    const page = await topicItems(efs, home, { lens: { principals: [A] } });
     expect(page.status === "PRESENT" && page.rows.map((r) => r.thing)).toEqual([files[1]?.subject]);
   });
 
@@ -373,7 +386,7 @@ describe("tags (fixture)", () => {
       p.parts.slice(0, -1).every((x) => x.effects.every((e) => e.code === "tags.register")),
     ).toBe(true);
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
-    const mine = await topicItems(efs, words, { view: "mine", lens: { principals: [A] } });
+    const mine = await topicItems(efs, words, { lens: { principals: [A] } });
     expect(mine.status === "PRESENT" && mine.rows.map((r) => r.thing)).toEqual([files[0]?.subject]);
   });
 
@@ -424,9 +437,7 @@ describe("tag reads refuse a tampered endpoint (fixture)", () => {
       out[0],
       rowsOf(out).map((r) => ({ ...r, thing: `0x${"77".repeat(32)}` })),
     ]);
-    expect(
-      await topicItems(lying, words, { view: "mine", lens: { principals: [A] } }),
-    ).toMatchObject({
+    expect(await topicItems(lying, words, { lens: { principals: [A] } })).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR" },
     });
@@ -437,9 +448,7 @@ describe("tag reads refuse a tampered endpoint (fixture)", () => {
       out[0],
       rowsOf(out).map((r) => ({ ...r, principalId: stranger })),
     ]);
-    expect(
-      await topicItems(lying, words, { view: "mine", lens: { principals: [A] } }),
-    ).toMatchObject({
+    expect(await topicItems(lying, words, { lens: { principals: [A] } })).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR" },
     });
@@ -583,20 +592,30 @@ describe("tags: the review's cases (fixture)", () => {
         targets: [{ kind: "topic", id: pathId(T, ["brands", "z"]) } as never],
       }) as never,
     );
-    for (const view of ["mine", "everyone"] as const) {
-      const byA = await topicItems(efs, ["brands"], {
-        view,
-        lens: { principals: [A] },
-        below: true,
-      });
-      if (byA.status !== "PRESENT") throw new Error(byA.status);
+    for (const principals of [[A], [A, EVERYONE]] as const) {
+      const byA = await all(
+        () => topicItems(efs, ["brands"], { lens: { principals }, below: true }),
+        (next) => topicItems(efs, ["brands"], { lens: { principals }, below: true, cursor: next }),
+      );
       expect(byA.rows.map((r) => r.thing)).not.toContain(files[2]?.subject);
       expect(byA.rows.map((r) => r.thing)).toContain(files[3]?.subject); // filed under x and y, which show
-      expect(byA.counts.hiddenByChild).toBeGreaterThan(0);
+      const hid = byA.pages.reduce(
+        (n, p) => n + (p.status === "PRESENT" ? p.counts.hiddenByChild : 0),
+        0,
+      );
+      expect(hid).toBeGreaterThan(0);
     }
-    // Through a Lens that hides nothing, it shows; and Raw applies no rule.
-    const byB = await topicItems(efs, ["brands"], { lens: { principals: [B] }, below: true });
-    expect(byB.status === "PRESENT" && byB.rows.map((r) => r.thing)).toContain(files[2]?.subject);
+    // Through a Lens that hides nothing (B, then everyone), it shows; and Raw applies no rule.
+    const byB = await all(
+      () => topicItems(efs, ["brands"], { lens: { principals: [B, EVERYONE] }, below: true }),
+      (next) =>
+        topicItems(efs, ["brands"], {
+          lens: { principals: [B, EVERYONE] },
+          below: true,
+          cursor: next,
+        }),
+    );
+    expect(byB.rows.map((r) => r.thing)).toContain(files[2]?.subject);
   });
 
   it("a read the node refuses as too big is tried again with smaller bounds before it is UNKNOWN", async () => {
@@ -627,7 +646,6 @@ describe("tags: the review's cases (fixture)", () => {
     };
     const small = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: tight });
     const page = await topicItems(small, ["brands"], {
-      view: "mine",
       lens: { principals: [A] },
       below: true,
     });
@@ -668,7 +686,6 @@ describe("tags: the review's cases (fixture)", () => {
     };
     const lying = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: counting });
     const page = await topicItems(lying, ["brands", "x"], {
-      view: "mine",
       lens: { principals: [A] },
     });
     expect(page).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
@@ -680,18 +697,18 @@ describe("tags: the review's cases (fixture)", () => {
       out[0],
       rowsOf(out).map((r) => ({ ...r, yes: 0n })),
     ]);
-    expect(await topicItems(zeroYes, ["brands", "x"], { lens: { principals: [A] } })).toMatchObject(
-      {
-        status: "UNKNOWN",
-        reason: { code: "RPC_ERROR" },
-      },
-    );
+    expect(
+      await topicItems(zeroYes, ["brands", "x"], { lens: { principals: [EVERYONE] } }),
+    ).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
     const negative = forged(topicMineReaderAbi, "mine", (out) => [
       out[0],
       rowsOf(out).map((r) => ({ ...r, number: -1 })),
     ]);
     expect(
-      await topicItems(negative, ["brands", "x"], { view: "mine", lens: { principals: [A] } }),
+      await topicItems(negative, ["brands", "x"], { lens: { principals: [A] } }),
     ).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR" },
@@ -708,7 +725,6 @@ describe("tags: the review's cases (fixture)", () => {
     ]);
     expect(
       await topicItems(outside, ["brands"], {
-        view: "mine",
         lens: { principals: [A] },
         below: true,
       }),
