@@ -6,9 +6,9 @@
 //     refuses it (MISUSE: a write stands on its Lens's listed authors, and there are none).
 //   - READ (S2): the tag and text reads (topicItems, textsAt, topicItemsMerged, tagAt, lensTagsOf) read everyone after
 //     the listed authors; their `view` is gone but for Raw (the Lens decides), and a Mine or Everyone view is MISUSE.
-//   - NOT YET: the reads a later slice makes honour the token (S3a files in a folder, S3b sub-folders, S4 a file at a
-//     path). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this SDK), naming the slice: never a Lens-only answer passed
-//     off as everyone's.
+//     S3a files in a folder and S4 a file at a path are served too: test/everyone-s4.test.ts.
+//   - NOT YET: the reads a later slice makes honour the token (S3b sub-folders). UNKNOWN, reason EVERYONE_NOT_YET
+//     ("never" in this SDK), naming the slice: never a Lens-only answer passed off as everyone's.
 //   - REFUSED: positionsAt (a generic read of LensReader.list). UNKNOWN, UNSUPPORTED_PROFILE "never".
 //   - An empty list is no one, never everyone (ruling 2): it reads as on main.
 // The reads here reach an unreachable RPC: a read that goes on answers UNKNOWN after counted requests.
@@ -24,16 +24,7 @@ import { openFile } from "../src/files/bytes.ts";
 import { planEditFile } from "../src/files/edit.ts";
 import { planCreateFile, planHideEntries } from "../src/files/entries.ts";
 import { folderNames } from "../src/files/foldernames.ts";
-import {
-  listFolder,
-  lookupEntry,
-  openObject,
-  openPath,
-  resolvePath,
-} from "../src/files/folders.ts";
-import { readPath } from "../src/files/read.ts";
 import { planReadme } from "../src/files/readme.ts";
-import { fileVersions } from "../src/files/versions.ts";
 import { openPoll } from "../src/integrations/biomapper/open.ts";
 import { suggestLens } from "../src/names/links.ts";
 import { tagAt } from "../src/tags/at.ts";
@@ -361,23 +352,9 @@ describe("still refused", () => {
 });
 
 const notYet: Record<string, [string, (lens: unknown) => Promise<unknown>]> = {
-  listFolder: ["S3a", (lens) => listFolder(efs, folder, { lens } as never)],
   "subFolders (marked, unmarked)": [
     "S3b",
     (lens) => subFolders(efs, ["a"], { lens, groups: ["marked", "unmarked"] } as never),
-  ],
-  fileVersions: ["S4", (lens) => fileVersions(efs, file, { lens } as never)],
-  lookupEntry: ["S4", (lens) => lookupEntry(efs, { folder, name: "a" }, { lens } as never)],
-  resolvePath: [
-    "S4",
-    (lens) => resolvePath(efs, { from: folder, segments: ["a"] }, { lens } as never),
-  ],
-  openFile: ["S4", (lens) => openFile(efs, file, { lens } as never)],
-  openObject: ["S4", (lens) => openObject(efs, W, { lens } as never)],
-  readPath: ["S4", (lens) => readPath(efs, ["a"], { from: folder, lens } as never)],
-  openPath: [
-    "S4",
-    (lens) => openPath(efs, { kind: "path", folder: W as never, names: ["a"] }, { lens } as never),
   ],
 };
 

@@ -86,6 +86,11 @@ export interface HomeLink {
   kind: "home";
   address: Address;
   names: readonly string[];
+  /**
+   * The link ends with a slash after a name (`/0x…/photos/`): its last name is a folder, so a reader takes only a
+   * folder there (openPath passes `folder: true` to resolvePath), never a file of the same name. Set only with names.
+   */
+  trailingSlash?: true;
   /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
@@ -104,6 +109,8 @@ export interface PathLink {
   /** The id the link names, as a folder's record id. Unchecked until a reader opens it. */
   folder: RecordId;
   names: readonly string[];
+  /** The link ends with a slash (`…/photos/`): its last name is a folder (HomeLink.trailingSlash). */
+  trailingSlash?: true;
   /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
@@ -356,8 +363,9 @@ export function link(target: LinkTarget, shape: LinkShape = {}): string {
   if (target.kind === "home") {
     if (!ADDRESS.test(target.address)) throw misuse("link: a home is a 20-byte address");
     const names = wireNames(target.names, "home");
+    const end = slashOf(target, names.length);
     return joinShape(
-      [target.address.toLowerCase(), ...names].join("/"),
+      [target.address.toLowerCase(), ...names].join("/") + end,
       lensSegment(target.suggested),
       shape,
     );
@@ -380,8 +388,9 @@ export function link(target: LinkTarget, shape: LinkShape = {}): string {
     if (target.names.length === 0)
       throw misuse("link: a path link has at least one name (with none, it is an object link)");
     const names = wireNames(target.names, "path");
+    const end = slashOf(target, names.length);
     return joinShape(
-      [`${LINK_PREFIX}/o/${id.toLowerCase()}`, ...names].join("/"),
+      [`${LINK_PREFIX}/o/${id.toLowerCase()}`, ...names].join("/") + end,
       lensSegment(target.suggested),
       shape,
     );
@@ -392,6 +401,14 @@ export function link(target: LinkTarget, shape: LinkShape = {}): string {
     lensSegment(target.kind === "object" ? target.suggested : undefined),
     shape,
   );
+}
+
+/** A home or path link's trailing slash ("/" when its last name is a folder). MISUSE for a bad flag. */
+function slashOf(target: HomeLink | PathLink, names: number): string {
+  if (target.trailingSlash === undefined) return "";
+  if (target.trailingSlash !== true) throw misuse("link: trailingSlash is true or left out");
+  if (names === 0) throw misuse("link: a trailing slash follows a name");
+  return "/";
 }
 
 /** A place's segments in the canonical wire form: its address, if any, then its folded words. MISUSE for a bad one. */
@@ -579,7 +596,7 @@ function parseInner(
   if (!headText.startsWith("~"))
     return o.paths
       ? parseSharedPath(wire, slash, lens, shape, o)
-      : parsePlace(wire, lens, shape, o);
+      : parsePlace(wire, slash, lens, shape, o);
   // `~efs/<kind>/<id>`; after an object id, names may follow (a path link). The kind is read before anything after
   // it, so a reserved kind is refused whatever follows.
   const sys = wire.slice(0, 2).map(decodeOnce);
@@ -614,6 +631,7 @@ function parseInner(
     kind: "path",
     folder: id.toLowerCase() as RecordId,
     names,
+    ...(slash ? { trailingSlash: true as const } : {}),
     ...(lens ? { suggested: lens } : {}),
   };
   return { status: "OK", target, canonical: link(target, shape) };
@@ -796,6 +814,7 @@ function parseSharedPath(
 /** A home path (first segment an address) or a topic path (anything else not starting with `~`). */
 function parsePlace(
   wire: string[],
+  slash: boolean,
   lens: SuggestedLens | undefined,
   shape: LinkShape,
   o: ParseLinkOpts,
@@ -810,6 +829,8 @@ function parsePlace(
       kind: "home",
       address: first.toLowerCase() as Address, // 0X… becomes 0x…
       names,
+      // A slash after a name says the name is a folder; after the bare address it says nothing (a home is one).
+      ...(slash && names.length > 0 ? { trailingSlash: true as const } : {}),
       ...(lens ? { suggested: lens } : {}),
     };
     return { status: "OK", target, canonical: link(target, shape) };

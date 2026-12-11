@@ -375,9 +375,9 @@ token: an empty list never means everyone (PM ruling 2).
 | `topicItems`, `textsAt`, `topicItemsMerged`, `lensTagsOf` (S2) | A's rows first (the Lens tier), then everyone's rows A doesn't decide (`fromEveryone`; textsAt: every yes by an author other than A); A's "not this" hides a row from both | everyone's rows, newest first, nothing hidden |
 | `tagAt` (S2) | A's stance decides; with none, `applies` when anyone says yes (`everyone` counts, `fromEveryone`) | everyone's count alone |
 | `topicItems` view `raw` | reads (Raw reads no Lens) | reads |
-| `listFolder` | UNKNOWN `EVERYONE_NOT_YET`: S3a | the same |
+| `listFolder` | reads (S3a): "Files in a folder through everyone" below | the same |
 | `subFolders` with `marked` or `unmarked` | UNKNOWN `EVERYONE_NOT_YET`: S3b | the same |
-| `openFile` (a FileRef), `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions` | UNKNOWN `EVERYONE_NOT_YET`: S4 | the same |
+| `openFile` (a FileRef), `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions`, `openPlaceLink` | reads (S4): "A file at a path through everyone" below | the same |
 | `openFile` (a RevisionRef) | reads: a revision is itself whatever the Lens | reads |
 | `loadView` | as `[A]` | ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request |
 | `labelOf` | as `[A]` | ABSENT_PROVEN, `unusable: []`, `NO_LISTED_AUTHORS`, no request |
@@ -461,6 +461,102 @@ token: an empty list never means everyone (PM ruling 2).
   picker is one function the read calls, so that reader can replace it. A read key or cursor built from a Lens
   includes the token (`lensKey`), so `[A]` and `[A, EVERYONE]` never share a cache entry or a cursor.
 
+#### A file at a path through everyone (S4)
+
+James 2026-12-03 plus the PM's working rulings (2026-12-11, agreed with the contracts dev). One picker
+(`files/everyone.ts` `pickAt`, driven by `runPick`) serves every read below; its cases are the vector table
+`packages/sdk/test/vectors/everyone-winner.json`, which the contracts dev builds a reader to.
+
+- **Listed authors first**, as before (the Lens readers, unchanged). A listed author's MASK at the name answers MASKED
+  with that author, and everyone is never consulted.
+- **Where they are silent**, the candidates are the files that anyone's BOUND entry at the name names, once each. The
+  winner is the file with the **newest save**: the highest head `admission` among its BOUND heads from anyone
+  (`rankOf`, the one rank function). An admission moves on every bind, a re-bind or restore of an older revision
+  included, so re-saving bumps a file; revisions' publication order is never compared. A masked or released head
+  never ranks; a file with no BOUND head is no candidate; a listed author's head on a file no listed author placed is
+  one save like anyone's. Admissions never tie (a tie is the endpoint's fault, and the read fails over).
+  The rank reads the head's `admission`, not the revision's (the vectors' `admission` is the same): in real data a
+  save and a number-only re-bind (the same revision bound again) look the same, both moving the head's admission.
+- **The files validator's law, from the row.** FilesFinalValidator (the index's final-phase validator) reverts a
+  HEAD to an address (code 7) or to anything but a files-root/1 or files-child/1 record of the bind's own file (8),
+  and a FOLDER entry to a subject not yet created (4), a non-directory record (5), any other target kind (6), or with
+  no files-name/3 record (1). So a save is a BOUND HEAD with a RECORD target, a file entry has a SUBJECT target and a
+  folder entry a RECORD target, all read from the row's own target kind with no extra read; a row against that law
+  contradicts the chain and is the endpoint's fault. Everyone reads need that validator (LIMITATIONS).
+- **The version** shown: the listed authors' heads first (a MASK hides it), then the newest BOUND head from anyone.
+- **Case 8**, a name some make a file and others a folder: files with a save compete first; only when no candidate
+  has one does the newest BOUND entry answer (it may be a folder). **Case 9**: a file whose saves were all taken back
+  answers only there, as a file with no content (kind `other`, no `head`; `openFile` ABSENT_PROVEN).
+- **Folder steps** (8a): every walk step but the last, and the last when the caller marks it (`resolvePath`'s
+  `folder: true`, a link's `trailingSlash`), picks among folder entries only, by placement. A stranger's file named
+  like a folder never takes a walk or a folder's link. `HomeLink` and `PathLink` keep a trailing slash after a name as
+  `trailingSlash: true` (8b), and `link` writes it back.
+- **Shared-path links** (8c): `openPlaceLink(efs, link, { lens, budget?, cursor? })` opens a `PlaceLink`. No slash:
+  the listed authors' entry at the name; else the sub-path if it shows anything under them; else everyone's entry at
+  the name; else the sub-path as it is. It answers `ENTRY` or `PLACE` with `by: "name" | "sub-path"`. A listed
+  author's MASK at the name hides the name's entry, not the place (ruling b): the sub-path still opens if it shows
+  anything under them, and otherwise the answer is the mask; never everyone's entry or step 4 after a listed mask.
+  Step 2 reads at most `budget` rows a call (64 a page); past it, UNKNOWN `UNFINISHED` with a sealed `PlaceCursor`.
+- **Rows say how.** A result or row the token answered carries `fromEveryone: true` and `by: "save" | "placement"`
+  (`EntryLookup`, `SelectedEntry`, `PathStep`); a version from anyone carries `head.fromEveryone` and `head.author`;
+  `openFile`'s PRESENT carries `fromEveryone`; `fileVersions`' decision is `{ kind: "version", fromEveryone: true,
+  by: "save", lensIndex: <the token's index> }` where no Lens author decides. An everyone-chosen entry's `lensIndex` is
+  the token's own (after every author); its `candidates` stay the Lens authors' (none).
+- **Lists and paging.** A name's level is `position-authors` at the name's FOLDER position
+  (`TopicLookupReader.authorCount`'s `yes` is its live count, then `byName` pages of at most 64); a file's level is
+  `head-authors` at `Keys.position(HEAD, file, 0)` (`IndexReads.postingHeadOf` / `postingSliceOf` with
+  `LedgerViews.authorHeads`, each entry checked as its author's first HEAD statement, as `fileVersions` reads it). A
+  level is read from its newest end until the BOUND authors found equal its live count (`live` 0: no page read); a
+  list that ends short, or an author BOUND twice, is the endpoint's fault. A winner is never picked from a partial
+  read: past the budget the answer is UNKNOWN `UNFINISHED` with `next` (`EveryoneCursor`), and every call of one read
+  is read at the first call's block. `budget` bounds one call's READS (each list entry read is one, and each other
+  read, a list's head or the listed authors' heads at a file, is one); every read is charged and none starts once it
+  is spent, so a call makes at most `budget` reads, about 3 x `budget` requests at most (a head-authors entry costs
+  its share of an authorHeads call and its admission row). Default `DEFAULT_EVERYONE_BUDGET`, 1,024 (its reason is
+  beside it in `files/everyone.ts`); not a cap. A `budget` is ignored under a Lens without the token (ruling c); a
+  cursor there is still MISUSE. `openFile`, `openObject` and `fileVersions` (`everyone: { budget?, cursor? }`, since
+  its `cursor` is the public tier's) of one file under one Lens share one cursor; `resolvePath` / `readPath` /
+  `openPath` share the walk's (it resumes at the segment it stopped at).
+- **Cursors are sealed** (must-fix 4). A cursor carries what the read has found (rows, a walk's folder and steps, a
+  listing's names taken) and its block, and the read trusts it, so every everyone cursor (`EveryoneCursor`,
+  `PlaceCursor`, a token listing's `FolderCursor`) carries `seal`: HMAC-SHA256 over its canonical bytes under a random
+  key each client makes for itself and never exports (`files/cursor-seal.ts`, stateless). A cursor changed in any
+  byte, or made by another client (another tab, a reload), answers UNKNOWN `CURSOR_REFUSED` with no request; a block
+  that is no longer canonical, or that no endpoint still serves (every endpoint answers the probe at it with an
+  error), answers UNKNOWN `BASIS_STALE`. Both say: read again from the start.
+- **On chain today vs TypeScript only.** A contract can read every list above (the readers named) and apply the same
+  rule; the Lens part is the existing Lens readers. No deployed reader picks the winner: the pick, the folder-step
+  restriction and `openPlaceLink`'s order are TypeScript only until a "winner at a position" reader replaces `pickAt`
+  with no change in answers. A vendored `byName` at a HEAD position is not relied on (the raw index reads are).
+
+#### Files in a folder through everyone (S3a)
+
+`listFolder` under a Lens ending with the token lists in two tiers, one sealed cursor (`FolderCursor`, keyed on
+`lensKey`), every page at the first call's block (the cursor's `at`), so a write between two calls never shows a name
+twice or drops one:
+
+- **Tier 1, the listed authors' entries**: their own pages, exactly as a Lens of them alone lists them (a listed
+  MASK hides the name; none under a token-only Lens). A listed file entry with no listed version takes its version
+  from anyone, as `lookupEntry`'s does (row `head.fromEveryone`), unless a listed author masked the file's HEAD. Its
+  last page's `next` starts tier 2.
+- **Tier 2, the names where they are silent**: the folder's place list (`TopicEveryoneReader.everyone`, purpose
+  FOLDER, exact, with the listed authors as its lens) gives each name with someone's yes and who decides it. A name a
+  listed author decides was in tier 1; one they hid is left out by the reader; each public name (`decider` 255) is
+  answered by the S4 picker at that name (case 8 per name, rows `fromEveryone` and `by`), its name read back with
+  `FilesPageReader.lookupName` under the chosen author and checked against the position. The list files a position
+  once per author's first yes, so the cursor carries the positions taken.
+- **Paging.** `budget` (default `DEFAULT_EVERYONE_BUDGET`) bounds one call's reads: the place list's entries, each
+  pick's reads, each row's read-back and tier 1's version picks; `limit` the rows. A name is listed only once its pick
+  is final: past the budget the rows so far come back with `next`, or UNKNOWN `UNFINISHED` with `next` when no row
+  was final. A `budget` without the token is ignored.
+- **The end is testable.** The last page has no `next`; its coverage is COMPLETE when every listed-authors page was
+  one the index vouched for (the pages from the first are then the whole listing at the cursor's block), else PARTIAL
+  INDEX_PARTIAL. Pages before it are PARTIAL MORE_PAGES.
+- **The README** is a row like any other, so `findReadme` finds a stranger's `README.md` where the listed authors
+  have none.
+- **On chain today vs TypeScript only.** The place list, the name lists and `lookupName` are contract reads; the
+  tiers' order and each name's pick are TypeScript only (as S4's picker).
+
 ```ts
 
 export interface CallOpts { signal?: AbortSignal }
@@ -542,6 +638,7 @@ export type ReasonCode =
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
   | "EVERYONE_NOT_YET"          // UNKNOWN, never (this SDK): the Lens names everyone and this read doesn't yet (detail: the slice)
   | "UNFINISHED"                // UNKNOWN, transient: an all-authors list read stopped at the budget; read on from `next`
+  | "CURSOR_REFUSED"            // UNKNOWN, after-replan: an everyone cursor failed its seal (changed, or another client's)
   | "NO_LISTED_AUTHORS"         // never: the Lens is the everyone token alone and this read never reads everyone (no request)
   | "VIEW_NAMES_EVERYONE"       // never: a view's sources name the everyone token; the view is refused (ViewLens.refused)
   | (string & Record<never, never>);    // open union
@@ -2941,6 +3038,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | Export | Kind | Summary |
 | --- | --- | --- |
 | `checkRetrieval` | function | Read `input.locator` as a reader would and check it serves `length` bytes with this `sha256`. |
+| `DEFAULT_EVERYONE_BUDGET` | const | The default budget of an everyone read: the most READS one call makes when the caller leaves `budget` out (a link, which can't choose). |
 | `fileChunks` | function | Verified chunks of an opened file, pulled on demand. |
 | `fileVersions` | function | Everyone's versions of a file under a Lens: the Lens decision, the Lens tier, the creator's row and a page of the public tier, read at one block. "N versions" is `public.live`, never `count`. |
 | `findReadme` | function | A folder's README among a listing's rows (a convention, not a ruling): the file row named exactly README.md, or else the first file row, in listing order, whose name lowercases (ASCII letters only) to readme.md. |
@@ -2961,6 +3059,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
 | `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; a record of any other Type is a RECORD with its Type; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
+| `openPlaceLink` | function | Open a shared-path link in the order above. |
 | `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
 | `planAdoptRevision` | function | Plan making `revision` your version of `file` (one BIND of your HEAD, nothing published), for writer.runSequence. |
@@ -3008,6 +3107,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `CreateFileReview` | interface |  |
 | `CreateFolderInput` | interface |  |
 | `CreateFolderReview` | interface |  |
+| `CursorBasis` | interface | The block every call of one everyone read is read at, as a cursor carries it. |
 | `EditFileInput` | interface |  |
 | `EditFileOpts` | interface |  |
 | `EditLayout` | type |  |
@@ -3019,6 +3119,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `EntryRef` | interface | One name in one folder, home or shared path. |
 | `EntryRefusal` | interface | Why one entry of a plan was refused. |
 | `EntryTarget` | type | What a folder entry points at: a file (subject) or a folder (directory record). |
+| `EveryoneCursor` | interface | Where an everyone read reads on (an UNFINISHED answer's `next`): data, valid only for the same read (the same place, name or file, Lens and folder mark; MISUSE otherwise) in the client that made it. |
+| `EveryoneOpts` | type | The options an everyone read takes (EveryonePageOpts with this SDK's cursor). |
 | `ExternalContent` | interface | Content stored elsewhere: the revision names a files-external/1 locator and its sha256. |
 | `FileChunks` | interface | Verified chunks of a file. |
 | `FileRef` | interface |  |
@@ -3069,6 +3171,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ObjectOpen` | type |  |
 | `OpenedFile` | interface |  |
 | `OpenPathOpts` | interface |  |
+| `OpenPlaceOpts` | interface |  |
 | `OpenResult` | type |  |
 | `OtherLocation` | interface | One other location of a file's bytes, as otherLocations lists it. |
 | `OtherLocations` | type | What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. |
@@ -3081,6 +3184,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PathRef` | interface | A shared path (contracts 382ca33, the shared-paths release): a registered topic as a place for named entries. |
 | `PathResolution` | type |  |
 | `PathStep` | interface |  |
+| `PlaceCursor` | interface | Where step 2 reads on (an UNFINISHED openPlaceLink's `next`): the listed authors' listing of the sub-path so far, sealed (files/cursor-seal.ts) like every everyone cursor: changed, or another client's, is UNKNOWN CURSOR_REFUSED. |
+| `PlaceOpen` | type |  |
 | `PublicVersions` | type | The public tier: everyone else, newest first author first (by first HEAD statement, never by latest edit). |
 | `ReadmeInput` | interface | planReadme's input: the folder, the README's bytes, and the Lens the person sees the folder through. |
 | `ReadOpts` | interface |  |

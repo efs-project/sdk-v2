@@ -138,6 +138,16 @@ depend on anything in this repository yet.
   the pre-freeze list: write an empty path as "/" (or refuse one form), in the SDK and in the on-chain locator rule
   together. An Arweave id's free tail bits (S-1) are already folded: the SDK writes one spelling and lists the four
   as one location; the on-chain rule still takes all four, which is the contracts' pre-freeze item.
+- **Everyone reads rely on the files validator** (PM 2026-12-11). Under a Lens ending with the everyone token, the
+  reads take a row's target kind as the files validator (FilesFinalValidator, the index's final-phase validator) left
+  it: a HEAD is a revision record (it reverts code 7 for an address, 8 for anything but a files-root/1 or files-child/1
+  record of the bind's own file), a FOLDER entry a created subject or a directory record with a files-name/3 record
+  (codes 1, 4, 5, 6). A row against that law is the endpoint's fault. A Realm deployed without that validator unit is
+  not supported for everyone reads.
+- **A listing's everyone cursor grows with the folder's public names** (PM 2026-12-11). The chain's place list files a
+  name once per author's first yes, so the listing keeps every name it has taken (32 bytes each) in its cursor to list
+  each once. Reason: no deployed reader lists a folder's names once each; a reader that did would let the cursor keep
+  only its place in the list.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 
