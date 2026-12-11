@@ -75,9 +75,10 @@ export type PropertyValueRead =
   | { kind: "address"; address: Address };
 
 /**
- * @internal planProperty's own key rule: the key resolved in its lane; a settings key (its role id, in any lane) is
- * planSetting's, and a named `label:` key is planLabel's (which checks its value is a text; the exact lanes may write
- * a label's role on purpose: a label reader judges the value, never the spelling).
+ * @internal planProperty's own key rule: the key resolved in its lane. It refuses (MISUSE) a settings key (its role
+ * id, in any lane), pointing to planSetting, and a named `label:` key, pointing to planLabel (which checks its value
+ * is a text; the exact lanes may write a label's role on purpose: a label reader judges the value, never the
+ * spelling).
  */
 export function checkPlannedKey(key: PropertyKeyInput): ResolvedPropertyKey {
   const k = resolvePropertyKey(key, "planProperty: the key");

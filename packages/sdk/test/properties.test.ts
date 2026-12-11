@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Properties without a chain: planProperty's input checks (a settings key, in any lane, is planSetting's by its role
-// id; a named label: key is planLabel's), the readers' input in all three key lanes, propertyAuthors' honest
-// UNSUPPORTED, and the save's effect. The key lanes themselves: test/property-keys.test.ts.
+// Properties without a chain: planProperty's input checks (it refuses a settings key in any lane, by its role id,
+// pointing to planSetting; and a named label: key, pointing to planLabel), the readers' input in all three key
+// lanes, propertyAuthors' honest UNSUPPORTED, and the save's effect. The key lanes: test/property-keys.test.ts.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { toHex } from "viem";
@@ -26,7 +26,7 @@ const FILE = { kind: "file", subject: `0x${"aa".repeat(32)}` as Hex } as const;
 
 describe("planProperty's input (MISUSE before any request)", () => {
   const plan = (input: unknown) => planProperty(efs, ME, input as never);
-  it("a settings key is planSetting's in every lane, by its role id; a named label: key is planLabel's", async () => {
+  it("refuses a settings key in every lane, by its role id (use planSetting), and a named label: key (use planLabel)", async () => {
     await expect(
       plan({ subject: ["a"], key: "Label:EN", value: { kind: "text", text: "A" } }),
     ).rejects.toThrow(/planLabel/);
