@@ -22,6 +22,7 @@ import { gatedPollAbi } from "./abi.js";
 import { KNOWN_COUNTERS } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
+import type { PollChoice } from "./poll.js";
 import { pollTuple } from "./result.js";
 
 /** The gas limit asked for: the estimate and a fifth more (a vote's cost moves a little with the counts it rewrites). */
@@ -54,8 +55,8 @@ export interface VoteReview {
   /** The chain the vote is sent on (the poll's count chain), with its name where this SDK lists it. */
   countChain: CountChain;
   question: string;
-  /** For a vote: the choice, its label and the revision it stands for. */
-  choice?: { index: number; label: string; target: Hex };
+  /** For a vote: the choice, its label and the revision it stands for (absent for a text-only choice). */
+  choice?: { index: number; label: string; target?: Hex };
   /** The account's vote before this one (null: none). */
   previous: { index: number; label: string } | null;
   account: Address;
@@ -361,13 +362,14 @@ async function planCall(
   const fixedFee = side.fixedFeeAt(got.baseFee);
   const fees = feesOf({ baseFee: got.baseFee, priority: got.priority, fixed: fixedFee });
   const choices = poll.poll.choices;
+  const c = choice === undefined ? undefined : (choices[choice] as PollChoice);
   const picked =
-    choice === undefined
+    choice === undefined || c === undefined
       ? undefined
       : {
           index: choice,
-          label: (choices[choice] as { label: string }).label,
-          target: (choices[choice] as { target: Hex }).target,
+          label: c.label,
+          ...(c.target !== undefined ? { target: c.target } : {}),
         };
   const previous =
     got.previous === null

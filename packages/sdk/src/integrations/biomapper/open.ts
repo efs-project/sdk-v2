@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Open a poll: the file's revision and who published it, its bytes (verified), the poll they hold, the key recomputed
 // from both, and the gate's label (label.ts: R1 to R4) from reads at one block of the chain the poll is counted on. A
-// poll whose choices are not revisions at the open's block, or whose bytes are not a poll, is INVALID with the reason:
-// it is never counted. A poll counted on another chain is read there through a count reader (count.ts), and carries
-// both bases; with no reader for that chain it is OTHER_CHAIN.
+// poll whose choices' targets (for each choice that has one) are not revisions at the open's block, or whose bytes are
+// not a poll, is INVALID with the reason: it is never counted. A poll counted on another chain is read there through a
+// count reader (count.ts), and carries both bases; with no reader for that chain it is OTHER_CHAIN.
 import { keccak256 } from "viem";
 import type { Basis } from "../../chain/pool.js";
 import { onEndpoint, type Step } from "../../chain/pool.js";
@@ -192,16 +192,22 @@ export async function openPoll(
   if (keccak256(bytes.bytes) !== parsed.subject)
     throw new Error("unreachable: subject is the bytes' hash");
 
-  // At the open's block: every choice a revision.
+  // At the open's block: every choice's target a revision. A text-only choice has none, and nothing is read for it.
+  const targeted = poll.choices.flatMap((c, i) =>
+    c.target === undefined ? [] : [{ i, target: c.target }],
+  );
   const ctx: Ctx = { efs, requests: 0 };
   const r = await onEndpoint(
     efs._internal.pool,
     async (s): Promise<Step<{ bad: number | null; why?: string }>> => {
       ctx.requests++;
       const revs = await Promise.all(
-        poll.choices.map((c) => resolveRevision(ctx, s, basis, c.target, undefined, null, false)),
+        targeted.map(({ target }) =>
+          resolveRevision(ctx, s, basis, target, undefined, null, false),
+        ),
       );
-      for (const [i, rv] of revs.entries()) {
+      for (const [k, rv] of revs.entries()) {
+        const i = (targeted[k] as { i: number }).i;
         if (!rv.ok) return rv;
         if (rv.value.status === "UNKNOWN")
           return {

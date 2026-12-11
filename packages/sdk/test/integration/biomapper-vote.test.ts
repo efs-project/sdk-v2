@@ -2,7 +2,8 @@
 // One person, one vote end to end (PM 2026-12-08) on the fixture chain: contracts-v2's GatedPoll and its gates
 // (integrations/poll, vendored beside this file) at their CREATE2 addresses, Humanode's mock at Testnet 5's Biomapper
 // addresses, polls published as ordinary EFS files, votes sent through an EIP-1193 wallet that the node signs for
-// (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic.
+// (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic, and 880 to 884 for text-only
+// choices.
 import { readFileSync } from "node:fs";
 import { encodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -367,6 +368,95 @@ describe("a counter poll behind the Biomapper gate (Humanode's mock behind it)",
     expect(await pollResult(efs, p, { voter: V3 })).toMatchObject({
       counts: [0n, 1n],
       voter: { eligibility: "ELIGIBLE" },
+    });
+  });
+});
+
+describe("text-only choices: a poll's effect is its winner's target", () => {
+  // A choice may be a label and nothing else (PM 2026-12-11). The tally counts choice numbers either way; only the
+  // winner's target, when it has one, is what the poll decides.
+  const curator2 = acct(880);
+  const [T1, T2, T3, T4] = [881, 882, 883, 884].map(
+    (i) => acct(i).address.toLowerCase() as Address,
+  ) as [Address, Address, Address, Address];
+  let w2: Writer;
+  const scopeOf = (what: string) => keccak256(toHex(`text-choice-${runTag}-${what}`));
+  const pollOf = (question: string, cs: PollFile["choices"], scope: Hex): PollFile => ({
+    format: "efs-poll/1",
+    question,
+    choices: cs,
+    count: {
+      kind: "counter",
+      chainId: efs.deployment.chainId,
+      counter: COUNTER,
+      gate: TEST_GATE,
+      scope,
+    },
+  });
+  async function voted(p: OpenedPoll, who: Address, choice: number) {
+    await allow(p.poll.count.scope, who);
+    const r = await vote(p, who, choice);
+    if (r.status !== "PLANNED" || r.sent.status !== "COMMITTED")
+      throw new Error(`vote: ${r.status}`);
+    return r;
+  }
+  beforeAll(async () => {
+    for (const v of [T1, T2, T3, T4]) {
+      await rpc("anvil_impersonateAccount", [v]);
+      await rpc("anvil_setBalance", [v, "0x56bc75e2d63100000"]);
+    }
+    w2 = await writerOf(curator2);
+  });
+
+  it("a Yes/No poll opens with no target to resolve, and its winner has none", async () => {
+    const scope = scopeOf("yes-no");
+    const poll = pollOf("Ship it?", [{ label: "Yes" }, { label: "No" }], scope);
+    const bytes = encodePoll(poll);
+    expect(new TextDecoder().decode(bytes)).toContain('"choices":[{"label":"Yes"},{"label":"No"}]');
+    const p = await opened(w2, poll, "yes-no.json");
+    expect(p.poll.choices).toEqual([{ label: "Yes" }, { label: "No" }]);
+    const r = await voted(p, T1, 1);
+    expect(r.review.text).toBe('Vote "No"');
+    expect(r.review.choice).toEqual({ index: 1, label: "No" });
+    const res = await pollResult(efs, p);
+    if (res.status !== "PRESENT") throw new Error(res.status);
+    expect(res).toMatchObject({ counts: [0n, 1n], total: 1n });
+    expect(res.winner).toEqual({ index: 1, label: "No", decidedBy: "votes" });
+  });
+
+  it("a mixed poll where the file choice wins: the winner carries its target", async () => {
+    const dawn = choices[0] as { label: string; target: RecordId };
+    const p = await opened(
+      w2,
+      pollOf("Background?", [dawn, { label: "Leave the folder as it is" }], scopeOf("mixed-file")),
+      "mixed-file.json",
+    );
+    expect(p.poll.choices[0]).toEqual(dawn);
+    const r = await voted(p, T2, 0);
+    expect(r.review.choice).toEqual({ index: 0, label: dawn.label, target: dawn.target });
+    expect(await pollResult(efs, p)).toMatchObject({
+      status: "PRESENT",
+      counts: [1n, 0n],
+      winner: { index: 0, label: dawn.label, target: dawn.target, decidedBy: "votes" },
+    });
+  });
+
+  it("a mixed poll where the text choice wins: no target, and the result names the choice", async () => {
+    const dawn = choices[0] as { label: string; target: RecordId };
+    const p = await opened(
+      w2,
+      pollOf("Background?", [dawn, { label: "Leave the folder as it is" }], scopeOf("mixed-text")),
+      "mixed-text.json",
+    );
+    await voted(p, T3, 1);
+    await voted(p, T4, 1);
+    const res = await pollResult(efs, p);
+    if (res.status !== "PRESENT") throw new Error(res.status);
+    expect(res.counts).toEqual([0n, 2n]);
+    expect(res.winner).toEqual({
+      index: 1,
+      label: "Leave the folder as it is",
+      decidedBy: "votes",
     });
   });
 });
