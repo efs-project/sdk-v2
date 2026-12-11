@@ -142,6 +142,44 @@ describe("efs-poll/1", () => {
     });
   });
 
+  it("a lone surrogate can't be UTF-8: refused with its field by checkPollFile, encodePoll and parsePoll", () => {
+    const cases: [string, unknown][] = [
+      ["question", { ...POLL, question: "a\uD800b" }],
+      ["question", { ...POLL, question: "trailing \uDBFF" }],
+      ["choices[1].label", { ...POLL, choices: [POLL.choices[0], { label: "x\uDC00" }] }],
+      [
+        "choices[0].label",
+        { ...POLL, choices: [{ label: "\uDC00\uD800", target: rev("1") }, POLL.choices[1]] },
+      ],
+    ];
+    for (const [field, o] of cases) {
+      expect(checkPollFile(o), field).toMatchObject({ ok: false, field });
+      let thrown: unknown;
+      try {
+        encodePoll(o as PollFile);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown, field).toMatchObject({ code: "MISUSE", details: { field } });
+      // JSON.stringify writes a lone surrogate as an ASCII escape: the file is UTF-8, its text is not
+      const bytes = text(o);
+      expect(new TextDecoder().decode(bytes)).not.toContain("�");
+      expect(parsePoll(bytes), field).toMatchObject({ ok: false, field });
+    }
+  });
+
+  it("a raw file holding the escape \\ud800 is refused, never read as U+FFFD; an escaped pair is text", () => {
+    const raw = (q: string) =>
+      new TextEncoder().encode(
+        new TextDecoder().decode(encodePoll(POLL)).replace(POLL.question, q),
+      );
+    expect(parsePoll(raw("a\\ud800b"))).toMatchObject({ ok: false, field: "question" });
+    expect(parsePoll(raw("\\udc00"))).toMatchObject({ ok: false, field: "question" });
+    const pair = parsePoll(raw("smile \\ud83d\\ude00"));
+    expect(pair.ok && pair.poll.question).toBe("smile \u{1F600}");
+    expect(checkPollFile({ ...POLL, question: "😀" }).ok).toBe(true);
+  });
+
   it("a question or a label is refused only when empty: a string of spaces is text", () => {
     const spaces = {
       ...POLL,

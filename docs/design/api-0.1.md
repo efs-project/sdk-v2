@@ -2221,11 +2221,13 @@ Biomapper (`test/integrations-boundary.test.ts`).
   has one, is a revision id: revisions because a file's HEAD could move after people vote. A choice with no target
   (PM 2026-12-11) is a label and nothing else, so a Yes/No poll needs no files; `encodePoll` writes no `target` key
   for it, and every file valid before this keeps its exact bytes and so its pollId (`test/vectors/efs-poll-1.json`).
-  A question or a label is refused only when empty (a string of spaces is text), whatever its length. The file's size
-  is the only limit (PM 2026-12-11): `MAX_POLL_BYTES`, 64 KiB, bounds the read of an untrusted file before it is
-  parsed, and is raisable (the counter sees only the file's hash). Two choices may share a label, or a target: a vote counts a choice's number,
-  and nothing maps a target or a label back to a choice. `encodePoll(poll)` writes the file and `parsePoll(bytes)`
-  reads it, returning the poll or `{ ok: false, why, field }`, never a throw. `field` says where: a path such as
+  A question or a label is refused only when empty (a string of spaces is text), whatever its length, or when it holds a
+  lone surrogate: no UTF-8 can hold one, yet `JSON.stringify` writes it as an ASCII escape (`\ud800`) that `JSON.parse`
+  turns back into the lone surrogate, so the writer and the reader both refuse it by its field, and U+FFFD is never
+  written in its place. The file's size is the only limit (PM 2026-12-11): `MAX_POLL_BYTES`, 64 KiB, bounds the read of
+  an untrusted file before it is parsed, and is raisable (the counter sees only the file's hash). Two choices may share
+  a label, or a target: a vote counts a choice's number, and nothing maps a target or a label back to a choice.
+  `encodePoll(poll)` writes the file and `parsePoll(bytes)` reads it, returning the poll or `{ ok: false, why, field }`, never a throw. `field` says where: a path such as
   `question`, `choices[3].label`, `choices[3].target`, `count.gate` or `format` (an unknown field by its own path),
   and `""` for the whole document. `checkPollFile(value)` runs the same check on a value, so a form can check before
   encoding: the poll with its ids lower-cased, or the same refusal. It also refuses (field `""`) a poll whose file

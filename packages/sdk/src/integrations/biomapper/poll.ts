@@ -34,7 +34,10 @@ export const MAX_CHOICES = 256;
 export const MAX_POLL_BYTES: number = 64 * 1024;
 
 export interface PollChoice {
-  /** The choice's text. Refused only when empty; two choices may have the same label (a vote counts a number). */
+  /**
+   * The choice's text. Refused only when empty or holding a lone surrogate; two choices may have the same label (a
+   * vote counts a number).
+   */
   label: string;
   /**
    * The revision this choice stands for (a record id): the poll's effect when this choice wins. Absent: the choice
@@ -90,12 +93,20 @@ export function generationOfScope(scope: Hex): bigint {
 /** The first key of `o` that is not one of `keys`, if any. */
 const unknownKey = (o: object, keys: readonly string[]): string | undefined =>
   Object.keys(o).find((k) => !keys.includes(k));
+/**
+ * A UTF-16 surrogate with no partner: no UTF-8 can hold it (TextEncoder would write U+FFFD in its place), yet
+ * JSON.stringify writes it as an ASCII escape ("\ud800") that JSON.parse turns back into the lone surrogate. So it is
+ * refused on both sides, by the field that holds it. With the `u` flag a paired surrogate is one code point, so only a
+ * lone one is \p{Cs}.
+ */
+const loneSurrogate = (s: string): boolean => /\p{Cs}/u.test(s);
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
  * A poll's fields checked, or why not and where. Unknown fields are refused: a later format is a new `format`. A text
- * is refused only when empty (spaces are text): the file's size (MAX_POLL_BYTES) is the only limit.
+ * is refused only when empty (spaces are text) or holding a lone surrogate: the file's size (MAX_POLL_BYTES) is the
+ * only limit.
  */
 function checkPoll(v: unknown): PollFileCheck {
   const no = (field: string, why: string): PollRefusal => ({ ok: false, why, field });
@@ -105,6 +116,7 @@ function checkPoll(v: unknown): PollFileCheck {
   if (v["format"] !== POLL_FORMAT) return no("format", `format is not ${POLL_FORMAT}`);
   const q = v["question"];
   if (typeof q !== "string" || q === "") return no("question", "question must be text, not empty");
+  if (loneSurrogate(q)) return no("question", "question holds a lone surrogate (not UTF-8 text)");
   const cs = v["choices"];
   if (!Array.isArray(cs) || cs.length < 2 || cs.length > MAX_CHOICES)
     return no("choices", `choices must be a list of 2 to ${MAX_CHOICES}`);
@@ -118,6 +130,8 @@ function checkPoll(v: unknown): PollFileCheck {
     const label = c["label"];
     if (typeof label !== "string" || label === "")
       return no(`${at}.label`, `choice ${i}: label must be text, not empty`);
+    if (loneSurrogate(label))
+      return no(`${at}.label`, `choice ${i}: label holds a lone surrogate (not UTF-8 text)`);
     const target = c["target"];
     // No target (or undefined, which JSON never writes): a text-only choice.
     if (target === undefined) {
