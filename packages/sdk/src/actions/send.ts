@@ -27,7 +27,7 @@ import {
   storedNotices,
 } from "./journal.js";
 import { actionsHash, checkPlan } from "./plan.js";
-import { readsMoved, readsReasons } from "./reads.js";
+import { mergeReads, readsMoved, readsReasons } from "./reads.js";
 import { scheduleCheck } from "./schedule.js";
 import { txGasCapOf } from "./split.js";
 import { ACTION, type Plan, type SendResult } from "./types.js";
@@ -921,9 +921,12 @@ export async function sendPlan(
       // The heads it was decided from that its guard has no room for are read before the estimate (a resend after a
       // funds refusal reads exactly the stored plan's): one that changed sends nothing (STALE, naming it). Before the
       // estimate, so the refusal names the head even where the move also made the plan stale another way (a stored
-      // plan's nonce, after the account's own write moved it).
-      if (plan.reads?.length) {
-        const reads = await readsMoved(efs, plan.reads, o);
+      // plan's nonce, after the account's own write moved it). With an attempt already recorded for this plan id, the
+      // stored plan's reads too (the id does not cover them): a plan handed in without them still reads what the
+      // stored one relies on.
+      const toRead = mergeReads(plan.reads, prior?.plan.reads);
+      if (toRead.length) {
+        const reads = await readsMoved(efs, toRead, o);
         if (!reads.ok)
           return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: reads.reason };
         if (reads.moved.length)

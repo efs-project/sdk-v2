@@ -36,7 +36,6 @@ import {
   type GuardHead,
   type GuardMode,
   guardingOn,
-  headSnapshotHash,
   type PartGuardHead,
 } from "./guard.js";
 import {
@@ -66,6 +65,7 @@ import {
   priorRoom,
   reservedHeads,
 } from "./prior.js";
+import { holdsReads, readsMoved } from "./reads.js";
 import { waitForReceipt } from "./receipt.js";
 import { reconcileAttempt } from "./reconcile.js";
 import {
@@ -992,9 +992,17 @@ function sequenceCore(efs: Efs, all: Journal) {
 }
 
 /** STALE from a send: the ledger refuses this plan as it stands; `revert` (when known) says why, e.g. E_CAS. */
-const staleReason = (sent: { reasons: readonly string[]; revert?: RevertInfo }): Reason => {
+const staleReason = (sent: {
+  reasons: readonly string[];
+  revert?: RevertInfo;
+  moved?: readonly Hex[];
+}): Reason => {
   const r = reason("STALE", "after-replan", sent.reasons.join("; "));
-  return sent.revert ? { ...r, revert: sent.revert } : r;
+  return {
+    ...r,
+    ...(sent.revert ? { revert: sent.revert } : {}),
+    ...(sent.moved?.length ? { moved: sent.moved } : {}),
+  };
 };
 
 export function sequenceOps(d: Deps) {
@@ -1124,15 +1132,13 @@ export function sequenceOps(d: Deps) {
    * this writer guards). The decision heads its guard leaves out for room (priorRoom: what is left out depends on no
    * head's value) are not read here: withPrior puts them in the plan's reads, which the send reads (sendPlan).
    * `bare`: the read is the only check (the part alone is over the cap with the added heads): none are added, none of
-   * its own left out. `stored` (a funds resend of a stored plan): the earlier parts' marks its guard holds, refused
-   * unsent (STALE) when one is not the head that guard names.
+   * its own left out.
    */
   const priorCheck = async (
     r: SequenceRecord,
     i: number,
     o: CallOpts,
     bare = false,
-    stored?: readonly PartGuardHead[],
   ): Promise<
     | ({ ok: true } & Omit<Extract<PriorDecision, { ok: true }>, "ok">)
     | { ok: false; reason: Reason }
@@ -1250,32 +1256,6 @@ export function sequenceOps(d: Deps) {
           },
         },
       };
-    // A resend of a stored plan (`stored`: the earlier parts' marks its guard holds, with their snapshots then): a
-    // mark that still shows its folder but is not the head the stored guard names (a pin since) would be refused by
-    // the kernel after the send, its fee spent. Refused here, unsent.
-    if (stored?.length) {
-      const now = new Map(
-        marks.map((m, k) => {
-          const h = read.value[k] as PriorHeadRead;
-          return [
-            m.position,
-            lower(headSnapshotHash(h.state, h.revision, h.admission, h.target)) as Hex,
-          ];
-        }),
-      );
-      const changed = stored
-        .filter((h) => now.get(lower(h.position)) !== lower(h.expected))
-        .map((h) => lower(h.position) as Hex);
-      if (changed.length)
-        return {
-          ok: false,
-          reason: reason(
-            "STALE",
-            "after-replan",
-            `part ${i + 1} was not sent again: ${changed.length} folder mark(s) of earlier parts its stored plan guards changed since it was planned (${changed.join(", ")}); the kernel would refuse it after the send`,
-          ),
-        };
-    }
     const { ok: _ok, ...rest } = x;
     return { ok: true, ...rest, unguarded: bare ? guarded.map((m) => m.position) : rest.unguarded };
   };
@@ -1354,11 +1334,10 @@ export function sequenceOps(d: Deps) {
         const attempt = await journal.get(part.planId);
         if (!attempt || !fundsResendable(attempt)) continue;
         // What this part relies on from earlier parts is read again first: a mark that no longer shows refuses it
-        // unsent (the stored plan's guard still covers the rest).
-        // The stored plan's own reads (Plan.reads: what it left out, at the plan or for room) are read by sendPlan, exactly
-        // those and against their planned snapshots, whatever this writer's guard or document says now; here only the
-        // earlier parts' marks, and the snapshots its guard holds for them.
-        const prior = await priorCheck(r, i, o, false, part.priorGuard ?? []);
+        // unsent (the stored plan's guard still covers the rest). The stored plan's own reads (Plan.reads: what it left
+        // out, at the plan or for room) are read by sendPlan, exactly those and against their planned snapshots,
+        // whatever this writer's guard or document says now.
+        const prior = await priorCheck(r, i, o);
         if (!prior.ok) return progress(r, { mode: "sequential", reason: prior.reason });
         // The stored plan goes again only if it is this part's publication, the plan this part recorded (its deadline)
         // with this part's effects; sendPlan then re-derives its calldata.
@@ -1367,13 +1346,32 @@ export function sequenceOps(d: Deps) {
           attempt.plan.bodies.map(lower).join(",") !== part.bodies.map(lower).join(",") ||
           (part.deadline !== undefined && attempt.plan.deadline !== part.deadline) ||
           toJson(attempt.plan.effects) !== toJson(part.effects) ||
-          !sameGuard(attempt.plan.guard, sentGuard(part))
+          !sameGuard(attempt.plan.guard, sentGuard(part)) ||
+          // its reads are outside the plan id: they must still hold every head this part relies on and leaves out
+          !holdsReads(attempt.plan.reads, partLeftOut(part))
         )
           throw new EfsFault(
             "RECORD_DAMAGED",
             `the plan stored for part ${i + 1} is not that part's publication: nothing was sent`,
             { details: { sequenceId: r.sequenceId, planId: part.planId } },
           );
+        // The stored plan signs the snapshots its guard held then, of earlier parts' marks and its own heads alike,
+        // whether or not it relies on earlier marks: a head that still shows but is not the one named (a pin since)
+        // would be refused by the kernel after the send, its fee spent. Refused here, unsent, naming it.
+        const held = await readsMoved(efs, sentGuard(part), o);
+        if (!held.ok) return progress(r, { mode: "sequential", reason: held.reason });
+        if (held.moved.length)
+          return progress(r, {
+            mode: "sequential",
+            reason: {
+              ...reason(
+                "STALE",
+                "after-replan",
+                `part ${i + 1} was not sent again: ${held.moved.length} head(s) its stored guard names changed since it was planned (${held.moved.join(", ")}); the kernel would refuse it after the send`,
+              ),
+              moved: held.moved,
+            },
+          });
         r = await save(r, `sending part ${i + 1} of ${r.parts.length} again after a funds refusal`);
         const sent = await sendPlan(
           efs,
@@ -1959,6 +1957,19 @@ const sameHeads = (a: readonly PartGuardHead[], b: readonly PartGuardHead[]): bo
   a.length === b.length && a.every((h, k) => h === b[k]);
 
 /** The guard a part's current attempt was sent with: its own heads less those left out, then the added ones. */
+/**
+ * @internal What a part relies on and its attempt's guard leaves out, each with its planned snapshot: its planner's
+ * reads, then its own heads at the positions it left out for room (guardDropped). withPrior puts these in the plan's
+ * reads, so a stored plan must hold every one (holdsReads) before it is signed again.
+ */
+export const partLeftOut = (p: SequencePart): GuardHead[] => {
+  const off = new Set((p.guardDropped ?? []).map(lower));
+  return [
+    ...(p.reads ?? []),
+    ...(p.guard ?? []).filter((h) => off.has(lower(h.position))).map(({ action: _a, ...h }) => h),
+  ];
+};
+
 export const sentGuard = (p: SequencePart): PartGuardHead[] => {
   const off = new Set((p.guardDropped ?? []).map(lower));
   return [...(p.guard ?? []).filter((h) => !off.has(lower(h.position))), ...(p.priorGuard ?? [])];

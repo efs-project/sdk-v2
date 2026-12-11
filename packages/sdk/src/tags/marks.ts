@@ -13,8 +13,10 @@
 // Every head is the author's own, read raw at the latest block (LedgerViews.headsAt, with its revision): never through
 // a Lens reader, which gives no revision for a released head (a BIND from it fails E_CAS). A head state this SDK does
 // not know stops the plan. Each statement is priced by the row the contracts' vectors name (`pricing`), from the head.
+
 import type { GuardMode } from "../actions/guard.js";
 import type { PlaceLink } from "../actions/prior.js";
+import { mergeReads } from "../actions/reads.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
@@ -617,7 +619,7 @@ async function plan(
       ? {
           ...p,
           ...(lastGuard.length ? { guard: [...(p.guard ?? []), ...lastGuard] } : {}),
-          ...(capped.dropped.length ? { reads: [...(p.reads ?? []), ...capped.dropped] } : {}),
+          ...(capped.dropped.length ? { reads: mergeReads(p.reads, capped.dropped) } : {}),
         }
       : p,
   );

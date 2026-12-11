@@ -97,6 +97,60 @@ export async function readsMoved(
   return read.ok ? { ok: true, moved: read.value } : { ok: false, reason: read.reason };
 }
 
+/** A read's identity: its principal and position (lowercase). */
+const keyOf = (h: GuardHead): string => `${lower(h.principal)}:${lower(h.position)}`;
+
+/**
+ * @internal `a` then the heads of `b` not already in it, each (principal, position) once: the first one kept. Two
+ * reads of one head with different snapshots can't both stand, so a list never needs both (the first one decides).
+ */
+export function mergeReads(
+  a: readonly GuardHead[] | undefined,
+  b: readonly GuardHead[] | undefined,
+): GuardHead[] {
+  const out = [...(a ?? [])];
+  const seen = new Set(out.map(keyOf));
+  for (const h of b ?? []) {
+    if (seen.has(keyOf(h))) continue;
+    seen.add(keyOf(h));
+    out.push(h);
+  }
+  return out;
+}
+
+/**
+ * @internal Every read of `need` is in `have` with the same snapshot (lowercase compare): what a stored plan must
+ * still read before it is signed again.
+ */
+export function holdsReads(
+  have: readonly GuardHead[] | undefined,
+  need: readonly GuardHead[],
+): boolean {
+  const by = new Map<string, Set<string>>();
+  for (const h of have ?? []) {
+    const s = by.get(keyOf(h)) ?? new Set<string>();
+    s.add(lower(h.expected));
+    by.set(keyOf(h), s);
+  }
+  return need.every((h) => by.get(keyOf(h))?.has(lower(h.expected)) ?? false);
+}
+
+const WORD = /^0x[0-9a-fA-F]{64}$/;
+/** @internal A read of the right shape: principal, position and expected snapshot each a 32-byte word. */
+export const wellFormedRead = (h: unknown): boolean => {
+  const x = h as Partial<GuardHead> | null;
+  return (
+    typeof x === "object" &&
+    x !== null &&
+    typeof x.principal === "string" &&
+    WORD.test(x.principal) &&
+    typeof x.position === "string" &&
+    WORD.test(x.position) &&
+    typeof x.expected === "string" &&
+    WORD.test(x.expected)
+  );
+};
+
 /** @internal The STALE reasons of a send refused for its reads (readsMoved): the positions, so a caller can name them. */
 export const readsReasons = (moved: readonly Hex[]): string[] => [
   `${moved.length} head(s) its planner decided on, left out of its guard for room and read just before the send, changed since it was planned (${moved.join(", ")}): plan it again`,

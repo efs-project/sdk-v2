@@ -18,7 +18,9 @@
 // The guard (PM 2026-12-10): every head the cascade writes is guarded with the head it read, and so is every head it
 // decided on without writing (a stop at a pin, another number, a hide, a release, a never-set head, a yes for another
 // target). The counts are index reads, not heads: no guard covers them (the race in §7.5; the review says so).
+
 import type { GuardHead } from "../actions/guard.js";
+import { mergeReads } from "../actions/reads.js";
 import { type PlannedAction, type SplitOptions, splitPublications } from "../actions/split.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -713,7 +715,7 @@ export function withCascade(
     out[out.length - 1] = {
       ...end,
       ...(heads.length ? { guard: [...(end.guard ?? []), ...heads] } : {}),
-      ...(reads.length ? { reads: [...(end.reads ?? []), ...reads] } : {}),
+      ...(reads.length ? { reads: mergeReads(end.reads, reads) } : {}),
     };
     return out;
   };

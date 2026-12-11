@@ -16,10 +16,12 @@
 //                  mask: nothing shows there for a reader who ranks you above the entry's author
 //   restore        BIND(FOLDER, at → the target it had before it was removed), read from the binding's history
 //   link           the name record if new, BIND(FOLDER, at → an existing file): a hardlink, with no RELEASE anywhere
+
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { GuardHead, GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { PlaceLink } from "../actions/prior.js";
+import { mergeReads } from "../actions/reads.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
@@ -1090,14 +1092,14 @@ function withOwnDecisions(
     if (kept.length === 0) {
       if (off.length === 0) return null;
       // nothing more to guard, so nothing to price again: the reads ride on the carrier in place
-      const next: PlannedAction = { ...carrier, reads: [...(carrier.reads ?? []), ...off] };
+      const next: PlannedAction = { ...carrier, reads: mergeReads(carrier.reads, off) };
       swap(carrier, next);
       return { inPlace: list.map((a, i) => (i === at ? next : a)) };
     }
     const next: PlannedAction = {
       ...carrier,
       guard: [...(carrier.guard ?? []), ...kept],
-      ...(off.length ? { reads: [...(carrier.reads ?? []), ...off] } : {}),
+      ...(off.length ? { reads: mergeReads(carrier.reads, off) } : {}),
     };
     swap(carrier, next);
     return list.map((a, i) => (i === at ? next : a));
@@ -1684,7 +1686,7 @@ async function cascadeOf(
             ? {
                 ...carrier,
                 ...(kept.length ? { guard: [...(carrier.guard ?? []), ...kept] } : {}),
-                ...(dropped.length ? { reads: [...(carrier.reads ?? []), ...dropped] } : {}),
+                ...(dropped.length ? { reads: mergeReads(carrier.reads, dropped) } : {}),
               }
             : a,
         );

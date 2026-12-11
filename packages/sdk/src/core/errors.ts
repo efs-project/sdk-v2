@@ -62,6 +62,11 @@ export interface Reason {
    */
   unguarded?: { index?: number; planId?: Hex; positions: readonly Hex[]; off?: true };
   /**
+   * Set on STALE when heads the part relies on and its guard does not carry were read before the send and changed
+   * (Plan.reads, or a funds resend's stored guard): their positions, lowercase.
+   */
+  moved?: readonly Hex[];
+  /**
    * Set on CHAIN_STALLED: the chain's latest block, its timestamp, and how long ago that was by this device's clock
    * (seconds).
    */

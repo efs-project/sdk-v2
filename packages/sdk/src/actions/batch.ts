@@ -9,6 +9,7 @@ import { EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.j
 import type { Hex } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import { planGasLimit } from "./gaslimit.js";
+import type { GuardHead } from "./guard.js";
 import {
   type AttemptRecord,
   type AttemptStage,
@@ -18,7 +19,7 @@ import {
   lockKey,
 } from "./journal.js";
 import { checkPlan } from "./plan.js";
-import { readsMoved, readsReasons } from "./reads.js";
+import { mergeReads, readsMoved, readsReasons } from "./reads.js";
 import { scheduleCheck } from "./schedule.js";
 import {
   classifyWalletError,
@@ -146,7 +147,7 @@ export async function sendPlansAsBatch(
         const expired = await expiryRefusal(efs, earliest, o);
         if (expired) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: expired };
         // Every part's reads (Plan.reads), before the estimate as a single send reads them: one that changed sends nothing.
-        const heads = plans.flatMap((p) => p.reads ?? []);
+        const heads = plans.reduce<GuardHead[]>((all, p) => mergeReads(all, p.reads), []);
         if (heads.length) {
           const reads = await readsMoved(efs, heads, o);
           if (!reads.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: reads.reason };

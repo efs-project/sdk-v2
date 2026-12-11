@@ -19,9 +19,11 @@
 //
 // The walk is TypeScript only: nothing on chain judges a mark or requires one (folder-marks.md §5). An on-chain twin
 // is a library that, given (author, path ids), reads the same heads with LedgerViews.heads and returns the same marks.
+
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { GuardHead } from "../actions/guard.js";
 import type { PlaceLink } from "../actions/prior.js";
+import { mergeReads } from "../actions/reads.js";
 import {
   type PlannedAction,
   reservePriorHeads,
@@ -412,7 +414,7 @@ export function carryDecisions(
   out[carrier] = {
     ...a,
     ...(w.decisions.length ? { guard: [...(a.guard ?? []), ...w.decisions] } : {}),
-    ...(reads.length ? { reads: [...(a.reads ?? []), ...reads] } : {}),
+    ...(reads.length ? { reads: mergeReads(a.reads, reads) } : {}),
   };
   return out;
 }
