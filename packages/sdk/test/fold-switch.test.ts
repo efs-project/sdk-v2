@@ -240,24 +240,44 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
 });
 
 describe("the release's fold data", () => {
-  it("is the SDK's earlier copy (6adebf5) on every table but the text table: the raw-text release (06c8d97) refuses less", () => {
+  it("is the SDK's earlier copy (6adebf5) on every table but the text and word tables, plus the emoji release's three keys", () => {
     const old = JSON.parse(
       readFileSync(join(here, "vectors/fold-data-contracts-6adebf5.json"), "utf8"),
     ) as FoldData;
     const now = foldData();
-    expect(Object.keys(now).sort()).toEqual(Object.keys(old).sort());
-    for (const k of Object.keys(now) as (keyof FoldData)[])
-      if (k !== "notes" && k !== "refusedText")
+    // The emoji release (contracts cc2411b item 109): extendedPictographic, joiningType and emojiKept are new.
+    const NEW = ["emojiKept", "extendedPictographic", "joiningType"];
+    expect(Object.keys(now).sort()).toEqual([...Object.keys(old), ...NEW].sort());
+    for (const k of Object.keys(old) as (keyof FoldData)[])
+      if (k !== "notes" && k !== "refusedText" && k !== "refusedWord" && k !== "sources")
         expect(JSON.stringify(now[k]), k).toBe(JSON.stringify(old[k]));
+    // The sources: the earlier ones, with the same hashes, and the files the emoji release reads besides
+    for (const src of old.sources) expect(now.sources).toContainEqual(src);
+    expect(
+      now.sources.map((x) => x.file).filter((f) => !old.sources.some((o) => o.file === f)),
+    ).toEqual([
+      "18.0.0/extracted/DerivedJoiningType.txt",
+      "18.0.0/emoji/emoji-sequences.txt",
+      "18.0.0/emoji/emoji-zwj-sequences.txt",
+      "18.0.0/emoji/emoji-test.txt",
+    ]);
     expect(now.notes).not.toBe(old.notes);
     // C1, U+2028/9 and the noncharacters only (contracts 06c8d97 item 102): the generated TEXT_REFUSED
     expect(now.refusedText.flat()).toEqual(TEXT_REFUSED);
+    // The word table admits the 31 kept emoji (emoji-ids.md §4: "changes by the 31 kept emoji and by nothing else")
+    const expand = (r: [number, number][]) =>
+      r.flatMap(([lo, hi]) => Array.from({ length: hi - lo + 1 }, (_, i) => lo + i));
+    const before = new Set(expand(old.refusedWord));
+    const after = new Set(expand(now.refusedWord));
+    expect(now.emojiKept).toHaveLength(31);
+    expect([...before].filter((c) => !after.has(c))).toEqual(now.emojiKept);
+    expect([...after].filter((c) => !before.has(c))).toEqual([]);
   });
 
-  it("NFC agrees with Unicode on the release's 33,791 words (test/vectors/nfc.json)", () => {
+  it("NFC agrees with Unicode on the release's 33,813 words (test/vectors/nfc.json)", () => {
     const engine = createWordFold(loadFoldData(foldData()));
     const { nfc, notNfc } = nfcVectors();
-    expect(nfc.length + notNfc.length).toBe(33791);
+    expect(nfc.length + notNfc.length).toBe(33813);
     const wrongNfc = nfc.map(fromHex).filter((w) => engine.toNfc(w) !== w);
     const wrongNot = notNfc.map(fromHex).filter((w) => engine.toNfc(w) === w);
     expect(wrongNfc).toEqual([]);

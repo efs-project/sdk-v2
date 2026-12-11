@@ -304,8 +304,11 @@ export const WORD_SHAPE = "topic-word/1";
  *  (tools/test/gas-word-rule.test.mjs checks that against tools/unicode/18.0.0): the combining marks (General_Category
  *  M), the conjoining jamo vowels and trailing consonants, and the two scalars that join the one before and are
  *  letters, not marks (U+16D67 and U+16D68, Kirat Rai vowel signs). It also matches a scalar the runtime's own Unicode
- *  does not assign (Cn): a runtime older than the chain's tables must not class a mark it does not know as plain. */
-export const NOT_PLAIN = /[\p{M}\p{Cn}\u1160-\u11FF\uD7B0-\uD7FF\u{16D67}\u{16D68}]/u;
+ *  does not assign (Cn): a runtime older than the chain's tables must not class a mark it does not know as plain.
+ *  And it matches the two joiners, U+200C and U+200D: the rule judges each by its neighbours (a table read, and for
+ *  U+200C a walk over the marks beside it; docs/design/emoji-ids.md section 7), which costs more than a letter does. A
+ *  flag's tag characters cost less than a letter and stay plain. */
+export const NOT_PLAIN = /[\p{M}\p{Cn}\u1160-\u11FF\uD7B0-\uD7FF\u{16D67}\u{16D68}\u200C\u200D]/u;
 /** What a topic-word/1 word's bytes cost in the word rule, beyond publishNew["topic-word/1"] and the body terms:
  *  wordRule.perByte × bytes for every word; for a word with a byte outside ASCII (`wide` given) also wordRule.wideFixed
  *  and, when the planner has classified the word as plain (`wide.plain`: NOT_PLAIN matches none of it,
@@ -320,7 +323,7 @@ export function wordRuleCost(c, bytes, wide) {
 }
 /** The planner fields of a word from its text: { bytes, wide }, `wide` undefined for an ASCII word, else
  *  { asciiBytes, scalars, plain }: its ASCII bytes, its scalars outside ASCII, and whether NOT_PLAIN matches none of
- *  it (no combining mark, no conjoining jamo, neither of U+16D67 and U+16D68, nothing unassigned). `classify` false
+ *  it (no combining mark, no conjoining jamo, neither of U+16D67 and U+16D68, no joiner, nothing unassigned). `classify` false
  *  leaves `plain` false: the word is priced by its bytes alone. */
 export function wordOf(text, { classify = true } = {}) {
   const utf8 = new TextEncoder().encode(text);

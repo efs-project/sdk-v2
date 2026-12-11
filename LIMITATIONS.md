@@ -36,10 +36,14 @@ depend on anything in this repository yet.
   reads pinned "finalized" to ever fill. The periphery read makes the cache unnecessary.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
-- **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97. Its data is a
-  lazy chunk (about 41 KB gzipped, plus the 2.5 KB engine): an app that folds a word with a non-ASCII character
-  synchronously must `await loadWordFold()` first (else MISUSE `FOLD_NOT_LOADED`). The joiner, variation-selector and
-  tag-character cases follow the contracts' data, which is under review (emoji sequences, Persian and Indic joiners).
+- **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97; joined emoji,
+  flags and Persian and Indic joiners since the emoji release (contracts cc2411b). Its data is a lazy chunk (about 41
+  KB gzipped, plus the 2.6 KB engine): an app that folds a word with a non-ASCII character synchronously must
+  `await loadWordFold()` first (else MISUSE `FOLD_NOT_LOADED`). `checkWord` never needs it.
+- **No display helper for emoji yet.** A word never holds U+FE0F, so a heart shows as text-style where a font draws
+  it so. The helper that puts U+FE0F back for display (after an emoji without Emoji_Presentation; contracts
+  emoji-ids.md §2.4; display only, never an id) waits for the next contracts pin's `emojiPresentation` data; until
+  then show the `label:und` text, which keeps the form that was typed.
   The write guard's refusal keeps the interim's rule name, `unstable-until-ruled`.
 - **Plan-time reuse.** A part whose records all exist, or are being published by an attempt in flight, is still sent.
   An identical publish-only part (the same bytes saved again) is held back while its first attempt may still go out

@@ -647,10 +647,12 @@ const FIRST_LIST_PURPOSES: ReadonlySet<string> = new Set([
 /**
  * A scalar that may make the word rule take a segment apart (gas-plan.mjs NOT_PLAIN; gas/model.json wordRule.plain):
  * a combining mark, a conjoining jamo vowel or trailing consonant, U+16D67 or U+16D68, or a scalar this engine does not
- * assign (Cn), so an engine older than the chain's Unicode never classes a mark it does not know as plain. Planning
- * only: a word it misjudges is priced by its bytes' upper bound, never below it.
+ * assign (Cn), so an engine older than the chain's Unicode never classes a mark it does not know as plain. And the two
+ * joiners, U+200C and U+200D (the emoji release, contracts cc2411b item 112): the rule judges each by its neighbours (a
+ * table read, and for U+200C a walk over the marks beside it). A flag's tag characters stay plain. Planning only: a
+ * word it misjudges is priced by its bytes' upper bound, never below it.
  */
-const NOT_PLAIN = /[\p{M}\p{Cn}\u1160-\u11FF\uD7B0-\uD7FF\u{16D67}\u{16D68}]/u;
+const NOT_PLAIN = /[\p{M}\p{Cn}\u1160-\u11FF\uD7B0-\uD7FF\u{16D67}\u{16D68}\u200C\u200D]/u;
 
 /** The sum of list-term counts at a table's prices. */
 function listGas(m: GasConstants, t: ListTerms | undefined): number {

@@ -69,7 +69,7 @@ const t = (): Tables => {
 };
 
 /** The canonical combining class at the pin; 0 for a starter and for every code point the pin doesn't assign. */
-function cccOf(c: number): number {
+export function cccOf(c: number): number {
   const { ccc } = t();
   let lo = 0;
   let hi = ccc.length / 3;

@@ -344,7 +344,7 @@ describe("the realm part of a route", () => {
 describe("@efs/sdk/links has no runtime dependencies", () => {
   // The ruled word fold's engine and data (names/word-fold.ts, generated/fold-data.ts) are never in it: inputs.ts reaches
   // them only by a dynamic import (WORD_FOLD_DATA.load), which this walk doesn't follow.
-  it("its runtime import graph is thirteen local files (string code, the generated constants, inputs and the pinned NFC tables) and nothing else", async () => {
+  it("its runtime import graph is fifteen local files (string code, the generated constants, inputs, the pinned NFC tables and the word rule's context tables) and nothing else", async () => {
     const { readFileSync } = await import("node:fs");
     const { dirname, join, relative } = await import("node:path");
     const src = join(import.meta.dirname, "../src");
@@ -369,6 +369,7 @@ describe("@efs/sdk/links has no runtime dependencies", () => {
       "generated/constants.ts",
       "generated/inputs.ts", // the build's provenance, and the fold data's loader once it is vendored (names/fold.ts)
       "generated/nfc.ts",
+      "generated/word-context.ts", // the word rule's context tables (data only; checkWord judges a joiner by them)
       "links/index.ts",
       "names/fold.ts",
       "names/links.ts",
@@ -376,6 +377,7 @@ describe("@efs/sdk/links has no runtime dependencies", () => {
       "names/nfc.ts",
       "names/segment.ts",
       "names/shape.ts",
+      "names/word-context.ts",
       "names/word.ts",
     ]);
   });

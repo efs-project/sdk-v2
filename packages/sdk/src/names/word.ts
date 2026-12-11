@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 // The chain's word grammar (topic-word/1, TopicProfile.wordRefusal), with no dependencies beyond the generated
-// constants: shared by the tag planners and reads (src/tags/topics.ts re-exports checkWord) and by the link grammar
+// constants, the NFC tables and the word rule's context tables (names/word-context.ts): shared by the tag planners and reads (src/tags/topics.ts re-exports checkWord) and by the link grammar
 // (src/names/links.ts, part of the startup router's import graph), so a link names only words the chain can hold.
 import { utf8Encode } from "../core/platform.js";
 import { TOPICS, WORD_REFUSED } from "../generated/constants.js";
 import { isNfcScalars } from "./nfc.js";
+import { type ContextScan, inContext, needsContext } from "./word-context.js";
 
 export type GrammarCheck =
   | { ok: true; bytes: Uint8Array }
@@ -21,6 +22,7 @@ const WORD_RULES: Readonly<Record<number, string>> = {
   7: "a refused character (one the fold changes, white space, a control, a format, invisible, private-use or noncharacter code point, or a symbol or punctuation mark outside the admitted ones)",
   9: "starts with '-'",
   14: "not its own NFC: marks out of canonical order, or a sequence that has a composed form",
+  15: "a joiner (U+200C, U+200D) or a flag's tag character out of context: U+200D between two pictographs, a joiner after a virama, U+200C between joining letters, tag characters only inside a flag",
 };
 
 /** The ASCII bytes a word may hold (TOPICS.wordAscii: a-z 0-9 - _ .), as a 128-entry table. */
@@ -87,38 +89,63 @@ const fail = (code: number): GrammarCheck => ({
 });
 
 /**
- * The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the raw-text release, contracts 06c8d97): 1–255
- * bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table; its own NFC; not
- * ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. It returns the chain's FIRST refusal:
- * the length (1); then, scanning from the first byte, the first of malformed UTF-8 (2), an ASCII byte outside the 39
- * (3) or a refused scalar (7); then a word that is not its own NFC (14); then a trailing '.' (4), a leading '-' (9), an
- * address (6).
+ * The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the emoji release, contracts cc2411b): 1–255 bytes
+ * of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table, except a joiner or a flag's
+ * tag character in context; its own NFC; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex
+ * digits. It returns the chain's FIRST refusal: the length (1); then ONE scan from the first scalar, the first that
+ * fails deciding: an ASCII byte outside the 39 (3), U+200C, U+200D or a flag's tag character out of context (15), any
+ * other refused scalar (7); a malformed byte is 2 after the codes of the scalars before it; then a word that is not its
+ * own NFC (14); then a trailing '.' (4), a leading '-' (9), an address (6).
+ *
+ * The context rule (contracts docs/design/emoji-ids.md §2; names/word-context.ts): U+200D between two pictographs (a
+ * skin tone or a flag's end tag may stand before it); U+200C or U+200D directly after a virama; U+200C between joining
+ * letters; a flag's tag characters only as U+1F3F4, 3 to 7 tag digits or small tag letters, U+E007F. Its look-ahead
+ * reads nothing at or past a malformed byte. U+FE0F and U+FE0E stay code 7.
  *
  * Code 14 is judged by the SDK's own NFC at the chain's pinned Unicode, 18.0.0 (src/names/nfc.ts, from the vendored
  * fold.json tables), never the engine's String.prototype.normalize: an engine at another Unicode would admit words the
  * chain refuses (Node 24, Unicode 17.0, admitted 15 of nfc.json's). A code point the pin doesn't assign is a starter
  * with no mapping, whatever the engine's Unicode.
+ *
+ * Contract-capable: this is TopicWordRule's twin (the same tables, the same order), synchronous and complete; it never
+ * needs the lazy fold data.
  */
 export function checkWord(word: string | Uint8Array): GrammarCheck {
   const b = typeof word === "string" ? utf8Encode(word) : word;
   if (b.length === 0 || b.length > TOPICS.wordMax) return fail(1);
+  // The scalars up to the first malformed byte (the context rule's look-ahead reads nothing at or past it).
   const cps: number[] = [];
-  let wide = false;
+  let malformed = false;
   for (let i = 0; i < b.length; ) {
     const c = b[i] as number;
     if (c < 0x80) {
-      if (!WORD_ASCII[c]) return fail(3);
       cps.push(c);
       i++;
       continue;
     }
     const s = scalarAt(b, i);
-    if (!s) return fail(2);
-    if (wordRefuses(s.cp)) return fail(7);
+    if (!s) {
+      malformed = true;
+      break;
+    }
     cps.push(s.cp);
-    wide = true;
     i += s.n;
   }
+  // One scan, front to back: the first scalar that fails decides the code.
+  const st: ContextScan = { flagEnd: -1 };
+  let wide = false;
+  for (let i = 0; i < cps.length; i++) {
+    const c = cps[i] as number;
+    if (c < 0x80) {
+      if (!WORD_ASCII[c]) return fail(3);
+      continue;
+    }
+    wide = true;
+    if (needsContext(c)) {
+      if (!inContext(cps, i, st)) return fail(15);
+    } else if (wordRefuses(c)) return fail(7);
+  }
+  if (malformed) return fail(2);
   // NFC at the chain's pinned Unicode (18.0.0), from the vendored tables: never the engine's normalize()
   if (wide && !isNfcScalars(cps)) return fail(14);
   if (b[b.length - 1] === 0x2e) return fail(4);

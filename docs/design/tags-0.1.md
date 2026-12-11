@@ -138,16 +138,31 @@
   1. the white-space step (Unicode `White_Space`): trimmed at both ends, and a run of white space with the underscores
      touching it becomes one underscore (`a_ b`, `a _b`, `a__ b`, `a b` and `a　b` all give `a_b`; `model__y`,
      `__init__` and `_tesla` keep theirs);
-  2. a character of rule 3 (`never`: controls, private use, surrogates, bidi controls, invisibles, tag characters)
-     that the fold would change refuses the word, never stripped: at 18.0.0 every bidi control, invisible and tag
-     character (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). The rest of rule 3, and every other
-     character the chain refuses, the fold leaves in place for `checkWord`;
-  3. toNFKC_Casefold: the per-code-point NFKC_CF mapping of the text as typed, then NFC (canonical decomposition,
-     ordering by combining class, composition; Hangul algorithmic), as the UCD defines it ("apply NFC after mapping
-     each character") and ICU computes it. The NFC is the SDK's one NFC engine, `src/names/nfc.ts` (the same that
-     judges the word grammar's code 14), never the engine's `String.prototype.normalize`. Joiners and variation
-     selectors are removed (`❤️` gives `❤`);
-  4. the white-space step again (`東京　都` gives `東京_都`; `ﷺ` gives `صلى_الله_عليه_وسلم`).
+  2. a flag in the word is kept whole: U+1F3F4, 3 to 7 tag digits or small tag letters, U+E007F (the emoji release,
+     contracts cc2411b; contracts `docs/design/emoji-ids.md` §3);
+  3. a character of rule 3 (`never`: controls, private use, surrogates, bidi controls, invisibles, tag characters)
+     outside a kept flag that the fold would change refuses the word, never stripped: at 18.0.0 every bidi control,
+     invisible and stray tag character (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). What a group
+     does (refuse, or remove) is read from the data, one place in the loader (`neverRule`, "NEVER GROUPS" in
+     `word-fold.ts`): the next contracts pin may say "remove" for a group and costs a lock bump and vectors. The rest
+     of rule 3, and every other character the chain refuses, the fold leaves in place for `checkWord`;
+  4. toNFKC_Casefold with the emoji release's exceptions: the per-code-point NFKC_CF mapping of the text as typed,
+     except that an emoji of `emojiKept` (31 at 18.0.0: `™` stays `™`, never `tm`), a joiner and a kept flag's tag
+     characters map to themselves; then NFC (canonical decomposition, ordering by combining class, composition; Hangul
+     algorithmic), as the UCD defines it ("apply NFC after mapping each character") and ICU computes it. The NFC is
+     the SDK's one NFC engine, `src/names/nfc.ts` (the same that judges the word grammar's code 14), never the
+     engine's `String.prototype.normalize`. Variation selectors are removed (`❤️` gives `❤`);
+  5. the joiners: each U+200D and U+200C is judged where it then stands by the chain's own context rule
+     (`src/names/word-context.ts`, which `checkWord` uses too): kept between two pictographs (`👩‍💻`, a family), after a
+     virama (`क्‍ष`), and U+200C between joining letters (`می‌خواهم`); removed elsewhere (`te‍sla` gives `tesla`), all
+     the failing ones of a pass together, then NFC and the judging again until none fails;
+  6. the white-space step again (`東京　都` gives `東京_都`; `ﷺ` gives `صلى_الله_عليه_وسلم`).
+
+  On a word `checkWord` admits, the fold is the identity (`test/word-identity.test.ts`: every admitted word of the
+  vendored `topics.json`, `emoji.json` and `nfc.json`, and 5,000 seeded random admitted words). The fold is TS-only:
+  the chain never folds, it only refuses a word that is not its own fold's image under its rules. It is held to the
+  contracts' reference fold (`tools/unicode/word-fold.mjs`) on every row of the vendored `test/vectors/emoji.json`
+  (`emoji-vectors.test.ts`: 5,571 folds, 107 refusals, the keycaps).
 
   For an all-ASCII word it is exactly the interim fold (A–Z to a–z, the same white-space step), so no ASCII word
   changed when it switched on.
@@ -206,18 +221,21 @@
       result names the id of a place given as words (`topicItems`, `topicItemsMerged`, `subFolders`, `propertyOf`,
       `propertiesAt`, `propertyAuthors`) can't, and throws the fault;
     - what the ruled fold changes for words typed today: capitals and compatibility forms fold (`École` → `école`,
-      `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a no-break or ideographic space is white space. Per the
-      data (af45da8 on, unchanged at 06c8d97), a joiner or variation selector is removed and a bidi control, invisible or tag character is
-      refused; that part is under review (whole emoji sequences, and a joiner where it shows in Persian and Indic
-      words), and is the data's to say: the engine holds no rule for any one code point (whatever `never` and the
-      mapping say), and the tests read those cases from the data (`emoji.test.ts`: rows "per the data at af45da8").
+      `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a no-break or ideographic space is white space. Since the
+      emoji release (contracts cc2411b), joined emoji, flags and joiners in Persian and Indic words are kept, a
+      variation selector is removed, a joiner out of context is removed, and a bidi control, invisible or stray tag
+      character is refused (`emoji.test.ts` writes each answer down and holds it to the release's `emoji.json`).
 
     It landed together with the chain's side, in the re-vendor of 06c8d97: the new Type ids and the chain's NFC check
     (code 14). The tests run the SDK with the fold on and off on the vendored `fold.json` and `nfc.json` (read from
     `protocol-inputs/contracts`, sha-pinned by `lock.json`, injected: `fold-switch.test.ts`, `fold-flipped.test.ts`;
     the copies from af45da8 under `packages/sdk/test/vectors/contracts-af45da8/` are gone), including NFC on all
-    33,791 words of `nfc.json`. Its data tables equal the 6adebf5 copy's, but for `notes` and `refusedText` (the
-    raw-text release refuses less text).
+    33,813 words of `nfc.json` (cc2411b). Its data tables equal the 6adebf5 copy's, but for `notes`, `sources`,
+    `refusedText` (the raw-text release refuses less text), `refusedWord` (the emoji release admits the 31 kept
+    emoji) and the emoji release's three keys (`extendedPictographic`, `joiningType`, `emojiKept`). The first two are
+    the word rule's context tables: codegen packs them into `src/generated/word-context.ts`, in the startup graph
+    beside the word table (4,024 bytes, 1,391 gzipped), checks them against the chain's own context table (its code
+    hash, `TOPIC_CONTEXT_TABLE`), and leaves them out of the fold's lazy chunk.
 - **The interim fold: the switch's off position, no longer in force** (`FOLD_RULE = "efs-sdk/fold/interim-ascii-1"`;
   PM default D15, 2026-11-26). It was the default fold step until the re-vendor of 06c8d97, and is what a bundle
   without the fold data would still get. As it was: A caller
@@ -264,9 +282,16 @@
   - of ASCII only `a–z`, `0–9`, `-`, `_` and `.` (code 3: capitals, space, controls and every other punctuation
     character, `~` anywhere included: so a word never needs escaping in a link and leaves every delimiter free;
     `c++`, `c#`, `don't`, `q&a` and `~tesla` are not words, `cpp`, `.net`, `sci-fi` and `model_3` are);
+  - a joiner or a flag's tag character only in context (code 15, the emoji release, contracts cc2411b; contracts
+    `docs/design/emoji-ids.md` §2): U+200D between two pictographs (a skin tone or a whole flag may stand before it),
+    U+200C or U+200D directly after a virama, U+200C between joining letters (`(L|D) T* ZWNJ T* (R|D)`), and the tag
+    characters U+E0030..E0039, U+E0061..E007A and U+E007F only as a flag (U+1F3F4, 3 to 7 of them, U+E007F). One scan
+    front to back: the first scalar that fails decides between 3, 15 and 7. Judged by the chain's own tables
+    (`src/generated/word-context.ts`), in the startup graph, so `checkWord` never needs the fold's data;
   - no refused character (code 7): from U+0080, a scalar of topics.json `refused.word` (Unicode 18.0.0, contracts
-    06c8d97; generated as `WORD_REFUSED`, cross-checked with fold.json `refusedWord`): every scalar NFKC_Casefold
-    changes, every control, format, invisible, private-use, surrogate and noncharacter code point, and every assigned
+    cc2411b; generated as `WORD_REFUSED`, cross-checked with fold.json `refusedWord`) other than a joiner or a flag's
+    tag character in context: every scalar NFKC_Casefold changes but the 31 kept emoji, every control, format,
+    invisible, private-use, surrogate and noncharacter code point (U+FE0F and U+FE0E among them), and every assigned
     code point that is not a letter, mark, number or emoji (93 listed ones apart). An unassigned code point is admitted
     (ruled 2026-12-10). So the words `École` and `straße` are refused (the fold changes `É` and `ß`); `école` is a
     word. Typed, they fold first (`École` → `école`, `Straße` → `strasse`), so a person never meets this refusal;
@@ -291,7 +316,8 @@
 | `/~efs/o/<folder>/<name>/…` | a path from a folder named by its id, the shared root included (see api-0.1) |
 
   Trailing slashes are ignored and empty segments are refused. A folded word must pass the chain's word grammar
-  (`checkWord`), so a link never names a word the chain can't hold (a bidi control, a joiner, a no-break space…):
+  (`checkWord`), so a link never names a word the chain can't hold (a bidi control, a joiner out of context, a
+  no-break space…):
   it is INVALID `bad-word` with `word`, `segment` and the chain's `code`. Every first segment starting with `~` is reserved for
   the system. The shared root has no named link of its own (no `~root`), and `~home` is never defined. No link addresses a named file through a topic until the owner settles whether a file's name is the last
   word of a path.

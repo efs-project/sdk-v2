@@ -21,8 +21,15 @@ import {
 import { checkWord } from "../src/tags/topics.ts";
 
 const read = (p: string) => readFileSync(join(import.meta.dirname, p), "utf8");
-const ICU = JSON.parse(read("vectors/fold-data-icu-18.0.0.json")) as FoldData;
-const CONTRACTS = JSON.parse(read("vectors/fold-data-contracts-6adebf5.json")) as FoldData;
+// Both derivations predate the emoji release (contracts cc2411b), which added emojiKept (the 31 emoji the fold maps to
+// themselves; their word table refuses them): none here, so each derivation is tested as it was derived. The release's
+// own file is tested in emoji-vectors.test.ts and fold-switch.test.ts.
+const KEPT = { emojiKept: [] };
+const ICU = { ...JSON.parse(read("vectors/fold-data-icu-18.0.0.json")), ...KEPT } as FoldData;
+const CONTRACTS = {
+  ...JSON.parse(read("vectors/fold-data-contracts-6adebf5.json")),
+  ...KEPT,
+} as FoldData;
 const DERIVATIONS: [string, FoldData][] = [
   ["the contracts' file (6adebf5)", CONTRACTS],
   ["the ICU 79.1 derivation", ICU],
@@ -118,8 +125,12 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
       ["model＿y", "model_y"], // a full-width low line folds to an underscore and stays
       // The white-space step runs before the fold: U+FF3F is not yet an underscore there, so it doesn't join the run.
       ["a＿ b", "a__b"],
-      ["क\u094D\u200Dष", "क\u094Dष"], // ZWJ: removed by the fold, not refused (the ruled answer)
-      ["می\u200Cخواهم", "میخواهم"], // ZWNJ: removed
+      // The emoji release (contracts cc2411b, emoji-ids.md §2.2): a joiner after a virama, and U+200C between two
+      // joining letters, are kept; elsewhere a joiner is removed (never refused).
+      ["क\u094D\u200Dष", "क\u094D\u200Dष"],
+      ["می\u200Cخواهم", "می\u200Cخواهم"],
+      ["te\u200Dsla", "tesla"],
+      ["te\u200Csla", "tesla"],
     ])("%j folds to %j", (typed, word) => {
       expect(fold(typed)).toBe(word);
     });
@@ -155,7 +166,9 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
       ["te\u00ADsla", "invisible"],
       ["te\u2060sla", "invisible"],
       ["\uFEFFtesla", "invisible"],
-      ["🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}", "tag-character"],
+      // A tag character outside a flag (emoji-ids.md §3.2): a flag of six tag characters and no end tag, and a capital.
+      ["🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}", "tag-character"],
+      ["🏴\u{E0067}\u{E0042}\u{E0073}\u{E007F}", "tag-character"],
     ])("%j is refused (%s), never stripped", (typed, rule) => {
       expect(ruled.foldWord(typed)).toEqual({ ok: false, rule });
     });
@@ -212,7 +225,8 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
         ["invisibles", "invisible"],
         ["tagCharacters", "tag-character"],
       ] as const)
-        for (const [lo, hi] of DATA.never[g]) for (let c = lo; c <= hi; c++) want.push([c, rule]);
+        for (const [lo, hi] of DATA.never[g] as [number, number][])
+          for (let c = lo; c <= hi; c++) want.push([c, rule]);
       expect(refused).toEqual(want.sort(([a], [b]) => a - b));
       expect(refused.length).toBe(118);
     });
@@ -276,8 +290,9 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
       "word-joiner": "invisible",
     };
     // Refused by the evaluation's own pre-fold check for unassigned code points. James ruled 2026-12-10: admit. The
-    // fold maps it to itself.
-    const UNASSIGNED = new Set(["unassigned"]);
+    // fold maps it to itself. And the joiners the emoji release keeps (contracts cc2411b, emoji-ids.md §2): the
+    // evaluation removed them; the fold now returns each of these as typed.
+    const UNASSIGNED = new Set(["unassigned", "persian-zwnj", "devanagari-zwj", "emoji-zwj"]);
     it.each(vectors)("$label", ({ label, input, B }) => {
       const f = ruled.foldWord(input);
       if (label in FOLD_REFUSES) {
@@ -298,8 +313,21 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
     const { vectors } = JSON.parse(read("../../../docs/design/word-characters/vectors.json")) as {
       vectors: { typed: string; folded: string; note: string }[];
     };
-    it.each(vectors)("$note", ({ typed, folded }) => {
+    // Superseded by the emoji release (contracts cc2411b, emoji-ids.md §2, §3): joiners in context and whole flags are
+    // kept, so each of these folds to itself.
+    const KEPT_AS_TYPED = new Set([
+      "Persian with ZWNJ (the fold removes it)",
+      "ZWJ sequence (the fold removes the joiners)",
+      "Scotland flag (tag characters: refused)",
+      "England flag (tag characters: refused)",
+      "Wales flag (tag characters: refused)",
+    ]);
+    it.each(vectors)("$note", ({ typed, folded, note }) => {
       const f = ruled.foldWord(typed);
+      if (KEPT_AS_TYPED.has(note)) {
+        expect(f).toEqual({ ok: true, word: typed });
+        return;
+      }
       if (!f.ok) {
         // A character the fold refuses (never stripped): the evaluation's own pre-fold refusals.
         expect(f.rule).toMatch(/^(bidi-control|invisible|tag-character)$/);
