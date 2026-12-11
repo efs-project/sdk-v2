@@ -82,6 +82,41 @@ function listedAt(
   );
 }
 
+/**
+ * @internal Does this entry match code `h` at address `a` on `chainId`: its code hash, and its chain and address
+ * where it names them (a TEST or CUSTOM entry with neither matches its code anywhere).
+ */
+function matches(g: KnownGate, chainId: number, a: Address, h: string): boolean {
+  return (
+    g.codehash === h &&
+    (g.chainId === null || g.chainId === chainId) &&
+    (g.address === null || g.address === a)
+  );
+}
+
+/**
+ * @internal The entry of the list the code at `address` on `chainId` is, matched as decideLabel matches it: the
+ * listed VERIFIED_HUMANS entry at that chain and address when the code is its own, else a TEST entry, else any entry
+ * the code matches. Undefined for no code, or code this SDK does not recognise. It says how to ask the gate (and,
+ * for a Biomapper gate, which log), never a label: the label needs every fact of R1.
+ */
+export function knownGateOf(
+  chainId: number,
+  address: Address,
+  codehash: Hex | null,
+  gates: readonly KnownGate[] = KNOWN_GATES,
+): KnownGate | undefined {
+  const h = codehash?.toLowerCase();
+  if (!h) return undefined;
+  const a = lower(address);
+  const listed = listedAt(chainId, a, gates);
+  if (listed && listed.codehash === h) return listed;
+  return (
+    gates.find((g) => g.label === "TEST" && matches(g, chainId, a, h)) ??
+    gates.find((g) => matches(g, chainId, a, h))
+  );
+}
+
 /** @internal The label from facts read at one block: R1 to R3 (R4 is the reader's). */
 export function decideLabel(f: LabelFacts, k: KnownLists = {}): GateLabel {
   const gates = k.gates ?? KNOWN_GATES;
@@ -121,10 +156,7 @@ export function decideLabel(f: LabelFacts, k: KnownLists = {}): GateLabel {
       };
     return { label: "CUSTOM", kind: listed.kind };
   }
-  const match = (g: KnownGate) =>
-    g.codehash === h &&
-    (g.chainId === null || g.chainId === f.chainId) &&
-    (g.address === null || g.address === a);
+  const match = (g: KnownGate) => matches(g, f.chainId, a, h);
   const test = gates.find((g) => g.label === "TEST" && match(g));
   if (test && counterCode) return { label: "TEST", kind: test.kind, name: test.name };
   const recognised = gates.find(match);
@@ -152,7 +184,8 @@ const failed = (out: RpcOutcome | undefined): Step<never> => ({
   retryElsewhere: true,
   reason: out && !out.ok ? out.reason : reason("RPC_UNAVAILABLE", "transient"),
 });
-function codeHash(out: RpcOutcome | undefined): Step<Hex | null> {
+/** @internal An eth_getCode reply as a code hash: null for no code there, or the step that moves the read on. */
+export function codeHash(out: RpcOutcome | undefined): Step<Hex | null> {
   if (!out?.ok) return failed(out);
   if (typeof out.result !== "string" || !/^0x([0-9a-fA-F]{2})*$/.test(out.result))
     return {
