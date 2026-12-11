@@ -966,7 +966,8 @@ async function listFolderTiers(
     kind: "efs.folderPage",
     status: "UNKNOWN",
     folder: dir,
-    reason: r,
+    // A call at a cursor's block that the node answers as pruned (the probe found it served): read again from the start.
+    reason: c ? staleIfPruned(r) : r,
     evidence,
   });
   if (c && (!sealed(efs, c) || !c.at)) return refused(cursorRefused(), NONE);

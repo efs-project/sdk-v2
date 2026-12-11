@@ -6,7 +6,7 @@
 //       never a mix of two states. A fresh read sees the write.
 //   (b) A dead block: when the node no longer serves the cursor's block (pruned: "missing trie node"), the next page is
 //       UNKNOWN BASIS_STALE, "read again from the start", whether the first probe finds it gone or a later call does.
-//       openFile (a FileRef) and fileVersions' decision, paged the same way, too.
+//       openFile (a FileRef), fileVersions' decision and listFolder, paged the same way, too.
 // The node's error is injected at the transport, as the other paging tests do. Accounts 985 to 987 of anvil's public
 // development mnemonic (used by no other test file); every name is run-unique.
 import { readFileSync } from "node:fs";
@@ -20,7 +20,13 @@ import type { FileRef } from "../../src/files/bytes.ts";
 import { openFile } from "../../src/files/bytes.ts";
 import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { EveryoneCursor } from "../../src/files/everyone.ts";
-import { type FolderRef, openPath, resolvePath } from "../../src/files/folders.ts";
+import {
+  type FolderCursor,
+  type FolderRef,
+  listFolder,
+  openPath,
+  resolvePath,
+} from "../../src/files/folders.ts";
 import { readText } from "../../src/files/read.ts";
 import { fileVersions } from "../../src/files/versions.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
@@ -187,15 +193,31 @@ describe("a paged path read through everyone", () => {
       const next = d?.kind === "unknown" ? (d.reason as { next?: EveryoneCursor }).next : nextOf(r);
       return { r, next };
     },
+    listFolder: async (client: typeof efs, budget: number, cursor?: EveryoneCursor) => {
+      const r = await listFolder(client, P, {
+        lens: L,
+        budget,
+        limit: 1,
+        ...(cursor ? { cursor: cursor as unknown as FolderCursor } : {}),
+      });
+      const next = (r.status === "PRESENT" ? r.next : nextOf(r)) as unknown as
+        | EveryoneCursor
+        | undefined;
+      return { r, next };
+    },
   };
 
   for (const [name, read] of Object.entries(fileReads))
-    it(`(b) a dead block met mid-read by ${name} (a FileRef, paged): BASIS_STALE, read again from the start`, async () => {
+    it(`(b) a dead block met mid-read by ${name} (paged): BASIS_STALE, read again from the start`, async () => {
       const state: { pruned?: string | undefined; probeServed: boolean } = { probeServed: true };
       const client = pruningClient(state);
       const first = await read(client, 1);
       expect(first.next, `${name}: a budget of 1 pages it`).toBeDefined();
-      state.pruned = first.next?.basis.blockHash;
+      const at = first.next as unknown as {
+        basis?: { blockHash: string };
+        at?: { blockHash: string };
+      };
+      state.pruned = (at.basis ?? at.at)?.blockHash;
       await rpc("evm_mine"); // the cursor's block is an old one now
       const { r } = (await read(client, 1, first.next)) as {
         r: { status: string; reason?: { code: string; detail?: string } };
