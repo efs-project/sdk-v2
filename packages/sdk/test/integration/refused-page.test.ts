@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { decodeFunctionData, decodeFunctionResult, encodeFunctionData, type Hex } from "viem";
 import { describe, expect, inject, it } from "vitest";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import { topicEveryoneReaderAbi, topicMineReaderAbi } from "../../src/generated/abis.ts";
 import { chainStatus } from "../../src/protocol/status.ts";
 import { topicItems } from "../../src/tags/index.ts";
@@ -68,7 +68,8 @@ describe("a refused topic page carries no counts, and reads as a refusal", () =>
       const abi = view === "mine" ? topicMineReaderAbi : topicEveryoneReaderAbi;
       const w = rewriting(reader, abi);
       const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: w.fetch });
-      const page = await topicItems(efs, ["docs"], { view });
+      // Mine is the default Lens alone; everyone is the token alone (its one tier: the everyone reader).
+      const page = await topicItems(efs, ["docs"], view === "mine" ? {} : { lens: [EVERYONE] });
       // The SDK: a refusal (never PRESENT), and no counts at all.
       expect(page).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE" } });
       expect(page).not.toHaveProperty("counts");

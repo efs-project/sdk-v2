@@ -9,7 +9,7 @@ import { decodeFunctionResult, encodeFunctionResult } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { FolderRef, HomeRef } from "../../src/files/folders.ts";
@@ -136,7 +136,7 @@ beforeAll(async () => {
 
 describe("topic row kinds (fixture)", () => {
   it("every row says what it is: a created subject, a folder, a revision, a topic, an address, another record with its Type", async () => {
-    const page = await topicItems(efs, ["kinds"], { view: "mine", lens });
+    const page = await topicItems(efs, ["kinds"], { lens });
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.finished).toBe(true);
     expect(kindsOf(page.rows)).toEqual({
@@ -154,8 +154,9 @@ describe("topic row kinds (fixture)", () => {
   });
 
   it("the exact tier: a subject whose creator's HEAD names a Files revision is a file, one with none is other", async () => {
-    for (const view of ["mine", "everyone", "raw"] as const) {
-      const page = await topicItems(efs, ["kinds"], { view, lens, kindsExact: true });
+    // The Lens's rows, everyone's alone (one tier), and Raw.
+    for (const o of [{ lens }, { lens: [EVERYONE] as const }, { view: "raw" as const, lens }]) {
+      const page = await topicItems(efs, ["kinds"], { ...o, kindsExact: true });
       if (page.status !== "PRESENT") throw new Error(page.status);
       const k = kindsOf(page.rows);
       expect(k[file]).toEqual(["file", null]);
@@ -167,10 +168,9 @@ describe("topic row kinds (fixture)", () => {
 
   it("kinds: ['file'] lists only files (the exact tier on), counts the rest, and a short page is never the end", async () => {
     const { pages, rows } = await all(
-      () => topicItems(efs, ["kinds"], { view: "mine", lens, kinds: ["file"], entries: 2 }),
+      () => topicItems(efs, ["kinds"], { lens, kinds: ["file"], entries: 2 }),
       (next) =>
         topicItems(efs, ["kinds"], {
-          view: "mine",
           lens,
           kinds: ["file"],
           entries: 2,
@@ -189,7 +189,6 @@ describe("topic row kinds (fixture)", () => {
 
   it("kinds fills the page from further calls: rows wanted count only rows the filter keeps", async () => {
     const page = await topicItems(efs, ["kinds"], {
-      view: "mine",
       lens,
       kinds: ["folder", "address"],
       rows: 2,
@@ -218,7 +217,6 @@ describe("topic row kinds (fixture)", () => {
       }),
     );
     const opts = {
-      view: "mine" as const,
       lens,
       below: true,
       kinds: ["folder" as const],
@@ -236,7 +234,7 @@ describe("topic row kinds (fixture)", () => {
   });
 
   it("one vocabulary with folder listings: a folder-only kind (invalid) is accepted and matches nothing here", async () => {
-    const page = await topicItems(efs, ["kinds"], { view: "mine", lens, kinds: ["invalid"] });
+    const page = await topicItems(efs, ["kinds"], { lens, kinds: ["invalid"] });
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.rows).toEqual([]);
     expect(page.counts.filtered).toBe(8);
@@ -244,11 +242,10 @@ describe("topic row kinds (fixture)", () => {
   });
 
   it("a filter is part of the listing: a cursor from another filter is MISUSE, and so is a kind that is not one", async () => {
-    const first = await topicItems(efs, ["kinds"], { view: "mine", lens, entries: 1 });
+    const first = await topicItems(efs, ["kinds"], { lens, entries: 1 });
     if (first.status !== "PRESENT" || !first.next) throw new Error("expected a cursor");
     await expect(
       topicItems(efs, ["kinds"], {
-        view: "mine",
         lens,
         entries: 1,
         kinds: ["file"],
@@ -256,14 +253,14 @@ describe("topic row kinds (fixture)", () => {
       }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(
-      topicItems(efs, ["kinds"], { view: "mine", lens, kinds: ["files" as never] }),
+      topicItems(efs, ["kinds"], { lens, kinds: ["files" as never] }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     // "subject" means "not refined": it can't be asked for with the exact tier on.
     await expect(
-      topicItems(efs, ["kinds"], { view: "mine", lens, kinds: ["subject"], kindsExact: true }),
+      topicItems(efs, ["kinds"], { lens, kinds: ["subject"], kindsExact: true }),
     ).rejects.toMatchObject({ code: "MISUSE" });
     await expect(
-      topicItems(efs, ["kinds"], { view: "mine", lens, kinds: ["subject", "file"] }),
+      topicItems(efs, ["kinds"], { lens, kinds: ["subject", "file"] }),
     ).rejects.toMatchObject({ code: "MISUSE" });
   });
 
@@ -278,7 +275,7 @@ describe("topic row kinds (fixture)", () => {
         deployment,
         fetch: tampered({ [sel(abi, fn)]: () => fail }),
       });
-      expect(await topicItems(lying, ["kinds"], { view: "mine", lens })).toMatchObject({
+      expect(await topicItems(lying, ["kinds"], { lens })).toMatchObject({
         status: "UNKNOWN",
       });
     }
@@ -302,7 +299,7 @@ describe("topic row kinds (fixture)", () => {
         },
       }),
     });
-    expect(await topicItems(noStatus, ["kinds"], { view: "mine", lens })).toMatchObject({
+    expect(await topicItems(noStatus, ["kinds"], { lens })).toMatchObject({
       status: "UNKNOWN",
     });
     // The exact tier's own reads: the creator's HEAD (LensReader.resolve) failing is UNKNOWN too.
@@ -311,12 +308,12 @@ describe("topic row kinds (fixture)", () => {
       deployment,
       fetch: tampered({ [sel(lensReaderAbi, "resolve")]: () => fail }),
     });
-    expect(await topicItems(noHead, ["kinds"], { view: "mine", lens })).toMatchObject({
+    expect(await topicItems(noHead, ["kinds"], { lens })).toMatchObject({
       status: "PRESENT",
     });
-    expect(
-      await topicItems(noHead, ["kinds"], { view: "mine", lens, kindsExact: true }),
-    ).toMatchObject({ status: "UNKNOWN" });
+    expect(await topicItems(noHead, ["kinds"], { lens, kindsExact: true })).toMatchObject({
+      status: "UNKNOWN",
+    });
   });
   it("the exact tier reads the record a HEAD names: a HEAD on a folder record is other, on no record UNKNOWN", async () => {
     const headOn = (target: Hex) =>
@@ -339,7 +336,6 @@ describe("topic row kinds (fixture)", () => {
         }),
       });
     const onFolder = await topicItems(headOn(folder), ["kinds"], {
-      view: "mine",
       lens,
       kindsExact: true,
     });
@@ -347,7 +343,6 @@ describe("topic row kinds (fixture)", () => {
     expect(kindsOf(onFolder.rows)[file]).toEqual(["other", null]);
     expect(
       await topicItems(headOn(`0x${"77".repeat(32)}`), ["kinds"], {
-        view: "mine",
         lens,
         kindsExact: true,
       }),
@@ -355,7 +350,7 @@ describe("topic row kinds (fixture)", () => {
   });
 
   it("without a filter, `rows` still bounds the page: kinds are read once, for the rows it returns", async () => {
-    const page = await topicItems(efs, ["kinds"], { view: "mine", lens, rows: 2 });
+    const page = await topicItems(efs, ["kinds"], { lens, rows: 2 });
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.rows.length).toBe(2);
     expect(page.finished).toBe(false);

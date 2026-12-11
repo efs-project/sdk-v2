@@ -12,7 +12,7 @@
 > - `planTag` / `planDeny` / `planUntag`: registration strictly before the tag (pages, then path records, root first;
 >   earlier parts for a deep new path), the 16-bit number, lone negatives, number changes and restores, address
 >   targets. Each statement is priced by its tag row and the per-level terms, by the planning rule;
-> - `topicItems` (Mine, Everyone, Raw; exact or roll-up): who decided each row (`decider`: a Lens author or the
+> - `topicItems` (a Lens, a Lens ending with `EVERYONE`, Raw; exact or roll-up): who decided each row (`decider`: a Lens author or the
 >   public tier); the scan status, where only EXHAUSTED ends a listing and every other page carries a cursor; two
 >   limits per page (rows wanted, entries read); repeats removed by thing across calls and pages (`dedup`); per-call
 >   bounds from the gas model's `reads` section;
@@ -84,10 +84,10 @@
 > - `topicBroader(topic, { lens })`: one hop each way over "broader" statements, the topics it is under (`broader`)
 >   and the topics under it (`narrower`), found from both sides and each decided by the Lens law at its position, with
 >   `said`, `limited` and `complete` as above;
-> - `lensTagsOf(thing, { view, lens, rows, entries, cursor })`: a thing's tags as a Lens sees them, applied by the SDK
+> - `lensTagsOf(thing, { lens, rows, entries, budget, cursor })`: a thing's tags as a Lens sees them, applied by the SDK
 >   over the chain's `about` list (which reads no Lens), per (place, thing): the first Lens author with a stance decides
->   (a yes: the Lens tier with their number; "not this": hidden, counted); with none, Everyone shows the public tier
->   when someone says yes, and Mine nothing. topicItems' page laws: two limits, only EXHAUSTED ends, repeats removed by
+>   (a yes: the Lens tier with their number; "not this": hidden, counted); with none, a Lens ending with `EVERYONE`
+>   shows it in the everyone tier when someone says yes, and a Lens without the token nothing. topicItems' page laws: two limits, only EXHAUSTED ends, repeats removed by
 >   place across pages; each place checked to name the thing, each head reply checked against the Lens law, and a
 >   deciding yes checked to name the thing. `tagsOf` stays the unfiltered list;
 > - `tagAt(place, thing, { lens })`: one (place, thing) under a Lens ("is this nsfw under my Lens?"): every Lens
@@ -103,8 +103,8 @@
 > - save effects for every tag planner: `tags.tag` / `tags.deny` (topic, number, targets), `tags.untag`,
 >   `tags.label`, `tags.same`, `tags.broader`, with registration-only parts folded into their save's kind
 >   (`tags.register` when a save is nothing else), on the record and through resume;
-> - `topicItemsMerged(topic, { view, lens, synonyms })` (section 5.3): a topic's items with its Lens's synonyms, a
->   separate read so topicItems' paging is untouched. Mine or Everyone only (Raw has no Lens, so MISUSE), and a home
+> - `topicItemsMerged(topic, { lens, synonyms })` (section 5.3): a topic's items with its Lens's synonyms, a
+>   separate read so topicItems' paging is untouched. No Raw (it has no Lens, so MISUSE), and a home
 >   has none (MISUSE). Each row names the list it came from (`via`: self, same or swap, with its hops);
 >
 >
@@ -388,18 +388,28 @@ type TagTarget =
     you filed it below.
   - A denial does not travel down to child topics, and a stranger's negative number never hides anything from anyone
     else.
-- **Mine:** that walk over the Lens alone.
-- **Everyone:** the same walk with "public" at the end. When nobody in the Lens has a stance, the row shows if anyone
-  says yes. So everything Mine shows, Everyone shows too.
-- **Raw:** no rule, nothing hidden.
-- **The everyone token** (James 2026-12-03; S1 and PM rulings 1 and 2, 2026-12-11; api-0.1 "Everyone in a Lens"). A
+- **A Lens of authors** (what was Mine): that walk over the Lens alone.
+- **A Lens ending with `EVERYONE`** (what was Everyone; S2, PM 2026-12-11): the same walk with "public" at the end, read
+  in two tiers: the listed authors' rows first, then the rows no listed author has a stance on and someone says yes
+  to. So everything the Lens alone shows comes first, and everything else Everyone showed follows.
+- **Raw:** no rule, nothing hidden. The only `view` left: `view: "raw"`.
+- **The everyone token** (James 2026-12-03; S1, S2 and the PM's rulings, 2026-12-11; api-0.1 "Everyone in a Lens"). A
   Lens may end with `EVERYONE`: "the Lens's authors, then anyone". An empty list is no one, never everyone: only the
-  token is. From S2 the token decides what `view` decides today (Everyone is the Lens with the token; Mine is the Lens
-  without it; Raw stays). Until S2, `topicItems` (Everyone and Mine), `textsAt`, `topicItemsMerged`, `tagAt` and
-  `lensTagsOf` answer a Lens with the token UNKNOWN `EVERYONE_NOT_YET` before any request; Raw reads no Lens, so it
-  reads with the token as without it; a Lens without the token reads exactly as before. `fromEveryone: true` marks a
-  row by an author who is not one of the Lens's listed authors, token or no token: today the Everyone view's public
-  tier (`decider` `public`) and `textsAt` rows by an author outside the Lens.
+  token is. From S2 the token decides what `view` decided: `topicItems`, `textsAt`, `topicItemsMerged`, `lensTagsOf`
+  and `tagAt` take no Mine or Everyone view (MISUSE naming the token); Raw stays and reads no Lens, so the token
+  changes nothing there. `fromEveryone: true` marks a row by an author who is not one of the Lens's listed authors.
+  - **Two tiers, listed authors first.** The Lens tier is the Mine readers' (TopicMineReader; for `lensTagsOf` the
+    `about` list with the Lens's heads), unchanged. The everyone tier reads the everyone reader with the listed authors
+    as its lens (an empty lens for `[EVERYONE]` alone) and keeps the rows no listed author decides (`decider`
+    `public`); a listed author's "not this" hides a row there too, because the reader walks the listed authors first
+    at every row (policy 1). Rows a listed author decides are left out of the everyone tier (`counts.givenByLens`):
+    the Lens tier gave them. One de-duplication set spans both tiers. A page never spans tiers: the Lens tier's last
+    page carries `next` (`tier: "everyone"`) and `finished: false`; the everyone tier reads its lists from their start.
+  - **The merged view** takes its synonyms from the listed authors only, in both tiers; `[EVERYONE]` alone merges
+    nothing (its one list is the topic). **tagAt**: the listed authors' stances first; with none, the position's exact
+    counts (`authorCount`, same batch and block) answer, and it applies when someone says yes (`everyone`,
+    `fromEveryone`). **textsAt**: the everyone tier's rows are every yes by an author outside the listed authors, to
+    any text no listed author's "not this" hides (a stranger's yes to a text the Lens tier showed is a row of its own).
   - **The token is skipped** where everyone doesn't apply, so a person keeps one list: labels and names (5.5),
     properties (5.10), the `hidden` group of `subFolders` alone, every planner, and joins: `topicSynonyms` and
     `topicBroader` read the Lens's listed authors only, because joins never come from strangers, by rule (that the
@@ -407,13 +417,20 @@ type TagTarget =
     as if no listed author said anything, with no request and reason `NO_LISTED_AUTHORS`; a planner refuses it.
     `positionsAt` (5.7) is a generic read of LensReader.list, which takes authors only: UNKNOWN `UNSUPPORTED_PROFILE`
     "never".
-  - **On chain:** `TopicEveryoneReader.everyone` takes an empty lens; TopicMineReader and LensReader refuse one. The SDK
-    sends the Lens's authors to the Lens readers and the token to the all-authors reader (`splitLens`). A cursor
-    built from a Lens includes the token, so a Lens with and without it never share one.
-  - **Paging:** the everyone lists can't be read whole within a fixed bound; the reads take `{ budget?, cursor? }` and
-    answer UNKNOWN `UNFINISHED` with `next` when they stop before the end (S2 adopts it here).
-  - **S2: a link keeps the Everyone view.** Proposal, not built: a link's suggested view may end with the token, and the
-    reader accepts it as any suggested view (`acceptSuggestedLens`); `suggestLens` refuses the token until then.
+  - **On chain:** `TopicEveryoneReader.everyone` takes an empty lens; TopicMineReader and LensReader refuse one. A
+    contract can make each tier's read itself (mine, then everyone keeping the `NO_DECIDER` rows, and authorCount for
+    tagAt); the tier split, the cross-page de-duplication and the synonym merge are TypeScript. A cursor built from a
+    Lens includes the token, so a Lens with and without it never share one.
+  - **Paging under the token:** `budget` (the most reads one call makes, each eth_call counted, checked before
+    each step; at least one step a call; ignored without the token) and `cursor`. Every page reads at the first
+    page's block (the cursor's `basis`; a block no longer canonical or served is `BASIS_STALE`, read again from the
+    start). Every cursor is sealed (files/cursor-seal.ts): changed, or another client's, it is `CURSOR_REFUSED`
+    before any request. An everyone-tier page that found no row is UNKNOWN `UNFINISHED` with `next`: the everyone lists are
+    append-only and anyone can pad them, so such a page is ordinary; read on. `entries` stays (list entries a page
+    reads, every tier). api-0.1 "Everyone in a Lens", S2, has the whole rule.
+  - **A link keeps the Everyone view.** A link's suggested view may end with the token (`@0x…,everyone`;
+    `SuggestedLens.lens.everyone`), and the reader accepts it as any suggested view (`acceptSuggestedLens`): never
+    read through without the reader's accept.
 - **Every public row says who decided it** (`decider`): the Lens author and their number, or nobody in the Lens,
   which is the public tier. The client labels public-tier rows one by one and holds back media from that tier.
 - **A stranger's "not this" can neither hide a row nor add one** (tag spec 3.2; planning 1b9a059, c0cc5a5).
@@ -431,7 +448,7 @@ type TagTarget =
 ### 5.2 Reads
 
 ```ts
-topicItems(efs, topic, { view, lens?, rollup?, synonyms?, cursor?, limit? }) // a page of things in a topic
+topicItems(efs, topic, { view?: "raw", lens?, below?, rows?, entries?, budget?, cursor? }) // a page of things in a topic
 tagsOf(efs, thing, { view, lens? })        // the topics a thing is tagged with, and each author's stance
 topicChildren(efs, topic, { lens?, showAll?, cursor?, limit? })
 wordPage(efs, word, { lens? })             // every place the word is used, grouped by place

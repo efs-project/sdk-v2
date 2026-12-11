@@ -21,7 +21,7 @@ import { createPublicClient, http, keccak256, toBytes } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal, type SequencePartInput } from "../../src/actions/index.ts";
-import { createEfs, type Lens } from "../../src/client.ts";
+import { createEfs, EVERYONE, type Lens } from "../../src/client.ts";
 import {
   type Address,
   type Hex,
@@ -794,7 +794,7 @@ describe("listing ids round-trip (fixture)", () => {
         role: thing,
       });
       expect(await oracle.head(pW, position)).toMatchObject({ state: "BOUND", target: thing });
-      const mine = present(await lensTagsOf(efs, thing, { view: "mine", lens: lensW }));
+      const mine = present(await lensTagsOf(efs, thing, { lens: lensW }));
       expect(mine.thing).toBe(lower(thing));
       expect(mine.rows).toHaveLength(1);
       const row = mine.rows[0];
@@ -826,8 +826,15 @@ describe("listing ids round-trip (fixture)", () => {
       { thing: sub.directory, kind: "folder", typeId: typeOf("files-directory/1") },
       { thing: a.revision, kind: "revision", typeId: typeOf("files-root/1") },
     ];
-    for (const view of ["mine", "everyone", "raw"] as const) {
-      const page = present(await topicItems(efs, words, { view, lens: lensW }));
+    // The Lens's own rows, everyone's alone (one tier), and Raw.
+    for (const view of ["lens", "everyone", "raw"] as const) {
+      const o =
+        view === "lens"
+          ? { lens: lensW }
+          : view === "everyone"
+            ? { lens: [EVERYONE] as const }
+            : { view: "raw" as const, lens: lensW };
+      const page = present(await topicItems(efs, words, o));
       expect(page.place).toBe(place);
       expect(page.finished).toBe(true);
       const rows = [...page.rows].sort(
@@ -843,15 +850,15 @@ describe("listing ids round-trip (fixture)", () => {
       ).toEqual(want);
       for (const r of rows) {
         expect(r).toMatchObject({ topic: place, position: tagPosition(place, r.thing) });
-        if (view !== "raw")
+        if (view === "lens")
           expect(r).toMatchObject({ number: 7, decider: { kind: "lens", author: pW, number: 7 } });
+        if (view === "everyone")
+          expect(r).toMatchObject({ fromEveryone: true, decider: { kind: "public" } });
         expect(await oracle.bindingPosition(r.entry)).toBe(r.position);
       }
     }
     // the exact tier says the subject is a file
-    const exact = present(
-      await topicItems(efs, words, { view: "mine", lens: lensW, kindsExact: true }),
-    );
+    const exact = present(await topicItems(efs, words, { lens: lensW, kindsExact: true }));
     expect(exact.rows.find((r) => r.thing === a.file.subject)?.kind).toBe("file");
     // each thing reads back through the call for its kind, as that kind
     const asFile = present(
@@ -869,7 +876,7 @@ describe("listing ids round-trip (fixture)", () => {
     expect((await openObject(efs, sub.directory)).status).toBe("FOLDER");
     expect((await openObject(efs, a.revision)).status).toBe("RECORD");
     // the merged view: the same things, from the topic's own list
-    const merged = present(await topicItemsMerged(efs, words, { view: "mine", lens: lensW }));
+    const merged = present(await topicItemsMerged(efs, words, { lens: lensW }));
     expect(new Set(merged.rows.map((r) => r.thing))).toEqual(new Set(want.map((x) => x.thing)));
     for (const r of merged.rows) {
       expect(r).toMatchObject({

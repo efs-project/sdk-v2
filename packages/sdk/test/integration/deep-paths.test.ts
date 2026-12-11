@@ -127,11 +127,10 @@ describe("a 100-word path", () => {
       wa,
       planTag(efs, wa, { topic: DEEP, targets: [{ kind: "file", subject: file } as never] }),
     );
-    const items = await topicItems(efs, DEEP, { view: "mine", lens: { principals: [A] } });
+    const items = await topicItems(efs, DEEP, { lens: { principals: [A] } });
     expect(items.status === "PRESENT" && items.rows.map((r) => r.thing)).toEqual([file]);
     // The roll-up from the top word walks each row's topic up all 99 levels to prove it lies below.
     const rolled = await topicItems(efs, ["dp-0"], {
-      view: "mine",
       below: true,
       lens: { principals: [A] },
     });

@@ -22,7 +22,8 @@
 // `reserved-kind` whatever follows, so an app's router takes those routes first.
 //
 // The Lens is the leading `@<p>,<p>…` segment (shape.ts), order is precedence (the first principal with the thing
-// supplies it). v1's `?lenses=` (ADR-0031) and the older `?lens=` read the same; `link` and `canonical` write `@`.
+// supplies it). It may end with `everyone` (the everyone token, last, once: "then anyone"; S2, PM 2026-12-11), so a
+// link keeps an Everyone view; `@everyone` alone is everyone's view. v1's `?lenses=` (ADR-0031) and the older `?lens=` read the same; `link` and `canonical` write `@`.
 // A leading "/" and one
 // trailing "/" are ignored; an empty segment is refused. Segments are split first and decoded once each
 // (percent-decoding before folding), so an escaped `%2F` is never a separator. Topic and home segments are written
@@ -50,11 +51,12 @@ import { checkWord } from "./word.js";
  * never the reader's own Lens. It is not a Lens, so no read takes it as `{ lens }`: a client shows it as the
  * sender's view, and only when the reader chooses "use the sender's view" passes `acceptSuggestedLens(suggested)` to
  * its reads. Never save it as the reader's lens. `sender` holds its principals in the sender's order (precedence),
- * each once.
+ * each once. `everyone: true`: the sender's view ends with the everyone token (S2), so accepting it reads strangers'
+ * data after the sender's authors; a client says so in its preview. `sender` may then be empty (`@everyone`).
  */
 export interface SuggestedLens {
   readonly from: "link";
-  readonly lens: { readonly sender: readonly PrincipalId[] };
+  readonly lens: { readonly sender: readonly PrincipalId[]; readonly everyone?: true };
 }
 /** An object by subject id. Files open from it today; folders will reuse the same form. */
 export interface ObjectLink {
@@ -442,50 +444,68 @@ function wireNames(names: readonly string[], what: "home" | "path"): string[] {
 /** The link kinds that carry a suggested view. */
 const LENS_KINDS: ReadonlySet<string> = new Set(["object", "path", "topic", "home", "place"]);
 
-/** A suggestion's principals, checked: 1 to 64 principal ids, each once. MISUSE (naming `what`) otherwise. */
-function checkSender(ps: unknown, what: string): readonly PrincipalId[] {
+/**
+ * A suggestion's principals, checked: 1 to 64 principal ids, each once (0 to 64 when the view ends with everyone).
+ * MISUSE (naming `what`) otherwise.
+ */
+function checkSender(ps: unknown, what: string, everyone = false): readonly PrincipalId[] {
   if (
     !Array.isArray(ps) ||
-    ps.length === 0 ||
+    (ps.length === 0 && !everyone) ||
     ps.length > MAX_LINK_LENS ||
     ps.some((p) => typeof p !== "string" || !ID.test(p))
   )
-    throw misuse(`${what}: a Lens holds 1 to ${MAX_LINK_LENS} principal ids (0x + 64 hex)`);
+    throw misuse(
+      `${what}: a Lens holds 1 to ${MAX_LINK_LENS} principal ids (0x + 64 hex), then optionally everyone, last`,
+    );
   if (new Set(ps.map((p: string) => p.toLowerCase())).size !== ps.length)
     throw misuse(`${what}: a Lens names each principal once`);
   return ps as readonly PrincipalId[];
 }
-/** A SuggestedLens's principals, checked. MISUSE for anything that is not one. */
-function senderOf(s: unknown, what: string): readonly PrincipalId[] {
-  const o = (s ?? {}) as { from?: unknown; lens?: { sender?: unknown } };
+// EVERYONE, spelled here: this module imports nothing at run time from the client (its import graph is checked).
+const EVERYONE_TOKEN: Everyone = "everyone";
+
+/** A SuggestedLens's principals and token, checked. MISUSE for anything that is not one. */
+function senderOf(s: unknown, what: string): { sender: readonly PrincipalId[]; everyone: boolean } {
+  const o = (s ?? {}) as { from?: unknown; lens?: { sender?: unknown; everyone?: unknown } };
   if (s === null || typeof s !== "object" || o.from !== "link" || typeof o.lens !== "object")
     throw misuse(`${what}: a suggested view is { from: "link", lens: { sender } } (suggestLens)`);
-  return checkSender(o.lens?.sender, what);
+  const everyone = o.lens?.everyone;
+  if (everyone !== undefined && everyone !== true)
+    throw misuse(`${what}: a suggested view's everyone is true or absent`);
+  return {
+    sender: checkSender(o.lens?.sender, what, everyone === true),
+    everyone: everyone === true,
+  };
 }
 
 /**
  * A writer's Lens as the suggestion a link carries (`link({ …, suggested: suggestLens(lens) })`). MISUSE unless it
- * holds 1 to 64 principal ids, each once.
+ * holds 1 to 64 principal ids, each once, optionally then the everyone token, last (S2, PM 2026-12-11: a link keeps an
+ * Everyone view; `[EVERYONE]` alone is everyone's view). The token anywhere else, or twice, is MISUSE.
  */
 export function suggestLens(lens: Lens): SuggestedLens {
   const ps = (lens as { principals?: unknown } | null)?.principals;
-  // EVERYONE, spelled here: this module imports nothing at run time from the client (its import graph is checked).
-  const everyone: Everyone = "everyone";
-  if (Array.isArray(ps) && ps.includes(everyone))
-    throw misuse(
-      "suggestLens: a link's suggested view never reads through everyone: it names the sender's authors only",
-    );
-  return { from: "link", lens: { sender: [...checkSender(ps, "suggestLens")] } };
+  if (!Array.isArray(ps))
+    return { from: "link", lens: { sender: [...checkSender(ps, "suggestLens")] } };
+  const at = ps.indexOf(EVERYONE_TOKEN);
+  if (at >= 0 && at !== ps.length - 1)
+    throw misuse("suggestLens: everyone is only ever the last entry, once");
+  const everyone = at >= 0;
+  const sender = [...checkSender(everyone ? ps.slice(0, -1) : ps, "suggestLens", everyone)];
+  return { from: "link", lens: everyone ? { sender, everyone: true } : { sender } };
 }
 
 /**
- * The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, for a read's
- * `{ lens }`. Call it only on the reader's choice ("use the sender's view"); never save the result as the reader's
- * own lens. MISUSE for anything but a SuggestedLens. The Lens it returns is marked: applyViewSources refuses it, as it
- * is the sender's view and never the reader's explicit Lens (PM 2026-12-08).
+ * The reader accepts the sender's view: the suggestion's principals as a Lens, in the sender's order, then the
+ * everyone token when the suggestion ends with it, for a read's `{ lens }`. Call it only on the reader's choice ("use
+ * the sender's view"): a link never moves a reader into strangers' data without it. Never save the result as the
+ * reader's own lens. MISUSE for anything but a SuggestedLens. The Lens it returns is marked: applyViewSources refuses
+ * it, as it is the sender's view and never the reader's explicit Lens (PM 2026-12-08).
  */
 export function acceptSuggestedLens(suggested: SuggestedLens): Lens {
-  const lens = { principals: [...senderOf(suggested, "acceptSuggestedLens")] };
+  const { sender, everyone } = senderOf(suggested, "acceptSuggestedLens");
+  const lens = { principals: everyone ? [...sender, EVERYONE_TOKEN] : [...sender] };
   acceptedSuggestions.add(lens);
   return lens;
 }
@@ -499,7 +519,8 @@ export const isAcceptedSuggestion = (x: unknown): boolean =>
 /** The `@` segment's text for a suggested view (`0x…,0x…`, without the `@`), or "" for none. */
 function lensSegment(suggested: SuggestedLens | undefined): string {
   if (suggested === undefined) return "";
-  return senderOf(suggested, "link").map(lensEntry).join(",");
+  const { sender, everyone } = senderOf(suggested, "link");
+  return [...sender.map(lensEntry), ...(everyone ? [EVERYONE_TOKEN] : [])].join(",");
 }
 
 /** A refusal that names no segment detail: every LinkRule but the bad-word and bad-name refusals. */
@@ -507,7 +528,11 @@ type PlainRule = Exclude<LinkRule, "bad-word" | "bad-name">;
 
 /** Parse a Lens parameter's value into the sender's suggested view, or the rule it breaks. */
 function parseLens(value: string): SuggestedLens | PlainRule {
-  const entries = value.split(",");
+  const all = value.split(",");
+  // The everyone token: only last, once (S2). Anywhere else, or twice, the Lens is bad.
+  const everyone = all[all.length - 1] === EVERYONE_TOKEN;
+  const entries = everyone ? all.slice(0, -1) : all;
+  if (entries.includes(EVERYONE_TOKEN)) return "bad-lens";
   if (entries.length > MAX_LINK_LENS || entries.some((e) => e === "")) return "bad-lens";
   const principals: PrincipalId[] = [];
   for (const e of entries) {
@@ -517,7 +542,10 @@ function parseLens(value: string): SuggestedLens | PlainRule {
     else return "bad-lens";
   }
   if (new Set(principals).size !== principals.length) return "bad-lens";
-  return { from: "link", lens: { sender: principals } };
+  return {
+    from: "link",
+    lens: everyone ? { sender: principals, everyone: true } : { sender: principals },
+  };
 }
 
 /**

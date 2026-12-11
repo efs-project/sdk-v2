@@ -9,7 +9,7 @@ import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import {
   type Address,
   type Hex,
@@ -225,7 +225,8 @@ describe("topic readers", () => {
       { ...(info as { q: object }), q: { ...(info as { q: object }).q, status: 12 } },
       rows,
     ]);
-    const r = await topicItems(lie, ["rr-tags"], { lens: mine() });
+    // Everyone's rows alone: the everyone reader is the one tier read.
+    const r = await topicItems(lie, ["rr-tags"], { lens: [EVERYONE] });
     expect(r).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR", retry: "transient" },
@@ -525,7 +526,7 @@ describe("a topic reader an endpoint throttles fails over, never asked smaller t
   for (const code of [429, -32005]) {
     it(`topicItems: a ${code} on everyone() fails over after one call`, async () => {
       const { e, asked } = throttledThenHonest(topicEveryoneReaderAbi, "everyone", code);
-      const r = await topicItems(e, ["rr-tags"], { lens: mine() });
+      const r = await topicItems(e, ["rr-tags"], { lens: [EVERYONE] });
       expect(r.status).toBe("PRESENT");
       servedByB(r as never);
       expect(asked).toHaveLength(1);
@@ -541,7 +542,7 @@ describe("a topic reader an endpoint throttles fails over, never asked smaller t
 
     it(`topicItemsMerged: a ${code} on mine() fails over after one call`, async () => {
       const { e, asked } = throttledThenHonest(topicMineReaderAbi, "mine", code);
-      const r = await topicItemsMerged(e, ["rr-a"], { view: "mine", lens: mine() });
+      const r = await topicItemsMerged(e, ["rr-a"], { lens: mine() });
       expect(r.status).toBe("PRESENT");
       servedByB(r as never);
       // The first round asks the topic's list and its synonym's together: one call each, never a smaller one.
@@ -561,15 +562,13 @@ describe("a topic reader an endpoint throttles fails over, never asked smaller t
   };
   it("an out-of-gas refusal is still retried smaller there (topicItems, lensTagsOf, topicItemsMerged)", async () => {
     const t = outOfGasOnce(topicEveryoneReaderAbi, "everyone");
-    expect((await topicItems(t.e, ["rr-tags"], { lens: mine() })).status).toBe("PRESENT");
+    expect((await topicItems(t.e, ["rr-tags"], { lens: [EVERYONE] })).status).toBe("PRESENT");
     expect(t.refused()).toBeGreaterThan(1);
     const l = outOfGasOnce(topicLookupReaderAbi, "about");
     expect((await lensTagsOf(l.e, homeId(target), { lens: mine() })).status).toBe("PRESENT");
     expect(l.refused()).toBeGreaterThan(1);
     const m = outOfGasOnce(topicMineReaderAbi, "mine");
-    expect((await topicItemsMerged(m.e, ["rr-a"], { view: "mine", lens: mine() })).status).toBe(
-      "PRESENT",
-    );
+    expect((await topicItemsMerged(m.e, ["rr-a"], { lens: mine() })).status).toBe("PRESENT");
     expect(m.refused()).toBeGreaterThan(1);
   });
 });

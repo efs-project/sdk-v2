@@ -2,8 +2,11 @@
 // A thing's tags as a Lens sees them ("what tags does this file have, in my view"). The chain's `about` reader lists
 // every place anyone filed the thing at (TAG, either sign, newest first, each with its exact yes-count) and applies
 // no Lens; this applies it, per (place, thing), by the tag Lens law (tags-0.1 §5.1): the first Lens author with a
-// stance decides (BOUND: it applies, with their number; MASKED: "not this", the row is hidden). With no Lens stance,
-// Mine shows nothing and Everyone shows the public tier when someone says yes. The page laws are topicItems': two
+// stance decides (BOUND: it applies, with their number; MASKED: "not this", the row is hidden). The Lens decides the
+// tiers (S2, PM 2026-12-11; topicItems'): a Lens of authors shows the places they decide; a Lens ending with EVERYONE
+// shows those first, then, reading the list again from its start, the places no listed author has a stance at and
+// someone says yes to (`fromEveryone`); a listed author's "not this" hides a place from both. The page laws are
+// topicItems': two
 // limits (rows wanted, entries read), only EXHAUSTED ends a listing, and repeats are removed by place across pages
 // through the cursor. Every reply is checked: each place names this thing at its own position, each head reply has
 // one head per Lens author and agrees with the Lens law, and a deciding yes names this thing as its target.
@@ -13,31 +16,39 @@ import { throttled } from "../chain/rpc.js";
 import {
   checkLensSize,
   type Efs,
-  everyoneNotYet,
+  type EveryoneUnfinished,
   type LensInput,
   lensArg,
   lensKey,
   NO_AUTHORS,
   splitLens,
 } from "../client.js";
-import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
+import { type CallOpts, misuse, type Reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
+import { cursorRefused, seal } from "../files/cursor-seal.js";
+import { basisOfCursor, pinAt } from "../files/everyone.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
+import { budgetOf, canRead, leftOf, meterOf, prunedState, staleStep } from "./paging.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import {
+  checkTopicCursor,
   type Decider,
   dedupMemoryOf,
   endpointFault,
+  rawView,
   refusal,
   type ScanStatus,
   type TopicCursor,
+  type TopicTier,
+  tierAt,
+  unfinished,
 } from "./read.js";
 import { numberOf } from "./topics.js";
 
@@ -54,13 +65,20 @@ const MAX_BACKOFFS = 4;
 const CALL_ENTRIES = 64;
 
 export interface LensTagsOpts extends CallOpts {
-  /** mine: Lens authors' yeses only; everyone (default): those, plus the public tier where no Lens author has a stance. */
-  view?: "mine" | "everyone";
+  /**
+   * The Lens (default: the client's default Lens). Its listed authors' places first; ending with EVERYONE, then the
+   * places where none of them has a stance and someone says yes. `view` is gone (S2): the Lens decides.
+   */
   lens?: LensInput;
   /** Rows wanted on this page (default 50). */
   rows?: number;
   /** List entries this page may read at most (default 256). */
   entries?: number;
+  /**
+   * A Lens ending with EVERYONE: the most reads (eth_calls) this call makes (default DEFAULT_TAG_BUDGET), checked
+   * before each `about` call with its places' heads; at least one step a call. Ignored without the token.
+   */
+  budget?: number;
   cursor?: TopicCursor;
   /**
    * The things the cursor remembers to remove repeats across pages (default 256, at least 1): raisable, and the cursor
@@ -72,10 +90,7 @@ export interface LensTagsOpts extends CallOpts {
 }
 /** One place the thing is in, as the Lens decided it. */
 export interface ThingTagRow {
-  /**
-   * By an author who is not one of the Lens's listed authors, token or no token: the public tier of the Everyone view
-   * (decider "public").
-   */
+  /** No listed author has a stance there and someone says yes: the everyone tier (decider "public"). */
   fromEveryone?: true;
   topic: Hex;
   position: Hex;
@@ -93,7 +108,8 @@ export type ThingTagsPage =
   | {
       kind: "efs.thingTagsPage";
       status: "PRESENT";
-      view: "mine" | "everyone";
+      /** The tier this page read: "lens" the listed authors' places, "everyone" the rest (topicItems' tiers). */
+      tier: Exclude<TopicTier, "raw">;
       thing: Hex;
       rows: readonly ThingTagRow[];
       /** True only when the chain said the list ended (EXHAUSTED). A short or empty page is not the end. */
@@ -106,8 +122,10 @@ export type ThingTagsPage =
         scanned: number;
         /** Places a Lens author says the thing is not in (MASKED decides). */
         deniedByLens: number;
-        /** Places with no Lens stance left out: Mine always; Everyone when nobody says yes. */
+        /** Places with no Lens stance left out: the Lens tier always; the everyone tier when nobody says yes. */
         noStance: number;
+        /** The everyone tier: places a listed author decides, left out (the Lens tier gave them). */
+        givenByLens: number;
         repeatsSkipped: number;
         calls: number;
         backoffs: number;
@@ -117,10 +135,11 @@ export type ThingTagsPage =
     }
   | {
       kind: "efs.thingTagsPage";
+      /** An everyone-tier page that stopped before the list's end and found no place is UNKNOWN UNFINISHED with `next`. */
       status: "UNKNOWN" | "INVALID";
-      view: "mine" | "everyone";
+      tier: Exclude<TopicTier, "raw">;
       thing: Hex;
-      reason: Reason;
+      reason: Reason | EveryoneUnfinished<TopicCursor>;
       basis?: Basis;
       evidence: Evidence;
     };
@@ -152,44 +171,51 @@ export async function lensTagsOf(
   if (!/^0x[0-9a-fA-F]{64}$/.test(thing ?? ""))
     throw misuse("a thing is 32 bytes of hex (an id, or a padded address)");
   const asked = lower(thing);
-  const view = o.view ?? "everyone";
-  if (view !== "mine" && view !== "everyone")
-    throw misuse("view is 'mine' or 'everyone' (the raw list is tagsOf)");
+  rawView((o as { view?: unknown }).view, "lensTagsOf (the raw list is tagsOf)", false);
   const d = efs.deployment;
   const lookup = d.readers.topicLookup;
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
   const split = splitLens(lensArg(efs, o.lens));
   checkLensSize(efs, split.authors.length);
-  if (split.everyone)
-    return {
-      kind: "efs.thingTagsPage",
-      status: "UNKNOWN",
-      view,
-      thing: asked,
-      reason: everyoneNotYet("lensTagsOf", "S2: tags and texts"),
-      evidence: { attempts: [], requests: 0 },
-    };
   const lensList = split.authors;
-  if (lensList.length === 0) throw misuse(NO_AUTHORS);
+  if (lensList.length === 0 && !split.everyone) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const sample = o.sample ?? 0;
   const query = keccak256(
-    utf8Encode(JSON.stringify(["efs-sdk/thing-tags/1", view, asked, lensKey(split), sample])),
+    utf8Encode(JSON.stringify(["efs-sdk/thing-tags/2", asked, lensKey(split), sample])),
   );
-  if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
-    throw misuse("this cursor belongs to another listing (view, thing, Lens or sample)");
-  const rowsWanted = Math.max(1, o.rows ?? 50);
-  const entriesWanted = Math.max(1, o.entries ?? 4 * CALL_ENTRIES);
-  const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await efs.at("latest", o);
-  if (pin.status !== "VERIFIED")
+  // Under the token, every page reads at the first page's block (the cursor carries it). A cursor is sealed.
+  const pinned = split.everyone;
+  const cursor =
+    o.cursor === undefined ? undefined : checkTopicCursor(efs, o.cursor, query, "lensTagsOf");
+  if (cursor === null)
     return {
       kind: "efs.thingTagsPage",
       status: "UNKNOWN",
-      view,
+      tier: tierAt(split, undefined),
       thing: asked,
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: cursorRefused(),
+      evidence: { attempts: [], requests: 0 },
+    };
+  // The tier comes from the cursor only once its seal checks: nothing in a cursor is read before that.
+  const tier = tierAt(split, cursor?.tier);
+  const budget = budgetOf(split, o.budget, "lensTagsOf");
+  // Each place's Lens heads: one read a place listed (none for the token alone).
+  const rowCost = lensList.length > 0 ? 1 : 0;
+  // The listing's last tier: its end is the listing's end.
+  const last = tier === "everyone" || !split.everyone;
+  const rowsWanted = Math.max(1, o.rows ?? 50);
+  const entriesWanted = Math.max(1, o.entries ?? 4 * CALL_ENTRIES);
+  const none: Evidence = { attempts: [], requests: 0 };
+  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
+  if (!pin.ok)
+    return {
+      kind: "efs.thingTagsPage",
+      status: "UNKNOWN",
+      tier,
+      thing: asked,
+      reason: pin.reason,
       evidence: pin.evidence ?? none,
     };
   const basis = pin.basis;
@@ -209,16 +235,18 @@ export async function lensTagsOf(
   const r = await onEndpoint<Out>(
     efs._internal.pool,
     async (s: Session) => {
-      const seenList: Hex[] = [...(o.cursor?.seen ?? [])];
+      const seenList: Hex[] = [...(cursor?.seen ?? [])];
       const seen = new Set<string>(seenList);
-      let bounded = o.cursor?.bounded ?? false;
-      let next: Hex = o.cursor?.next ?? "0x";
+      let bounded = cursor?.bounded ?? false;
+      let next: Hex = cursor?.next ?? "0x";
+      const meter = meterOf(budget, ctx);
       let dropped = 0;
       const rows: ThingTagRow[] = [];
       const counts = {
         scanned: 0,
         deniedByLens: 0,
         noStance: 0,
+        givenByLens: 0,
         repeatsSkipped: 0,
         calls: 0,
         backoffs: 0,
@@ -228,12 +256,18 @@ export async function lensTagsOf(
       let entryCap = CALL_ENTRIES;
       while (counts.calls < MAX_CALLS) {
         // Each entry gives at most one row, so a call never reads more entries than rows are still wanted.
-        const limit = Math.min(entryCap, entriesWanted - read, rowsWanted - rows.length);
+        let limit = Math.min(entryCap, entriesWanted - read, rowsWanted - rows.length);
         if (limit <= 0) break;
+        // The budget, before each step (an about call and its places' heads); an attempt's first step always goes.
+        if (!canRead(meter, ctx, 1 + rowCost)) break;
+        if (meter && rowCost > 0)
+          limit = Math.max(1, Math.min(limit, Math.floor((leftOf(meter, ctx) - 1) / rowCost)));
         ctx.requests += 1;
         const [out] = await callsIn(s, basis.blockHash, [
           callOf(lookup, topicLookupReaderAbi, "about", [asked, sample, EMPTY_BASIS, next, limit]),
         ]);
+        if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
+          return staleStep();
         // The node's own refusal (out of gas, most likely): the same call with half the bounds, a few times. A reply
         // that fails a check below, or a throttle (429, -32005), is the endpoint's: it fails over, never retried smaller.
         if (
@@ -256,7 +290,7 @@ export async function lensTagsOf(
         if (fault) return { ok: false, retryElsewhere: true, reason: fault };
         const refused = refusal(Number(info.q.status));
         if (refused) {
-          if (refused.reason.code === "BASIS_STALE" && !o.cursor)
+          if (refused.reason.code === "BASIS_STALE" && !cursor)
             return { ok: false, retryElsewhere: true, reason: refused.reason };
           return { ok: true, value: { kind: "refused", ...refused } };
         }
@@ -273,32 +307,42 @@ export async function lensTagsOf(
             lower(positionKey(PURPOSES.tag, lower(p.topic), asked)) !== lower(p.position)
           )
             return badReply("about (a listed place does not name this thing)");
-        // The Lens at each place: every Lens author's head at its position, in one batch (≤ 100 calls each).
-        const heads = await callsIn(
-          s,
-          basis.blockHash,
-          raw.map((p) =>
-            callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
-              d.ledger,
-              lensList,
-              p.position,
-            ]),
-          ),
-        );
-        ctx.requests += raw.length;
+        // The Lens at each place: every Lens author's head at its position, in one batch (≤ 100 calls each). A Lens that
+        // is the token alone has no listed author: no heads to read, and no stance anywhere.
+        const heads =
+          lensList.length > 0
+            ? await callsIn(
+                s,
+                basis.blockHash,
+                raw.map((p) =>
+                  callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
+                    d.ledger,
+                    lensList,
+                    p.position,
+                  ]),
+                ),
+              )
+            : [];
+        if (lensList.length > 0) ctx.requests += raw.length;
         for (const [k, p] of raw.entries()) {
-          const h = decoded<[number, unknown, number, readonly RawHead[]]>(
-            ledgerViewsAbi,
-            "headsAt",
-            heads[k],
-          );
-          if (!h.ok) return h;
-          const [status, , selectedIndex, all] = h.value;
-          if (all.length !== lensList.length) return badReply("headsAt (one head per Lens author)");
-          const states = all.map((x) => headState(Number(x.state)));
-          const cs = chainStatus(Number(status));
-          if (!selectionAgrees(cs, Number(selectedIndex), states))
-            return badReply("headsAt (its selection)");
+          let states: ReturnType<typeof headState>[] = [];
+          let all: readonly RawHead[] = [];
+          if (lensList.length > 0) {
+            const h = decoded<[number, unknown, number, readonly RawHead[]]>(
+              ledgerViewsAbi,
+              "headsAt",
+              heads[k],
+            );
+            if (!h.ok) return h;
+            const [status, , selectedIndex, got] = h.value;
+            if (got.length !== lensList.length)
+              return badReply("headsAt (one head per Lens author)");
+            all = got;
+            states = all.map((x) => headState(Number(x.state)));
+            const cs = chainStatus(Number(status));
+            if (!selectionAgrees(cs, Number(selectedIndex), states))
+              return badReply("headsAt (its selection)");
+          }
           const first = states.findIndex((x) => x === "BOUND" || x === "MASKED");
           let decider: Decider | null = null;
           let number = 0;
@@ -306,9 +350,16 @@ export async function lensTagsOf(
             counts.deniedByLens++;
             continue;
           }
+          if (first >= 0 && tier === "everyone") {
+            // A listed author decides: the Lens tier gave it (or hid it, above).
+            counts.givenByLens++;
+            continue;
+          }
           if (first >= 0) {
             const head = all[first] as RawHead;
-            // A yes about this thing names it as its target (TAG: target = role = the thing).
+            // A yes about this thing names it as its target (TAG: target = role = the thing): the Realm's final
+            // validator refuses any other TAG bind (FilesFinalValidator, E_FILES_FINAL code 14), so a head that says
+            // otherwise contradicts the chain, whoever wrote it: the endpoint's fault.
             if (lower(head.target) !== asked)
               return badReply("headsAt (a deciding yes about another thing)");
             number = numberOf(1, Number(head.strength)) as number;
@@ -318,7 +369,7 @@ export async function lensTagsOf(
               author: lensList[first] as PrincipalId,
               number,
             };
-          } else if (view === "everyone" && BigInt(p.yes) > 0n) {
+          } else if (tier === "everyone" && BigInt(p.yes) > 0n) {
             decider = { kind: "public" };
           } else {
             counts.noStance++;
@@ -377,7 +428,7 @@ export async function lensTagsOf(
     return {
       kind: "efs.thingTagsPage",
       status: "UNKNOWN",
-      view,
+      tier,
       thing: asked,
       reason: r.reason,
       basis,
@@ -388,22 +439,45 @@ export async function lensTagsOf(
     return {
       kind: "efs.thingTagsPage",
       status: v.status,
-      view,
+      tier,
       thing: asked,
       reason: v.reason,
       basis,
       evidence,
     };
-  const finished = v.scan === "EXHAUSTED";
+  const ended = v.scan === "EXHAUSTED";
+  // The listing ends only at its last tier's end: the Lens tier's end leads into everyone's, from the list's start.
+  const finished = ended && last;
+  const onward: TopicCursor | undefined = finished
+    ? undefined
+    : seal(efs, {
+        v: 1 as const,
+        query,
+        next: ended ? "0x" : v.next,
+        seen: v.seen,
+        bounded: v.bounded,
+        ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
+        ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+      });
+  if (tier === "everyone" && onward && v.rows.length === 0)
+    return {
+      kind: "efs.thingTagsPage",
+      status: "UNKNOWN",
+      tier,
+      thing: asked,
+      reason: unfinished("lensTagsOf", onward),
+      basis,
+      evidence,
+    };
   return {
     kind: "efs.thingTagsPage",
     status: "PRESENT",
-    view,
+    tier,
     thing: asked,
     rows: v.rows,
     finished,
     scan: v.scan,
-    ...(finished ? {} : { next: { v: 1, query, next: v.next, seen: v.seen, bounded: v.bounded } }),
+    ...(onward ? { next: onward } : {}),
     dedup: { state: v.bounded ? "BOUNDED" : "COMPLETE", dropped: v.dropped },
     counts: v.counts,
     basis,
