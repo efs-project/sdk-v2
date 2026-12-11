@@ -97,6 +97,22 @@ const file = (w: typeof wa, words: string[], name: string, walk = true) =>
       walk ? {} : { walk: false },
     ),
   );
+/**
+ * A series' parts as a sequence takes them: each part's units cover its actions exactly (a re-split cuts between
+ * them), and each folder mark is named by one folders.mark effect, never twice.
+ */
+function seriesShape(parts: readonly unknown[]) {
+  for (const x of parts as {
+    actions: ActionData[];
+    effects: { code: string; args: Record<string, string> }[];
+    units?: { actions: number }[];
+  }[]) {
+    if (x.units) expect(x.units.reduce((t, u) => t + u.actions, 0)).toBe(x.actions.length);
+    const marks = x.actions.filter((a) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase());
+    const named = x.effects.filter((e) => e.code === "folders.mark");
+    if (named.length) expect(named).toHaveLength(marks.length);
+  }
+}
 const released = (r: { releases: readonly { child: { words: readonly string[] } }[] }) =>
   r.releases.map((x) => x.child.words.join("/"));
 const stops = (r: { stops: readonly { words: readonly string[]; why: string }[] }) =>
@@ -190,6 +206,7 @@ describe("the cascade on removal (fixture)", () => {
         ),
     ).toBe(true);
     expect(sequenceEffect(p.parts)).toMatchObject({ kind: "files.remove" });
+    seriesShape(p.parts);
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
     const after = await folderChain(efs, deep, { me: ann.address });
     if (after.status !== "PRESENT") throw new Error(toJson(after));
@@ -218,6 +235,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(u.parts.length).toBeGreaterThan(1);
     expect(released(u.review.cascade as never)).toHaveLength(72);
     expect(sequenceEffect(u.parts)).toMatchObject({ kind: "tags.untag" });
+    seriesShape(u.parts);
     expect((await wa.runSequence(u.parts)).state).toBe("COMPLETE");
     await allReleased(tw);
     // unpin of a 72-level New folder: its own release, then the cascade from its parent.
@@ -226,6 +244,7 @@ describe("the cascade on removal (fixture)", () => {
     const q = planned(await planFolderMark(efs, wa, { path: pw, act: "unmark" }));
     expect(q.parts.length).toBeGreaterThan(1);
     expect(released(q.review.cascade as never)).toHaveLength(71);
+    seriesShape(q.parts);
     expect((await wa.runSequence(q.parts)).state).toBe("COMPLETE");
     await allReleased(pw);
     // remove-mine at a 72-level folder: the file, the folder's own mark, the cascade.
@@ -235,6 +254,7 @@ describe("the cascade on removal (fixture)", () => {
     expect(m.parts.length).toBeGreaterThan(1);
     expect(m.review).toMatchObject({ more: false, kept: [] });
     expect(released(m.review.cascade as never)).toHaveLength(71);
+    seriesShape(m.parts);
     expect((await wa.runSequence(m.parts)).state).toBe("COMPLETE");
     await allReleased(mw);
   }, 300_000);
