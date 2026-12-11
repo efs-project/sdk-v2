@@ -12,7 +12,9 @@
  * planRemoveMine: release everything of the author's inside a folder, its own mark last. folderChain: the repair's
  * read; planRepair: its write (the walk for one place).
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
- * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext).
+ * textAuthorsAt (a text's authors, a page at a time: reads on from a row's authorsNext); textsOf reads texts by their
+ * record ids (no Lens filters them); fitText cuts a text to a byte budget between grapheme clusters, for display and
+ * for fitting a field.
  * See docs/design/tags-0.1.md.
  */
 
@@ -237,6 +239,7 @@ export type {
 } from "./synonyms.js";
 export { topicBroader, topicSynonyms } from "./synonyms.js";
 export type {
+  FittedText,
   TextAuthorsOpts,
   TextRefusal,
   TextRefusalCode,
@@ -248,7 +251,16 @@ export type {
   TextTagReview,
   UnreadableText,
 } from "./texts.js";
-export { planTextTag, TEXT_MAX_BYTES, textAuthorsAt, textBytes, textsAt } from "./texts.js";
+export {
+  fitText,
+  planTextTag,
+  TEXT_MAX_BYTES,
+  textAuthorsAt,
+  textBytes,
+  textsAt,
+} from "./texts.js";
+export type { TextGrammarRefusal, TextOf, TextsOfResult } from "./texts-by-id.js";
+export { textsOf } from "./texts-by-id.js";
 export type { GrammarCheck, TopicId, TopicTypes } from "./topics.js";
 export {
   blockAction,

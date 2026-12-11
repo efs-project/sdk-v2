@@ -223,8 +223,15 @@ describe("folder reads (fixture)", () => {
       creator: seeder,
       open: { status: "PRESENT", file: { revision: readme.headRecordId } },
     });
-    // A revision record is a record of another Type: not an object (it has its own ~efs/v link).
-    expect(await openObject(efs, readme.headRecordId)).toMatchObject({ status: "INVALID" });
+    // A revision record is a record of another Type: RECORD with that Type, nothing to open here (it has its own
+    // ~efs/v link).
+    const revision = await openObject(efs, readme.headRecordId);
+    expect(revision).toMatchObject({ kind: "efs.object", status: "RECORD" });
+    expect(
+      [efs.deployment.typeIds["files-root/1"], efs.deployment.typeIds["files-child/1"]].map((t) =>
+        t?.toLowerCase(),
+      ),
+    ).toContain((revision as { typeId?: string }).typeId);
     expect(await openObject(efs, `0x${"9e".repeat(32)}` as RecordId)).toMatchObject({
       status: "ABSENT_PROVEN",
     });
@@ -317,7 +324,15 @@ describe("folder reads (fixture)", () => {
     // A record of another Type (a revision) is not a folder either.
     expect(
       await openPath(efs, { kind: "path", folder: readme.headRecordId, names: ["inside"] }),
-    ).toMatchObject({ kind: "efs.path", status: "INVALID" });
+    ).toMatchObject({
+      kind: "efs.path",
+      status: "INVALID",
+      reason: {
+        code: "UNSUPPORTED_PROFILE",
+        retry: "never",
+        detail: expect.stringMatching(/not a folder/),
+      },
+    });
     // Nothing has this id: openObject's own proven absence, not a missing name.
     expect(
       await openPath(efs, {
