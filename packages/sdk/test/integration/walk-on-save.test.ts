@@ -396,6 +396,19 @@ describe("the walk in planTag (fixture)", () => {
     expect(kinds.lastIndexOf(SUBFOLDER.toLowerCase())).toBeLessThan(tagAt);
     await shownAll(["wstag", "wscats"]);
     expect((await shown(["wstag"])).get("wscats")).toMatchObject({ empty: false });
+    // Tagged again: every level shows, so no mark; each level relied on rides as a guarded head on the tag.
+    const again = planned(
+      await planTag(efs, wa, {
+        topic: ["wstag", "wscats"],
+        targets: [{ kind: "address", address: ann.address }],
+      }),
+    );
+    expect(again.review).toMatchObject({ walk: "WALKED", marks: [], unguarded: [] });
+    const named = new Set(
+      again.parts.flatMap((x) => (x.guard ?? []).map((g) => g.position.toLowerCase())),
+    );
+    for (const w of [["wstag"], ["wstag", "wscats"]])
+      expect(named.has(positionKey(SUBFOLDER, id(w.slice(0, -1)), id(w)).toLowerCase())).toBe(true);
   });
 
   it("a not this is no data: no walk", async () => {
