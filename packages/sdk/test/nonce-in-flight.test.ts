@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MIT
+// nonceInFlight: an unmined attempt of this journal that a new plan would reuse the ledger nonce of. A plan is planned
+// with the principal's nonce at the latest block, so a second save started while the first one's transaction waits to
+// be mined gets the same nonce: at most one of the two can land, and the other reverts with its fee spent. The journal
+// lists such attempts (SUBMISSION_POSSIBLE or SUBMITTED, the same principal on the same account and deployment, another
+// plan id), and nonceHoldOf decides from each one's receipt as read at the send: no receipt holds ("pending"), an
+// unreadable one holds ("unchecked", fail closed), a receipt of either status lets the plan go.
+import { describe, expect, it } from "vitest";
+import {
+  type AttemptRecord,
+  type AttemptStage,
+  lockKey,
+  memoryJournal,
+  type SequenceRecord,
+} from "../src/actions/journal.ts";
+import { noteReceipt, receiptOf } from "../src/actions/receipt.ts";
+import { nonceHoldOf, nonceInFlight, nonceReason } from "../src/actions/send.ts";
+import type { Plan } from "../src/actions/types.ts";
+import type { Hex } from "../src/core/hex.ts";
+import { textRecordAction } from "../src/tags/topics.ts";
+
+const T = {
+  word: `0x${"11".repeat(32)}`,
+  path: `0x${"22".repeat(32)}`,
+  text: `0x${"33".repeat(32)}`,
+} as never;
+const account = `0x${"cc".repeat(20)}` as Hex;
+const principal = `0x${"00".repeat(12)}${"cc".repeat(20)}` as Hex;
+const planOf = (
+  id: string,
+  text: string,
+  nonce: bigint,
+  more: { account?: Hex; principal?: Hex; deadline?: bigint } = {},
+): Plan => {
+  const { action, body } = textRecordAction(T, text);
+  return {
+    chainId: 31337,
+    realmId: `0x${"aa".repeat(32)}`,
+    ledger: `0x${"bb".repeat(20)}`,
+    account: more.account ?? account,
+    principal: more.principal ?? principal,
+    nonce,
+    deadline: more.deadline ?? 1_000n,
+    id: `0x${id.repeat(64)}`,
+    actions: [action],
+    bodies: [body],
+  } as unknown as Plan;
+};
+const attempt = (plan: Plan, stage: AttemptStage, final?: boolean): AttemptRecord => ({
+  schema: "efs-sdk-attempt/1",
+  planId: plan.id,
+  plan,
+  stage,
+  history: [],
+  ...(final !== undefined ? { final } : {}),
+});
+
+describe("nonceInFlight", () => {
+  const first = planOf("1", "the first save", 7n);
+  const second = planOf("2", "another save", 7n);
+  const cases: [AttemptStage, boolean | undefined, boolean][] = [
+    ["PLANNED", undefined, false],
+    ["SUBMISSION_POSSIBLE", undefined, true],
+    ["SUBMITTED", undefined, true],
+    ["COMMITTED", false, false],
+    ["COMMITTED", true, false],
+    ["NOT_SENT", undefined, false],
+    ["NOT_COMMITTED_PROVEN", undefined, false],
+  ];
+  for (const [stage, final, holds] of cases)
+    it(`${stage}${final === undefined ? "" : final ? " (final)" : " (not final)"} ${holds ? "holds a plan of its nonce" : "lets it go"}`, async () => {
+      const j = memoryJournal();
+      await j.put(attempt(first, stage, final));
+      const held = await nonceInFlight(j, lockKey(second), second);
+      expect(held.map((c) => c.record.planId)).toEqual(holds ? [first.id] : []);
+    });
+
+  it("only the same nonce, principal and account, under another plan id", async () => {
+    const j = memoryJournal();
+    await j.put(attempt(first, "SUBMITTED"));
+    // The same plan (its own attempt: sendPlan's re-read answers for it).
+    expect(await nonceInFlight(j, lockKey(first), first)).toEqual([]);
+    // The next nonce: planned after the first was mined, or a later part of the same save.
+    const next = planOf("3", "another save", 8n);
+    expect(await nonceInFlight(j, lockKey(next), next)).toEqual([]);
+    // Another account (another lock key), the same nonce.
+    const elsewhere = planOf("4", "another save", 7n, {
+      account: `0x${"dd".repeat(20)}` as Hex,
+      principal: `0x${"00".repeat(12)}${"dd".repeat(20)}` as Hex,
+    });
+    expect(await nonceInFlight(j, lockKey(elsewhere), elsewhere)).toEqual([]);
+    // Another principal on the same account: its own nonce sequence.
+    const delegated = planOf("5", "another save", 7n, {
+      principal: `0x${"ee".repeat(32)}` as Hex,
+    });
+    expect(await nonceInFlight(j, lockKey(delegated), delegated)).toEqual([]);
+  });
+
+  it("the principal is compared without case", async () => {
+    const j = memoryJournal();
+    await j.put(attempt(first, "SUBMITTED"));
+    const upper = planOf("6", "another save", 7n, {
+      principal: principal.toUpperCase().replace("0X", "0x") as Hex,
+    });
+    expect((await nonceInFlight(j, lockKey(upper), upper))[0]?.record.planId).toBe(first.id);
+  });
+
+  it("names the holder's save when the journal holds it", async () => {
+    const j = memoryJournal();
+    await j.put(attempt(first, "SUBMITTED"));
+    const seq = {
+      schema: "efs-sdk-sequence/1",
+      sequenceId: `0x${"5".repeat(64)}`,
+      lock: lockKey(first),
+      state: "IN_FLIGHT",
+      parts: [{ actions: first.actions, bodies: first.bodies, effects: [], planId: first.id }],
+      history: [],
+    } as unknown as SequenceRecord;
+    await j.putSequence(seq);
+    expect(await nonceInFlight(j, lockKey(second), second)).toMatchObject([
+      { record: { planId: first.id }, sequenceId: seq.sequenceId },
+    ]);
+  });
+
+  it("the reason: NONCE_IN_FLIGHT naming the attempt, its stage, its save, the nonce and why", async () => {
+    const tx = `0x${"77".repeat(32)}` as Hex;
+    const sent = { ...attempt(first, "SUBMITTED"), txHash: tx };
+    const pending = nonceReason({ record: sent, why: "pending" });
+    expect(pending).toMatchObject({
+      code: "NONCE_IN_FLIGHT",
+      retry: "transient",
+      nonceHolder: { planId: first.id, stage: "SUBMITTED", nonce: 7n, why: "pending" },
+    });
+    expect(pending.nonceHolder).not.toHaveProperty("sequenceId");
+    expect(pending.detail).toMatch(/still on its way/);
+    const unchecked = nonceReason({
+      record: sent,
+      sequenceId: `0x${"5".repeat(64)}`,
+      why: "unchecked",
+      detail: "its receipt could not be read (RPC_UNAVAILABLE)",
+    });
+    expect(unchecked).toMatchObject({ retry: "transient" });
+    expect(unchecked.nonceHolder).toEqual({
+      planId: first.id,
+      stage: "SUBMITTED",
+      sequenceId: `0x${"5".repeat(64)}`,
+      nonce: 7n,
+      why: "unchecked",
+    });
+    expect(unchecked.detail).toMatch(/could not be checked/);
+    // No hash to read a receipt by (the wallet was asked and never answered): reject that request in the wallet
+    // first, or send anyway by naming the attempt (passHold): the person's choice, so "after-review".
+    const unanswered = nonceReason({
+      record: attempt(first, "SUBMISSION_POSSIBLE"),
+      why: "unchecked",
+      unanswered: true,
+    });
+    expect(unanswered).toMatchObject({
+      retry: "after-review",
+      nonceHolder: { planId: first.id, why: "unchecked", unanswered: true },
+    });
+    expect(unanswered.detail).toMatch(/reject/i);
+    expect(unanswered.detail).toMatch(/passHold/);
+    expect(pending.nonceHolder).not.toHaveProperty("unanswered");
+  });
+});
+
+describe("nonceHoldOf: the receipt read at the send decides", () => {
+  const candidate = { record: attempt(planOf("1", "the first save", 7n), "SUBMITTED") };
+  const other = { record: attempt(planOf("3", "a third save", 7n), "SUBMITTED") };
+  const at = { blockNumber: 9n, blockHash: `0x${"ab".repeat(32)}` as Hex };
+  it("no receipt yet: held, pending", () => {
+    expect(nonceHoldOf([{ candidate, seen: { status: "none", readAt: 1 } }]).hold).toMatchObject({
+      record: { planId: candidate.record.planId },
+      why: "pending",
+    });
+  });
+  it("mined, success or reverted: not held", () => {
+    expect(nonceHoldOf([{ candidate, seen: { status: "success", at } }])).toEqual({});
+    expect(nonceHoldOf([{ candidate, seen: { status: "reverted", at } }])).toEqual({});
+  });
+  it("a receipt that could not be read: held, unchecked, saying why", () => {
+    expect(
+      nonceHoldOf([{ candidate, seen: { unread: "no endpoint answered" } }]).hold,
+    ).toMatchObject({ why: "unchecked", detail: "no endpoint answered" });
+  });
+  it("every candidate counts: one reverted and one still pending holds, naming the pending one", () => {
+    expect(
+      nonceHoldOf([
+        { candidate, seen: { status: "reverted", at } },
+        { candidate: other, seen: { status: "none", readAt: 1 } },
+      ]).hold?.record.planId,
+    ).toBe(other.record.planId);
+    expect(
+      nonceHoldOf([
+        { candidate, seen: { unread: "x" } },
+        { candidate: other, seen: { status: "none", readAt: 1 } },
+      ]).hold?.why,
+    ).toBe("pending");
+  });
+});
+
+// A candidate with no transaction hash: the wallet was asked and never answered (a hidden prompt, a reload
+// mid-prompt). Held by default (unchecked, unanswered); the caller may send anyway by naming that exact attempt
+// (passHold), and only that one: never a holder with a hash, never one whose receipt could not be read.
+describe("nonceHoldOf: passing a hold by naming the attempt", () => {
+  const noHash = { record: attempt(planOf("1", "the first save", 7n), "SUBMISSION_POSSIBLE") };
+  const hashed = { record: attempt(planOf("3", "a third save", 7n), "SUBMITTED") };
+  const id = noHash.record.planId;
+  it("no hash and no override: held, unchecked and unanswered", () => {
+    expect(nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }])).toMatchObject({
+      hold: { record: { planId: id }, why: "unchecked", unanswered: true },
+    });
+  });
+  it("an override naming that attempt: not held, and the pass is reported", () => {
+    expect(nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], { passHold: id })).toEqual({
+      passed: id,
+    });
+    // Case does not matter: a plan id is a word.
+    expect(
+      nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], {
+        passHold: id.toUpperCase().replace("0X", "0x") as Hex,
+      }),
+    ).toEqual({ passed: id });
+  });
+  it("an override naming another attempt: still held", () => {
+    expect(
+      nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], {
+        passHold: `0x${"9".repeat(64)}` as Hex,
+      }).hold?.record.planId,
+    ).toBe(id);
+  });
+  it("an override naming a holder with a hash: still held (pending, or a failed read)", () => {
+    const named = { passHold: hashed.record.planId };
+    expect(
+      nonceHoldOf([{ candidate: hashed, seen: { status: "none", readAt: 1 } }], named).hold?.why,
+    ).toBe("pending");
+    expect(nonceHoldOf([{ candidate: hashed, seen: { unread: "x" } }], named).hold?.why).toBe(
+      "unchecked",
+    );
+  });
+  it("a pass covers only the attempt it names: another holder still holds", () => {
+    expect(
+      nonceHoldOf(
+        [
+          { candidate: noHash, seen: { noHash: true } },
+          { candidate: hashed, seen: { status: "none", readAt: 1 } },
+        ],
+        { passHold: id },
+      ).hold?.record.planId,
+    ).toBe(hashed.record.planId);
+  });
+});
+
+// A candidate whose deadline is behind the chain's latest block can never be admitted (the ledger refuses it in any
+// later block), mined or not: no holder, whatever its receipt or hash. Judged by the chain's clock, read at the send.
+describe("nonceHoldOf: a candidate past its deadline on the chain's clock", () => {
+  const late = {
+    record: attempt(planOf("1", "the first save", 7n, { deadline: 100n }), "SUBMITTED"),
+  };
+  const noHash = {
+    record: attempt(planOf("3", "a third save", 7n, { deadline: 100n }), "SUBMISSION_POSSIBLE"),
+  };
+  it("behind the head's timestamp: no holder (no receipt, or no hash)", () => {
+    expect(
+      nonceHoldOf([{ candidate: late, seen: { status: "none", readAt: 1 } }], {
+        headTimestamp: 101n,
+      }),
+    ).toEqual({});
+    expect(
+      nonceHoldOf([{ candidate: noHash, seen: { noHash: true } }], { headTimestamp: 101n }),
+    ).toEqual({});
+  });
+  it("at or before the head's timestamp, or with no head read: still held", () => {
+    for (const headTimestamp of [100n, 50n, undefined])
+      expect(
+        nonceHoldOf(
+          [{ candidate: late, seen: { status: "none", readAt: 1 } }],
+          headTimestamp === undefined ? {} : { headTimestamp },
+        ).hold?.why,
+      ).toBe("pending");
+  });
+  it("a zero deadline never expires (the ledger's direct path reads 0 as no deadline)", () => {
+    const open = {
+      record: attempt(planOf("4", "a fourth save", 7n, { deadline: 0n }), "SUBMITTED"),
+    };
+    expect(
+      nonceHoldOf([{ candidate: open, seen: { status: "none", readAt: 1 } }], {
+        headTimestamp: 101n,
+      }).hold?.why,
+    ).toBe("pending");
+  });
+});
+
+describe("receiptOf and noteReceipt (current.receipt's report)", () => {
+  const hash = `0x${"ab".repeat(32)}`;
+  it("null is none; a status, a block number and a block hash make success or reverted; else unreadable", () => {
+    expect(receiptOf(null, 5)).toEqual({ status: "none", readAt: 5 });
+    expect(receiptOf({ status: "0x1", blockNumber: "0x10", blockHash: hash })).toEqual({
+      status: "success",
+      at: { blockNumber: 16n, blockHash: hash },
+    });
+    expect(receiptOf({ status: "0x0", blockNumber: "0x10", blockHash: hash })?.status).toBe(
+      "reverted",
+    );
+    expect(receiptOf({ status: "0x2", blockNumber: "0x10", blockHash: hash })).toBeUndefined();
+    expect(receiptOf({ status: "0x1", blockHash: hash })).toBeUndefined();
+    expect(receiptOf({ status: "0x1", blockNumber: "0x10" })).toBeUndefined();
+    expect(receiptOf("0x")).toBeUndefined();
+  });
+  it("kept only on the attempt it was read for, while it is on its way; nothing else changes", async () => {
+    const tx = `0x${"77".repeat(32)}` as Hex;
+    const j = memoryJournal();
+    const plan = planOf("1", "the first save", 7n);
+    const r = { ...attempt(plan, "SUBMITTED"), txHash: tx };
+    await j.put(r);
+    const seen = { status: "reverted" as const, at: { blockNumber: 3n, blockHash: hash as Hex } };
+    await noteReceipt(j, plan.id, `0x${"66".repeat(32)}`, seen); // another hash: not this attempt's
+    expect(await j.get(plan.id)).toEqual(r);
+    await noteReceipt(j, plan.id, tx, undefined); // nothing read: nothing written
+    expect(await j.get(plan.id)).toEqual(r);
+    await noteReceipt(j, plan.id, tx, seen);
+    expect(await j.get(plan.id)).toEqual({ ...r, receipt: { ...seen, txHash: tx } });
+    const done = { ...attempt(plan, "COMMITTED", false), txHash: tx };
+    await j.put(done);
+    await noteReceipt(j, plan.id, tx, seen); // decided: left as it is
+    expect(await j.get(plan.id)).toEqual(done);
+  });
+});

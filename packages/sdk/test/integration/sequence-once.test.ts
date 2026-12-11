@@ -4,7 +4,8 @@
 // it is COMPLETE. A second save of the same parts never reaches the wallet: while the first is open (on its way, or
 // committed and not yet final) the journal names it (ALREADY_ATTEMPTED with the earlier attempt, nothing sent), and
 // once it is final the ledger refuses the plan in simulation (E_CAS, STALE). A PUBLISH-only part, which the ledger
-// repeats without a revert, is held back the same way. The wallet signs locally and holds the transaction, so the test decides when it lands. Two accounts
+// repeats without a revert, is held back the same way. Another save is no twin, but while the first's transaction is
+// unmined it would reuse its ledger nonce, so it is held too (NONCE_IN_FLIGHT) until the first is mined. The wallet signs locally and holds the transaction, so the test decides when it lands. Two accounts
 // of anvil's public development mnemonic (indexes 27 and 28, used by no other test file).
 import { readFileSync } from "node:fs";
 import { getAbiItem, keccak256, type TransactionSerializable, toFunctionSelector } from "viem";
@@ -217,7 +218,7 @@ describe("a save is planned and sent once (fixture)", () => {
     });
   });
 
-  it("another save goes out while one is in flight: only the same publication is held back", async () => {
+  it("another save while one is in flight is no twin, but it would reuse the unmined ledger nonce: NOT_SENT NONCE_IN_FLIGHT, then it goes once the first is mined", async () => {
     const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
     const w = holdingWallet(27);
     const writer = await createWriter(efs, {
@@ -240,8 +241,22 @@ describe("a save is planned and sent once (fixture)", () => {
     };
     const one = await writer.runSequence(await plan("once-c"), fast);
     expect(one.state).toBe("IN_FLIGHT");
+    // Another publication, so the twin guard lets it pass; planned at the nonce of the first's unmined transaction, so
+    // only one of the two could land: held before the wallet is asked (PM ruling 2026-12-11).
     const other = await writer.runSequence(await plan("once-d"), fast);
-    expect(other.state).toBe("IN_FLIGHT");
+    expect(other).toMatchObject({
+      state: "NOT_STARTED",
+      reason: {
+        code: "NONCE_IN_FLIGHT",
+        nonceHolder: { stage: "SUBMITTED", sequenceId: one.sequenceId, why: "pending" },
+      },
+    });
+    expect(w.sends.length).toBe(1);
+    // The first is mined: the other is planned at the next nonce and goes.
+    await w.land();
+    expect((await writer.resume(other.sequenceId, fast)).state).toBe("IN_FLIGHT");
     expect(w.sends.length).toBe(2);
+    await w.land();
+    expect((await writer.reconcileSequence(other.sequenceId, fast)).state).toBe("COMPLETE");
   });
 });
