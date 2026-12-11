@@ -573,37 +573,49 @@ describe("paging under the token: one block, a budget of reads, a cursor never t
     expect(own.next?.basis).toBeUndefined();
   });
 
-  it("a block the endpoint no longer serves is BASIS_STALE: read again from the start", async () => {
-    const first = present(await topicItems(efs, PIN, { lens: [A, EVERYONE] }));
-    const forgetful = createEfs({
+  it("a block no endpoint still serves is BASIS_STALE: read again from the start, every read", async () => {
+    let pruned: string | undefined;
+    // Every eth_call at the pruned block fails as a pruned node answers: "missing trie node".
+    const pruning = rewrittenReplies((method, params) =>
+      pruned !== undefined &&
+      method === "eth_call" &&
+      (params[1] as { blockHash?: string } | undefined)?.blockHash === pruned
+        ? { error: { code: -32000, message: "missing trie node" } }
+        : undefined,
+    );
+    const client = createEfs({
       rpcs: [fixture.rpcUrl],
       deployment: deployment as never,
-      fetch: rewrittenReplies((method) =>
-        method === "eth_getBlockByHash" ? { result: null } : undefined,
-      ),
+      fetch: pruning,
     });
-    const r = await topicItems(forgetful, PIN, {
-      lens: [A, EVERYONE],
-      cursor: first.next as never,
-    });
-    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE" } });
-    expect(r.status !== "PRESENT" && r.reason.detail).toMatch(/read again from the start/);
-    for (const read of [
-      () => lensTagsOf(forgetful, thing(2), { lens: [A, EVERYONE], cursor: lt.next as never }),
-      () => topicItemsMerged(forgetful, ITEMS, { lens: [A, EVERYONE], cursor: mg.next as never }),
-      () => textsAt(forgetful, THREAD, { lens: [A, EVERYONE], cursor: tx.next as never }),
-    ]) {
-      const got = (await read()) as { status: string; reason?: { code: string } };
-      expect(got).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE" } });
+    const firsts = [
+      present(await topicItems(client, PIN, { lens: [A, EVERYONE] })),
+      present(await lensTagsOf(client, thing(2), { lens: [A, EVERYONE], rows: 1 })),
+      present(await topicItemsMerged(client, ITEMS, { lens: [A, EVERYONE], rows: 1 })),
+      present(await textsAt(client, THREAD, { lens: [A, EVERYONE], limit: 1 })),
+    ];
+    const ons = [
+      (c: unknown) => topicItems(client, PIN, { lens: [A, EVERYONE], cursor: c as never }),
+      (c: unknown) =>
+        lensTagsOf(client, thing(2), { lens: [A, EVERYONE], rows: 1, cursor: c as never }),
+      (c: unknown) =>
+        topicItemsMerged(client, ITEMS, { lens: [A, EVERYONE], rows: 1, cursor: c as never }),
+      (c: unknown) =>
+        textsAt(client, THREAD, { lens: [A, EVERYONE], limit: 1, cursor: c as never }),
+    ];
+    for (const [i, first] of firsts.entries()) {
+      const next = (first as { next?: { basis?: { blockHash: string } } }).next;
+      expect(next?.basis?.blockHash, `read ${i}`).toBe(first.basis.blockHash);
+      pruned = next?.basis?.blockHash;
+      await rpc("evm_mine", []); // the cursor's block is now an old one
+      const r = (await ons[i]?.(next)) as {
+        status: string;
+        reason?: { code: string; detail?: string };
+      };
+      expect(r, `read ${i}`).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE" } });
+      expect(r.reason?.detail).toMatch(/read again from the start/);
+      pruned = undefined;
     }
-  });
-  let lt: Present<ThingTagsPage>;
-  let mg: Present<MergedPage>;
-  let tx: Present<TextsPage>;
-  beforeAll(async () => {
-    lt = present(await lensTagsOf(efs, thing(2), { lens: [A, EVERYONE] }));
-    mg = present(await topicItemsMerged(efs, ITEMS, { lens: [A, EVERYONE] }));
-    tx = present(await textsAt(efs, THREAD, { lens: [A, EVERYONE] }));
   });
 
   it("the budget bounds one call's reads (each eth_call counted), and is ignored without the token", async () => {
@@ -630,33 +642,104 @@ describe("paging under the token: one block, a budget of reads, a cursor never t
         status: "PRESENT",
       });
   });
+});
 
-  it("a cursor is checked whole: a changed field, a dropped block or another block shape is MISUSE", async () => {
-    const first = present(await topicItems(efs, ITEMS, { lens: [A, EVERYONE], rows: 1 }));
-    const c = first.next as NonNullable<typeof first.next>;
-    for (const bad of [
-      { ...c, seen: ["not a thing"] },
-      { ...c, next: "nothex" },
-      { ...c, bounded: "no" },
-      { ...c, tier: "lens" },
-      { ...c, basis: undefined },
-      { ...c, basis: { ...c.basis, blockHash: "0x12" } },
-      { ...c, basis: { ...c.basis, blockNumber: "-1" } },
-    ])
-      await expect(
-        topicItems(efs, ITEMS, { lens: [A, EVERYONE], rows: 1, cursor: bad as never }),
-      ).rejects.toMatchObject({ code: "MISUSE" });
-    const m = present(await topicItemsMerged(efs, ITEMS, { lens: [A, EVERYONE], rows: 1 }));
-    const mc = m.next as NonNullable<typeof m.next>;
-    for (const bad of [
-      { ...mc, seen: [1] },
-      { ...mc, lists: [{ ...mc.lists[0], hops: 3 }] },
-      { ...mc, synonyms: { limited: "x", complete: true } },
-      { ...mc, basis: undefined },
-    ])
-      await expect(
-        topicItemsMerged(efs, ITEMS, { lens: [A, EVERYONE], rows: 1, cursor: bad as never }),
-      ).rejects.toMatchObject({ code: "MISUSE" });
+describe("a cursor is sealed (S4's files/cursor-seal.ts): changed, or another client's, is CURSOR_REFUSED", () => {
+  const other = createEfs({ rpcs: [fixture.rpcUrl], deployment: deployment as never });
+  type Page = { status: string; next?: unknown; reason?: { code: string; detail?: string } };
+  type Read = {
+    first: (client: typeof efs) => Promise<Page>;
+    on: (cursor: unknown) => Promise<Page>;
+  };
+  // Each read's first page has a next (rows: 1), in its first tier; textsAt [A] alone is a Lens-only cursor.
+  const reads: Record<string, Read> = {
+    "topicItems [A, everyone]": {
+      first: (c) => topicItems(c, ITEMS, { lens: [A, EVERYONE], rows: 1 }) as Promise<Page>,
+      on: (cursor) =>
+        topicItems(efs, ITEMS, {
+          lens: [A, EVERYONE],
+          rows: 1,
+          cursor: cursor as never,
+        }) as Promise<Page>,
+    },
+    "topicItems [B] (no token)": {
+      first: (c) => topicItems(c, ITEMS, { lens: [B], rows: 1 }) as Promise<Page>,
+      on: (cursor) =>
+        topicItems(efs, ITEMS, { lens: [B], rows: 1, cursor: cursor as never }) as Promise<Page>,
+    },
+    "textsAt [A, everyone]": {
+      first: (c) => textsAt(c, THREAD, { lens: [A, EVERYONE], limit: 1 }) as Promise<Page>,
+      on: (cursor) =>
+        textsAt(efs, THREAD, {
+          lens: [A, EVERYONE],
+          limit: 1,
+          cursor: cursor as never,
+        }) as Promise<Page>,
+    },
+    "lensTagsOf [A, everyone]": {
+      first: (c) => lensTagsOf(c, thing(2), { lens: [A, EVERYONE], rows: 1 }) as Promise<Page>,
+      on: (cursor) =>
+        lensTagsOf(efs, thing(2), {
+          lens: [A, EVERYONE],
+          rows: 1,
+          cursor: cursor as never,
+        }) as Promise<Page>,
+    },
+    "topicItemsMerged [A, everyone]": {
+      first: (c) => topicItemsMerged(c, ITEMS, { lens: [A, EVERYONE], rows: 1 }) as Promise<Page>,
+      on: (cursor) =>
+        topicItemsMerged(efs, ITEMS, {
+          lens: [A, EVERYONE],
+          rows: 1,
+          cursor: cursor as never,
+        }) as Promise<Page>,
+    },
+  };
+  const nextOf = async (r: Read, client = efs) => {
+    const p = await r.first(client);
+    expect(p.status, JSON.stringify(p.reason)).toBe("PRESENT");
+    expect(p.next).toBeDefined();
+    return JSON.parse(JSON.stringify(p.next)) as Record<string, unknown>;
+  };
+  const refused = (r: Page & { evidence?: { requests: number } }) => {
+    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "CURSOR_REFUSED" } });
+    expect(r.reason?.detail).toMatch(/read again from the start/);
+    expect(r.evidence?.requests).toBe(0); // refused before any request
+  };
+  const other32 = `0x${"ab".repeat(32)}`;
+
+  for (const [name, r] of Object.entries(reads)) {
+    it(`${name}: its own cursor reads on; a forged row is refused`, async () => {
+      const c = await nextOf(r);
+      expect((await r.on(c)).reason?.code).not.toBe("CURSOR_REFUSED");
+      // A forged row: a thing the cursor says was given (seen), or where a list resumes.
+      const seen = c["seen"] as string[];
+      const forged =
+        seen.length > 0 ? { ...c, seen: [other32, ...seen.slice(1)] } : { ...c, next: other32 };
+      refused(await r.on(forged));
+    });
+    it(`${name}: a swapped tier is refused`, async () => {
+      const c = await nextOf(r);
+      refused(await r.on({ ...c, tier: c["tier"] === "everyone" ? undefined : "everyone" }));
+    });
+    it(`${name}: another client's cursor is refused`, async () => {
+      refused(await r.on(await nextOf(r, other)));
+    });
+  }
+
+  it("a changed block (under the token) is refused; a cursor of another read is still MISUSE", async () => {
+    const c = await nextOf(reads["topicItems [A, everyone]"] as Read);
+    const basis = c["basis"] as Record<string, unknown>;
+    refused(
+      (await topicItems(efs, ITEMS, {
+        lens: [A, EVERYONE],
+        rows: 1,
+        cursor: { ...c, basis: { ...basis, blockNumber: "1" } } as never,
+      })) as Page,
+    );
+    await expect(
+      topicItems(efs, ELSE, { lens: [A, EVERYONE], rows: 1, cursor: c as never }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
   });
 });
 

@@ -34,6 +34,8 @@ import { type Address, bytesToHex, type Hex, lower, type PrincipalId } from "../
 import { checkKinds, type ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, decodeHead, EMPTY_BASIS, type Evidence, headCall } from "../files/bytes.js";
+import { cursorRefused, seal, sealed } from "../files/cursor-seal.js";
+import { basisOfCursor, type CursorBasis, pinAt } from "../files/everyone.js";
 import { decodeCreator, subjectInfoCall } from "../files/folders.js";
 import {
   ledgerReadsAbi,
@@ -51,19 +53,14 @@ import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
 import {
-  basisToWire,
-  blockServed,
   budgetOf,
   canRead,
-  checkWireBasis,
   leftOf,
   type Meter,
   meterOf,
-  pagedPin,
-  pinAt,
+  pinOf,
   prunedState,
   staleStep,
-  type WireBasis,
 } from "./paging.js";
 import { badReply, READ_IDS } from "./plan.js";
 import {
@@ -172,7 +169,12 @@ export interface TopicCursor {
    * A Lens ending with EVERYONE: the block every page of this listing reads at (its first page's, both tiers), so
    * the two tiers never mix two states of the chain. Absent without the token (each page reads its own block).
    */
-  basis?: WireBasis;
+  basis?: CursorBasis;
+  /**
+   * HMAC-SHA256 of the rest under this client's own key (files/cursor-seal.ts): the read trusts nothing else in the
+   * cursor. Changed in any byte, or made by another client, it is UNKNOWN CURSOR_REFUSED: read again from the start.
+   */
+  seal: Hex;
 }
 
 export interface TopicItemsOpts extends CallOpts {
@@ -601,49 +603,41 @@ export function tierAt(split: LensSplit, cursorTier: unknown): "lens" | "everyon
  */
 export const ROLLUP_ROW_COST = 2;
 
-/** @internal A listing cursor, checked whole (never trusted as given), its block decoded. */
+/** @internal A listing cursor, its seal checked: everything in it is this client's own. */
 export interface CheckedCursor {
   next: Hex;
   seen: readonly Hex[];
   bounded: boolean;
   tier?: "everyone";
-  basis?: Basis;
+  basis?: CursorBasis;
 }
 
 /**
- * @internal A listing's cursor, every field checked (MISUSE for one that is not this listing's, or not a cursor):
- * the version and query (the read, place, Lens with its token, options), the resume point, the things remembered
- * (32-byte ids, or "+id" for a stranger's yes to a thing the Lens tier gave), the tier, and under the token the block
- * (required there, refused elsewhere). The one place a cursor is read, so a MAC over its bytes can wrap it.
+ * @internal The one place a tag listing's cursor (topicItems, textsAt, lensTagsOf) is read. Not a cursor of this
+ * read (its version, or its query: the read, place, Lens with its token, options) is MISUSE; then its seal
+ * (files/cursor-seal.ts): a cursor changed in any byte (a row it says was given, where it resumes, its tier, its
+ * block) or made by another client is null, which the read answers UNKNOWN CURSOR_REFUSED with no request.
  */
 export function checkTopicCursor(
+  efs: Efs,
   c: unknown,
   query: Hex,
-  pinned: boolean,
   what: string,
-): CheckedCursor {
+): CheckedCursor | null {
   const x = c as TopicCursor | null;
-  const notOurs = (): never => {
+  if (x === null || typeof x !== "object" || x.v !== 1 || x.query !== query)
     throw misuse(
       `${what}: this cursor belongs to another listing (view, place, below, Lens, sample or kinds)`,
     );
-  };
-  if (x === null || typeof x !== "object" || x.v !== 1 || x.query !== query) return notOurs();
-  if (typeof x.next !== "string" || !/^0x([0-9a-f]{2})*$/i.test(x.next)) notOurs();
-  if (!Array.isArray(x.seen) || !x.seen.every((t) => typeof t === "string" && SEEN.test(t)))
-    notOurs();
-  if (typeof x.bounded !== "boolean") notOurs();
-  if (x.tier !== undefined && x.tier !== "everyone") notOurs();
-  if (pinned !== (x.basis !== undefined)) notOurs();
+  if (!sealed(efs, x)) return null;
   return {
-    next: x.next as Hex,
+    next: x.next,
     seen: x.seen,
     bounded: x.bounded,
     ...(x.tier ? { tier: x.tier } : {}),
-    ...(x.basis !== undefined ? { basis: checkWireBasis(x.basis, what) } : {}),
+    ...(x.basis !== undefined ? { basis: x.basis } : {}),
   };
 }
-const SEEN = /^\+?0x[0-9a-f]{64}$/;
 
 /**
  * @internal An everyone-tier page that stopped before its list's end (its entries, rows or budget) and found no row (PM
@@ -687,12 +681,6 @@ export async function listing<R>(
   const split = splitLens(lensArg(efs, o.lens));
   if (!isRaw) checkLensSize(efs, split.authors.length);
   if (!isRaw && split.authors.length === 0 && !split.everyone) throw misuse(NO_AUTHORS);
-  const tier: TopicTier = isRaw ? "raw" : tierAt(split, o.cursor?.tier);
-  const mode: ReaderMode = isRaw ? "raw" : tier === "lens" ? "mine" : "everyone";
-  // The listing's last tier: its end is the listing's end.
-  const last = tier !== "lens" || !split.everyone;
-  const reader = mode === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
-  if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
   const lensList = isRaw ? [] : split.authors;
   const memory = dedupMemoryOf(o.dedupMemory);
   const query = keccak256(
@@ -712,10 +700,25 @@ export async function listing<R>(
       ]),
     ),
   );
-  // Under the token, one block for every page (the cursor carries the first page's); a cursor is checked whole.
+  // Under the token, one block for every page (the cursor carries the first page's). A cursor is sealed.
   const pinned = !isRaw && split.everyone;
-  const cursor =
-    o.cursor === undefined ? undefined : checkTopicCursor(o.cursor, query, pinned, what);
+  const cursor = o.cursor === undefined ? undefined : checkTopicCursor(efs, o.cursor, query, what);
+  if (cursor === null)
+    return {
+      kind: "efs.topicPage",
+      status: "UNKNOWN",
+      tier: isRaw ? "raw" : tierAt(split, undefined),
+      place: id,
+      reason: cursorRefused(),
+      evidence: { attempts: [], requests: 0 },
+    };
+  // The tier comes from the cursor only once its seal checks: nothing in a cursor is read before that.
+  const tier: TopicTier = isRaw ? "raw" : tierAt(split, cursor?.tier);
+  const mode: ReaderMode = isRaw ? "raw" : tier === "lens" ? "mine" : "everyone";
+  // The listing's last tier: its end is the listing's end.
+  const last = tier !== "lens" || !split.everyone;
+  const reader = mode === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
+  if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
   const budget = isRaw ? null : budgetOf(split, o.budget, what);
   const b = bounds(efs);
   const ptl = b.pageTimesLens;
@@ -732,7 +735,7 @@ export async function listing<R>(
   const rowsWanted = Math.max(1, o.rows ?? 50);
   const entriesWanted = Math.max(1, o.entries ?? 4 * callEntries);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await pagedPin(efs, cursor?.basis, o);
+  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
   if (!pin.ok)
     return {
       kind: "efs.topicPage",
@@ -777,11 +780,6 @@ export async function listing<R>(
       const seen = new Set<string>(seenList);
       let bounded = cursor?.bounded ?? false;
       let next: Hex = cursor?.next ?? "0x";
-      // A later page reads at its first page's block: an endpoint that no longer has it is BASIS_STALE there.
-      if (cursor?.basis) {
-        const served = await blockServed(s, basis);
-        if (!served.ok) return served;
-      }
       const meter = meterOf(budget, ctx);
       // The budget stopped the page before its list ended (its next step's reads didn't fit).
       let metered = false;
@@ -1050,15 +1048,15 @@ export async function listing<R>(
   const finished = ended && last;
   const onward: TopicCursor | undefined = finished
     ? undefined
-    : {
-        v: 1,
+    : seal(efs, {
+        v: 1 as const,
         query,
         next: ended ? "0x" : v.next,
         seen: v.seen,
         bounded: v.bounded,
         ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
-        ...(pinned ? { basis: basisToWire(basis) } : {}),
-      };
+        ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+      });
   if (tier === "everyone" && onward && v.rows.length === 0)
     return {
       kind: "efs.topicPage",
@@ -1905,7 +1903,7 @@ export type TopicPathResult =
 export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<TopicPathResult> {
   const t = topicTypesOf(efs.deployment);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await pinAt(efs, o);
+  const pin = await pinOf(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.topicPath",

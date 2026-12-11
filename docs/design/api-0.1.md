@@ -427,10 +427,13 @@ token: an empty list never means everyone (PM ruling 2).
     - Every page of one read is read at its first page's block, both tiers and the merged view's synonym set: the
       cursor carries it (`basis`). A block that is no longer canonical, or that an endpoint no longer serves, is
       UNKNOWN `BASIS_STALE`, "read again from the start".
-    - A cursor is never trusted: every field is checked (MISUSE for one that is not this read's). `[A]` and
-      `[A, EVERYONE]` never share a cursor (`lensKey`). TODO(S4 merge): S4 adds an HMAC-SHA256 over a cursor's
-      canonical bytes with a per-client key; the tag cursors are checked in one function each (checkTopicCursor,
-      checkMergedCursor), ready to be wrapped by it.
+    - A cursor is never trusted: every tag cursor (`TopicCursor`, `MergedCursor`, with or without the token) is
+      sealed as S4's are (`seal`, files/cursor-seal.ts: HMAC-SHA256 over its canonical bytes, a per-client key). A
+      cursor changed in any byte (a row it says was given, where a list resumes, its tier, its block) or made by
+      another client is UNKNOWN `CURSOR_REFUSED`, "read again from the start", before any request. One that is not
+      this read's (another place, Lens or option) is MISUSE. `[A]` and `[A, EVERYONE]` never share a cursor
+      (`lensKey`). The block is S4's (`pinAt`: still canonical, probed once as still served); a call at it that an
+      endpoint answers as pruned mid-read is `BASIS_STALE` too.
   - **A stranger's odd statement is never a fault.** A tag's place is a registered topic or a home (final validator
     code 9) and its target its role (code 14), so a head that says otherwise contradicts the chain and stays the
     endpoint's fault. Nothing checks what a tag names: a stranger's tag of an address, a record of another Type or an
@@ -3532,7 +3535,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `UnreadableText` | type | Why a listed text could not be shown. |
 | `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
-| `WireBasis` | interface | A block as a cursor carries it: the Basis with its numbers as decimal strings (plain JSON). |
 | `WordSynonyms` | interface |  |
 
 #### `@efs/sdk/records`

@@ -454,14 +454,11 @@ describe("topicItemsMerged (fixture)", () => {
 
     // A cursor carries a missing list on (never retried in the listing). One from an earlier pack could name it
     // INVALID (the endpoint-fault refusals of then); resumed, it is UNKNOWN, as every missing list now is.
-    const first = present(
-      await topicItemsMerged(refuse(pathId(T, ["ma2"])), ["ma1"], {
-        lens: lens(E),
-        rows: 1,
-      }),
-    );
+    const refusing = refuse(pathId(T, ["ma2"]));
+    const first = present(await topicItemsMerged(refusing, ["ma1"], { lens: lens(E), rows: 1 }));
     const cursor = first.next as MergedCursor;
     expect(cursor.lists.map((l) => l.missing?.status ?? null)).toEqual([null, "UNKNOWN"]);
+    // A cursor edited to say what an earlier pack's said (INVALID) fails its seal: read again from the start.
     const earlier = {
       ...cursor,
       lists: cursor.lists.map((l) =>
@@ -476,15 +473,17 @@ describe("topicItemsMerged (fixture)", () => {
           : l,
       ),
     } as unknown as MergedCursor;
-    const resumed = present(
-      await topicItemsMerged(efs, ["ma1"], { lens: lens(E), cursor: earlier }),
-    );
+    expect(
+      await topicItemsMerged(refusing, ["ma1"], { lens: lens(E), cursor: earlier }),
+    ).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "CURSOR_REFUSED" },
+    });
+    // The cursor as it was given resumes with the list still missing, UNKNOWN (never retried in the listing).
+    const resumed = present(await topicItemsMerged(refusing, ["ma1"], { lens: lens(E), cursor }));
     expect(resumed.missing).toMatchObject([
       { place: pathId(T, ["ma2"]), status: "UNKNOWN", reason: { retry: "transient" } },
     ]);
-    expect(resumed.next?.lists.map((l) => l.missing?.status ?? null) ?? []).not.toContain(
-      "INVALID",
-    );
   });
 
   it("a list whose entries do not strictly fall is the endpoint's fault: UNKNOWN, never a row", async () => {
@@ -555,12 +554,18 @@ describe("topicItemsMerged (fixture)", () => {
     await expect(
       topicItemsMerged(efs, ["ma1"], { lens: lens(E), cursor: first.next as never }),
     ).rejects.toMatchObject({ code: "MISUSE" });
-    await expect(
-      topicItemsMerged(otherChain, ["mc1"], {
+    // Another chain's client: another client's cursor, refused by its seal before its query (the merged query is
+    // made from the cursor's own lists, so it is checked once the seal holds).
+    expect(
+      await topicItemsMerged(otherChain, ["mc1"], {
         lens: lens(E),
         cursor: first.next as never,
       }),
-    ).rejects.toMatchObject({ code: "MISUSE" });
+    ).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "CURSOR_REFUSED" },
+      evidence: { requests: 0 },
+    });
     await expect(
       topicItemsMerged(efs, ["mc1"], { lens: ev(E), cursor: first.next as never }),
     ).rejects.toMatchObject({ code: "MISUSE" });
@@ -611,7 +616,19 @@ describe("the reader frontier (fixture)", () => {
   const mp1 = () => pathId(T, ["mp1"]);
   const mp2 = () => pathId(T, ["mp2"]);
   let intoEveryone: MergedCursor;
-  let intoEveryoneItems: unknown;
+  // A cursor is its client's own (sealed): a forged client reads its own Lens tier first (its everyone reader is the
+  // only one forged, so that page is honest), and reads on into everyone from there.
+  const intoEveryoneOf = async (e: ReturnType<typeof createEfs>) =>
+    present(await topicItemsMerged(e, ["mp1"], { lens: ev(E) })).next as MergedCursor;
+  const intoEveryoneItemsOf = async (e: ReturnType<typeof createEfs>) => {
+    const t = await topicItems(e, ["mp1"], { lens: ev(E) });
+    return t.status === "PRESENT" ? t.next : undefined;
+  };
+  // A fault is the endpoint's: UNKNOWN, and never the cursor refused (which would pass for the wrong reason).
+  const fault = (r: unknown) => {
+    expect(r).toMatchObject({ status: "UNKNOWN" });
+    expect((r as { reason: { code: string } }).reason.code).not.toBe("CURSOR_REFUSED");
+  };
   beforeAll(async () => {
     await same(we, ["mp1"], ["mp2"]);
     await tag(wf, ["mp2"], 130);
@@ -623,7 +640,6 @@ describe("the reader frontier (fixture)", () => {
     intoEveryone = m.next as MergedCursor;
     const t = await topicItems(efs, ["mp1"], { lens: ev(E) });
     expect(t).toMatchObject({ tier: "lens", rows: [], finished: false });
-    intoEveryoneItems = t.status === "PRESENT" ? t.next : undefined;
   });
 
   it("a padded synonym list no longer holds the merge back: its frontier moves the floor with no rows", async () => {
@@ -645,7 +661,10 @@ describe("the reader frontier (fixture)", () => {
       rows,
     ]);
     const page = present(
-      await topicItemsMerged(refused, ["mp1"], { lens: ev(E), cursor: intoEveryone }),
+      await topicItemsMerged(refused, ["mp1"], {
+        lens: ev(E),
+        cursor: await intoEveryoneOf(refused),
+      }),
     );
     expect(rowsOf(page)).toEqual([
       [thing(136), "self"],
@@ -657,29 +676,33 @@ describe("the reader frontier (fixture)", () => {
 
   it("a frontier that breaks the page laws is the endpoint's fault: UNKNOWN, never rows", async () => {
     const reads = [
-      (e: ReturnType<typeof createEfs>, o: object) =>
-        topicItems(e, ["mp1"], { lens: ev(E), cursor: intoEveryoneItems as never, ...o }),
-      (e: ReturnType<typeof createEfs>, o: object) =>
-        topicItemsMerged(e, ["mp1"], { lens: ev(E), cursor: intoEveryone, ...o }),
+      async (e: ReturnType<typeof createEfs>, o: object) =>
+        topicItems(e, ["mp1"], {
+          lens: ev(E),
+          cursor: (await intoEveryoneItemsOf(e)) as never,
+          ...o,
+        }),
+      async (e: ReturnType<typeof createEfs>, o: object) =>
+        topicItemsMerged(e, ["mp1"], { lens: ev(E), cursor: await intoEveryoneOf(e), ...o }),
     ];
     for (const read of reads) {
       // 0 on a page that is not the end (one entry a page: /mp1 does not end on the first).
       const zero = forgeList("everyone", mp1(), (info, rows) =>
         Number(info["scanStatus"]) === 1 ? null : [{ ...info, frontier: 0n }, rows],
       );
-      expect(await read(zero, { entries: 1 })).toMatchObject({ status: "UNKNOWN" });
+      fault(await read(zero, { entries: 1 }));
       // At or above a row of its own page.
       const above = forgeList("everyone", mp1(), (info, rows) =>
         rows.length
           ? [{ ...info, frontier: BigInt(rows[0]?.["bindingOrdinal"] as bigint) }, rows]
           : null,
       );
-      expect(await read(above, { entries: 1 })).toMatchObject({ status: "UNKNOWN" });
+      fault(await read(above, { entries: 1 }));
       // Not 0 at the end.
       const atEnd = forgeList("everyone", mp1(), (info, rows) =>
         Number(info["scanStatus"]) === 1 ? [{ ...info, frontier: 7n }, rows] : null,
       );
-      expect(await read(atEnd, {})).toMatchObject({ status: "UNKNOWN" });
+      fault(await read(atEnd, {}));
       // The honest endpoint: PRESENT.
       expect(await read(efs, { entries: 1 })).toMatchObject({ status: "PRESENT" });
     }
@@ -691,8 +714,12 @@ describe("the reader frontier (fixture)", () => {
     const rising = forgeList("everyone", mp2(), (info, rows, n) =>
       n === 0 && Number(info["scanStatus"]) !== 1 ? [{ ...info, frontier: 1n }, rows] : null,
     );
-    expect(
-      await topicItemsMerged(rising, ["mp1"], { lens: ev(E), entries: 6, cursor: intoEveryone }),
-    ).toMatchObject({ status: "UNKNOWN" });
+    fault(
+      await topicItemsMerged(rising, ["mp1"], {
+        lens: ev(E),
+        entries: 6,
+        cursor: await intoEveryoneOf(rising),
+      }),
+    );
   });
 });

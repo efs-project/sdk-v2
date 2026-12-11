@@ -367,7 +367,8 @@ type TagTarget =
   - **Paging under the token:** `budget` (the most reads one call makes, each eth_call counted, checked before
     each step; at least one step a call; ignored without the token) and `cursor`. Every page reads at the first
     page's block (the cursor's `basis`; a block no longer canonical or served is `BASIS_STALE`, read again from the
-    start). An everyone-tier page that found no row is UNKNOWN `UNFINISHED` with `next`: the everyone lists are
+    start). Every cursor is sealed (files/cursor-seal.ts): changed, or another client's, it is `CURSOR_REFUSED`
+    before any request. An everyone-tier page that found no row is UNKNOWN `UNFINISHED` with `next`: the everyone lists are
     append-only and anyone can pad them, so such a page is ordinary; read on. `entries` stays (list entries a page
     reads, every tier). api-0.1 "Everyone in a Lens", S2, has the whole rule.
   - **A link keeps the Everyone view.** A link's suggested view may end with the token (`@0x…,everyone`;

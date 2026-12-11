@@ -27,23 +27,15 @@ import { type CallOpts, misuse, type Reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
+import { cursorRefused, seal } from "../files/cursor-seal.js";
+import { basisOfCursor, pinAt } from "../files/everyone.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import {
-  basisToWire,
-  blockServed,
-  budgetOf,
-  canRead,
-  leftOf,
-  meterOf,
-  pagedPin,
-  prunedState,
-  staleStep,
-} from "./paging.js";
+import { budgetOf, canRead, leftOf, meterOf, prunedState, staleStep } from "./paging.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import {
   checkTopicCursor,
@@ -193,11 +185,21 @@ export async function lensTagsOf(
   const query = keccak256(
     utf8Encode(JSON.stringify(["efs-sdk/thing-tags/2", asked, lensKey(split), sample])),
   );
-  const tier = tierAt(split, o.cursor?.tier);
-  // Under the token, every page reads at the first page's block (the cursor carries it); a cursor is checked whole.
+  // Under the token, every page reads at the first page's block (the cursor carries it). A cursor is sealed.
   const pinned = split.everyone;
   const cursor =
-    o.cursor === undefined ? undefined : checkTopicCursor(o.cursor, query, pinned, "lensTagsOf");
+    o.cursor === undefined ? undefined : checkTopicCursor(efs, o.cursor, query, "lensTagsOf");
+  if (cursor === null)
+    return {
+      kind: "efs.thingTagsPage",
+      status: "UNKNOWN",
+      tier: tierAt(split, undefined),
+      thing: asked,
+      reason: cursorRefused(),
+      evidence: { attempts: [], requests: 0 },
+    };
+  // The tier comes from the cursor only once its seal checks: nothing in a cursor is read before that.
+  const tier = tierAt(split, cursor?.tier);
   const budget = budgetOf(split, o.budget, "lensTagsOf");
   // Each place's Lens heads: one read a place listed (none for the token alone).
   const rowCost = lensList.length > 0 ? 1 : 0;
@@ -206,7 +208,7 @@ export async function lensTagsOf(
   const rowsWanted = Math.max(1, o.rows ?? 50);
   const entriesWanted = Math.max(1, o.entries ?? 4 * CALL_ENTRIES);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await pagedPin(efs, cursor?.basis, o);
+  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
   if (!pin.ok)
     return {
       kind: "efs.thingTagsPage",
@@ -237,10 +239,6 @@ export async function lensTagsOf(
       const seen = new Set<string>(seenList);
       let bounded = cursor?.bounded ?? false;
       let next: Hex = cursor?.next ?? "0x";
-      if (cursor?.basis) {
-        const served = await blockServed(s, basis);
-        if (!served.ok) return served;
-      }
       const meter = meterOf(budget, ctx);
       let dropped = 0;
       const rows: ThingTagRow[] = [];
@@ -452,15 +450,15 @@ export async function lensTagsOf(
   const finished = ended && last;
   const onward: TopicCursor | undefined = finished
     ? undefined
-    : {
-        v: 1,
+    : seal(efs, {
+        v: 1 as const,
         query,
         next: ended ? "0x" : v.next,
         seen: v.seen,
         bounded: v.bounded,
         ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
-        ...(pinned ? { basis: basisToWire(basis) } : {}),
-      };
+        ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+      });
   if (tier === "everyone" && onward && v.rows.length === 0)
     return {
       kind: "efs.thingTagsPage",

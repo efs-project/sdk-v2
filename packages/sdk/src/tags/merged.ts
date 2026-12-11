@@ -44,6 +44,8 @@ import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
+import { cursorRefused, seal, sealed } from "../files/cursor-seal.js";
+import { basisOfCursor, type CursorBasis, pinAt } from "../files/everyone.js";
 import {
   ledgerViewsAbi,
   topicEveryoneReaderAbi,
@@ -56,18 +58,13 @@ import { positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { scanOf } from "./filenames.js";
 import {
-  basisToWire,
-  blockServed,
   budgetOf,
   canRead,
-  checkWireBasis,
   leftOf,
   meterOf,
-  pagedPin,
-  pinAt,
+  pinOf,
   prunedState,
   staleStep,
-  type WireBasis,
   withPin,
 } from "./paging.js";
 import { badReply, callOf, decoded, READ_IDS } from "./plan.js";
@@ -164,54 +161,27 @@ export interface MergedCursor {
   /** The everyone tier (a Lens ending with EVERYONE, past its listed authors' rows); absent: the first tier. */
   tier?: "everyone";
   /** A Lens ending with EVERYONE: the block every page reads at (the first page's, both tiers); absent without it. */
-  basis?: WireBasis;
+  basis?: CursorBasis;
+  /**
+   * HMAC-SHA256 of the rest under this client's own key (files/cursor-seal.ts): the read trusts nothing else in the
+   * cursor. Changed in any byte, or made by another client, it is UNKNOWN CURSOR_REFUSED: read again from the start.
+   */
+  seal: Hex;
 }
 
-const HASH32 = /^0x[0-9a-f]{64}$/i;
 /**
- * A merged cursor, every field checked (MISUSE for one that is not a cursor of this listing): never trusted as given.
- * Its query is checked against its lists by the caller; its block (under the token) by checkWireBasis. The one place
- * a merged cursor is read, so a MAC over its bytes can wrap it.
+ * The one place a merged cursor is read. Not a merged cursor (its version or kind) is MISUSE; then its seal
+ * (files/cursor-seal.ts): a cursor changed in any byte (its lists, where each resumes, the rows it says were given, its
+ * tier, its block) or made by another client is null, which the read answers UNKNOWN CURSOR_REFUSED with no request.
+ * A sealed cursor of another read (its query against its own lists) is MISUSE, checked by the caller.
  */
-function checkMergedCursor(c: unknown, id: Hex, pinned: boolean): MergedCursor {
+function checkMergedCursor(efs: Efs, c: unknown): MergedCursor | null {
   const x = c as MergedCursor | null;
-  const no = (): never => {
+  if (x === null || typeof x !== "object" || x.v !== 1 || x.kind !== "efs.mergedCursor")
     throw misuse(
       "this cursor belongs to another listing (view, place, below, Lens, sample, kinds or lists)",
     );
-  };
-  if (x === null || typeof x !== "object" || x.v !== 1 || x.kind !== "efs.mergedCursor") no();
-  const m = x as MergedCursor;
-  if (typeof m.query !== "string" || !HASH32.test(m.query)) no();
-  if (!Array.isArray(m.lists) || m.lists.length === 0) no();
-  const places = new Set<string>();
-  for (const [k, l] of m.lists.entries()) {
-    if (l === null || typeof l !== "object" || typeof l.place !== "string" || !HASH32.test(l.place))
-      no();
-    if (!(k === 0 ? l.how === "self" : l.how === "same" || l.how === "swap")) no();
-    if (!Number.isSafeInteger(l.hops) || l.hops < 0 || (k === 0) !== (l.hops === 0)) no();
-    if (l.next !== null && (typeof l.next !== "string" || !/^0x([0-9a-f]{2})*$/i.test(l.next)))
-      no();
-    if (l.missing !== undefined && (typeof l.missing !== "object" || l.missing === null)) no();
-    const p = lower(l.place);
-    if (places.has(p)) no();
-    places.add(p);
-  }
-  if (lower((m.lists[0] as MergedList).place) !== id) no();
-  if (m.shownTo !== null && (typeof m.shownTo !== "string" || !/^[0-9]{1,20}$/.test(m.shownTo)))
-    throw misuse("this cursor's shownTo is not an entry");
-  if (!Array.isArray(m.seen) || !m.seen.every((t) => typeof t === "string" && HASH32.test(t))) no();
-  if (typeof m.bounded !== "boolean") no();
-  if (
-    m.synonyms === null ||
-    typeof m.synonyms !== "object" ||
-    typeof m.synonyms.limited !== "boolean" ||
-    typeof m.synonyms.complete !== "boolean"
-  )
-    no();
-  if (m.tier !== undefined && m.tier !== "everyone") no();
-  if (pinned !== (m.basis !== undefined)) no();
-  return m;
+  return sealed(efs, x) ? x : null;
 }
 
 export interface MergedItemsOpts extends CallOpts {
@@ -336,7 +306,18 @@ export async function topicItemsMerged(
   checkLensSize(efs, split.authors.length);
   const lensList = split.authors;
   if (lensList.length === 0 && !split.everyone) throw misuse(NO_AUTHORS);
-  const tier = tierAt(split, o.cursor?.tier);
+  // The cursor's seal, before anything in it is read (its tier included): changed, or another client's, is refused.
+  const cursor = o.cursor === undefined ? undefined : checkMergedCursor(efs, o.cursor);
+  if (cursor === null)
+    return {
+      kind: "efs.mergedTopicPage",
+      status: "UNKNOWN",
+      tier: tierAt(split, undefined),
+      place: id,
+      reason: cursorRefused(),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const tier = tierAt(split, cursor?.tier);
   // Checked before any read (the synonym set is read first): MISUSE never waits on a request. Ignored without the token.
   const budget = budgetOf(split, o.budget, "topicItemsMerged");
   // Under the token, every page reads at the first page's block, the synonym set included (the cursor carries it).
@@ -389,14 +370,12 @@ export async function topicItemsMerged(
   // ---- the list set: frozen in the cursor, or gathered now
   let lists: MergedList[];
   let synonyms: { limited: boolean; complete: boolean };
-  const cursor = o.cursor === undefined ? undefined : checkMergedCursor(o.cursor, id, pinned);
   if (cursor && cursor.query !== queryOf(cursor.lists))
     throw misuse(
       "this cursor belongs to another listing (view, place, below, Lens, sample, kinds or lists)",
     );
-  const cursorBasis = cursor?.basis ? checkWireBasis(cursor.basis, "topicItemsMerged") : undefined;
   // The block: under the token, the first page's (a cursor's) for every read of the page, the synonym set too.
-  const pin = await pagedPin(efs, cursorBasis, o);
+  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
   evidence.attempts.push(...pin.evidence.attempts);
   if (!pin.ok) return fail("UNKNOWN", pin.reason);
   const basis = pin.basis;
@@ -417,7 +396,7 @@ export async function topicItemsMerged(
       maxLists,
       scanEach,
       swapWalk,
-      pinned ? withPin(o, pin.pin) : o,
+      pinned ? withPin(o, pin.basis, pin.live) : o,
     );
     evidence.attempts.push(...g.evidence.attempts);
     evidence.requests += g.evidence.requests;
@@ -485,10 +464,6 @@ export async function topicItemsMerged(
         calls: number;
         completeCall: boolean;
       };
-      if (cursorBasis) {
-        const served = await blockServed(s, basis);
-        if (!served.ok) return served;
-      }
       const meter = meterOf(budget, ctx);
       const st: State[] = lists.map((_, i) => {
         const c = cursor?.lists[i];
@@ -663,7 +638,7 @@ export async function topicItemsMerged(
         for (const [k, p] of plan.entries()) {
           const out = outs[k];
           const { x, i, at } = p;
-          if (cursorBasis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
+          if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
             return staleStep();
           if (
             out &&
@@ -839,21 +814,21 @@ export async function topicItemsMerged(
   const onward: MergedCursor | undefined = finished
     ? undefined
     : v.finished
-      ? {
-          v: 1,
-          kind: "efs.mergedCursor",
+      ? seal(efs, {
+          v: 1 as const,
+          kind: "efs.mergedCursor" as const,
           query,
-          lists: lists.map((l) => ({ ...l, next: "0x" })),
+          lists: lists.map((l) => ({ ...l, next: "0x" as Hex })),
           shownTo: null,
           seen: v.seen,
           bounded: v.bounded,
           synonyms,
-          tier: "everyone",
-          ...(pinned ? { basis: basisToWire(basis) } : {}),
-        }
-      : {
-          v: 1,
-          kind: "efs.mergedCursor",
+          tier: "everyone" as const,
+          ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+        })
+      : seal(efs, {
+          v: 1 as const,
+          kind: "efs.mergedCursor" as const,
           query,
           lists: v.cursorLists,
           shownTo: v.shownTo === null ? null : v.shownTo.toString(),
@@ -861,8 +836,8 @@ export async function topicItemsMerged(
           bounded: v.bounded,
           synonyms,
           ...(tier === "everyone" ? { tier: "everyone" as const } : {}),
-          ...(pinned ? { basis: basisToWire(basis) } : {}),
-        };
+          ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+        });
   if (tier === "everyone" && onward && v.rows.length === 0)
     return fail("UNKNOWN", unfinished("topicItemsMerged", onward), basis);
   return {
@@ -1122,7 +1097,7 @@ async function registered(
 > {
   if (ids.length === 0)
     return { ok: true, value: new Set(), evidence: { attempts: [], requests: 0 } };
-  const pin = await pinAt(efs, o);
+  const pin = await pinOf(efs, o);
   if (pin.status !== "VERIFIED")
     return {
       ok: false,
