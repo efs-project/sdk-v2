@@ -6,15 +6,17 @@
 // written here: each comes from the fixture's deployment (topicTypesOf, textRecordId) or the vendored vectors.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { encodeFunctionResult, hexToBytes, toHex } from "viem";
+import { decodeFunctionData, encodeFunctionResult, hexToBytes, toHex } from "viem";
 import { describe, expect, it } from "vitest";
+import type { Basis, Session } from "../src/chain/pool.ts";
 import type { RpcOutcome } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
-import { ledgerReadsAbi, topicLookupReaderAbi } from "../src/generated/abis.ts";
+import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../src/generated/abis.ts";
 import { STATUS_CODES } from "../src/generated/constants.ts";
 import type { BareRow } from "../src/tags/read.ts";
 import {
+  AUTHOR_PAGES_MORE,
   decodeAuthors,
   decodeTextBody,
   planTextTag,
@@ -23,6 +25,7 @@ import {
   textBytes,
   textRefusal,
   textRows,
+  textRowsAt,
 } from "../src/tags/texts.ts";
 import { textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 
@@ -148,8 +151,11 @@ const abiValue = (p: Param, over?: unknown): unknown => {
       (p.components ?? []).map((c) => [c.name, abiValue(c, o[c.name as string])]),
     );
   }
+  if (p.type.endsWith("[]")) {
+    const el = { ...p, type: p.type.slice(0, -2) };
+    return ((over ?? []) as unknown[]).map((x) => abiValue(el, x));
+  }
   if (over !== undefined) return over;
-  if (p.type.endsWith("[]")) return [];
   if (p.type === "bool") return false;
   if (p.type === "address") return `0x${"00".repeat(20)}`;
   if (p.type === "bytes") return "0x";
@@ -340,13 +346,142 @@ describe("decodeAuthors: a byName reply", () => {
         author(S, "PRESENT", 3),
       ]),
     );
-    expect(r).toEqual({ ok: true, value: { yes: [A, S], complete: true } });
-    expect(decodeAuthors(byName(info("PRESENT", 2), [author(A, "PRESENT", 0)]))).toMatchObject({
-      value: { complete: false },
-    });
+    expect(r).toEqual({ ok: true, value: { yes: [A, S], complete: true, next: "0x" } });
+    expect(
+      decodeAuthors(byName({ ...info("PRESENT", 2), next: "0x07" }, [author(A, "PRESENT", 0)])),
+    ).toMatchObject({ value: { complete: false, next: "0x07" } });
+    // a page that is not the end must say where to read on
+    expect(decodeAuthors(byName(info("PRESENT", 2), [author(A, "PRESENT", 0)])).ok).toBe(false);
   });
   it("a refused list or a bound author with a negative number fails over", () => {
     expect(decodeAuthors(byName(info("UNKNOWN", 1), [])).ok).toBe(false);
     expect(decodeAuthors(byName(info("PRESENT", 1), [author(A, "PRESENT", -1)])).ok).toBe(false);
+  });
+});
+
+// ---- the tail against a stub endpoint: byName paged past non-yes authors (Everyone), the Lens's heads (Mine)
+
+const X = (i: number) => `0x${i.toString(16).padStart(64, "0")}` as PrincipalId;
+type Answer = (fn: string, args: readonly unknown[]) => RpcOutcome;
+/** A session whose eth_calls are answered by `answer` (by function name and arguments), and which counts its sends. */
+const stub = (answer: Answer) => {
+  const sent = { requests: 0, calls: [] as string[] };
+  const abis = [ledgerReadsAbi, topicLookupReaderAbi, ledgerViewsAbi];
+  const session = {
+    port: { maxBatch: 40, label: "stub" },
+    send: async (reqs: { method: string; params: [{ data: Hex }] }[]) => {
+      sent.requests++;
+      return reqs.map((r) => {
+        for (const abi of abis) {
+          let call: { functionName: string; args?: readonly unknown[] } | undefined;
+          try {
+            call = decodeFunctionData({ abi, data: r.params[0].data });
+          } catch {
+            continue;
+          }
+          sent.calls.push(call.functionName);
+          return answer(call.functionName, call.args ?? []);
+        }
+        throw new Error("a call the stub doesn't know");
+      });
+    },
+  } as unknown as Session;
+  return { session, sent };
+};
+const ctxOf = () => ({ efs, requests: 0 });
+const BASIS = { blockHash: `0x${"00".repeat(32)}` } as unknown as Basis;
+const LOOKUP = (deployment as { readers: { topicLookup: Hex } }).readers.topicLookup;
+const authorRow = (p: Hex, status: string, number: number) => ({
+  principalId: p,
+  status: code(status),
+  number,
+});
+const byNamePage = (rows: unknown[], scan: number, next: Hex) =>
+  reply(topicLookupReaderAbi, "byName", [
+    { q: { status: code("PRESENT") }, scanStatus: scan, next },
+    rows.map((r) => abiValue({ type: "tuple", components: byNameRowParam().components ?? [] }, r)),
+  ]);
+const byNameRowParam = () =>
+  (topicLookupReaderAbi as unknown as { name?: string; outputs?: Param[] }[]).find(
+    (x) => x.name === "byName",
+  )?.outputs?.[1] as Param;
+const textReply = (s: string) => recordReply("PRESENT", T.text, enc(s));
+
+describe("the tail on a stub endpoint", () => {
+  const thing = textRecordId(T, enc("hello"));
+  const masked = Array.from({ length: 64 }, (_, i) => authorRow(X(i + 1), "MASKED", -1));
+  it("Everyone pages byName past 64 non-yes authors to the yes on page 2 (never zero rows)", async () => {
+    const { session, sent } = stub((fn, args) => {
+      if (fn === "record") return textReply("hello");
+      if (fn === "byName")
+        return args[2] === "0x"
+          ? byNamePage(masked, 2, "0x01")
+          : byNamePage([authorRow(S, "PRESENT", 0)], 1, "0x");
+      throw new Error(fn);
+    });
+    const r = await textRowsAt(session, BASIS, ctxOf(), T, LOOKUP, [row(thing)], "everyone", [A]);
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        rows: [{ id: thing, author: S, entry: 9n, text: "hello" }],
+        other: 0,
+        partial: false, // page 2 ended the list: every author was read
+      },
+    });
+    expect(sent.requests).toBe(2); // the batch, then one more page of authors
+  });
+  it("a text whose bound runs out with no yes found is still a row, its author unknown and marked", async () => {
+    let pages = 0;
+    const { session } = stub((fn) => {
+      if (fn === "record") return textReply("hello");
+      pages++;
+      return byNamePage(masked, 2, `0x0${pages}`);
+    });
+    const r = await textRowsAt(session, BASIS, ctxOf(), T, LOOKUP, [row(thing)], "everyone", [A]);
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        rows: [{ id: thing, author: undefined, entry: 9n, text: "hello", authors: "PARTIAL" }],
+        other: 0,
+        partial: true,
+      },
+    });
+    expect(pages).toBe(1 + AUTHOR_PAGES_MORE);
+  });
+  it("Mine reads the Lens's own heads (no byName): each Lens author bound there is a row, in Lens order", async () => {
+    const C = X(99);
+    const head = (state: number) => ({ state, revision: state ? 1n : 0n, strength: 0 });
+    const { session, sent } = stub((fn, args) => {
+      if (fn === "record") return textReply("hello");
+      if (fn === "headsAt") {
+        const who = args[1] as Hex[];
+        expect(who).toEqual([A, B, C]);
+        return reply(ledgerViewsAbi, "headsAt", [
+          code("PRESENT"),
+          head(1),
+          0,
+          [head(1), head(2), head(1)],
+        ]);
+      }
+      throw new Error(fn);
+    });
+    const decided = row(thing, { decider: { kind: "lens", index: 0, author: A, number: 0 } });
+    const r = await textRowsAt(session, BASIS, ctxOf(), T, LOOKUP, [decided], "mine", [A, B, C]);
+    expect(r.ok && r.value.rows.map((x) => x.author)).toEqual([A, C]);
+    expect(sent.calls).not.toContain("byName");
+    // the deciding author's head must say yes: else the endpoint lies (fail over)
+    const liar = stub((fn) =>
+      fn === "record"
+        ? textReply("hello")
+        : reply(ledgerViewsAbi, "headsAt", [
+            code("PRESENT"),
+            head(1),
+            1,
+            [head(0), head(1), head(1)],
+          ]),
+    );
+    expect(
+      (await textRowsAt(liar.session, BASIS, ctxOf(), T, LOOKUP, [decided], "mine", [A, B, C])).ok,
+    ).toBe(false);
   });
 });

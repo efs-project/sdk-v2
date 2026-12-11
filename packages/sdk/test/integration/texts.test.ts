@@ -17,6 +17,7 @@ import type { Hex, PrincipalId } from "../../src/core/hex.ts";
 import { ledgerReadsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
 import {
   pathId,
+  planDeny,
   planTag,
   planTextTag,
   type TextsPage,
@@ -47,7 +48,8 @@ let B: PrincipalId;
 let S: PrincipalId;
 
 const RUN = Math.random().toString(36).slice(2, 10);
-const THREAD = [`texts${RUN}`, "talk", "poll"];
+// Every word carries the run's suffix: the shared chain may hold "talk" or "poll" already (real poll threads do).
+const THREAD = [`texts${RUN}`, `talk${RUN}`, `poll${RUN}`];
 const FIRST = `First post (${RUN}): the paper theme reads best on a phone.`;
 const SECOND = `Second post (${RUN}), by the same author.`;
 const STRANGER = `A stranger's post (${RUN}).`;
@@ -60,21 +62,51 @@ const rpc = async (method: string, params: unknown[]) => {
   });
   return ((await r.json()) as { result: unknown }).result;
 };
-/** Gas the account's transactions used in the blocks after `from`. */
+/** Gas the account's transactions used in the blocks after `from`, and their calldata's zero and non-zero bytes. */
 const gasSince = async (from: number, who: string) => {
   const to = Number(await rpc("eth_blockNumber", []));
   let gas = 0n;
+  let zero = 0;
+  let nonzero = 0;
   for (let n = from + 1; n <= to; n++) {
     const b = (await rpc("eth_getBlockByNumber", [`0x${n.toString(16)}`, true])) as {
-      transactions: { from: string; hash: string }[];
+      transactions: { from: string; hash: string; input: string }[];
     };
     for (const tx of b.transactions)
       if (tx.from.toLowerCase() === who.toLowerCase()) {
         const r = (await rpc("eth_getTransactionReceipt", [tx.hash])) as { gasUsed: string };
         gas += BigInt(r.gasUsed);
+        for (let i = 2; i < tx.input.length; i += 2)
+          if (tx.input.slice(i, i + 2) === "00") zero++;
+          else nonzero++;
       }
   }
-  return gas;
+  return { gas, zero, nonzero };
+};
+/**
+ * Plan against receipt, execution only: the plan's figure less 21,000 and its calldata at 16 a byte (how it prices
+ * calldata), against gasUsed less 21,000 and the real calldata (4 a zero byte, 16 a non-zero one).
+ */
+const compare = (
+  what: string,
+  planned: number,
+  used: { gas: bigint; zero: number; nonzero: number },
+) => {
+  const bytes = used.zero + used.nonzero;
+  const plannedExec = planned - 21_000 - 16 * bytes;
+  const usedExec = Number(used.gas) - 21_000 - 4 * used.zero - 16 * used.nonzero;
+  console.info(
+    what,
+    JSON.stringify({
+      planned,
+      gasUsed: Number(used.gas),
+      calldata: { bytes, zero: used.zero, nonzero: used.nonzero },
+      plannedExec,
+      usedExec,
+      undercount: usedExec - plannedExec,
+      undercountPct: (((usedExec - plannedExec) / usedExec) * 100).toFixed(2),
+    }),
+  );
 };
 type Planned = Extract<Awaited<ReturnType<typeof planTextTag>>, { status: "PLANNED" }>;
 const post = async (writer: typeof wa, account: typeof ann, text: string) => {
@@ -132,7 +164,7 @@ describe("texts at a topic (fixture)", () => {
       [5, "tags.register"],
       [2, "tags.tag"],
     ]);
-    console.info("first post (new words): planned", plan.review.gas.perPart, "used", `${used}`);
+    compare("first post (3 new words):", plan.review.gas.perPart[0] as number, used);
     const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
     expect(page).toMatchObject({ coverage: "COMPLETE", other: 0 });
     expect(page.next).toBeUndefined();
@@ -142,7 +174,7 @@ describe("texts at a topic (fixture)", () => {
   it("a later post at the same thread registers nothing; the page is newest first", async () => {
     const { plan, used } = await post(wa, ann, SECOND);
     expect(plan.review).toMatchObject({ publishes: true, records: 1, parts: 1, newTopics: [] });
-    console.info("later post (same thread): planned", plan.review.gas.perPart, "used", `${used}`);
+    compare("later post (words exist):", plan.review.gas.perPart[0] as number, used);
     const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
     expect(page.rows.map((r) => r.text)).toEqual([SECOND, FIRST]);
     expect((page.rows[0] as { entry: bigint }).entry).toBeGreaterThan(
@@ -267,14 +299,54 @@ describe("texts at a topic (fixture)", () => {
     expect(rows).toEqual(page.rows.map((r) => `${r.author}:${r.text}`));
   });
 
+  it("a page carries the listing's dedup and finished; past dedupMemory a text may show again, and BOUNDED says so", async () => {
+    const pages = async (dedupMemory?: number) => {
+      const out: Extract<TextsPage, { status: "PRESENT" }>[] = [];
+      let next: TopicCursor | undefined;
+      for (let i = 0; i < 12; i++) {
+        const p = present(
+          await textsAt(efs, THREAD, {
+            lens: { principals: [A] },
+            limit: 1,
+            ...(dedupMemory ? { dedupMemory } : {}),
+            ...(next ? { cursor: next } : {}),
+          }),
+        );
+        out.push(p);
+        if (!p.next) break;
+        next = p.next;
+      }
+      return out;
+    };
+    const whole = await pages();
+    expect(whole.map((p) => p.finished)).toEqual(whole.map((_, i) => i === whole.length - 1));
+    expect(whole.every((p) => p.dedup.state === "COMPLETE")).toBe(true);
+    const ids = (ps: typeof whole) => ps.flatMap((p) => [...new Set(p.rows.map((r) => r.id))]);
+    expect(new Set(ids(whole)).size).toBe(ids(whole).length);
+    // Remembering one thing: the first text's older filing (A's) shows it again, and the page says BOUNDED.
+    const short = await pages(1);
+    expect(short.some((p) => p.dedup.state === "BOUNDED")).toBe(true);
+    expect(ids(short).filter((x) => x === first()).length).toBe(2);
+  });
+
+  it("Mine asks the Lens's own heads: an author list that leaves a Lens author out can't hide them", async () => {
+    const empty = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "byName", (o) => {
+      const [info] = o as [Record<string, unknown>, unknown[]];
+      return [info, []];
+    });
+    const p = present(await textsAt(empty, THREAD, { view: "mine", lens: { principals: [A, B] } }));
+    expect(p.rows.filter((r) => r.id === first()).map((r) => r.author)).toEqual([A, B]);
+  });
+
   it("lies: an author list cut short is PARTIAL (never COMPLETE); a forged body is an unreadable row, never dropped", async () => {
     const short = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "byName", (o) => {
       const [info, rows] = o as [Record<string, unknown>, unknown[]];
-      return [{ ...info, scanStatus: 2 }, rows];
+      return [{ ...info, scanStatus: 2, next: "0x01" }, rows];
     });
     const p = present(await textsAt(short, THREAD, { lens: { principals: [A] } }));
     expect(p.coverage).toBe("PARTIAL");
     expect(p.rows.length).toBe(5);
+    expect(p.rows.every((r) => r.authors === "PARTIAL")).toBe(true);
     const forged = lyingEfs(fixture.rpcUrl, deployment, ledgerReadsAbi, "record", (o) => {
       const [st, h, body, b] = o as [number, unknown, Hex, unknown];
       return [st, h, body === "0x" ? body : (`${body.slice(0, -2)}00` as Hex), b];
@@ -283,5 +355,22 @@ describe("texts at a topic (fixture)", () => {
     expect(f.rows.length).toBe(5);
     expect(f.rows.every((r) => r.text === undefined)).toBe(true);
     expect(f.rows[0]?.unreadable).toEqual({ code: "DIGEST_MISMATCH" });
+  });
+
+  it("a repost after your own 'not this' restores the yes (never ALREADY_TAGGED)", async () => {
+    const THIRD = `Third post (${RUN}), taken back and said again.`;
+    await post(wb, ben, THIRD);
+    const id = textRecordId(T, THIRD);
+    const d = await planDeny(efs, wb, { topic: THREAD, targets: [{ kind: "record", id }] });
+    if (d.status !== "PLANNED") throw new Error(d.status);
+    expect((await wb.runSequence(d.parts)).state).toBe("COMPLETE");
+    const gone = present(await textsAt(efs, THREAD, { lens: { principals: [B] } }));
+    expect(gone.rows.some((r) => r.id === id)).toBe(false);
+    const again = await planTextTag(efs, wb, { topic: THREAD, text: THIRD });
+    expect(again).toMatchObject({ status: "PLANNED", review: { publishes: false, records: 0 } });
+    if (again.status !== "PLANNED") throw new Error(again.status);
+    expect((await wb.runSequence(again.parts)).state).toBe("COMPLETE");
+    const back = present(await textsAt(efs, THREAD, { lens: { principals: [B] } }));
+    expect(back.rows.filter((r) => r.id === id).map((r) => r.author)).toEqual([B]);
   });
 });
