@@ -148,8 +148,8 @@ export type OpenResult =
       kind: "efs.open";
       status: "PRESENT";
       /**
-       * The file's version came through the EVERYONE token, from no Lens author: the newest BOUND head from anyone
-       * (`file.author` is whose).
+       * The file's version is by an author who is not one of the Lens's listed authors, token or no token: under the
+       * token, the newest BOUND head from anyone (`file.author` is whose).
        */
       fromEveryone?: true;
       file: OpenedFile;
@@ -641,6 +641,7 @@ export async function openFile(
   if (o.lens !== undefined) {
     const split = splitLens(lensArg(efs, o.lens));
     checkLensSize(efs, split.authors.length);
+    // A revision is that revision whatever the Lens: only a file's HEAD is picked by it.
     if (split.everyone && t.kind === "file") return openEveryone(efs, t.subject, split, o);
   }
   if (o.cursor !== undefined)

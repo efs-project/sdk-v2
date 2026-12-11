@@ -19,7 +19,7 @@
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { CallRequest } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -123,8 +123,9 @@ export async function folderNames(
     if (!/^0x[0-9a-fA-F]{64}$/.test(f.folder ?? ""))
       throw misuse("a folder is its 32-byte directory record id");
   const scan = scanOf(o.scan);
-  // Names are never read through everyone (PM 2026-12-11): a stranger never names a folder for you.
-  const principals = refuseEveryone(lensArg(efs, o.lens), "folderNames");
+  // Names are never read from everyone (a stranger never names a folder for you): the Lens's third rule reads its
+  // listed authors, the token skipped (PM ruling 1, 2026-12-11). The reader's and the creator's rules are not the Lens's.
+  const principals = splitLens(lensArg(efs, o.lens)).authors;
   checkLensSize(efs, principals.length);
   const d = efs.deployment;
   const family = d.index.backlinkFamily;

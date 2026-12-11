@@ -29,7 +29,7 @@ import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, plannerAuthors } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
@@ -260,8 +260,8 @@ export async function planEditFile(
   const asked = askedMediaType(input.mediaType);
   const me = lower(writer.principal) as PrincipalId;
   const lens = lensArg(efs, input.lens);
-  // A write never stands on everyone's data (PM 2026-12-11: nothing with an effect reads through the token).
-  const authors = refuseEveryone(lens, "planEditFile");
+  // A write stands on the Lens's listed authors only: the token is skipped, the token alone is MISUSE (PM ruling 1).
+  const authors = plannerAuthors(lens, "planEditFile");
   checkLensSize(efs, authors.length);
   const content = input.content;
   checkContent(content);
@@ -313,7 +313,7 @@ export async function planEditFile(
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
     async (s) => {
-      const sel = await headUnderLens(ctx, s, basis, lens, file);
+      const sel = await headUnderLens(ctx, s, basis, { principals: authors }, file);
       if (!sel.ok) return sel;
       const h = sel.value;
       if (h.status === "ABSENT_PROVEN" || h.status === "MASKED")

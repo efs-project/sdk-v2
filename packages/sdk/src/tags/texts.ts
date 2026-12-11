@@ -334,8 +334,8 @@ export type UnreadableText =
 
 export interface TextRow {
   /**
-   * The row came from everyone, not a Lens author: today, in the Everyone view, an author outside the Lens (or, with no
-   * author read, a text no Lens author decided); from S2, every row that came through the EVERYONE token.
+   * By an author who is not one of the Lens's listed authors, token or no token: in the Everyone view, an author
+   * outside the Lens (or, with no author read, a text no Lens author decided).
    */
   fromEveryone?: true;
   /** The text/1 record id. */

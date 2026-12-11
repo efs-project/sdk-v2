@@ -11,7 +11,7 @@ import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import { DEFAULT_MAX_BATCH, type RpcOutcome } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -135,8 +135,9 @@ export async function fileNames(
   for (const f of files)
     if (!/^0x[0-9a-fA-F]{64}$/.test(f.file ?? "")) throw misuse("a file is its 32-byte subject id");
   const scan = scanOf(o.scan);
-  // Names are never read through everyone (PM 2026-12-11): a stranger never names a file for you.
-  const principals = refuseEveryone(lensArg(efs, o.lens), "fileNames");
+  // Names are never read from everyone (a stranger never names a file for you): the Lens's third rule reads its listed
+  // authors, the token skipped (PM ruling 1, 2026-12-11). The tagger's and the creator's rules are not the Lens's.
+  const principals = splitLens(lensArg(efs, o.lens)).authors;
   checkLensSize(efs, principals.length);
   const d = efs.deployment;
   const family = d.index.backlinkFamily;

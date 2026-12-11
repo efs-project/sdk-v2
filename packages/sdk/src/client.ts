@@ -99,9 +99,11 @@ export interface Capabilities {
 /**
  * The everyone token (James 2026-12-03; PM 2026-12-11): one more Lens entry, after every author, meaning "then anyone".
  * The first data found wins, so the Lens's authors still come first. At most once, and only last (resolveLens refuses
- * it anywhere else). A literal [] a caller passes as a Lens means [EVERYONE]. Never read through it: settings and other
- * config, names and labels, properties, hides, and anything with an effect (those reads refuse it, MISUSE). Rows and
- * results that came through it carry `fromEveryone: true`.
+ * it anywhere else). An empty list never means everyone: only the token does. Where everyone doesn't apply (settings,
+ * names and labels, properties, hides, joins, anything with an effect) the token is skipped and the read takes the
+ * Lens's listed authors; a Lens that is the token alone answers there as if no listed author said anything, with no
+ * request (reason NO_LISTED_AUTHORS), and a planner refuses it. A row or result by an author who is not one of the
+ * Lens's listed authors carries `fromEveryone: true`, token or no token.
  *
  * On chain: TopicEveryoneReader.everyone takes an empty lens (its all-authors lists); LensReader, FilesPageReader and
  * TopicMineReader refuse one. The SDK splits the token off (splitLens) and sends only the authors to the Lens readers.
@@ -167,15 +169,37 @@ export function chainAuthors(lens: Lens, what: string): PrincipalId[] {
 }
 
 /**
- * @internal MISUSE when the Lens names everyone: for the reads that never go through it (settings and config, names
- * and labels, properties, hides, anything with an effect). Returns the authors.
+ * @internal The refusal of a Lens with no one in it (an empty list, or a Lens object with no entries), where a read
+ * needs someone. An empty list is no one, never everyone (PM ruling 2, 2026-12-11): the message says how to ask for
+ * everyone instead.
  */
-export function refuseEveryone(lens: Lens, what: string): PrincipalId[] {
+export const NO_AUTHORS =
+  "a Lens names at least one principal (an empty list is no one, never everyone: pass [EVERYONE] to read everyone)";
+
+/**
+ * @internal The reason a read that skips the token gives for a Lens that is the token alone (PM ruling 1,
+ * 2026-12-11): it answers as if no listed author said anything, with no request, and says why, so a client can tell a
+ * person to add someone to their view.
+ */
+export const noListedAuthors = (what: string): Reason =>
+  reason(
+    "NO_LISTED_AUTHORS",
+    "never",
+    `${what}: the Lens lists no author, and nothing is read from everyone here: add someone to the view`,
+  );
+
+/**
+ * @internal A planner's Lens authors (PM ruling 1): the token is skipped, as everywhere everyone doesn't apply. A Lens
+ * that is the token alone is MISUSE: a write stands on what its Lens's listed authors said (the version it edits, the
+ * entry it moves), and there are none; planning against the writer alone would plan against data the person's view
+ * doesn't show first.
+ */
+export function plannerAuthors(lens: Lens, what: string): PrincipalId[] {
   const s = splitLens(lens);
-  if (s.everyone)
+  if (s.everyone && s.authors.length === 0)
     throw new EfsFault(
       "MISUSE",
-      `${what} never reads through everyone (settings, names and labels, properties, hides and anything with an effect are read from a Lens's authors only): pass a Lens of authors`,
+      `${what}: the Lens lists no author, and nothing is read from everyone here (a write stands on its Lens's listed authors): add the writer or someone else to the view`,
     );
   return s.authors;
 }
@@ -240,6 +264,12 @@ export interface ViewLens extends Lens {
   added: readonly ViewSource[];
   /** Sources the Lens had no room for (the deployment's maxLensPrincipals), in the view's order: none dropped unsaid. */
   notAdded?: readonly PrincipalId[];
+  /**
+   * The view was refused, and none of its sources was added (the Lens is the explicit Lens): reason VIEW_NAMES_EVERYONE
+   * when a source is the everyone token (a view names authors; everyone is the reader's own choice, last). A stored
+   * view is data a stranger may have written, so its refusal is an answer a client shows, never a thrown MISUSE.
+   */
+  refused?: Reason;
   /** The view's place: where the view was set, the top of the subtree the ViewLens reads. */
   place: PlaceRef;
 }
@@ -306,13 +336,13 @@ export function checkLensSize(efs: Efs, n: number, what?: string): void {
 /**
  * What a read's `lens` option takes: a Lens, an array of addresses or principal ids (read as efs.lens.from reads one:
  * each once, in order), optionally ending with EVERYONE, or "default" (the client's default Lens, as leaving it out
- * is). A literal [] is [EVERYONE]. Anything else is MISUSE naming the argument, before any read.
+ * is). An empty list is no one, never everyone. Anything else is MISUSE naming the argument, before any read.
  */
 export type LensInput = Lens | readonly (PrincipalId | Address | Everyone)[] | "default";
 
 export interface LensTools {
   readonly default: Lens;
-  /** Addresses and principal ids, each once, in order, optionally ending with EVERYONE; [] is [EVERYONE]. */
+  /** Addresses and principal ids, each once, in order, optionally ending with EVERYONE; [] is no one, never everyone. */
   from(input: readonly (PrincipalId | Address | Everyone)[]): Lens;
   /**
    * `me` first, then `base` without `me`. `base` defaults to the client's default Lens, not to the Lens a file was
@@ -407,13 +437,12 @@ const isPrincipalWord = (x: unknown): x is PrincipalId => typeof x === "string" 
 /**
  * @internal A LensInput as a Lens (LensInput), or MISUSE naming `arg`: undefined and "default" are `def`; an array is
  * read as efs.lens.from reads one (addresses or principal ids, each once, in order, optionally ending with EVERYONE;
- * a literal [] is [EVERYONE]); a Lens must hold principal ids, with EVERYONE only last. How many authors a read takes is
+ * an empty list is no one, never everyone); a Lens must hold principal ids, with EVERYONE only last. How many authors a read takes is
  * the read's own check (a Lens over 64 authors is MISUSE there), so it is not checked here.
  */
 export function resolveLens(input: unknown, def: Lens, arg = "lens"): Lens {
   if (input === undefined || input === "default") return def;
   if (Array.isArray(input)) {
-    if (input.length === 0) return { principals: [EVERYONE] };
     const seen = new Set<string>();
     const out: LensEntry[] = [];
     input.forEach((x: unknown, i) => {
@@ -473,9 +502,11 @@ function lensTools(defaultLens: readonly PrincipalId[], max: number, realmOrigin
         everyone = true;
         continue;
       }
-      if (seen.has(p)) continue;
-      seen.add(p);
-      out.push(p);
+      // Case-insensitively: a Lens object may spell one principal in two cases, and it counts once.
+      const q = p.toLowerCase();
+      if (seen.has(q)) continue;
+      seen.add(q);
+      out.push(q as PrincipalId);
     }
     if (out.length > max)
       throw new EfsFault("LIMIT", `a Lens holds at most ${max} principals (got ${out.length})`);

@@ -31,7 +31,15 @@ import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, keccak256
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg, lensKey, splitLens } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  type LensInput,
+  lensArg,
+  lensKey,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
@@ -473,7 +481,7 @@ export async function positionsAt(
       evidence: { attempts: [], requests: 0 },
     };
   const principals = split.authors;
-  if (principals.length === 0) throw misuse("a Lens names at least one principal");
+  if (principals.length === 0) throw misuse(NO_AUTHORS);
   const whole = (v: number | undefined, what: string, def: number) => {
     const x = v ?? def;
     if (!Number.isSafeInteger(x) || x < 1) throw misuse(`${what} is a whole number of at least 1`);

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
-// What each Lens-taking call does with the everyone token in S1 (PM working rulings 2026-12-11), before any request:
-//   - NEVER through everyone (rule 4): settings and config, names and labels, properties, hides, anything with an
-//     effect (planners, a poll, a link's suggested view). MISUSE.
+// What each Lens-taking call does with the everyone token (PM rulings 2026-12-11), before any request where it says so:
+//   - SKIPPED (ruling 1): where everyone doesn't apply (settings, names and labels, properties, hides, joins, anything
+//     with an effect) the token is skipped: [A, everyone] reads as [A]. A Lens that is the token alone answers what
+//     the read answers when no listed author said anything, with no request, and reason NO_LISTED_AUTHORS; a planner
+//     refuses it (MISUSE: a write stands on its Lens's listed authors, and there are none).
 //   - NOT YET: the reads a later slice makes honour the token (S2 tags and texts, S3b sub-folders; S3a files in a folder
-//     and S4 a file at a path are served since: test/everyone-s4.test.ts). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this
-//     SDK), naming the slice: never a Lens-only answer passed off as everyone's.
-//   - NO LIST: the chain keeps no all-authors list the read could use (synonyms, LensReader.list). UNKNOWN,
-//     UNSUPPORTED_PROFILE "never".
-// The same calls with the token's authors alone still read as before (UNKNOWN here only because the RPC is unreachable).
+//     and S4 a file at a path are served since: test/everyone-s4.test.ts). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this SDK), naming the slice: never a Lens-only
+//     answer passed off as everyone's.
+//   - REFUSED: positionsAt (a generic read of LensReader.list). UNKNOWN, UNSUPPORTED_PROFILE "never".
+//   - An empty list is no one, never everyone (ruling 2): it reads as on main.
+// The reads here reach an unreachable RPC: a read that goes on answers UNKNOWN after counted requests.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -16,6 +18,7 @@ import { createEfs, EVERYONE } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { planAdoptRevision } from "../src/files/adopt.ts";
+import { openFile } from "../src/files/bytes.ts";
 import { planEditFile } from "../src/files/edit.ts";
 import { planCreateFile, planHideEntries } from "../src/files/entries.ts";
 import { folderNames } from "../src/files/foldernames.ts";
@@ -23,17 +26,19 @@ import { planReadme } from "../src/files/readme.ts";
 import { openPoll } from "../src/integrations/biomapper/open.ts";
 import { suggestLens } from "../src/names/links.ts";
 import { tagAt } from "../src/tags/at.ts";
-import { lensAt, loadConfig, loadView } from "../src/tags/config.ts";
+import { lensAt, loadConfig, loadView, VIEW_KEY } from "../src/tags/config.ts";
 import { fileNames } from "../src/tags/filenames.ts";
+import { resolvePropertyKey } from "../src/tags/keyform.ts";
 import { lensTagsOf } from "../src/tags/lenstags.ts";
 import { topicItemsMerged } from "../src/tags/merged.ts";
 import { labelOf, topicName } from "../src/tags/names.ts";
 import { positionsAt } from "../src/tags/positions.ts";
-import { propertiesAt, propertyOf } from "../src/tags/properties.ts";
+import { propertiesAt, propertyOf, subjectIdOf } from "../src/tags/properties.ts";
 import { topicItems } from "../src/tags/read.ts";
 import { subFolders } from "../src/tags/subfolders.ts";
 import { topicBroader, topicSynonyms } from "../src/tags/synonyms.ts";
 import { textsAt } from "../src/tags/texts.ts";
+import { pathIds, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -53,7 +58,6 @@ const A = pid(7);
 const TOKENS: [string, unknown][] = [
   ["[A, everyone]", [A, EVERYONE]],
   ["[everyone]", [EVERYONE]],
-  ["[]", []],
   ["a Lens ending with everyone", { principals: [A, EVERYONE] }],
 ];
 
@@ -64,25 +68,180 @@ async function outcome(call: () => unknown): Promise<unknown> {
     return e;
   }
 }
+/** What a call came to, comparable across Lenses: a thrown fault's code and message, or a status and reason code. */
+async function summary(call: () => unknown): Promise<{ what: string; requests: number }> {
+  requests = 0;
+  const r = await outcome(call);
+  const what =
+    r instanceof Error
+      ? `throw ${(r as EfsFault).code}: ${r.message}`
+      : `${(r as { status?: string }).status} ${(r as { reason?: { code?: string } }).reason?.code}`;
+  return { what, requests };
+}
 
-const never: Record<string, (lens: unknown) => unknown> = {
-  // settings and config
-  loadView: (lens) => loadView(efs, { kind: "path", words: ["a"] }, { lens } as never),
-  // names and labels
-  labelOf: (lens) => labelOf(efs, ["a"], { lens, langs: ["en"] } as never),
-  topicName: (lens) => topicName(efs, ["a"], { lens, langs: ["en"] } as never),
-  fileNames: (lens) => fileNames(efs, [{ file: W }], { lens } as never),
-  folderNames: (lens) => folderNames(efs, [{ folder: W as never }], { lens } as never),
-  // properties
-  propertyOf: (lens) => propertyOf(efs, ["a"], "color", { lens } as never),
-  propertiesAt: (lens) => propertiesAt(efs, ["a"], { lens } as never),
-  // hides
-  "subFolders (the hidden group)": (lens) =>
-    subFolders(efs, ["a"], { lens, groups: ["hidden"] } as never),
+const PLACE = { kind: "path" as const, words: ["a"] };
+const T = topicTypesOf(efs.deployment);
+const NOTHING = { attempts: [], requests: 0 };
+const why = expect.objectContaining({ code: "NO_LISTED_AUTHORS", retry: "never" });
+
+/** The skipped reads: their call, and what each answers for a Lens that is the token alone (no request). */
+const skipped: Record<string, [(lens: unknown) => unknown, unknown]> = {
+  loadView: [
+    (lens) => loadView(efs, PLACE, { lens } as never),
+    { kind: "efs.config", status: "ABSENT_PROVEN", key: VIEW_KEY, reason: why, evidence: NOTHING },
+  ],
+  labelOf: [
+    (lens) => labelOf(efs, ["a"], { lens, langs: ["en"] } as never),
+    { kind: "efs.label", status: "ABSENT_PROVEN", unusable: [], reason: why, evidence: NOTHING },
+  ],
+  topicName: [
+    (lens) => topicName(efs, ["a"], { lens, langs: ["en"] } as never),
+    {
+      kind: "efs.topicName",
+      status: "PRESENT",
+      segments: [
+        {
+          word: "a",
+          id: pathIds(T, ["a"])[0]?.toLowerCase(),
+          name: "a",
+          source: "none",
+          unusable: [],
+        },
+      ],
+      reason: why,
+      evidence: NOTHING,
+    },
+  ],
+  propertyOf: [
+    (lens) => propertyOf(efs, ["a"], "color", { lens } as never),
+    {
+      kind: "efs.property",
+      status: "ABSENT_PROVEN",
+      subject: subjectIdOf(efs, ["a"]),
+      keyId: resolvePropertyKey("color").id,
+      reason: why,
+      evidence: NOTHING,
+    },
+  ],
+  propertiesAt: [
+    (lens) => propertiesAt(efs, ["a"], { lens } as never),
+    {
+      kind: "efs.propertiesPage",
+      status: "PRESENT",
+      subject: subjectIdOf(efs, ["a"]),
+      rows: [],
+      finished: true,
+      coverage: { state: "COMPLETE" },
+      reason: why,
+      evidence: NOTHING,
+    },
+  ],
+  "subFolders (the hidden group)": [
+    (lens) => subFolders(efs, ["a", "b"], { lens, groups: ["hidden"] } as never),
+    {
+      kind: "efs.subfoldersPage",
+      status: "PRESENT",
+      parent: expect.any(String),
+      rows: [],
+      finished: true,
+      part: 2,
+      coverage: { state: "COMPLETE" },
+      notListed: null,
+      skipped: { notAChild: 0 },
+      reason: why,
+      evidence: NOTHING,
+    },
+  ],
+  openPoll: [
+    (lens) => openPoll(efs, file, { lens } as never),
+    { kind: "biomapper.poll", status: "ABSENT_PROVEN", reason: why, evidence: NOTHING },
+  ],
+  topicSynonyms: [
+    (lens) => topicSynonyms(efs, ["a"], { lens } as never),
+    {
+      kind: "efs.synonyms",
+      status: "PRESENT",
+      topic: { words: ["a"], id: pathIds(T, ["a"])[0]?.toLowerCase() },
+      places: [],
+      words: [{ word: "a", page: wordPageId(T, "a").toLowerCase(), synonyms: [] }],
+      limited: false,
+      complete: true,
+      reason: why,
+      evidence: NOTHING,
+    },
+  ],
+  topicBroader: [
+    (lens) => topicBroader(efs, ["a"], { lens } as never),
+    {
+      kind: "efs.broader",
+      status: "PRESENT",
+      topic: { words: ["a"], id: pathIds(T, ["a"])[0]?.toLowerCase() },
+      broader: [],
+      narrower: [],
+      limited: false,
+      complete: true,
+      reason: why,
+      evidence: NOTHING,
+    },
+  ],
+};
+
+describe("skipped (ruling 1): [A, everyone] reads as [A]; [everyone] is the no-author answer, no request", () => {
+  for (const [name, [call, alone]] of Object.entries(skipped))
+    it(name, async () => {
+      const plain = await summary(() => call([A]));
+      expect(plain.requests, `${name} [A] reads`).toBeGreaterThan(0);
+      for (const lens of [[A, EVERYONE], { principals: [A, EVERYONE] }])
+        expect(await summary(() => call(lens)), `${name} ${JSON.stringify(lens)}`).toEqual(plain);
+      requests = 0;
+      const r = (await call([EVERYONE])) as Record<string, unknown>;
+      expect(r, name).toEqual(alone);
+      expect(r["basis"], `${name}: no basis, nothing was read`).toBeUndefined();
+      expect(requests, `${name} [everyone] sent requests`).toBe(0);
+    });
+
+  it("the reason says why, for a client to show", async () => {
+    const r = (await labelOf(efs, ["a"], { lens: [EVERYONE], langs: ["en"] })) as {
+      reason?: { detail?: string };
+    };
+    expect(r.reason?.detail).toMatch(/nothing is read from everyone here/);
+    expect(r.reason?.detail).toMatch(/add someone to the view/);
+  });
+
+  it("fileNames and folderNames: the Lens is their third rule, so [everyone] still reads the tagger's, the reader's and the creator's", async () => {
+    for (const call of [
+      (lens: unknown) => fileNames(efs, [{ file: W, tagger: A }], { lens } as never),
+      (lens: unknown) => folderNames(efs, [{ folder: W as never, reader: A }], { lens } as never),
+    ]) {
+      const plain = await summary(() => call([A]));
+      expect(await summary(() => call([A, EVERYONE]))).toEqual(plain);
+      expect(await summary(() => call([EVERYONE]))).toEqual(await summary(() => call([])));
+      expect((await summary(() => call([EVERYONE]))).requests).toBeGreaterThan(0);
+    }
+  });
+
+  it("openPoll of a revision reads it whatever the Lens: the Lens picks no version there", async () => {
+    const rev = { kind: "revision" as const, recordId: W as never, file: W as never };
+    for (const lens of [[EVERYONE], [A, EVERYONE]]) {
+      const r = await summary(() => openPoll(efs, rev, { lens } as never));
+      expect(r.requests).toBeGreaterThan(0);
+      expect(r.what).not.toMatch(/EVERYONE_NOT_YET|NO_LISTED_AUTHORS/);
+    }
+    const o = await summary(() => openFile(efs, rev, { lens: [A, EVERYONE] }));
+    expect(o.what).not.toMatch(/EVERYONE_NOT_YET/);
+  });
+
+  it("subFolders: the hidden group with marked or unmarked waits for S3b like the rest", async () => {
+    const r = (await subFolders(efs, ["a", "b"], { lens: [A, EVERYONE] })) as {
+      reason?: { code: string };
+    };
+    expect(r.reason?.code).toBe("EVERYONE_NOT_YET");
+  });
+});
+
+const planners: Record<string, (lens: unknown) => unknown> = {
   planHideEntries: (lens) =>
     planHideEntries(efs, writer, { entries: [{ folder, name: "a" }], lens } as never),
-  // anything with an effect: a poll, writes, a link's suggested view
-  openPoll: (lens) => openPoll(efs, file, { lens } as never),
   planCreateFile: (lens) =>
     planCreateFile(efs, writer, {
       folder,
@@ -102,20 +261,41 @@ const never: Record<string, (lens: unknown) => unknown> = {
     planReadme(efs, writer, { folder, content: new Uint8Array([1]), lens } as never),
 };
 
-describe("never through everyone: MISUSE before any request", () => {
-  for (const [name, call] of Object.entries(never))
+describe("planners skip the token; the token alone is refused (a write stands on listed authors only)", () => {
+  for (const [name, call] of Object.entries(planners))
     it(name, async () => {
-      for (const [label, lens] of TOKENS) {
-        requests = 0;
-        const e = await outcome(() => call(lens));
-        expect(e instanceof EfsFault && e.code === "MISUSE", `${name} ${label}: ${String(e)}`).toBe(
-          true,
-        );
-        expect((e as Error).message, `${name} ${label}`).toMatch(/never reads through everyone/);
-        expect(requests, `${name} ${label} sent requests`).toBe(0);
-      }
+      const plain = await summary(() => call([A]));
+      expect(await summary(() => call([A, EVERYONE])), name).toEqual(plain);
+      requests = 0;
+      const e = await outcome(() => call([EVERYONE]));
+      expect(e instanceof EfsFault && e.code === "MISUSE", `${name}: ${String(e)}`).toBe(true);
+      expect((e as Error).message).toMatch(/lists no author/);
+      expect((e as Error).message).toMatch(/nothing is read from everyone here/);
+      expect(requests).toBe(0);
     });
+});
 
+describe("an empty list is no one, never everyone (ruling 2)", () => {
+  const needSomeone: Record<string, (lens: unknown) => unknown> = {
+    loadView: (lens) => loadView(efs, PLACE, { lens } as never),
+    labelOf: (lens) => labelOf(efs, ["a"], { lens, langs: ["en"] } as never),
+    propertyOf: (lens) => propertyOf(efs, ["a"], "color", { lens } as never),
+    topicSynonyms: (lens) => topicSynonyms(efs, ["a"], { lens } as never),
+    topicItems: (lens) => topicItems(efs, ["a"], { lens } as never),
+    planHideEntries: planners["planHideEntries"] as (lens: unknown) => unknown,
+  };
+  for (const [name, call] of Object.entries(needSomeone))
+    it(`${name}: [] is MISUSE that says how to read everyone`, async () => {
+      requests = 0;
+      const e = await outcome(() => call([]));
+      expect(e instanceof EfsFault && e.code === "MISUSE", `${name}: ${String(e)}`).toBe(true);
+      expect((e as Error).message).toMatch(/at least one principal/);
+      expect((e as Error).message).toMatch(/pass \[EVERYONE\] to read everyone/);
+      expect(requests).toBe(0);
+    });
+});
+
+describe("still refused", () => {
   it("suggestLens: a link's suggested view names authors only", () => {
     expect(() => suggestLens({ principals: [A, EVERYONE] })).toThrow(
       /never reads through everyone/,
@@ -124,48 +304,44 @@ describe("never through everyone: MISUSE before any request", () => {
 
   it("loadConfig never takes a Lens, and no authority is everyone", async () => {
     await expect(
-      loadConfig(efs, { kind: "path", words: ["a"] }, "k", {
+      loadConfig(efs, PLACE, "k", {
         authorities: { user: A },
         lens: [EVERYONE],
       } as never),
     ).rejects.toThrow(/never a Lens/);
     await expect(
-      loadConfig(efs, { kind: "path", words: ["a"] }, "k", {
+      loadConfig(efs, PLACE, "k", {
         authorities: { user: EVERYONE },
       } as never),
     ).rejects.toThrow(EfsFault);
   });
 
-  it("lensAt: an empty base never becomes everyone (a config list that dropped is refused)", async () => {
-    requests = 0;
-    await expect(
-      lensAt(efs, { kind: "path", words: ["a"] }, { authorities: { user: A }, base: [] }),
-    ).rejects.toThrow(/lensAt: an empty base/);
-    expect(requests).toBe(0);
+  it("lensAt: an empty base is no base authors, as on main (ruling 2)", async () => {
+    const r = await lensAt(efs, PLACE, { authorities: { user: A }, base: [] });
+    expect(r.status).toBe("UNKNOWN"); // read, not refused (the RPC is unreachable)
   });
 
   it("lensAt: a base may name everyone last (ours first, then everyone); its size counts authors only", async () => {
     const max = efs.deployment.limits.maxLensPrincipals;
     const authors = Array.from({ length: max - 2 }, (_, i) => pid(100 + i));
-    const r = await lensAt(
-      efs,
-      { kind: "path", words: ["a"] },
-      { authorities: { user: A }, reader: pid(2), base: [...authors, EVERYONE] },
-    );
+    const r = await lensAt(efs, PLACE, {
+      authorities: { user: A },
+      reader: pid(2),
+      base: [...authors, EVERYONE],
+    });
     expect(r.status).toBe("UNKNOWN"); // read, not refused (the RPC is unreachable)
     await expect(
-      lensAt(
-        efs,
-        { kind: "path", words: ["a"] },
-        { authorities: { user: A }, reader: pid(2), base: [...authors, pid(99), EVERYONE] },
-      ),
+      lensAt(efs, PLACE, {
+        authorities: { user: A },
+        reader: pid(2),
+        base: [...authors, pid(99), EVERYONE],
+      }),
     ).rejects.toThrow(/no room/);
   });
 });
 
 const notYet: Record<string, [string, (lens: unknown) => Promise<unknown>]> = {
   topicItems: ["S2", (lens) => topicItems(efs, ["a"], { lens } as never)],
-  "topicItems (raw)": ["S2", (lens) => topicItems(efs, ["a"], { view: "raw", lens } as never)],
   "topicItems (mine)": ["S2", (lens) => topicItems(efs, ["a"], { view: "mine", lens } as never)],
   textsAt: ["S2", (lens) => textsAt(efs, ["a"], { lens } as never)],
   topicItemsMerged: ["S2", (lens) => topicItemsMerged(efs, ["a"], { lens } as never)],
@@ -198,27 +374,29 @@ describe("not yet: UNKNOWN EVERYONE_NOT_YET naming the slice, before any request
     });
 });
 
-const noList: Record<string, (lens: unknown) => Promise<unknown>> = {
-  topicSynonyms: (lens) => topicSynonyms(efs, ["a"], { lens } as never),
-  topicBroader: (lens) => topicBroader(efs, ["a"], { lens } as never),
-  positionsAt: (lens) => positionsAt(efs, { purpose: W, subject: W }, { lens } as never),
-};
+describe("topicItems raw reads no Lens: the token changes nothing there (a)", () => {
+  it("raw with the token reads as raw without it", async () => {
+    const plain = await summary(() => topicItems(efs, ["a"], { view: "raw", lens: [A] }));
+    expect(plain.requests).toBeGreaterThan(0);
+    for (const lens of [[A, EVERYONE], [EVERYONE]])
+      expect(await summary(() => topicItems(efs, ["a"], { view: "raw", lens }))).toEqual(plain);
+  });
+});
 
-describe("no all-authors list on chain: UNKNOWN UNSUPPORTED_PROFILE, before any request", () => {
-  for (const [name, call] of Object.entries(noList))
-    it(name, async () => {
-      for (const [label, lens] of TOKENS) {
-        requests = 0;
-        const r = (await call(lens)) as {
-          status: string;
-          reason?: { code: string; retry: string };
-        };
-        expect(r.status, `${name} ${label}`).toBe("UNKNOWN");
-        expect(r.reason?.code).toBe("UNSUPPORTED_PROFILE");
-        expect(r.reason?.retry).toBe("never");
-        expect(requests).toBe(0);
-      }
-    });
+describe("positionsAt stays refused: a generic read of LensReader.list, which takes authors only", () => {
+  it("UNKNOWN UNSUPPORTED_PROFILE before any request", async () => {
+    for (const [label, lens] of TOKENS) {
+      requests = 0;
+      const r = (await positionsAt(efs, { purpose: W, subject: W }, { lens } as never)) as {
+        status: string;
+        reason?: { code: string; retry: string };
+      };
+      expect(r.status, label).toBe("UNKNOWN");
+      expect(r.reason?.code).toBe("UNSUPPORTED_PROFILE");
+      expect(r.reason?.retry).toBe("never");
+      expect(requests).toBe(0);
+    }
+  });
 });
 
 describe("a Lens of 64 authors and the token is not refused for its size", () => {

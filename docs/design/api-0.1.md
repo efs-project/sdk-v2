@@ -32,7 +32,7 @@
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (Mine, Everyone, Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
-| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
+| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `checkPollFile`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/integrations/biomapper/testing` | rehearsals of Biomapper polls on a local chain: `localTestPollCode` (the TestGate's and GatedPoll's runtime code), `planTestAllow` / `sendTestAllow` (TestGate.allow, refused unless the gate's code is the TestGate's). Neither `@efs/sdk` nor the biomapper entry imports it | dev only |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
@@ -176,7 +176,7 @@ export interface Capabilities { tags: boolean; properties: boolean; lists: boole
 
 export interface LensTools {
   readonly default: Lens;                                     // from the manifest (defaultLensPrincipals)
-  from(input: readonly (PrincipalId | Address | Everyone)[]): Lens; // addresses become EOA principals; dedupe; ≤ 64 authors; [] is [EVERYONE]
+  from(input: readonly (PrincipalId | Address | Everyone)[]): Lens; // addresses become EOA principals; dedupe; ≤ 64 authors; [] is no one
   mineFirst(me: Address | PrincipalId, base?: LensInput): Lens; // [me, ...base without me]; base: the default Lens
   principalOf(account: Address): PrincipalId;                 // EOA/7702 rule (keyPrincipal); contract principals need code (async variant below)
   principalOfAccount(account: Address, o?: CallOpts): Promise<PrincipalId>;
@@ -323,54 +323,88 @@ export type LensInput = Lens | readonly (PrincipalId | Address | Everyone)[] | "
 // 64 authors is MISUSE at the read, as for a Lens (the token is not an author).
 ```
 
-#### Everyone in a Lens (S1, 2026-12-11)
+#### Everyone in a Lens (S1, 2026-12-11; PM rulings 1 and 2 the same day)
 
 James's ruling (2026-12-03): a blank lens list means everyone; `everyone` acts as one more lens, placed last; the
-first data found wins; for a file at a path, the newest FILE from anyone wins.
+first data found wins; for a file at a path, the newest FILE from anyone wins. In the SDK the "blank list" is the
+token: an empty list never means everyone (PM ruling 2).
 
 - **The token is a Lens entry.** `EVERYONE` (`"everyone"`) may end a Lens, at most once: `[A, B, EVERYONE]` is "A,
-  then B, then anyone". Anywhere else, or twice, is MISUSE (`lens[i]: everyone is only ever the last entry`). A literal
-  `[]` a caller passes is `[EVERYONE]` (`resolveLens`, `efs.lens.from`); a Lens object with no entries is not, and a
-  deployment's empty `defaultLensPrincipals` stays an empty Lens. `mineFirst` and `place` keep a base's token last.
-  The Lens size (`maxLensPrincipals`, LensReader's 64) counts authors only.
-- **Never through everyone** (MISUSE, before any request): settings and other config (`loadView`'s `lens`;
-  `loadConfig` takes no Lens), names and labels (`labelOf`, `topicName`, `fileNames`, `folderNames`), properties
-  (`propertyOf`, `propertiesAt`), hides (`subFolders`' `hidden` group, `planHideEntries`), and anything with an effect:
-  every write planner (folder planners, `planEditFile`, `planAdoptRevision`, `planReadme`), `openPoll`, and a link's
-  suggested view (`suggestLens`).
-- **Config lists.** A config list MAY name the token, last ("ours first, then everyone"): `lensAt`'s `base` keeps it
-  last, after the reader and the place's entry. An EMPTY `base` is MISUSE there, never everyone: a saved lens list
-  that came back empty must not switch a reader into strangers' data (the client must refuse an unreadable list the
-  same way). `applyViewSources` puts a view's sources before the token, and a source that is the token is MISUSE.
-- **Rows say where they came from.** `fromEveryone: true` marks a row or result that came from everyone, not a Lens
-  author. Set today where a read already serves strangers: `topicItems` / `topicItemsMerged` / `lensTagsOf` public-tier
-  rows (decider `public`), `textsAt` rows by an author outside the Lens in Everyone, `fileVersions` public-tier rows,
-  and `otherLocations` stranger rows. The slices below set it on every row that came through the token.
+  then B, then anyone". Anywhere else, or twice (in an array or a Lens object), is MISUSE (`lens[i]: everyone is only
+  ever the last entry`). `mineFirst` and `place` keep a base's token last. The Lens size (`maxLensPrincipals`,
+  LensReader's 64) counts authors only, each principal once whatever its case.
+- **An empty list is no one, never everyone.** `efs.lens.from([])` and a `lens: []` argument are `{ principals: [] }`,
+  as on main: refused where a read needs someone (MISUSE `a Lens names at least one principal (an empty list is no one,
+  never everyone: pass [EVERYONE] to read everyone)`), no base authors where a base is optional (`mineFirst(me, [])`
+  is `[me]`; `place`, `openHome`, `openPath` and `lensAt` with `base: []` add the reader, the owner or the place's
+  entry and nothing else).
+- **One list per person.** A person's view is one list, `[me, A, B, EVERYONE]`; the client keeps no second list for
+  the reads everyone doesn't apply to. Those reads **skip the token** and read the Lens's listed authors: settings
+  (`loadView`'s `lens`; `loadConfig` takes no Lens), names and labels (`labelOf`, `topicName`, `fileNames`,
+  `folderNames`), properties (`propertyOf`, `propertiesAt`), hides (`subFolders`' `hidden` group alone,
+  `planHideEntries`), joins (`topicSynonyms`, `topicBroader`: joins never come from strangers, by rule), and anything
+  with an effect (every write planner, `openPoll`).
+- **The token alone** (`[EVERYONE]`) there: the read answers what it answers when no listed author said anything,
+  with no request, and `reason` `NO_LISTED_AUTHORS` (retry "never": "nothing is read from everyone here: add someone
+  to the view"), and no `basis` (nothing was read). A topic named by id still reads its words (`topicName`,
+  `topicSynonyms`, `topicBroader`), and `fileNames` / `folderNames` still read their tagger's, reader's and creator's
+  rules (only their third rule is the Lens's). A planner refuses it (MISUSE "the Lens lists no author"): a write stands
+  on what its Lens's listed authors said, and planning against the writer alone would plan against data the person's
+  view doesn't show first.
+- **Still refused.** A malformed Lens; `positionsAt` (a generic read of LensReader.list: UNKNOWN
+  `UNSUPPORTED_PROFILE`); `suggestLens` with the token (a link's suggested view names authors; see S2 below). A view
+  SOURCE that is the token: `applyViewSources` returns the explicit Lens with `refused` (`VIEW_NAMES_EVERYONE`) and
+  adds none of that view's sources, never a thrown MISUSE (a stored view is data a stranger may have written; the page
+  shows why and reads on). A config list (`lensAt`'s `base`) MAY name the token, last ("ours first, then everyone");
+  view sources go before it.
+- **Rows say where they came from.** `fromEveryone: true` marks a row or result by an author who is not one of the
+  Lens's listed authors, token or no token. Set today: `topicItems` / `topicItemsMerged` / `lensTagsOf` public-tier rows
+  (decider `public`), `textsAt` rows by an author outside the Lens in Everyone, `fileVersions` public-tier rows and the
+  creator's row when the creator is not in the Lens, and `otherLocations` rows by a publisher outside the Lens (a
+  stranger's, the file's author's, or an on-chain copy's). Declared, set from their slices: `FolderRow`,
+  `SubfolderRow`, `EntryLookup` and `OpenResult` (PRESENT).
 - **Paging.** Every all-authors list is append-only, newest first-stated first, and can't be read whole within a fixed
   bound. The everyone reads take `EveryonePageOpts` `{ budget?, cursor? }`: a caller-chosen budget (any whole number
   of at least 1; no fixed cap) and the last page's cursor. Leaving `budget` out takes the read's own default, for a
   caller that can't choose (a link). A read that stops before the list's end is UNKNOWN with reason `UNFINISHED`
   (`EveryoneUnfinished`, carrying `next`), never "nothing more". The reads adopt it in their slices.
-- **What each read does with the token today** (before any request):
+- **What each read does with the token today:**
 
-| Read | With the token |
-| --- | --- |
-| `topicItems` (every view, Raw included), `textsAt`, `topicItemsMerged`, `tagAt`, `lensTagsOf` | UNKNOWN `EVERYONE_NOT_YET`: S2, tags and texts |
-| `listFolder` | reads (S3a): "Files in a folder through everyone" below |
-| `subFolders` (`marked`, `unmarked`) | UNKNOWN `EVERYONE_NOT_YET`: S3b, sub-folders (the `hidden` group: MISUSE) |
-| `openFile`, `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions`, `openPlaceLink` | reads (S4): "A file at a path through everyone" below |
-| `topicSynonyms`, `topicBroader` | UNKNOWN `UNSUPPORTED_PROFILE` "never": the chain keeps no all-authors list of SAME or BROADER |
-| `positionsAt` | UNKNOWN `UNSUPPORTED_PROFILE` "never": it is LensReader.list, which takes authors only |
-| `otherLocations` | reads: the digest list is everyone's already; the Lens orders its authors, strangers after |
-| the never-list above | MISUSE |
+| Read | `[A, EVERYONE]` | `[EVERYONE]` |
+| --- | --- | --- |
+| `topicItems` (Everyone, Mine), `textsAt`, `topicItemsMerged`, `tagAt`, `lensTagsOf` | UNKNOWN `EVERYONE_NOT_YET`: S2 | the same |
+| `topicItems` view `raw` | reads (Raw reads no Lens) | reads |
+| `listFolder` | reads (S3a): "Files in a folder through everyone" below | the same |
+| `subFolders` with `marked` or `unmarked` | UNKNOWN `EVERYONE_NOT_YET`: S3b | the same |
+| `openFile` (a FileRef), `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions`, `openPlaceLink` | reads (S4): "A file at a path through everyone" below | the same |
+| `openFile` (a RevisionRef) | reads: a revision is itself whatever the Lens | reads |
+| `loadView` | as `[A]` | ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request |
+| `labelOf` | as `[A]` | ABSENT_PROVEN, `unusable: []`, `NO_LISTED_AUTHORS`, no request |
+| `topicName` | as `[A]` | PRESENT, every segment its word (`source: "none"`), `NO_LISTED_AUTHORS`; no request for given words |
+| `fileNames`, `folderNames` | as `[A]` | as `[]`: the tagger's or reader's and the creator's rules only (reads) |
+| `propertyOf` | as `[A]` | ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request |
+| `propertiesAt` | as `[A]` | PRESENT, no rows, finished, COMPLETE, `NO_LISTED_AUTHORS`, no request |
+| `subFolders` with `hidden` alone | as `[A]` | PRESENT, no rows, finished, `NO_LISTED_AUTHORS`, no request (at the root: NOT_LISTED, as always) |
+| `topicSynonyms`, `topicBroader` | as `[A]` | PRESENT, nothing joined, `complete`, `NO_LISTED_AUTHORS`; no request for given words |
+| `openPoll` | as `[A]` (a RevisionRef: reads) | a FileRef: ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request; a RevisionRef: reads |
+| every write planner (`planHideEntries`, folder planners, `planEditFile`, `planAdoptRevision`, `planReadme`) | as `[A]` | MISUSE: the Lens lists no author |
+| `positionsAt` | UNKNOWN `UNSUPPORTED_PROFILE` "never" | the same |
+| `otherLocations` | as `[A]`: the digest list is everyone's already | as `[]` |
+| `suggestLens` | MISUSE | MISUSE |
 
   `EVERYONE_NOT_YET` is a reason of its own (retry "never" in this SDK) rather than `UNSUPPORTED_PROFILE`: the
   deployment can answer these, this SDK can't yet, and a client keys "coming" apart from "never" on it.
+- **S2 note: a link to a tag's everyone view.** The Everyone view of a tag should keep a link. Proposal (not built):
+  the link's suggested view may end with the token (`suggestLens` keeps it last, as `place` does), and the reader
+  accepts it as any suggested view (`acceptSuggestedLens`), so a link never switches a reader into strangers' data
+  unasked; a reader who declines reads under their own Lens.
 - **On chain.** `TopicEveryoneReader.everyone` takes an empty lens (its all-authors lists for TAG, FOLDER and the folder
   mark; `TopicLookupReader.byName` and `authorCount` for a position's authors, HEAD's `head-authors` included).
   `LensReader`, `FilesPageReader` and `TopicMineReader` refuse an empty list (INVALID), and no `EfsRead` library
   function reads everyone. So the SDK splits the token off (`splitLens`, one place): the authors go to the Lens
   readers, the token to the all-authors readers, and a token that reached a Lens reader's address slot is INVARIANT.
+  Skipping the token and the `NO_LISTED_AUTHORS` answers are TypeScript-only and decide no meaning a contract can't:
+  a contract reads the same reads with the listed authors (and none, for the token alone, is "nothing said").
   "Newest FILE from anyone" (S4) is TypeScript-only until the contracts add a "winner at a position" reader; the SDK's
   picker is one function the read calls, so that reader can replace it. A read key or cursor built from a Lens
   includes the token (`lensKey`), so `[A]` and `[A, EVERYONE]` never share a cache entry or a cursor.
@@ -516,6 +550,8 @@ export type ReasonCode =
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
   | "EVERYONE_NOT_YET"          // UNKNOWN, never (this SDK): the Lens names everyone and this read doesn't yet (detail: the slice)
   | "UNFINISHED"                // UNKNOWN, transient: an all-authors list read stopped at the budget; read on from `next`
+  | "NO_LISTED_AUTHORS"         // never: the Lens is the everyone token alone and this read never reads everyone (no request)
+  | "VIEW_NAMES_EVERYONE"       // never: a view's sources name the everyone token; the view is refused (ViewLens.refused)
   | (string & Record<never, never>);    // open union
 ```
 
@@ -670,10 +706,11 @@ string that an app places in its route, for example after `#/files/`:
     `"address"`); a community value that is not an address is `ignored`, never a stranger in the Lens; a blocked
     community read splices nothing and names the block (`blocked`). MISUSE when
     the base leaves no room for the reader and the entry within 64 authors. A base may end with `EVERYONE`, kept last
-    ("ours first, then everyone"); an empty base is MISUSE, never everyone.
+    ("ours first, then everyone"); an empty base is no base authors, never everyone.
   - `loadView(efs, place, { order, lens })`: a place's view (`VIEW_KEY`, `efs/view`) is data, so it is read through a Lens,
     normally `lensAt`'s, by the same walk, with no roles; authorities in its place are MISUSE. Everyone's views are
-    never read: a `lens` naming `EVERYONE` (or a literal `[]`) is MISUSE (the chain lists no PROPERTY authors either).
+    never read: the `lens`'s `EVERYONE` token is skipped, and a Lens that is the token alone is ABSENT_PROVEN with
+    reason `NO_LISTED_AUTHORS`, no request; an empty list is MISUSE (no one).
   - `applyViewSources(efs, lens, view, sources)` (James 2026-12-08, PM D2): a view's sources, applied by an explicit
     call, never inside a read. The SDK owns the trust rules; the client owns the view format until one is designed,
     so `sources` (addresses or principal ids) are what the client read in the view. `view` is the object `loadView`
@@ -684,7 +721,8 @@ string that an app places in its route, for example after `#/files/`:
     "the reader's EXPLICIT lens", 2026-12-08; it may be loosened later). The mark is on the SDK's own object, so a
     caller that copies a suggestion's principals into a Lens of its own gets past it: keeping a suggestion out of the
     explicit Lens is then the caller's duty. The `ViewLens` is the explicit Lens, then the sources after
-    every explicit author and before its `EVERYONE` token if it names one (a source that is the token is MISUSE),
+    every explicit author and before its `EVERYONE` token if it names one (a view whose sources name the token is
+    refused, not thrown: `refused`, `VIEW_NAMES_EVERYONE`, none of its sources added),
     each once and none already explicit, each marked `{ principal, addedBy, place }`; sources
     past the deployment's `maxLensPrincipals` are named in `notAdded`, never dropped unsaid. Plain view uses
     `explicit`. A ViewLens reads only at the view's place and below (an address place is the whole home, as an
@@ -2375,10 +2413,24 @@ Biomapper (`test/integrations-boundary.test.ts`).
   block. A check always names its generation: "unique in the latest" alone would let one person count twice across
   a generation change.
 - **The poll file** (`efs-poll/1`) is an ordinary EFS file of JSON with `format`, `question`, `choices` (2 to 256
-  `{ label, target }`, each target a revision id) and `count`. `count` is `{ kind: "counter", chainId, counter, gate,
-  scope }`, or `{ kind: "tags", chainId, gate, scope }` for the fallback. Unknown fields are refused.
-  `encodePoll(poll)` writes it and `parsePoll(bytes)` reads it, returning the poll or `{ ok: false, why }`, never a
-  throw. Targets are revisions because a file's HEAD could move after people vote.
+  `{ label, target? }`) and `count`. `count` is `{ kind: "counter", chainId, counter, gate, scope }`, or
+  `{ kind: "tags", chainId, gate, scope }` for the fallback. Unknown fields are refused. A choice's `target`, when it
+  has one, is a revision id: revisions because a file's HEAD could move after people vote. A choice with no target
+  (PM 2026-12-11) is a label and nothing else, so a Yes/No poll needs no files; `encodePoll` writes no `target` key
+  for it, and every file valid before this keeps its exact bytes and so its pollId (`test/vectors/efs-poll-1.json`).
+  A question or a label is refused only when empty (a string of spaces is text), whatever its length, or when it holds a
+  lone surrogate: no UTF-8 can hold one, yet `JSON.stringify` writes it as an ASCII escape (`\ud800`) that `JSON.parse`
+  turns back into the lone surrogate, so the writer and the reader both refuse it by its field, and U+FFFD is never
+  written in its place. The file's size is the only limit (PM 2026-12-11): `MAX_POLL_BYTES`, 64 KiB, bounds the read of
+  an untrusted file before it is parsed, and is raisable (the counter sees only the file's hash). Two choices may share
+  a label, or a target: a vote counts a choice's number, and nothing maps a target or a label back to a choice.
+  `encodePoll(poll)` writes the file and `parsePoll(bytes)` reads it, returning the poll or `{ ok: false, why, field }`, never a throw. `field` says where: a path such as
+  `question`, `choices[3].label`, `choices[3].target`, `count.gate` or `format` (an unknown field by its own path),
+  and `""` for the whole document. `checkPollFile(value)` runs the same check on a value, so a form can check before
+  encoding: the poll with its ids lower-cased, or the same refusal. It also refuses (field `""`) a poll whose file
+  would be larger than `MAX_POLL_BYTES`: the writer and the reader refuse at the same number, so the largest poll
+  that encodes also parses and opens. `encodePoll` throws MISUSE on anything
+  `checkPollFile` refuses, with `field` in its details.
 - **The key.** `pollId = keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject))`. Here
   `author` is the principal that published the poll's revision (`revisionPublisher`, not the HEAD author, who may
   have adopted it), and `subject` is the keccak256 of the file's exact bytes. `pollIdOf` computes it and matches the
@@ -2388,7 +2440,8 @@ Biomapper (`test/integrations-boundary.test.ts`).
   id holds no record id, by design: one author publishing byte-identical poll files (in two folders, or twice) has
   one poll with one tally, wherever the files sit.
 - **`openPoll(efs, FileRef | RevisionRef, o?)`** opens the file, reads its bytes (verified), parses them, recomputes
-  the key, and labels the gate from reads at the open's block. Every choice must be a revision at that block. It
+  the key, and labels the gate from reads at the open's block. Every choice's target, where a choice has one, must be
+  a revision at that block; a text-only choice reads nothing. It
   returns PRESENT `{ poll: { file, poll, author, subject, pollId, gate, counter? } }`, INVALID
   with `why`, OTHER_CHAIN (counted on another chain, and no reader for it), or the open's own ABSENT_PROVEN, MASKED,
   CONFLICT or UNKNOWN. A counter poll whose gate is a bare BiomapperLog is INVALID: the counter calls `eligible`,
@@ -2433,10 +2486,14 @@ Biomapper (`test/integrations-boundary.test.ts`).
   "verified humans", TEST as "test", CUSTOM as "custom gate", and UNKNOWN as "couldn't check".
 - **`pollResult(efs, poll, { voter?, basis?, count? })`** returns the counts, the total and the winner. The winner is the
   most votes; a tie goes to the earliest tied choice; with no votes it is the first choice, and `decidedBy` says
-  which of those applied. With `voter` it also returns their vote and their eligibility (ELIGIBLE, NOT_ELIGIBLE or
-  UNKNOWN), all at one block. A counter poll is one `tally` call, checked against the poll: the counter's id must be
-  the one recomputed here, with a count per choice that adds up to the total, or the result is UNKNOWN. A tags poll
-  answers UNKNOWN (UNSUPPORTED_PROFILE): counting tags is not built yet (LIMITATIONS).
+  which of those applied. **A poll's effect is its winner's target** (PM 2026-12-11): `winner` is `{ index, label,
+  target?, decidedBy }`, and a consumer acts only when `target` is there. A winner with no target (a text-only
+  choice) has no effect: the folder shows what it would with no poll, while the result still names the winning
+  choice by `index` and `label`. There is no poll-level "decides" flag. Ties and no votes resolve as above first, and
+  then the same rule applies to whichever choice that picks. With `voter` it also returns their vote and their
+  eligibility (ELIGIBLE, NOT_ELIGIBLE or UNKNOWN), all at one block. A counter poll is one `tally` call, checked against
+  the poll: the counter's id must be the one recomputed here, with a count per choice that adds up to the total, or the
+  result is UNKNOWN. A tags poll answers UNKNOWN (UNSUPPORTED_PROFILE): counting tags is not built yet (LIMITATIONS).
 - **`planVote(efs, { account, poll, choice })`** and **`planRetract(efs, { account, poll })`** plan one plain call to
   the counter, outside the EFS gas model and its journal. Before anything is signed they read the account's vote and
   estimate the call. The counter's refusals are named: NOT_ELIGIBLE (the gate does not let the account in) and
@@ -2447,7 +2504,8 @@ Biomapper (`test/integrations-boundary.test.ts`).
   its chain, address, log and counter, never a code hash alone: a gate may call further, as BiomapperGate calls the
   log its code names); a retract never calls the gate, so only the counter must be. Otherwise the plan is REFUSED with `said`, the decoded
   error's name: show it as the gate's word ("the gate refused this vote"), never as a fact. PLANNED carries the review: `text` ("Vote "Dawn"", "Change
-  your vote from "Dawn" to "Dusk""), `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
+  your vote from "Dawn" to "Dusk""), `choice { index, label, target? }` (no target for a text-only choice),
+  `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
   (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.
 - **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count? })`** checks the EIP-1193 wallet's chain and account
@@ -3408,10 +3466,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `biomapperChain` | function | Biomapper's contracts on `chainId`, or undefined where this SDK lists none. |
 | `biomapperLogAbi` | const | The two BiomapperLog reads (IBiomapperLogRead, |
 | `checkPollContracts` | function | The codes at a poll's gate and counter on its count chain, and the label the poll would get, read at one block. |
+| `checkPollFile` | function | Is `value` a poll file encodePoll would write, and if not, why and which field: for a form, before encoding. |
 | `createCountReader` | function | A reader for the chain a poll is counted on (its own endpoints, never the client's). |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
 | `eligibilityAbi` | const | The gate seam (IEligibility). |
-| `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order). |
+| `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order; a text-only choice has no `target` key). |
 | `gatedPollAbi` | const | The GatedPoll functions this integration calls (contracts-v2 integrations/poll). |
 | `generationOfScope` | function | A scope read back as a generation (a Biomapper gate's scope). |
 | `isUniqueHuman` | function | Is `account` a unique human in `generation`, by Biomapper, at one basis? |
@@ -3419,9 +3478,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `KNOWN_GATES` | const | The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. |
 | `localTestPoll` | function | Where a local rehearsal chain's TestGate and GatedPoll sit, and their code hashes. |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
-| `MAX_POLL_BYTES` | const | The largest poll file read: a poll is a question and a list of ids. |
+| `MAX_POLL_BYTES` | const | The largest poll file, and the only limit on one (PM 2026-12-11). |
 | `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
-| `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why it is not a poll. |
+| `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. |
 | `planRetract` | function | Plan taking back the account's vote in a counter poll. |
 | `planVote` | function | Plan a vote for `choice` (an index into the poll's choices) in a counter poll. |
 | `POLL_DOMAIN` | const | keccak256("efs.integrations.GatedPoll.poll/1"): the counter's own domain word. |
@@ -3452,9 +3511,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PollContractsResult` | type |  |
 | `PollCount` | type |  |
 | `PollFile` | interface |  |
+| `PollFileCheck` | type | A value checked as a poll file (checkPollFile): the poll, or why not and where. |
 | `PollGateKind` | type | What a gate is, for its scope: a Biomapper gate, the test gate, or anything else. |
 | `PollKeyFields` | interface | The fields of a poll's on-chain key. |
 | `PollOpenResult` | type |  |
+| `PollRefusal` | interface | Why a value is not a poll. |
 | `PollResult` | type |  |
 | `PollResultOpts` | interface |  |
 | `PollScopeOpts` | interface |  |

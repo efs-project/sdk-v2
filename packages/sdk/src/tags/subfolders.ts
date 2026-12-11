@@ -22,7 +22,7 @@ import {
   type LensInput,
   lensArg,
   lensKey,
-  refuseEveryone,
+  noListedAuthors,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -82,7 +82,7 @@ export type SubfolderGroup = "marked" | "hidden" | "unmarked";
 const GROUPS: readonly SubfolderGroup[] = ["marked", "hidden", "unmarked"];
 
 export interface SubfolderRow {
-  /** The child came through the EVERYONE token, from no Lens author (set from S3b; never set today). */
+  /** By an author who is not one of the Lens's listed authors, token or no token (set from S3b; never set today). */
   fromEveryone?: true;
   group: SubfolderGroup;
   /** The child place, checked as the parent's child by id. */
@@ -190,7 +190,12 @@ export type SubfoldersPage =
       notListed: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" } | null;
       /** Marks that are not a sub-folder (not a child of this parent by id, or a target that is not the child). */
       skipped: { notAChild: number };
-      basis: Basis;
+      /**
+       * Set for a hidden-only listing under a Lens that is the everyone token alone (NO_LISTED_AUTHORS): no listed
+       * author hides anything, nothing was read, no `basis`.
+       */
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -613,11 +618,10 @@ export async function subFolders(
   const counts = o.counts ?? true;
   if (o.me !== undefined && !isAddress(o.me)) throw misuse("me is an address");
   const me = o.me === undefined ? null : lower(efs.lens.principalOf(o.me as Address));
-  const lens = lensArg(efs, o.lens);
-  // Hides are only ever a Lens author's: the hidden group never reads through everyone (PM 2026-12-11).
-  if (groups.includes("hidden")) refuseEveryone(lens, "subFolders (the hidden group)");
-  const split = splitLens(lens);
-  if (split.everyone)
+  const split = splitLens(lensArg(efs, o.lens));
+  // The marked and unmarked groups will serve everyone (S3b). Hides are only ever a listed author's: for the hidden
+  // group the token is skipped (PM ruling 1, 2026-12-11), so a hidden-only listing reads the Lens's listed authors.
+  if (split.everyone && groups.some((g) => g !== "hidden"))
     return {
       kind: "efs.subfoldersPage",
       status: "UNKNOWN",
@@ -640,6 +644,21 @@ export async function subFolders(
       parent: id,
       groups: others,
       why: "NO_CHILD_LIST_AT_ROOT",
+    };
+  // The token alone, hidden only: no listed author hides anything, so the group is empty and nothing is read.
+  if (split.everyone && split.authors.length === 0)
+    return {
+      kind: "efs.subfoldersPage",
+      status: "PRESENT",
+      parent: id,
+      rows: [],
+      finished: true,
+      part: 2,
+      coverage: { state: "COMPLETE" },
+      notListed: null,
+      skipped: { notAChild: 0 },
+      reason: noListedAuthors("subFolders (the hidden group)"),
+      evidence: { attempts: [], requests: 0 },
     };
   const part2 = !root && others.length > 0;
   const notListed =

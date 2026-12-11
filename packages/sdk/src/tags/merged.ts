@@ -31,6 +31,7 @@ import {
   type LensInput,
   lensArg,
   lensKey,
+  NO_AUTHORS,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -254,7 +255,7 @@ export async function topicItemsMerged(
       evidence: { attempts: [], requests: 0 },
     };
   const lensList = split.authors;
-  if (lensList.length === 0) throw misuse("a Lens names at least one principal");
+  if (lensList.length === 0) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const { filter, exact } = kindsQuery(o);
   const maxHops = atLeast("synonyms.maxHops", o.synonyms?.maxHops ?? HOPS_DEFAULT, 1);

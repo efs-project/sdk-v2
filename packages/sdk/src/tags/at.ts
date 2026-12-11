@@ -9,6 +9,7 @@ import {
   everyoneNotYet,
   type LensInput,
   lensArg,
+  NO_AUTHORS,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -118,7 +119,7 @@ export async function tagAt(
       evidence: { attempts: [], requests: 0 },
     };
   const lensList = split.authors;
-  if (lensList.length === 0) throw misuse("a Lens names at least one principal");
+  if (lensList.length === 0) throw misuse(NO_AUTHORS);
   const position = lower(positionKey(PURPOSES.tag, id, asked));
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")

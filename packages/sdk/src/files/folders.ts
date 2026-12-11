@@ -26,6 +26,7 @@ import {
   type LensSplit,
   lensArg,
   lensKey,
+  NO_AUTHORS,
   refuseViewLens,
   splitLens,
 } from "../client.js";
@@ -152,7 +153,7 @@ export type EntryTarget = FileRef | FolderRef;
 export type EntryKind = "folder" | "file" | "other" | "invalid";
 
 export interface FolderRow {
-  /** The entry came through the EVERYONE token, from no Lens author (S4: a lookup or a walk; S3a: a listing). */
+  /** By an author who is not one of the Lens's listed authors, token or no token (S4: a lookup or a walk; S3a: a listing). */
   fromEveryone?: true;
   /**
    * How everyone's entry was chosen, where the token answered (`fromEveryone`): "save", the file with the newest save
@@ -314,7 +315,7 @@ export type EntryLookup =
   | {
       kind: "efs.entry";
       status: "PRESENT";
-      /** The selected entry came through the EVERYONE token, from no Lens author. */
+      /** The selected entry is by an author who is not one of the Lens's listed authors, token or no token. */
       fromEveryone?: true;
       /** With `fromEveryone`: how it was chosen (FolderRow.by). */
       by?: "save" | "placement";
@@ -521,8 +522,7 @@ const parentAt = (p: ParentRef) =>
 const lensOf = (efs: Efs, lens: LensInput | undefined, at: ParentRef, what: string): LensSplit => {
   checkViewLensAt(lens, parentAt(at), what);
   const split = splitLens(lensArg(efs, lens));
-  if (!split.everyone && split.authors.length === 0)
-    throw misuse("a Lens names at least one principal");
+  if (!split.everyone && split.authors.length === 0) throw misuse(NO_AUTHORS);
   checkLensSize(efs, split.authors.length);
   return split;
 };
