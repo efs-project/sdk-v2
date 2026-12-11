@@ -37,6 +37,10 @@ interface AttemptRecord {
   final?: boolean;            // on COMMITTED: false until the admission is at a finalized block (absent: final)
   committedAt?: { blockNumber: bigint; blockHash: Hex }; // on COMMITTED: the block reconcile first saw it at (BlockRef)
   notices?: Reason[];         // the fees' notices (TIP_OVER_CEILING, FIXED_FEE_CHANGED), from the write-ahead on
+  receipt?:                   // the last receipt read for txHash (a report, never a stage; absent if none was read)
+    | { status: "success" | "reverted"; at: { blockNumber: bigint; blockHash: Hex }; txHash: Hex }
+    | { status: "none"; readAt: number /* ms epoch */; txHash: Hex };
+  passedHold?: { planId: Hex; at: number /* ms epoch */ }; // sent past the nonce hold of that hashless attempt (passHold)
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite
 }

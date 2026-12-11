@@ -39,6 +39,7 @@ import {
   type PartGuardHead,
 } from "./guard.js";
 import {
+  type AttemptRecord,
   type AttemptStage,
   type FolderMarkTouch,
   type Journal,
@@ -46,6 +47,7 @@ import {
   lockKey,
   type PartUnit,
   plausibleBlock,
+  type ReceiptSeen,
   type SequenceEffect,
   type SequencePart,
   type SequenceRecord,
@@ -66,7 +68,7 @@ import {
   reservedHeads,
 } from "./prior.js";
 import { holdsReads, readsMoved } from "./reads.js";
-import { waitForReceipt } from "./receipt.js";
+import { noteReceipt, readReceipts, waitForReceipt } from "./receipt.js";
 import { reconcileAttempt } from "./reconcile.js";
 import {
   type Authorizer,
@@ -224,6 +226,16 @@ export interface SequenceProgress {
      * never say "not saved".
      */
     pastDeadline?: boolean;
+    /** The current attempt's transaction hash, when one is known (a wallet that returned it, or a local signature). */
+    txHash?: Hex;
+    /**
+     * The last receipt read for `txHash` (ReceiptSeen), a REPORT and never a stage: "success" or "reverted" with the
+     * block the transaction is in, "none" (not mined when read) with when it was read. Not final: a reorg can change
+     * it, so `stage` stays SUBMITTED until reconcile proves the outcome from the ledger. "reverted" says "the
+     * transaction failed on chain"; the part stays in flight until it is proven EXPIRED, and a new save from this
+     * account is no longer held by it. Absent when no receipt was read (a failed read leaves it absent).
+     */
+    receipt?: ReceiptSeen;
   };
   /** How the last step went out: one wallet request for several parts, or one part by itself. */
   mode?: "batch" | "sequential";
@@ -676,7 +688,9 @@ function watchWriteAhead(j: Journal, mark: () => void): Journal {
     durable: j.durable,
     put: async (record) => {
       await j.put(record);
-      if (record.stage === "SUBMISSION_POSSIBLE") mark();
+      // A write-ahead. A put that only keeps a receipt on an attempt (noteReceipt, the nonce rule's read of another
+      // attempt) is no send: write-ahead records never carry one (a resend drops it).
+      if (record.stage === "SUBMISSION_POSSIBLE" && !record.receipt) mark();
     },
     get: (planId) => j.get(planId),
     unresolved: (lock) => j.unresolved(lock),
@@ -805,6 +819,7 @@ function sequenceCore(efs: Efs, all: Journal) {
     r: SequenceRecord,
     extra: { mode?: "batch" | "sequential"; reason?: Reason } = {},
     stage?: AttemptStage | "NOT_PLANNED",
+    sent?: { txHash: Hex; receipt?: ReceiptSeen },
   ): SequenceProgress => {
     const index = r.parts.findIndex((p) => !p.committed);
     const part = r.parts[index];
@@ -835,6 +850,8 @@ function sequenceCore(efs: Efs, all: Journal) {
               ...(part.planId && part.deadline !== undefined && part.checkedAt
                 ? { pastDeadline: part.checkedAt.timestamp > part.deadline }
                 : {}),
+              ...(part.planId && sent ? { txHash: sent.txHash } : {}),
+              ...(part.planId && sent?.receipt ? { receipt: sent.receipt } : {}),
             },
           }
         : {}),
@@ -869,10 +886,9 @@ function sequenceCore(efs: Efs, all: Journal) {
         genesisHash: lower(r.genesisHash),
       });
     const part = r.parts.find((p) => !p.committed);
-    const stage = part?.planId
-      ? ((await journal.get(part.planId))?.stage ?? "NOT_PLANNED")
-      : undefined;
-    return snapshot(r, extra, stage);
+    const attempt = part?.planId ? await journal.get(part.planId) : undefined;
+    const stage = part?.planId ? (attempt?.stage ?? "NOT_PLANNED") : undefined;
+    return snapshot(r, extra, stage, sentOf(attempt));
   };
 
   /**
@@ -887,6 +903,7 @@ function sequenceCore(efs: Efs, all: Journal) {
   ): Promise<SequenceRecord> => {
     const until = Date.now() + settleMs;
     const parts = r.parts.map((p) => ({ ...p }));
+    let firstPass = true;
     for (;;) {
       let open = false;
       for (const p of parts) {
@@ -926,6 +943,21 @@ function sequenceCore(efs: Efs, all: Journal) {
           delete p.expired;
           if (attempt.publication !== undefined) p.publication = attempt.publication;
           continue;
+        }
+        // A report for current.receipt: once per call, the receipt of an attempt on its way with a known hash and no
+        // mined receipt kept (after a reload, or a wait that ran out). Never read to decide; a failed read writes
+        // nothing.
+        if (
+          firstPass &&
+          !p.committed &&
+          (attempt.stage === "SUBMITTED" || attempt.stage === "SUBMISSION_POSSIBLE") &&
+          isWord(attempt.txHash) &&
+          (!attempt.receipt ||
+            attempt.receipt.status === "none" ||
+            lower(attempt.receipt.txHash) !== lower(attempt.txHash))
+        ) {
+          const got = await readReceipts(efs, [attempt.txHash], o);
+          if (got.ok) await noteReceipt(journal, p.planId, attempt.txHash, got.value[0]);
         }
         const rec = await reconcileAttempt(efs, journal, p.planId, o);
         // checkedAt (and so pastDeadline) only from a reconcile that read the admission at its basis: a decided
@@ -980,6 +1012,7 @@ function sequenceCore(efs: Efs, all: Journal) {
         }
       }
       if (!open || Date.now() >= until) break;
+      firstPass = false;
       await sleep(o.pollMs ?? 1000);
     }
     // The chain a part's block belongs to, recorded with the first one (a floor for other clients on this chain only).
@@ -990,6 +1023,19 @@ function sequenceCore(efs: Efs, all: Journal) {
 
   return { derive, save, progress, snapshot, reconcileParts };
 }
+
+/** An attempt's transaction hash and its kept receipt (when it is the one read for that hash), for current. */
+const sentOf = (
+  a: AttemptRecord | undefined,
+): { txHash: Hex; receipt?: ReceiptSeen } | undefined => {
+  if (!a || !isWord(a.txHash)) return undefined;
+  const k = a.receipt;
+  if (!k || typeof k.txHash !== "string" || lower(k.txHash) !== lower(a.txHash))
+    return { txHash: a.txHash };
+  const { txHash: _h, ...seen } = k;
+  void _h;
+  return { txHash: a.txHash, receipt: seen as ReceiptSeen };
+};
 
 /** STALE from a send: the ledger refuses this plan as it stands; `revert` (when known) says why, e.g. E_CAS. */
 const staleReason = (sent: {
@@ -1381,7 +1427,13 @@ export function sequenceOps(d: Deps) {
           asking(o, r, [i], "sequential"),
         );
         answered(o, r, [i], "sequential", sent);
-        if (sent.status === "SUBMITTED") await waitForReceipt(efs, sent.txHash, o, settleMs);
+        if (sent.status === "SUBMITTED")
+          await noteReceipt(
+            journal,
+            attempt.planId,
+            sent.txHash,
+            await waitForReceipt(efs, sent.txHash, o, settleMs),
+          );
         const sentAt = r;
         // Wait the settle window only for a send this call may have made. ALREADY_ATTEMPTED (too close to the
         // deadline to send again) and NOT_SENT asked no wallet: settle at once, the original still undecided. Every
@@ -1595,7 +1647,13 @@ export function sequenceOps(d: Deps) {
       tellUnguarded(o, r, [i], sent);
       // Bounded by settleMs, like the batch wait: when it runs out the part stays SUBMITTED (in flight, journaled),
       // never failed; reconcile settles it later from the ledger.
-      if (sent.status === "SUBMITTED") await waitForReceipt(efs, sent.txHash, o, settleMs);
+      if (sent.status === "SUBMITTED")
+        await noteReceipt(
+          journal,
+          planned.plan.id,
+          sent.txHash,
+          await waitForReceipt(efs, sent.txHash, o, settleMs),
+        );
       const sentAt = r;
       r = await reconcileParts(
         r,

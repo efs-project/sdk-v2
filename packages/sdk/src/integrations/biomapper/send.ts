@@ -6,14 +6,22 @@
 // It asks the wallet its chain and account first (on another, NOT_SENT WALLET_MISMATCH, nothing sent), sends the
 // plan's call as planned, then reads the receipt through the endpoints of the plan's chain until `waitMs` runs out:
 // COMMITTED or REVERTED from the receipt, SUBMITTED with none in the wait. A send that failed without the wallet
-// saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first.
+// saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first. So is a mined
+// receipt (one with a block number) without a valid status, with its hash: never read as REVERTED. A receipt without
+// a block number is not mined yet on some nodes: the wait goes on, and is never read as block 0.
+//
+// Once the wallet has answered a hash, every outcome carries it (PM 2026-12-11): the call may be in a block, and the
+// hash is how to find out. A read that fails is waited out; one that throws, and an abort (before a read, during one
+// or in the pause between reads, which ends at once), return SUBMITTED with the hash, never an exception. The
+// caller's signal never reaches the wallet: an abort before the wallet answers changes nothing there, and a wallet
+// that refuses is NOT_SENT as ever.
 import { classifyWalletError, walletMismatch } from "../../actions/send.js";
-import { onEndpoint } from "../../chain/pool.js";
+import { onEndpoint, type PoolResult } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
-import { type CallOpts, type Reason, reason } from "../../core/errors.js";
+import { type AbortSignalLike, type CallOpts, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, quantityOf } from "../../core/hex.js";
-import { setTimer } from "../../core/platform.js";
+import { clearTimer, setTimer } from "../../core/platform.js";
 import { type CountReader, sideOf } from "./count.js";
 
 /** @internal The fields of a planned plain call the send uses (a VotePlan or a TestAllowPlan). */
@@ -43,9 +51,47 @@ export type PlainSendOutcome =
   | { status: "REVERTED"; txHash: Hex; blockNumber: bigint }
   | { status: "SUBMITTED"; txHash: Hex }
   | { status: "NOT_SENT"; reason: Reason }
-  | { status: "AMBIGUOUS"; reason: Reason };
+  | { status: "AMBIGUOUS"; reason: Reason; txHash?: Hex };
 
-const wait = (ms: number) => new Promise<void>((res) => setTimer(res, ms));
+/** Wait `ms`, or until `signal` aborts, whichever is first. */
+function pause(ms: number, signal: AbortSignalLike | undefined): Promise<void> {
+  return new Promise<void>((res) => {
+    if (signal?.aborted) return res();
+    const done = () => {
+      clearTimer(timer);
+      signal?.removeEventListener("abort", done);
+      res();
+    };
+    const timer = setTimer(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** The receipt fields read, as the node gave them (checked before use). */
+type Receipt = { status?: unknown; blockNumber?: unknown; gasUsed?: unknown };
+
+/**
+ * The receipt's outcome: null for one without a block number (not mined yet: wait on), AMBIGUOUS with the hash for a
+ * mined one without a status of 0x0 or 0x1.
+ */
+function outcomeOf(txHash: Hex, receipt: Receipt): PlainSendOutcome | null {
+  const blockNumber = quantityOf(receipt.blockNumber);
+  if (blockNumber === undefined) return null;
+  const status = quantityOf(receipt.status);
+  if (status !== 0n && status !== 1n)
+    return {
+      status: "AMBIGUOUS",
+      txHash,
+      reason: reason(
+        "RPC_ERROR",
+        "after-reconcile",
+        `the receipt for ${txHash} has no status: check before sending again`,
+      ),
+    };
+  return status === 1n
+    ? { status: "COMMITTED", txHash, blockNumber, gasUsed: quantityOf(receipt.gasUsed) ?? 0n }
+    : { status: "REVERTED", txHash, blockNumber };
+}
 
 /**
  * @internal Send `plan` through `wallet` and wait for its receipt on the plan's chain: the client's own endpoints, or
@@ -109,35 +155,29 @@ export async function sendPlainCall(
     };
   const deadline = Date.now() + (o.waitMs ?? 120_000);
   for (;;) {
-    const got = await onEndpoint(
-      side.pool,
-      async (s) => {
-        const out = await s.request("eth_getTransactionReceipt", [txHash]);
-        return out.ok
-          ? {
-              ok: true as const,
-              value: out.result as {
-                status?: string;
-                blockNumber?: string;
-                gasUsed?: string;
-              } | null,
-            }
-          : { ok: false as const, retryElsewhere: true, reason: out.reason };
-      },
-      o,
-    );
-    if (got.ok && got.value) {
-      const blockNumber = quantityOf(got.value.blockNumber) ?? 0n;
-      return got.value.status === "0x1"
-        ? {
-            status: "COMMITTED",
-            txHash,
-            blockNumber,
-            gasUsed: quantityOf(got.value.gasUsed) ?? 0n,
-          }
-        : { status: "REVERTED", txHash, blockNumber };
+    if (o.signal?.aborted) return { status: "SUBMITTED", txHash };
+    let got: PoolResult<Receipt | null>;
+    try {
+      got = await onEndpoint(
+        side.pool,
+        async (s) => {
+          const out = await s.request("eth_getTransactionReceipt", [txHash]);
+          return out.ok
+            ? {
+                ok: true as const,
+                value: out.result as Receipt | null,
+              }
+            : { ok: false as const, retryElsewhere: true, reason: out.reason };
+        },
+        o,
+      );
+    } catch {
+      // An abort, or a read that threw: the hash is the answer, never an exception.
+      return { status: "SUBMITTED", txHash };
     }
+    const outcome = got.ok && got.value ? outcomeOf(txHash, got.value) : null;
+    if (outcome) return outcome;
     if (Date.now() >= deadline) return { status: "SUBMITTED", txHash };
-    await wait(o.pollMs ?? 1_000);
+    await pause(o.pollMs ?? 1_000, o.signal);
   }
 }
