@@ -29,6 +29,7 @@ import { PURPOSES } from "../../src/generated/constants.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
 import { planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
 import { planDeny, planTag } from "../../src/tags/plan.ts";
+import { planRepair } from "../../src/tags/repair.ts";
 import { ROOT_PLACE, SUBFOLDER, type SubfolderRow, subFolders } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { lyingEfs } from "./lying.ts";
@@ -441,15 +442,15 @@ describe("the walk in the other entry writers (fixture)", () => {
     await shownAll(["wsmv", "wsto"]);
   });
 
-  // The source empties, so the cascade (§7.5) takes its mark back. At 2M the release fits the last move's group (it
-  // rides with it, beside the walk's decision heads); at 1.5M it doesn't, and it follows in the next part (depth and
-  // room never refuse).
+  // The source empties, so the cascade (§7.5) would take its mark back. A plan of more than one publication carries
+  // no release (it would rely on a read from before the earlier parts landed): the cascade continues, and planRepair
+  // takes the source's mark back from a fresh read once the move has landed. At both caps.
   it.each([
-    { cap: 2_000_000n, src: "wsmsrc", dst: "wsmd", fits: true },
-    { cap: 1_500_000n, src: "wsmsrt", dst: "wsmdt", fits: false },
+    { cap: 2_000_000n, src: "wsmsrc", dst: "wsmd" },
+    { cap: 1_500_000n, src: "wsmsrt", dst: "wsmdt" },
   ])(
-    "a move over several parts (cap $cap): each part carries the decision heads of the levels its own entries rely on, and the cascade rides on the last",
-    async ({ cap, src, dst, fits }) => {
+    "a move over several parts (cap $cap): each part carries the decision heads of the levels its own entries rely on, and the cascade continues after it",
+    async ({ cap, src, dst }) => {
       // Both destinations already show for ann (every level a yes): the move writes no mark and relies on them all.
       const [one, two] = [`${dst}one`, `${dst}two`];
       for (const w of [one, two])
@@ -480,8 +481,9 @@ describe("the walk in the other entry writers (fixture)", () => {
       expect(p.review).toMatchObject({ walk: "WALKED", marks: [] });
       expect(p.parts.length).toBeGreaterThan(1);
       const c = p.review.cascade;
-      expect(c?.releases.map((r) => r.child.words.join("/"))).toEqual([src]);
-      expect(c?.stops.map((s) => [s.words.join("/"), s.why])).toEqual([["", "ROOT"]]);
+      expect(c?.releases).toEqual([]);
+      expect(c?.continues.map((x) => x.words)).toEqual([[src]]);
+      expect(c?.remaining).toEqual({ releases: 1, steps: null });
       const at = (w: readonly string[]) =>
         positionKey(SUBFOLDER, id(w.slice(0, -1)), id(w)).toLowerCase();
       let parts = 0;
@@ -503,18 +505,27 @@ describe("the walk in the other entry writers (fixture)", () => {
           expect(named.has(at([dst, w])), `part with ${[...into]}`).toBe(into.has(f));
       }
       expect(parts).toBeGreaterThan(1);
-      // The release is in the last part: with the last move when it fits there, else in a part of its own after it.
-      const releases = p.parts.map(
-        (x) =>
-          x.actions.filter(
+      // No part releases a mark.
+      expect(
+        p.parts.some((x) =>
+          x.actions.some(
             (a) => a.kind === ACTION.RELEASE && a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
-          ).length,
-      );
-      expect(releases).toEqual(p.parts.map((_, i) => (i === p.parts.length - 1 ? 1 : 0)));
-      expect(p.parts.at(-1)?.actions.length).toBe(fits ? 3 : 1);
+          ),
+        ),
+      ).toBe(false);
       expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
       await shownAll([dst, one]);
       await shownAll([dst, two]);
+      // The emptied source still shows, until the next step: planRepair there, from a fresh read, one publication.
+      expect((await shown([])).has(src)).toBe(true);
+      const r = await planRepair(efs, wa, {
+        path: [src],
+        after: { marks: [], cascade: c ?? null },
+      });
+      if (r.status !== "PLANNED") throw new Error(toJson(r));
+      expect(r.parts).toHaveLength(1);
+      expect(r.review.cascade?.releases.map((x) => x.child.words)).toEqual([[src]]);
+      expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
       expect((await shown([])).has(src)).toBe(false);
     },
   );

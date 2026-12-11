@@ -274,9 +274,13 @@ export type FolderRepairPlanResult =
  * is missing: the walk registers none, and the kernel would refuse the mark E_TARGET_MISSING) and the author's live
  * data at the place (a count that is not PRESENT and COMPLETE is UNKNOWN, never a mark on unknown). The count is an
  * index read, not a head: data removed between this plan and its publication is not seen (§7.5's race, the other way).
- * With no data at the place it is the other half: the cascade (§7.5) from the deepest level of the chain that is still
- * a walk mark of 0, read at the same basis, so a cascade series cut short (a removal's later parts never sent) is
- * finished from what the chain holds, never from the old plan; NOTHING_TO_REPAIR when it releases nothing.
+ * With no data at the place, the dangerous direction first: data of the author's in a level of the chain that does
+ * not show gets the walk for the deepest such level. Then the other half: the cascade (§7.5) from the deepest level
+ * of the chain that is still a walk mark of 0, read at the same basis, one publication's worth (the review's
+ * `cascade.continues` and `remaining` when more is left): how a cascade that continues is finished, step by step,
+ * each from what the chain holds, never from an old plan; NOTHING_TO_REPAIR (with `stops`) when it releases nothing.
+ * `after`, the previous step's review: PREVIOUS_NOT_ON_CHAIN when what it wrote is not on the chain yet, so a client
+ * loop never plans the same step forever (docs/design/tags-0.1.md §5.11: the answers and why the loop ends).
  */
 export async function planRepair(
   efs: Efs,

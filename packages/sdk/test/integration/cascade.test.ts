@@ -522,6 +522,61 @@ describe("the cascade on a move and an untag (fixture)", () => {
     expect((await shown(A, [])).has("cim-s0")).toBe(false);
   }, 300_000);
 
+  // The cascade counts what the publication adds, not only what it removes: a move's destination, and every level
+  // above it, is data (DATA_PLACED), though its new mark is not admitted when the counts are read.
+  const mineAt = async (words: readonly string[]) => {
+    const c = await folderChain(efs, words, { me: ann.address });
+    if (c.status !== "PRESENT") throw new Error(toJson(c));
+    return c.levels.map((l) => l.mine);
+  };
+  const registered = async (words: string[]) => {
+    // A folder registered but never marked: a save with no walk, then removed (no mark of ann's to release).
+    await file(wa, words, "tmp.txt", false);
+    await run(
+      wa,
+      planRemoveEntries(efs, wa, { entries: [{ folder: path(...words), name: "tmp.txt" }] }),
+    );
+  };
+  const moveOne = (from: string[], to: string[]) =>
+    run(
+      wa,
+      planMoveEntries(efs, wa, {
+        moves: [{ from: { folder: path(...from), name: "f.txt" }, to: { folder: path(...to) } }],
+      }),
+    );
+
+  it("a move to a sibling (/a/b/f to /a/x/f, the author's only file): /a and /a/x show, /a/b is released", async () => {
+    await registered(["cms1a", "cms1x"]);
+    await file(wa, ["cms1a", "cms1b"], "f.txt");
+    const p = await moveOne(["cms1a", "cms1b"], ["cms1a", "cms1x"]);
+    expect(released(p.review.cascade as never)).toEqual(["cms1a/cms1b"]);
+    expect(stops(p.review.cascade as never)).toEqual([["cms1a", "DATA_PLACED"]]);
+    expect(await mineAt(["cms1a", "cms1x"])).toEqual(["walk", "walk"]);
+    expect(await mineAt(["cms1a", "cms1b"])).toEqual(["walk", "released"]);
+    expect((await shown(A, [])).has("cms1a")).toBe(true);
+    expect([...(await shown(A, ["cms1a"])).keys()]).toEqual(["cms1x"]);
+  });
+
+  it("a move into a sub-folder (/a/b/f to /a/b/c/f): /a, /a/b and /a/b/c show; nothing is released", async () => {
+    await registered(["cms2a", "cms2b", "cms2c"]);
+    await file(wa, ["cms2a", "cms2b"], "f.txt");
+    const p = await moveOne(["cms2a", "cms2b"], ["cms2a", "cms2b", "cms2c"]);
+    expect(released(p.review.cascade as never)).toEqual([]);
+    expect(stops(p.review.cascade as never)).toEqual([["cms2a/cms2b", "DATA_PLACED"]]);
+    expect(await mineAt(["cms2a", "cms2b", "cms2c"])).toEqual(["walk", "walk", "walk"]);
+    expect(await pathShows(["cms2a", "cms2b", "cms2c"])).toBe(true);
+  });
+
+  it("a move up one level (/a/b/f to /a/f): /a shows, /a/b is released", async () => {
+    await file(wa, ["cms3a", "cms3b"], "f.txt");
+    const p = await moveOne(["cms3a", "cms3b"], ["cms3a"]);
+    expect(released(p.review.cascade as never)).toEqual(["cms3a/cms3b"]);
+    expect(stops(p.review.cascade as never)).toEqual([["cms3a", "DATA_PLACED"]]);
+    expect(await mineAt(["cms3a", "cms3b"])).toEqual(["walk", "released"]);
+    expect((await shown(A, [])).has("cms3a")).toBe(true);
+    expect((await shown(A, ["cms3a"])).has("cms3b")).toBe(false);
+  });
+
   it("a move out of a folder releases its mark; the destination's level stops it", async () => {
     await file(wa, ["cm1", "cm2"], "m.txt");
     const p = await run(

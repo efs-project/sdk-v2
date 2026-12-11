@@ -758,10 +758,20 @@ a client never composes it:
 cascadeSteps(levels, { starts, removed?, placed? }, tagsAreData?)     // the pure step logic, for tests and twins
 planRemoveMine(efs, writer, { path }, opts)                            // "Remove what is mine in it" (§7.6)
 folderChain(efs, path, { me })                                         // the repair's read (§7.2)
-planRepair(efs, writer, { path }, opts)                                 // the repair's write: the walk for one place
+planRepair(efs, writer, { path, after? }, opts)                         // the repair's write: one step, either direction
 ```
 
 The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
+
+**The invariant** (PM 2026-12-10), tested by name in `test/integration/cascade.test.ts`: *between any two sends of
+any plan, no entry sits in a folder that does not show because of that plan.* Two rules keep it:
+
+1. A mark is written no later than the first entry that needs it: the walk's marks go first (§7.7, `splitWalkFirst`),
+   in the same part as that entry or an earlier one.
+2. A release is planned only from a read that saw what it releases empty, counting only removals in its own
+   publication: it rides in the group of the removal that empties the folder, in a plan of one publication sent from
+   that read; never as a stored action in a later part. What one publication has no room for is not stored: the
+   review says the cascade `continues`, and `planRepair` plans the next step from a fresh read once this one lands.
 
 - **The cascade** (§7.5) rides in the publication of every planner that makes one of the author's statements at a
   shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of
@@ -776,19 +786,22 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
 - **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
   latest block immediately before the plan is built. Several places are one tree, decided bottom-up, so a shared
   parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last
-  removal in one group, so they ride in that publication and a re-split never parts them; earlier removals land in
-  earlier publications of the same sequence or the same one.
-- **Depth never refuses: an ordered series** (PM 2026-12-10). A group never splits, and each release is one more
-  bind, action and read-set position, so a deep enough path has more releases than one publication holds (64 binds,
-  64 actions). The deepest releases that fit the removal's group (its binds, actions, read set and gas, measured
-  with the plan's own split options) ride in it; the rest follow, deepest first and in no group, and the split packs
-  them into the following parts. Each part leaves a state the readers accept: every mark released so far is deeper
-  than every mark still standing, so a folder still shown is at worst empty, never one with data hidden, whichever
-  part is the last to land. A sequence sends a part only once the one before it has committed. A release in a later
-  part relies on the release below it in the part before, which no guard can state (that head's snapshot carries the
-  earlier part's own admission, known only once it lands): a save into that folder between the two parts is §7.5's
-  race. A series cut short (its later parts never sent) is finished by `planRepair` at the place, which reads the
-  chain again (below); the review's `releases` and `stops` describe the whole series.
+  removal in one group, so they ride in that publication and a re-split never parts them. The group's room is
+  measured with what it will really carry: the written heads' guards and the walk's decision heads on its entry
+  bind are attached before the releases are fitted (the data's levels first; the cascade takes what is left).
+- **Depth never refuses: steps from fresh reads** (PM 2026-12-10, re-plan ruling). A group never splits, and each
+  release is one more bind, action and read-set position, so a deep enough path has more releases than one
+  publication holds (64 binds, 64 actions). The deepest releases that fit the removal's group (its binds, actions,
+  read set and gas, measured with the plan's own split options) ride in it; the rest are not planned. The review's
+  `cascade.continues` names the levels it would release next (one per chain), and `cascade.remaining` says how much
+  this read sees left: `releases` (exact) and `steps`, the publications that takes at this one's room (null when the
+  plan carries no release). Each step is one more approval, so a client says so before the first. The client finishes
+  it with `planRepair` at each `continues` path, passing the step before as `after`, each step one publication from
+  its own fresh read, until nothing continues: data saved meanwhile stops it there (`DATA`), never hidden. A plan
+  that needs more than one publication for its own work (a move whose walk takes parts of its own, many removals, a
+  remove-mine with much inside) carries no release at all: every release `continues` (its review's cascade has
+  `releases: []`), because a release in a later part would rely on a read taken before the earlier parts landed.
+  The journal may keep the path of an unfinished cascade as a hint ("finish tidying"), never actions.
 - **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
   guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
   counts are index reads, not heads: no guard covers them. These read guards join any the planner already carries
@@ -799,10 +812,18 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   twice. The cascade's `NOT_A_MARK` and the folder planners' "a yes is a mark only when it points at the child" are one
   rule, one internal helper.
 - **The race** (§7.5). Another client of the same author saving into a folder between this plan's reads and its
-  publication is not seen: the folder may stop showing for its author with data inside. Nothing on the chain can
-  refuse it today. `folderChain` finds it, and the walk repairs it.
+  publication is not seen: the folder may stop showing for its author with data inside. With no stored release the
+  window is one publication's, from its reads to its admission. Nothing on the chain can refuse it today, and the
+  guard set cannot express a refusal: a guard names ledger heads only (principals × positions, each expected as
+  keccak(state, revision, admission, target)). The other tab's save writes one head, at the position of a name this
+  plan cannot know; the counts the cascade decides on are index reads (`TopicLookupReader.entryCount`), not
+  positions; and the ledger has no per-author head that every save changes (no publication counter a guard could
+  name). So no head the release could guard on changes when the same author saves into the folder, in one tab or
+  two. A contract that builds and sends the cascade in one transaction (contracts `EfsFolders.cascade`, reading the
+  counts at execution) has no window at all. `folderChain` finds the gap, and `planRepair` repairs it first (below).
 - **The review**: `cascade` on `RemoveReview`, `MoveReview`, `TagReview` and the folder review: `releases` (deepest
-  first, each `before: 0, after: null`), `stops` (every level reached and not released, with why) and `unguarded`.
+  first, each `before: 0, after: null`: only those in the parts returned), `stops` (every level reached and not
+  released, with why), `continues` and `remaining` (above), and `unguarded`.
 - **planRemoveMine** (§7.6) finds the author's own yes entries, tags and marks inside X through their own lists (the
   author alone as the Lens: `positionsAt`, and `subFolders` for the marks, whose rows passed the child check), reads
   every head and count again at one basis, and releases deepest first: inside each place, every child's subtree and
@@ -811,29 +832,45 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   (a contradiction, as the cascade reads it), or above it (`kept`: `COUNT_UNKNOWN`, `NOT_ALL_FOUND`, `INSIDE_KEPT`), and so does every level up to X: the plan never leaves
   data inside a folder that no longer shows. Another author's statements are never touched, and the author's own "not
   this" statements inside are left (they are not data). Progress: post-order, so a run cut anywhere leaves every folder
-  that holds data shown; planning again goes on from what is left. More than `maxParts` publications: the first
-  `maxParts` are planned, `more: true`, and X's mark waits (`TRUNCATED`). REFUSED `NOT_STATED` with nothing of yours
+  that holds data shown; planning again goes on from what is left. X's own mark and the cascade ride only when the
+  whole plan is one publication (their room measured beside the removals inside): otherwise the inside goes and X's
+  mark waits for the next plan, from a fresh read (`kept`: `PLAN_AGAIN`). More than `maxParts` publications: the
+  first `maxParts` are planned, `more: true` (`TRUNCATED`). `ownMark` and `cascade` describe the parts returned: null
+  when X's mark is not in them. REFUSED `NOT_STATED` with nothing of yours
   inside and no yes mark of X. Parts carry `folders.removeMine` effects.
 - **folderChain** reads, raw at one basis, the author's mark at every level of a place's chain and their counts at the
   place: `levels` (each `mine` as `subFolders` names it), `unmarked` (never set, released, or a yes naming another
   target: the levels the walk marks, by the walk's own rule), `hidden`, `dataAt` (null when a count is unknown) and
   `repair` (data and an unmarked level).
-- **planRepair** is the repair's write: the walk (§5.10) for one place, alone. It marks with 0 every level of the
-  place's chain, the root's included, that is not a mark of its own place, top level down; a level the author hides
-  is left. The levels it relies on (already marks) ride as guarded heads on its last mark, within the read set's room
-  (never a refusal for depth; the rest named in `unguarded`). Kind `"efs.folderRepairPlan"`, review
-  `"efs.folderRepairReview"` (the walk's review: `marks`, `hiddenAbove`, `unguarded`, `walk`); REFUSED `UNCHANGED` when
-  every level already shows the place. Its effect is `folders.mark`. Before the walk it reads, on the same endpoint
-  at the same basis, every level's path record and the author's live data at the place (the three `entryCount`
-  counts): REFUSED `PATH_ABSENT` (with `absent`, the levels whose record does not exist: a typo, or a path never
-  registered; the walk registers none, and the kernel would refuse the mark `E_TARGET_MISSING`), REFUSED
-  `NOTHING_TO_REPAIR` when the author has no live data there and nothing to take back (below), UNKNOWN when a
-  count is not PRESENT and COMPLETE (never a mark on unknown).
-- **planRepair's other half.** With no data of the author's at the place, a mark would show an empty folder: instead
-  it plans the cascade (§5.11) from the deepest level of the chain that is still a walk mark of 0, read at the same
-  basis (`cascade` in the review, `walk: "NONE"`, no `marks`), as the same ordered series of parts. It is how a
-  cascade series cut short is finished: from what the chain holds, never from the old plan. It stops where the
-  cascade stops (data, a pin, a hide); when it releases nothing, REFUSED `NOTHING_TO_REPAIR`.
+- **planRepair** is the repair's write, one step at a time, either direction, from its own fresh read at one basis:
+  every level's path record, the author's live data at the place (the three `entryCount` counts), and the author's
+  mark and counts at every level of the chain (`readCascade`). In order:
+  1. REFUSED `PATH_ABSENT` (with `absent`: a typo, or a path never registered; the walk registers none, and the
+     kernel would refuse the mark `E_TARGET_MISSING`). UNKNOWN when a count it needs is not PRESENT and COMPLETE.
+  2. `after` given (the previous step's review): when what it wrote is not on the chain at this read, REFUSED
+     `PREVIOUS_NOT_ON_CHAIN` (`pending`: those levels): never the same step planned again.
+  3. Data at the place: the walk (§5.10) for it, alone: it marks with 0 every level of the place's chain, the root's
+     included, that is not a mark of its own place, top level down; a level the author hides is left; the levels it
+     relies on ride as guarded heads on its last mark, within the read set's room. REFUSED `UNCHANGED` when every
+     level already shows it (nothing to release either: every level above holds the place).
+  4. The dangerous direction first: data of the author's in a folder of the chain that does not show (a level at or
+     above it not a mark of its own place, not one the author hides): the walk for the deepest such level
+     (`review.place` is that level).
+  5. Then the empty folders that still show: the cascade (§5.11) from the deepest level that is still a walk mark of
+     0, never stepping past a head state this SDK does not know (UNKNOWN), one publication's worth deepest first
+     (`cascade` in the review, `walk: "NONE"`, no `marks`; `continues` and `remaining` when more is left). A
+     `COUNT_UNKNOWN` stop is UNKNOWN, never "nothing to repair". When it releases nothing, REFUSED
+     `NOTHING_TO_REPAIR` with `stops` (why it stopped at once: `DATA`, a pin, a hide; empty when no level is a walk
+     mark of the author's).
+
+  The answers are a closed list: PLANNED (one direction, one step), REFUSED `PATH_ABSENT`, `PREVIOUS_NOT_ON_CHAIN`,
+  `UNCHANGED`, `NOTHING_TO_REPAIR`, TOO_LARGE (not one release fits a publication: never for depth), UNKNOWN. Kind
+  `"efs.folderRepairPlan"`, review `"efs.folderRepairReview"`; effects `folders.mark`. **The loop ends.** With no
+  other writer, each PLANNED release step releases at least one of the author's walk marks on the chain and never
+  writes one, and a mark step marks only levels above data, which the cascade never releases while the data stays
+  (it stops at data); so a chain of n levels takes at most n release steps after at most one mark step. A step that
+  never lands is refused (`PREVIOUS_NOT_ON_CHAIN`) when the client passes `after`, not planned again; the client stops
+  there. Another writer's saves can only add stops (data), never a release.
 
 ## 6. What this design guards against
 

@@ -2912,7 +2912,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `CascadeLevel` | interface | One level the cascade may visit: the place X, its parent, the author's counts at X, their head at (parent, X). |
 | `CascadeOwn` | interface | What this publication itself does, which the counts read before it do not yet show. |
 | `CascadeReview` | interface | What the cascade does in a publication (folder-marks.md §7.5), for the review. - `releases`: the author's walk marks taken back, deepest first, each `before: 0`, `after: null` (shown in the parent no more for this author, unless another Lens author marks it). - `stops`: every level the cascade reached and did not release, and why. |
-| `CascadeSteps` | interface | The pure result: the levels whose marks are released (deepest first) and every stop. |
+| `CascadeSteps` | interface | The pure result: the levels whose marks are released (deepest first), every stop, and the levels it would release next but leaves for a later publication (`continues`: past `maxReleases`). |
 | `CascadeStop` | interface | A level where the cascade stopped, for the review. |
 | `CascadeStopWhy` | type | Why the cascade stopped at a level it reached and did not release. - ROOT: it reached the root (nothing above). - DATA: the author still has data at the place (named entries, tags or marks), counting this publication's own actions. - DATA_PLACED: this publication puts the author's data at the place or below it (a move's destination). - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or contradicted this plan's own removals): treated as data. - PINNED: the author's mark there has bit 0 set (made on purpose): only their own act removes it. - OTHER_NUMBER: a yes with a number other than 0 and bit 0 clear (a client that knows another bit). - HIDDEN: the author says "not this" there. |
 | `ConfigAuthorities` | interface | Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked in that order whatever the object's key order. |
@@ -2971,7 +2971,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RemoveMinePlace` | interface | One place inside the folder (the folder itself included), with what this plan releases of yours there. |
 | `RemoveMinePlanResult` | type |  |
 | `RemoveMineReview` | interface |  |
-| `RepairInput` | interface | The repair's write: the place's path. |
+| `RepairInput` | interface | The repair's write: the place's path, and `after`, the review of the step this one follows (a client looping planRepair passes the last one it sent). |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |
