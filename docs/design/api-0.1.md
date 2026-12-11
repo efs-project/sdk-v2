@@ -1949,8 +1949,9 @@ explicitly: there is no default root, and no link format names one. A path link 
 (`~efs/o/<folder>/<name>/…`, opened with `openPath`), and the Realm's shared root is reached that way like any other
 folder. `openObject(efs, id, { lens? })` says what an
 object link's id is, in one batched read: a folder record is `FOLDER { folder, owner }`, a created subject is
-`FILE { file, creator, open }` (opened under the Lens), anything else `ABSENT_PROVEN`; a record of another Type is
-INVALID. A Lens over 64 principals is MISUSE, thrown before any read. The kind is fixed by the id, so the answer never changes. The kind read carries the file's HEAD read in the
+`FILE { file, creator, open }` (opened under the Lens), a record of any other Type (a revision, a text, a topic)
+`RECORD { typeId }` (its body checked against the id under that Type), anything else `ABSENT_PROVEN`; only input that
+is not a 32-byte id is INVALID (no read). A Lens over 64 principals is MISUSE, thrown before any read. The kind is fixed by the id, so the answer never changes. The kind read carries the file's HEAD read in the
 same batch (discarded unless the id is a file), and `open` is read at that basis on that endpoint with every openFile
 check, so a file link costs the round trips of openFile alone. The kind decides routing, so once an endpoint has read
 it and its HEAD or revision read then failed the way a healthy endpoint can (unreachable, a JSON-RPC error, or a
@@ -2698,7 +2699,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `normalizeMediaType` | function | Normalize a caller's media type to the one spelling a writer stores, or refuse it with the chain's code. |
 | `openFile` | function | Resolve a file's HEAD revision under the Lens, then its content layout. |
 | `openHome` | function | Open a home (`/0x<address>`, a HomeLink with no names): the address's author identity at one block (the gateway's Keys.principalFor: a key account's key principal, a contract's Realm contract principal), and the Lens to list it under, the reader first, then that owner, then `base`. |
-| `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
+| `openObject` | function | What an object link's id is, from one batched read: a files-directory/1 record is a FOLDER; a record of any other Type is a RECORD with its Type; else a created subject is a FILE (then opened under the Lens); else ABSENT_PROVEN. |
 | `openPath` | function | Open a path link: names below a folder named by its id (`~efs/o/<folder>/<name>/…`, a PathLink) or below a home (`/0x<address>/<name>/…`, a HomeLink with names). |
 | `otherLocations` | function | A file's other locations, as a read of its own: the digest list of its sha256 (every location anyone published for these bytes), in the order a whole-file read tries them when the revision's own location fails, with who published each. |
 | `planAddLocation` | function | Plan publishing another location for bytes, for writer.runSequence: one files-external/1 record (and the empty chunk every external descriptor references), no bind, no name. |
@@ -3023,6 +3024,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
 | `textsAt` | function | A page of texts tagged at a place, newest first, under a Lens. |
+| `textsOf` | function | Read texts by their record ids, not filtered by any Lens: a caller can show an author's text that the reader's view would not have listed (a stranger's comment, one a Lens author said "not this" to), so a UI that reads ids from somewhere other than a Lens-filtered listing decides itself whether to show them. |
 | `topicBroader` | function | "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics narrower than it. |
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
@@ -3135,9 +3137,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagStatementReview` | interface |  |
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
 | `TextAuthorsOpts` | interface |  |
+| `TextGrammarRefusal` | interface | Why text/1 bytes are not a text: the chain's text grammar (TopicProfile.textRefusal, codes 20 to 23) refuses them. |
+| `TextOf` | type | One id as textsOf read it, at the read's block. |
 | `TextRefusal` | interface | A refusal, with the text's size and the limit. |
 | `TextRefusalCode` | type | Why a text can't be posted. |
 | `TextRow` | interface |  |
+| `TextsOfResult` | type | What textsOf read: one answer per id at one block, or UNKNOWN when nothing was decided. |
 | `TextsOpts` | interface |  |
 | `TextsPage` | type |  |
 | `TextTagInput` | interface |  |
