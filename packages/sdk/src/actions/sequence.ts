@@ -11,8 +11,8 @@
 //     and sent only after the previous part committed, so a nonce gap cannot happen.
 //   - The only success is COMPLETE. PARTIAL means some parts committed and the save stopped; the parts already on
 //     chain stay there whatever happens next (an abandoned upload leaves chunks that never appear as a file).
-import { keccak256 } from "viem";
-import { getBlock } from "../chain/basis.js";
+import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
+import { callsAt, getBlock } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import {
@@ -23,11 +23,20 @@ import {
   reason,
   type SequenceFault,
 } from "../core/errors.js";
-import { type Address, type Hex, isWord, lower } from "../core/hex.js";
+import { type Address, type Hex, isWord, lower, type PrincipalId } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { setTimer, utf8Encode } from "../core/platform.js";
+import type { DeploymentInfo } from "../deployment/manifest.js";
+import { ledgerViewsAbi } from "../generated/abis.js";
+import { bindingKey } from "../protocol/keys.js";
 import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
-import { EMPTY_GUARD, encodeGuard } from "./guard.js";
+import {
+  EMPTY_GUARD,
+  encodeGuard,
+  type GuardMode,
+  guardingOn,
+  type PartGuardHead,
+} from "./guard.js";
 import {
   type AttemptStage,
   type FolderMarkTouch,
@@ -44,6 +53,14 @@ import {
   storedNotices,
 } from "./journal.js";
 import { actionsHash, type PlanInput } from "./plan.js";
+import {
+  type PriorHeadRead,
+  type PriorMark,
+  priorGas,
+  priorGuard,
+  priorMarks,
+  priorStands,
+} from "./prior.js";
 import { waitForReceipt } from "./receipt.js";
 import { reconcileAttempt } from "./reconcile.js";
 import {
@@ -231,6 +248,9 @@ interface Deps {
   journal: Journal;
   authorizer: Authorizer;
   account: Address;
+  /** The account's principal and the writer's guard mode: the guard on what earlier parts wrote (actions/prior.ts). */
+  principal: PrincipalId;
+  guard: GuardMode;
   lock: string;
   plan(input: SequencePartInput, o?: CallOpts): Promise<PlanResult>;
   planSequence(parts: readonly SequencePartInput[], o?: CallOpts): Promise<PlanSequenceResult>;
@@ -1028,6 +1048,144 @@ export function sequenceOps(d: Deps) {
     return packBatches(parts, g).length;
   };
 
+  /**
+   * The marks earlier parts of the save wrote that part `i` relies on (actions/prior.ts: the deepest of each chain),
+   * read at the latest block just before it is planned for its send: one read, and none when it relies on none. A mark
+   * that is not what its part wrote refuses the part unsent (PRIOR_PART_MOVED); the rest join its guard, with the
+   * snapshot just read, when this writer guards and the part's guard is the author's alone (else the read is the
+   * check). As many as the part's read set has room for beside its own heads, latest part first.
+   */
+  const priorCheck = async (
+    r: SequenceRecord,
+    i: number,
+    o: CallOpts,
+  ): Promise<{ ok: true; guard: PartGuardHead[] } | { ok: false; reason: Reason }> => {
+    const part = r.parts[i] as SequencePart;
+    const { all: marks, deepest } = priorMarks(r.parts, i);
+    if (marks.length === 0) return { ok: true, guard: [] };
+    const dep = efs.deployment;
+    const own = part.guard ?? [];
+    const pin = await efs.at("latest", o);
+    if (pin.status !== "VERIFIED")
+      return {
+        ok: false,
+        reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      };
+    const read = await onEndpoint(
+      efs._internal.pool,
+      async (s) => {
+        // One request: the keys in chunks of limits.maxReadIds, sent together.
+        const chunks: PriorMark[][] = [];
+        for (let k = 0; k < marks.length; k += dep.limits.maxReadIds)
+          chunks.push(marks.slice(k, k + dep.limits.maxReadIds));
+        const outs = await callsAt(
+          s,
+          pin.basis.blockHash,
+          chunks.map((c) => ({
+            to: dep.readers.ledgerViews,
+            data: encodeFunctionData({
+              abi: ledgerViewsAbi,
+              functionName: "heads",
+              args: [dep.ledger, c.map((m) => bindingKey(d.principal, m.position))],
+            }),
+          })),
+        );
+        const bad = outs.find((out) => !out?.ok);
+        if (bad || outs.length !== chunks.length)
+          return {
+            ok: false as const,
+            retryElsewhere: true,
+            reason:
+              bad && !bad.ok
+                ? bad.reason
+                : reason("RPC_UNAVAILABLE", "transient", "the heads of earlier parts' marks"),
+          };
+        try {
+          const value: PriorHeadRead[] = [];
+          chunks.forEach((c, k) => {
+            const [hs] = decodeFunctionResult({
+              abi: ledgerViewsAbi,
+              functionName: "heads",
+              data: (outs[k] as { result: Hex }).result,
+            }) as unknown as [
+              readonly {
+                state: number;
+                revision: bigint;
+                admission: bigint;
+                strength: number;
+                target: Hex;
+              }[],
+            ];
+            if (hs.length !== c.length) throw new Error("one head per key");
+            for (const h of hs)
+              value.push({
+                state: Number(h.state),
+                revision: BigInt(h.revision),
+                admission: BigInt(h.admission),
+                strength: Number(h.strength),
+                target: lower(h.target),
+              });
+          });
+          return { ok: true as const, value };
+        } catch {
+          return {
+            ok: false as const,
+            retryElsewhere: true,
+            reason: reason(
+              "RPC_ERROR",
+              "transient",
+              "heads of earlier parts' marks did not decode",
+            ),
+          };
+        }
+      },
+      o,
+    );
+    if (!read.ok) return { ok: false, reason: read.reason };
+    const heads = read.value;
+    const moved = marks.findIndex((m, k) => !priorStands(m, heads[k] as PriorHeadRead));
+    if (moved >= 0) {
+      const m = marks[moved] as PriorMark;
+      const h = heads[moved] as PriorHeadRead;
+      return {
+        ok: false,
+        reason: {
+          ...reason(
+            "PRIOR_PART_MOVED",
+            "after-replan",
+            `part ${i + 1} was not sent: the folder mark part ${m.part + 1} wrote (revision ${m.revision}) is now state ${h.state}, revision ${h.revision}`,
+          ),
+          prior: {
+            index: i,
+            part: m.part,
+            parent: m.parent,
+            child: m.child,
+            position: m.position,
+            revision: m.revision,
+            found: { state: h.state, revision: h.revision },
+          },
+        },
+      };
+    }
+    // The kernel guard: the deepest mark of each chain (no tidy-up releases a mark while the one below it stands), as
+    // many as the read set has room for beside the part's own heads (one per chain: depth never adds one).
+    const on = guardingOn(d.guard, dep.nativeGuard);
+    const mine = own.every((h) => lower(h.principal) === lower(d.principal));
+    if (!(on.ok && on.on && mine)) return { ok: true, guard: [] };
+    const room =
+      Math.min(dep.limits.maxReadSetPositions, dep.limits.maxReadCount) -
+      new Set(own.map((h) => lower(h.position))).size;
+    const guarded = deepest.slice(0, Math.max(0, room));
+    return {
+      ok: true,
+      guard: priorGuard(
+        d.principal,
+        guarded,
+        guarded.map((m) => heads[marks.indexOf(m)] as PriorHeadRead),
+      ),
+    };
+  };
+
   /** Send what is left: gas-packed atomic EIP-5792 batches when the wallet runs calls atomically, else part by part. */
   const advance = async (
     r0: SequenceRecord,
@@ -1065,7 +1223,7 @@ export function sequenceOps(d: Deps) {
           attempt.plan.bodies.map(lower).join(",") !== part.bodies.map(lower).join(",") ||
           (part.deadline !== undefined && attempt.plan.deadline !== part.deadline) ||
           toJson(attempt.plan.effects) !== toJson(part.effects) ||
-          !sameGuard(attempt.plan.guard, part.guard)
+          !sameGuard(attempt.plan.guard, [...(part.guard ?? []), ...(part.priorGuard ?? [])])
         )
           throw new EfsFault(
             "RECORD_DAMAGED",
@@ -1118,13 +1276,23 @@ export function sequenceOps(d: Deps) {
       g: readonly number[],
     ): Promise<{ done: boolean; reason?: Reason; again?: boolean }> => {
       if (a.kind !== "eip1193") throw new EfsFault("INVARIANT", "a batch needs an EIP-1193 wallet");
+      // Each part's marks from earlier parts already committed (a part in the same atomic request lands with it).
+      const priors: PartGuardHead[][] = [];
+      for (const i of g) {
+        const prior = await priorCheck(r, i, o);
+        if (!prior.ok) return { done: false, reason: prior.reason };
+        priors.push(prior.guard);
+      }
       const planned = await d.planSequence(
-        g.map((i) => partInput(r.parts[i] as SequencePart)),
+        g.map((i, k) =>
+          withPrior(efs.deployment, r.parts[i] as SequencePart, priors[k] as PartGuardHead[]),
+        ),
         o,
       );
       if (planned.status !== "PLANNED") return { done: false, reason: planned.reason };
       const parts = r.parts.map((p) => ({ ...p }));
       g.forEach((i, k) => {
+        setPrior(parts[i] as SequencePart, priors[k] as PartGuardHead[]);
         (parts[i] as SequencePart).planId = (planned.plans[k] as Plan).id;
         (parts[i] as SequencePart).deadline = (planned.plans[k] as Plan).deadline;
         delete (parts[i] as SequencePart).checkedAt;
@@ -1270,9 +1438,12 @@ export function sequenceOps(d: Deps) {
       i: number,
     ): Promise<{ done: boolean; reason?: Reason; again?: boolean; resplit?: boolean }> => {
       const part = r.parts[i] as SequencePart;
-      const planned = await d.plan(partInput(part), o);
+      const prior = await priorCheck(r, i, o);
+      if (!prior.ok) return { done: false, reason: prior.reason };
+      const planned = await d.plan(withPrior(efs.deployment, part, prior.guard), o);
       if (planned.status !== "PLANNED") return { done: false, reason: planned.reason };
       const parts = r.parts.map((p) => ({ ...p }));
+      setPrior(parts[i] as SequencePart, prior.guard);
       (parts[i] as SequencePart).planId = planned.plan.id;
       (parts[i] as SequencePart).deadline = planned.plan.deadline;
       delete (parts[i] as SequencePart).checkedAt;
@@ -1559,6 +1730,30 @@ const partInput = (p: SequencePart): SequencePartInput => ({
   ...(p.total !== undefined ? { total: p.total } : {}),
   ...(p.guard?.length ? { guard: p.guard } : {}),
 });
+
+/** A part's input with the heads its send added for earlier parts' marks (actions/prior.ts), after its own. */
+const withPrior = (
+  d: DeploymentInfo,
+  p: SequencePart,
+  prior: readonly PartGuardHead[],
+): SequencePartInput => {
+  const input = partInput(p);
+  if (!prior.length) return input;
+  const plan = gasPlanFor(d);
+  const extra = plan.ok ? priorGas(plan.model.guard, p.guard ?? [], prior) : 0;
+  return {
+    ...input,
+    guard: [...(p.guard ?? []), ...prior],
+    ...(input.gas !== undefined ? { gas: Math.round(input.gas + extra) } : {}),
+    ...(input.total !== undefined ? { total: Math.round(input.total + extra) } : {}),
+  };
+};
+
+/** Record (or clear) the heads a part's current attempt added for earlier parts' marks. */
+const setPrior = (p: SequencePart, prior: readonly PartGuardHead[]): void => {
+  if (prior.length) p.priorGuard = prior;
+  else delete p.priorGuard;
+};
 
 /**
  * Whether a stored plan's guard bytes are the ones this part's heads encode (a funds resend signs the stored plan, so

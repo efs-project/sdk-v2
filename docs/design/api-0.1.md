@@ -344,6 +344,10 @@ export interface Reason {
   rpcGasCap?: bigint;   // on RPC_ERROR from a send: every endpoint that answered caps eth_estimateGas (--rpc.gascap,
                         // 50M by default) below what the part needs; the lowest cap seen. Add an uncapped endpoint.
   prompts?: { before: number; now: number }; // on RESPLIT: wallet approvals before the cut and now
+  prior?: {                                  // on PRIOR_PART_MOVED: the part not sent, the earlier part, the mark
+    index: number; part: number; parent: Hex; child: Hex; position: Hex; // 0-based parts; parent shows child
+    revision: bigint; found: { state: number; revision: bigint };       // the head that part wrote, and now
+  };
   parts?:                                    // on a planner's TOO_LARGE for maxParts: the limit and what it needs
     | { maxParts: number; partsNeeded: number }        // exact: the save was split; with that limit it plans that many
     | { maxParts: number; partsNeededAtLeast: number }; // a floor: a file's bytes alone are over, refused unsplit
@@ -371,6 +375,7 @@ export type ReasonCode =
   | "BEHIND"                    // every endpoint behind the read floor or atLeast (floor, served)
   | "CHAIN_STALLED"             // NOT_SENT: no block since before the plan's deadline (stall: how long since the last)
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
+  | "PRIOR_PART_MOVED"          // a split save: a folder mark an earlier part wrote moved; this part not sent (prior)
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin), or too close to its deadline to resend
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
   | "RESPONSE_LOST"             // AMBIGUOUS: the answer to a send was lost; reconcile decides

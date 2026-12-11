@@ -41,6 +41,20 @@ export interface Reason {
    */
   gas?: { estimate: bigint; cap: bigint; suggestedParts: number };
   /**
+   * Set on PRIOR_PART_MOVED: which part was not sent (`index`, 0-based), the earlier part that wrote the mark
+   * (`part`, 0-based), the mark (`parent` shows `child`; `position`), the head that part wrote (`revision`) and the
+   * head read now (`found`: its state and revision).
+   */
+  prior?: {
+    index: number;
+    part: number;
+    parent: Hex;
+    child: Hex;
+    position: Hex;
+    revision: bigint;
+    found: { state: number; revision: bigint };
+  };
+  /**
    * Set on CHAIN_STALLED: the chain's latest block, its timestamp, and how long ago that was by this device's clock
    * (seconds).
    */
@@ -150,6 +164,13 @@ export type ReasonCode =
    * M). Continue?" and resume on Continue. Earlier parts that committed stay saved (PARTIAL, "k of N saved").
    */
   | "RESPLIT"
+  /**
+   * A folder mark an earlier part of this save wrote, and this part relies on, is not what that part wrote any more
+   * (released or changed since, e.g. by a tidy-up on another device): this part was not sent (`prior` names the earlier
+   * part and the place). The save stops there (PARTIAL; the earlier parts stay saved): plan the save again, and it
+   * marks the folders again. Say "A folder this save needs changed since it started. Review it again?".
+   */
+  | "PRIOR_PART_MOVED"
   /** The ledger refuses the plan as it stands (see `revert`); plan again from fresh state. */
   | "STALE"
   /** The wallet is on another chain or account than the plan (see `wallet`). Nothing was sent. */

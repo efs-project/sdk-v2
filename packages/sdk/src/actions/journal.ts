@@ -211,6 +211,12 @@ export interface SequencePart {
    * on records from SDKs before it.
    */
   notices?: readonly Reason[];
+  /**
+   * The read-set heads this part's current plan added at its send for the marks earlier parts of the save wrote and
+   * it relies on (actions/prior.ts), each with the snapshot read just before the send: per attempt, like `planId`, so
+   * a funds resend signs the same guard. Absent when it relies on none, and on records from SDKs before it.
+   */
+  priorGuard?: readonly PartGuardHead[];
 }
 
 /** One folder mark a save writes: the statement at `place` (the parent's path id) about `child` (the folder's). */

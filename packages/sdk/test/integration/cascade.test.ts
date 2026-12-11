@@ -3,6 +3,7 @@
 // carry, in their own publication, the release of the author's walk marks of folders they leave empty, level by level,
 // stopping at data, a pin, or anything it does not know. Each is run and read back with subFolders.
 import { readFileSync } from "node:fs";
+import { decodeFunctionData, decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -20,14 +21,14 @@ import {
 import { listFolder, type PathRef } from "../../src/files/folders.ts";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
-import { positionKey } from "../../src/protocol/keys.ts";
+import { bindingKey, positionKey } from "../../src/protocol/keys.ts";
 import { markAction, planFolderMark, planNewFolder, unmarkAction } from "../../src/tags/marks.ts";
 import { planTag, planUntag } from "../../src/tags/plan.ts";
 import { planRemoveMine } from "../../src/tags/removemine.ts";
 import { folderChain, planRepair } from "../../src/tags/repair.ts";
 import { ROOT_PLACE, SUBFOLDER, subFolders } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
-import { lyingEfs } from "./lying.ts";
+import { lyingEfs, lyingFetch } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -162,12 +163,93 @@ const released = (r: { releases: readonly { child: { words: readonly string[] } 
 const stops = (r: { stops: readonly { words: readonly string[]; why: string }[] }) =>
   r.stops.map((x) => [x.words.join("/"), x.why]);
 
+/**
+ * ann's wallet over EIP-1193 (anvil sends as the impersonated account): `refuse` names the sends the person refuses
+ * (4001: nothing sent), counted from 1.
+ */
+function annWallet() {
+  const wallet = {
+    sends: 0,
+    refuse: (_send: number): boolean => false,
+    async request({ method, params }: { method: string; params?: unknown }): Promise<unknown> {
+      if (method === "eth_accounts" || method === "eth_requestAccounts") return [ann.address];
+      if (method.startsWith("wallet_"))
+        throw Object.assign(new Error("method not found"), { code: -32601 });
+      if (method === "eth_sendTransaction") {
+        wallet.sends++;
+        if (wallet.refuse(wallet.sends))
+          throw Object.assign(new Error("User rejected"), { code: 4001 });
+      }
+      return rpc(method, (params as unknown[] | undefined) ?? []);
+    },
+  };
+  return wallet;
+}
+/**
+ * A walk-first save of a file at `words`, its walk's parts sent and its first data part refused by the person: the
+ * save stops PARTIAL there, the split-save window open.
+ */
+async function splitSave(words: string[], txGasCap?: bigint) {
+  const wallet = annWallet();
+  const j = memoryJournal();
+  const w = await createWriter(efs, {
+    authorizer: { kind: "eip1193", profile: "direct", provider: wallet, account: ann.address },
+    journal: j,
+  });
+  const save = () =>
+    planCreateFile(
+      efs,
+      w,
+      { folder: path(...words), name: "s.txt", content: text("s\n") },
+      txGasCap ? { txGasCap } : {},
+    );
+  const p = planned(await save());
+  const walkParts = p.review.stages.filter((x) => x === "folders").length;
+  expect(walkParts).toBeGreaterThan(0);
+  expect(walkParts).toBeLessThan(p.parts.length);
+  wallet.refuse = (n) => n === walkParts + 1;
+  const first = await w.runSequence(p.parts);
+  expect(first).toMatchObject({
+    state: "PARTIAL",
+    committed: walkParts,
+    reason: { code: "USER_REJECTED" },
+  });
+  expect(await pathShows(words)).toBe(false); // marked, but no data yet: the file's folder shows only once it lands
+  return { wallet, journal: j, w, save, p, walkParts, first };
+}
+/** The author's other device (a writer of its own, journal of its own): a repair at `words` that releases. */
+async function repairFrom2ndSession(words: string[]) {
+  const tab = await createWriter(efs, {
+    authorizer: { kind: "local", profile: "direct", account: ann },
+    journal: memoryJournal(),
+  });
+  const r = planned(await planRepair(efs, tab, { path: words }));
+  expect(released(r.review.cascade as never).length).toBeGreaterThan(0);
+  expect((await tab.runSequence(r.parts)).state).toBe("COMPLETE");
+}
+/** The raw heads at these binding keys, at the latest block. */
+async function headsOf(keys: readonly string[]): Promise<readonly unknown[]> {
+  const out = (await rpc("eth_call", [
+    {
+      to: efs.deployment.readers.ledgerViews,
+      data: encodeFunctionData({
+        abi: ledgerViewsAbi,
+        functionName: "heads",
+        args: [efs.deployment.ledger, keys as Hex[]],
+      }),
+    },
+    "latest",
+  ])) as Hex;
+  return decodeFunctionResult({ abi: ledgerViewsAbi, functionName: "heads", data: out }) as never;
+}
+
 beforeAll(async () => {
   for (const a of [ann, ben]) await rpc("anvil_setBalance", [a.address, "0x56bc75e2d63100000"]);
   wa = await writerFor(ann);
   wb = await writerFor(ben);
   A = efs.lens.principalOf(ann.address);
   B = efs.lens.principalOf(ben.address);
+  await rpc("anvil_impersonateAccount", [ann.address]); // annWallet: anvil sends as ann
 }, 120_000);
 
 describe("the cascade on removal (fixture)", () => {
@@ -402,41 +484,158 @@ describe("the cascade on removal (fixture)", () => {
   }, 300_000);
 
   // The split-save window (PM 2026-12-10): a save whose walk takes parts of its own sends the marks first; the data
-  // part relies on them but does not write them, and their heads (written by part 1) have no snapshot at plan time, so
-  // no guard names them. A repair from another device between the parts sees empty walk-marked folders and releases
-  // them; the data part then lands in a folder that does not show. it.fails: this passes while the window is open
-  // (measured: every step up to the data part's send holds, and the data part lands COMPLETE); make it a plain `it`
-  // once the data part is refused.
-  it.fails("the split-save window: a repair between the walk's parts and the data part; the data part is refused at send, and the save planned again lands showing", async () => {
+  // part relies on them but does not write them, and their heads (written by an earlier part) have no snapshot at plan
+  // time. A repair from another device between the parts sees empty walk-marked folders and releases them. At each
+  // part's send the save reads the marks earlier parts wrote (actions/prior.ts): one that moved refuses the part
+  // unsent (PRIOR_PART_MOVED, naming the earlier part and the place); the rest join its read-set guard with the
+  // snapshot just read, so the kernel refuses a move after that read (the lie test below).
+  it("the split-save window: a repair between the walk's parts and the data part; the data part is refused at send, and the save planned again lands showing", async () => {
     const P = Array.from({ length: 24 }, (_, k) => `css${k}`);
-    const save = () =>
-      planCreateFile(
-        efs,
-        wa,
-        { folder: path(...P), name: "s.txt", content: text("s\n") },
-        { txGasCap: 3_000_000n },
-      );
-    const p = planned(await save());
-    const walkParts = p.review.stages.filter((x) => x === "folders").length;
-    expect(walkParts).toBeGreaterThan(0);
-    expect(walkParts).toBeLessThan(p.parts.length);
-    expect((await wa.runSequence(p.parts.slice(0, walkParts))).state).toBe("COMPLETE");
+    const s = await splitSave(P, 3_000_000n);
     // The author's other device: a repair at the path sees empty walk-marked folders, and releases them.
-    const tab = await createWriter(efs, {
-      authorizer: { kind: "local", profile: "direct", account: ann },
-      journal: memoryJournal(),
-    });
-    const r = planned(await planRepair(efs, tab, { path: P }));
-    expect(released(r.review.cascade as never).length).toBeGreaterThan(0);
-    expect((await tab.runSequence(r.parts)).state).toBe("COMPLETE");
+    await repairFrom2ndSession(P);
     expect(await pathShows(P)).toBe(false);
-    // The data part, planned before the repair: refused at send, never landed in a folder that does not show.
-    const rest = await wa.runSequence(p.parts.slice(walkParts));
-    expect(rest.state).not.toBe("COMPLETE");
+    // Continue: the data part is refused before the wallet is asked, naming the earlier part and the mark.
+    const again = await s.w.resume(s.first.sequenceId);
+    expect(again).toMatchObject({
+      state: "PARTIAL",
+      committed: s.walkParts,
+      current: { index: s.walkParts },
+      reason: {
+        code: "PRIOR_PART_MOVED",
+        retry: "after-replan",
+        prior: {
+          index: s.walkParts,
+          parent: id(P.slice(0, -1)),
+          child: id(P),
+          found: { state: 3 }, // RELEASED
+        },
+      },
+    });
+    const prior = (
+      again.reason as { prior: { part: number; revision: bigint; found: { revision: bigint } } }
+    ).prior;
+    expect(prior.part).toBeLessThan(s.walkParts);
+    expect(prior.found.revision).toBe(prior.revision + 1n);
+    expect(s.wallet.sends).toBe(s.walkParts + 1); // the walk's parts and the one refused by the person: nothing more
+    expect(await pathShows(P)).toBe(false);
     // Planned again: it walks again and lands with its folders showing.
-    await run(wa, save());
+    s.wallet.refuse = () => false;
+    const p = planned(await s.save());
+    expect((await s.w.runSequence(p.parts)).state).toBe("COMPLETE");
     expect(await pathShows(P)).toBe(true);
   }, 300_000);
+
+  it("the split-save window, no repair between: the data part reads the earlier marks once and guards the deepest", async () => {
+    const P = Array.from({ length: 24 }, (_, k) => `csn${k}`);
+    let reads = 0;
+    const counting = lyingFetch(
+      ledgerViewsAbi,
+      "heads",
+      (o) => o,
+      (data) => {
+        reads++;
+        return data.length > 0;
+      },
+    );
+    const w = await createWriter(
+      createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: counting }),
+      {
+        authorizer: { kind: "local", profile: "direct", account: ann },
+        journal,
+      },
+    );
+    const p = planned(
+      await planCreateFile(
+        efs,
+        w,
+        { folder: path(...P), name: "s.txt", content: text("s\n") },
+        { txGasCap: 3_000_000n },
+      ),
+    );
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThan(0);
+    reads = 0;
+    const done = await w.runSequence(p.parts);
+    expect(done.state).toBe("COMPLETE");
+    // One heads read per part after the walk (the walk's own parts rely on none), and no other heads read.
+    expect(reads).toBe(p.parts.length - walkParts);
+    const rec = await journal.getSequence(done.sequenceId);
+    const added = rec?.parts.map((x) => x.priorGuard?.length ?? 0);
+    expect(added).toEqual(p.parts.map((_, k) => (k < walkParts ? 0 : 1)));
+    expect(await pathShows(P)).toBe(true);
+  }, 300_000);
+
+  it("the split-save window, a node that says the earlier mark is unmoved: the kernel guard refuses the data part", async () => {
+    const P = Array.from({ length: 24 }, (_, k) => `csl${k}`);
+    const s = await splitSave(P, 3_000_000n);
+    // The heads the walk's parts left, as the honest node reads them before the repair.
+    const keys = (s.p.parts.slice(0, s.walkParts) as unknown as { actions: ActionData[] }[])
+      .flatMap((x) => x.actions)
+      .map((a) => bindingKey(A, positionKey(a.purpose, a.subject, a.role)).toLowerCase());
+    const before = (await headsOf(keys)).map((h, k) => [keys[k] as string, h] as const);
+    const was = new Map(before);
+    await repairFrom2ndSession(P);
+    // A node that serves the heads as they were: the send-time read passes, the kernel compares the real head.
+    let asked: Hex = "0x";
+    const lying = lyingFetch(
+      ledgerViewsAbi,
+      "heads",
+      (o) => {
+        const [, ks] = decodeFunctionData({ abi: ledgerViewsAbi, data: asked }).args as [
+          Hex,
+          Hex[],
+        ];
+        return [(o[0] as unknown[]).map((h, k) => was.get((ks[k] as Hex).toLowerCase()) ?? h)];
+      },
+      (data) => {
+        asked = data as Hex;
+        return true;
+      },
+    );
+    const liar = await createWriter(
+      createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: lying }),
+      {
+        authorizer: {
+          kind: "eip1193",
+          profile: "direct",
+          provider: s.wallet,
+          account: ann.address,
+        },
+        journal: s.journal,
+      },
+    );
+    const sends = s.wallet.sends;
+    const lied = await liar.resume(s.first.sequenceId);
+    expect(lied).toMatchObject({
+      state: "PARTIAL",
+      committed: s.walkParts,
+      reason: { code: "STALE", revert: { error: "E_READSET_STALE" } },
+    });
+    expect(s.wallet.sends).toBe(sends); // refused by the estimate: the wallet was never asked
+    // The honest node: refused at the read, naming the mark.
+    expect((await s.w.resume(s.first.sequenceId)).reason?.code).toBe("PRIOR_PART_MOVED");
+    expect(await pathShows(P)).toBe(false);
+  }, 300_000);
+
+  it("the split-save window at 101 levels: one guarded mark, refused after a repair, and lands when planned again", async () => {
+    const P = Array.from({ length: 101 }, (_, k) => `csh${k}`);
+    const s = await splitSave(P);
+    await repairFrom2ndSession(P);
+    const again = await s.w.resume(s.first.sequenceId);
+    expect(again.reason).toMatchObject({ code: "PRIOR_PART_MOVED", prior: { child: id(P) } });
+    s.wallet.refuse = () => false;
+    const p = planned(await s.save());
+    const done = await s.w.runSequence(p.parts);
+    expect(done.state).toBe("COMPLETE");
+    const rec = await s.journal.getSequence(done.sequenceId);
+    const walk = p.review.stages.filter((x) => x === "folders").length;
+    // one head per chain at any depth: every part after the walk guards exactly one earlier mark
+    expect(rec?.parts.slice(walk).map((x) => x.priorGuard?.length)).toEqual(
+      p.parts.slice(walk).map(() => 1),
+    );
+    expect(await pathShows(P)).toBe(true);
+  }, 600_000);
 
   it("a pinned folder stays: the cascade stops there, and the pin is guarded as a head it decided on", async () => {
     // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked by its file's save.

@@ -190,6 +190,8 @@ export async function createWriter(
       journal: config.journal,
       authorizer: a,
       account,
+      principal,
+      guard: config.guard ?? "auto",
       lock,
       plan: (input, opts) => planPublication(efs, { ...input, account }, opts),
       planSequence: (parts, opts) => writer.planSequence(parts, opts),
