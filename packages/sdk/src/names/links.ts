@@ -146,7 +146,7 @@ export type FoldStep = (
 ) => { ok: true; word: string } | { ok: false; rule: string };
 export interface ParseLinkOpts {
   /**
-   * Fold each topic segment to its word. Default: foldWord (interim until the rule is ruled), so a typed `Cars/Tesla`
+   * Fold each topic segment to its word. Default: foldWord (efs/fold/1), so a typed `Cars/Tesla`
    * opens `cars/tesla` and `canonical` is the folded link. `null`: no fold, `segments` only and no `words`.
    */
   fold?: FoldStep | null;

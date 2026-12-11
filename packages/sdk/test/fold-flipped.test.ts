@@ -111,6 +111,8 @@ describe("switched on: the sync callers", SLOW, () => {
 describe("switched on: every async read and planner loads the data itself", SLOW, () => {
   const W = ["École", "Notes"];
   const lens = { principals: [ME] };
+  // client.ts EVERYONE, spelled out: a static import would load the module graph each case imports fresh
+  const tokenLens = { principals: [ME, "everyone" as const] };
   const writer = { principal: ME };
   const cases: [string, (efs: never) => Promise<unknown>][] = [
     ["tagAt", async (efs) => (await import("../src/tags/at.ts")).tagAt(efs, W, THING, { lens })],
@@ -160,6 +162,21 @@ describe("switched on: every async read and planner loads the data itself", SLOW
     [
       "topicItemsMerged",
       async (efs) => (await import("../src/tags/merged.ts")).topicItemsMerged(efs, W, { lens }),
+    ],
+    // S2's paths: a Lens ending with the everyone token, and texts read through the listing
+    [
+      "topicItems (a Lens ending with everyone)",
+      async (efs) => (await import("../src/tags/read.ts")).topicItems(efs, W, { lens: tokenLens }),
+    ],
+    [
+      "topicItemsMerged (a Lens ending with everyone)",
+      async (efs) =>
+        (await import("../src/tags/merged.ts")).topicItemsMerged(efs, W, { lens: tokenLens }),
+    ],
+    ["textsAt", async (efs) => (await import("../src/tags/texts.ts")).textsAt(efs, W, { lens })],
+    [
+      "textsAt (a Lens ending with everyone)",
+      async (efs) => (await import("../src/tags/texts.ts")).textsAt(efs, W, { lens: tokenLens }),
     ],
     [
       "topicSynonyms",

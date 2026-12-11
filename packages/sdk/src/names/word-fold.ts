@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// The RULED word fold (James, 2026-11-26, Q53): NFKC_Casefold plus the white-space step. NOT ACTIVE YET: foldWord in
-// fold.ts stays the interim ASCII fold until the contracts' fold data file rides the vendored bundle (see "When the
-// data lands" below). Nothing here reads the JS engine's Unicode tables (no normalize(), no \p{…}, no toLowerCase()):
+// The RULED word fold (James, 2026-11-26, Q53): NFKC_Casefold plus the white-space step. IN FORCE since contracts
+// 06c8d97 vendors its data: foldWord in fold.ts is this fold (see "The data" below). Nothing here reads the JS
+// engine's Unicode tables (no normalize(), no \p{…}, no toLowerCase()):
 // every Unicode fact comes from the pinned data file, Unicode 18.0.0, in the shape agreed with the contracts dev
 // (revision 2, contracts-v2 tools/unicode/README.md "fold.json"):
 //   { unicode: "18.0.0", notes?: string, sources: [{ file, sha256 }],
@@ -32,8 +32,9 @@
 // the unassigned Default_Ignorables, which NFKC_CF removes). `unassigned` is loaded and checked, never used to refuse.
 // For an all-ASCII word this is exactly the interim fold (A–Z to a–z, the same white-space step).
 //
-// When the data lands: tools/codegen.mjs writes it from protocol-inputs into src/generated/, fold.ts builds this fold
-// from it (lazily, on first use) and foldWord, FOLD_RULE and checkStableWord switch to it (docs/design/tags-0.1.md §2).
+// The data: tools/codegen.mjs writes it from protocol-inputs into src/generated/fold-data.ts, fold.ts builds this fold
+// from it (lazily, on loadWordFold or an async entry's first non-ASCII word), and foldWord, FOLD_RULE and
+// checkStableWord are switched to it (docs/design/tags-0.1.md §2).
 import { EfsFault } from "../core/errors.js";
 import type { FoldStep } from "./links.js";
 import { nfcScalars } from "./nfc.js";
