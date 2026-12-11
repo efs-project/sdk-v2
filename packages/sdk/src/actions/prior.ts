@@ -12,8 +12,8 @@
 //
 // Which ones the kernel guard needs: the deepest mark EACH earlier part wrote on each chain (one head per earlier part
 // that marked, never one per level). A tidy-up releases a folder's mark only where the author has no data, and a mark
-// below counts as data at the level above (the cascade, remove-mine, Unpin and the repair all count it; the contracts
-// refuse E_FOLDERS_HAS_DATA), so it releases bottom-up from the deepest mark it saw. A repair planned after part k
+// below counts as data at the level above (the cascade, remove-mine, Unpin and the repair all count it; the contracts'
+// folder library refuses E_FOLDERS_HAS_DATA), so it releases bottom-up from the deepest mark it saw. A repair planned after part k
 // landed saw part k's deepest mark as the bottom of what it releases: any release it makes moves that head first,
 // whatever later parts wrote below it (its count is stale, but its first release is part k's deepest). So a guard on
 // each earlier part's deepest mark catches every such release; the deepest of the last part alone does not (a repair

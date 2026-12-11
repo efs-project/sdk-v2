@@ -281,6 +281,17 @@ const marksIn = (part: unknown): ActionData[] =>
   (part as { actions: ActionData[] }).actions.filter(
     (a) => a.purpose.toLowerCase() === SUBFOLDER.toLowerCase(),
   );
+/** The index of a save's first part that writes marks (a walk registers its records first, in parts of their own). */
+const firstMarked = (parts: readonly unknown[]): number =>
+  parts.findIndex((x) => marksIn(x).length > 0);
+/**
+ * Heads each part's send adds for earlier parts' marks: one per earlier part that wrote marks above its places (here
+ * one chain, so every earlier marking part): none up to the first marking part.
+ */
+const perPart = (parts: readonly unknown[], walkParts: number): number[] => {
+  const f = firstMarked(parts);
+  return parts.map((_, k) => (k <= f ? 0 : Math.min(k, walkParts) - f));
+};
 /** The binding keys (ann's) of the marks in these parts. */
 const markKeys = (parts: readonly unknown[]): string[] =>
   parts
@@ -642,12 +653,14 @@ describe("the cascade on removal (fixture)", () => {
     reads = 0;
     const done = await w.runSequence(p.parts);
     expect(done.state).toBe("COMPLETE");
-    // One heads read per part after the first (a walk part relies on the walk's marks above it too), no other read.
-    expect(reads).toBe(p.parts.length - 1);
-    // Each part guards the deepest mark of each earlier walk part: one head per earlier part, never per level.
+    // One heads read per part after the first marking part (a walk part relies on the walk's marks above it too; the
+    // registration parts before rely on none), and no other heads read.
+    expect(reads).toBe(p.parts.length - 1 - firstMarked(p.parts));
+    // Each part guards the deepest mark of each earlier marking part: one head per earlier part, never per level.
     const rec = await journal.getSequence(done.sequenceId);
     const added = rec?.parts.map((x) => x.priorGuard?.length ?? 0);
-    expect(added).toEqual(p.parts.map((_, k) => Math.min(k, walkParts)));
+    expect(added).toEqual(perPart(p.parts, walkParts));
+    expect(added?.at(-1)).toBeGreaterThan(1);
     expect(rec?.parts.some((x) => x.unguarded?.length)).toBe(false);
     expect(done.notices).toBeUndefined();
     expect(await pathShows(P)).toBe(true);
@@ -722,9 +735,7 @@ describe("the cascade on removal (fixture)", () => {
     const rec = await s.journal.getSequence(done.sequenceId);
     const walk = p.review.stages.filter((x) => x === "folders").length;
     // one head per earlier walk part at any depth (101 levels, never one per level)
-    expect(rec?.parts.map((x) => x.priorGuard?.length ?? 0)).toEqual(
-      p.parts.map((_, k) => Math.min(k, walk)),
-    );
+    expect(rec?.parts.map((x) => x.priorGuard?.length ?? 0)).toEqual(perPart(p.parts, walk));
     expect(walk).toBeLessThan(10);
     expect(await pathShows(P)).toBe(true);
   }, 600_000);
@@ -757,7 +768,13 @@ describe("the cascade on removal (fixture)", () => {
       committed: n - 1,
       reason: {
         code: "PRIOR_PART_MOVED",
-        prior: { index: n - 1, child: id(P.slice(0, -1)), found: { state: 3 } },
+        // the deepest mark the earlier parts wrote, released first by the tidy-up
+        prior: {
+          index: n - 1,
+          part: n - 2,
+          child: (marksIn(p.parts[n - 2]).at(-1) as ActionData).role.toLowerCase(),
+          found: { state: 3 },
+        },
       },
     });
     expect(wallet.sends).toBe(n); // nothing sent for the refused part
@@ -786,17 +803,19 @@ describe("the cascade on removal (fixture)", () => {
     );
     const walkParts = p.review.stages.filter((x) => x === "folders").length;
     expect(walkParts).toBeGreaterThanOrEqual(2);
-    // walk part 1 lands; the person refuses part 2
-    wallet.refuse = (k) => k === 2;
+    // the walk's first marking part lands (after the records' parts); the person refuses the next
+    const f = firstMarked(p.parts);
+    expect(walkParts - f).toBeGreaterThanOrEqual(2);
+    wallet.refuse = (k) => k === f + 2;
     const first = await w.runSequence(p.parts);
-    expect(first).toMatchObject({ state: "PARTIAL", committed: 1 });
-    // what a tidy-up planned now releases: part 1's marks, deepest first (its count of part 1's deepest is 0)
-    const part1 = marksIn(p.parts[0]);
+    expect(first).toMatchObject({ state: "PARTIAL", committed: f + 1 });
+    // what a tidy-up planned now releases: that part's marks, deepest first (its count of their deepest is 0)
+    const part1 = marksIn(p.parts[f]);
     const release = [...part1]
       .reverse()
       .map((a) => unmarkAction(a.subject, a.role, a.expectedRevision + 1n));
     // the rest of the walk lands; the person refuses the data part
-    wallet.refuse = (k) => k === walkParts + 1;
+    wallet.refuse = (k) => k === walkParts + 2;
     const mid = await w.resume(first.sequenceId);
     expect(mid).toMatchObject({ state: "PARTIAL", committed: walkParts });
     const keys = markKeys(p.parts.slice(0, walkParts));
@@ -816,7 +835,7 @@ describe("the cascade on removal (fixture)", () => {
     // the honest node: refused at the read, naming part 1's deepest mark
     expect((await w.resume(first.sequenceId)).reason).toMatchObject({
       code: "PRIOR_PART_MOVED",
-      prior: { index: walkParts, part: 0, child: (part1.at(-1) as ActionData).role.toLowerCase() },
+      prior: { index: walkParts, part: f, child: (part1.at(-1) as ActionData).role.toLowerCase() },
     });
   }, 300_000);
 
@@ -858,7 +877,13 @@ describe("the cascade on removal (fixture)", () => {
         .map((h) => h.position.toLowerCase()),
     );
     expect(new Set(part?.guardDropped ?? []).size).toBe(decisions.size);
-    expect(part?.unguarded?.length).toBe(s.walkParts - 1 + decisions.size);
+    const { guarded } = priorMarks(rec?.parts ?? [], s.walkParts);
+    expect(guarded.length).toBeGreaterThanOrEqual(2);
+    expect(part?.priorGuard?.[0]?.position).toBe(guarded[0]?.position); // the latest part's, first
+    expect(part?.unguarded).toEqual([
+      ...guarded.slice(1).map((m) => m.position),
+      ...(part?.guardDropped ?? []),
+    ]);
     expect(notices).toEqual([
       {
         kind: "notice",
@@ -956,9 +981,9 @@ describe("the cascade on removal (fixture)", () => {
     expect(await pathShows(P)).toBe(false);
   }, 300_000);
 
-  // The atomic-batch path: parts after one already committed go in one EIP-5792 request, each with the earlier
-  // committed part's marks in its guard (a part in the same request lands with it, and relies on none of them).
-  it("an atomic batch after a walk part landed: each part in it guards the committed part's deepest mark, and it lands", async () => {
+  // The atomic-batch path: parts after one already committed go in one EIP-5792 request; a part whose places hang
+  // under the committed part's marks guards them (a part in the same request lands with it, or none does).
+  it("an atomic batch after a walk part landed: the request's first part guards the committed part's deepest mark, and it lands", async () => {
     const P = Array.from({ length: 40 }, (_, k) => `csb${k}`);
     const wallet = annWallet();
     const j = memoryJournal();
@@ -973,9 +998,10 @@ describe("the cascade on removal (fixture)", () => {
     );
     const walkParts = p.review.stages.filter((x) => x === "folders").length;
     expect(walkParts).toBeGreaterThanOrEqual(2);
-    wallet.refuse = (k) => k === 2;
+    const f = firstMarked(p.parts);
+    wallet.refuse = (k) => k === f + 2;
     const first = await w.runSequence(p.parts);
-    expect(first).toMatchObject({ state: "PARTIAL", committed: 1 });
+    expect(first).toMatchObject({ state: "PARTIAL", committed: f + 1 });
     const atomic = annWallet({ atomic: true });
     const done = await (await annWriter(atomic, j)).resume(first.sequenceId);
     expect(done.state).toBe("COMPLETE");
@@ -983,9 +1009,10 @@ describe("the cascade on removal (fixture)", () => {
     expect(atomic.sends).toBe(0);
     const rec = await j.getSequence(done.sequenceId);
     const inFirst = atomic.batches[0] as number;
-    // the parts of the first request: part 1 committed before it, so one head each
-    expect(rec?.parts.slice(1, 1 + inFirst).map((x) => x.priorGuard?.length)).toEqual(
-      Array.from({ length: inFirst }, () => 1),
+    // the first request: its first part hangs under the committed part's marks and guards that part's deepest; the
+    // parts after it hang under marks in the same request, which land with them or not at all (none to guard)
+    expect(rec?.parts.slice(f + 1, f + 1 + inFirst).map((x) => x.priorGuard?.length ?? 0)).toEqual(
+      Array.from({ length: inFirst }, (_, k) => (k === 0 ? 1 : 0)),
     );
     expect(await pathShows(P)).toBe(true);
   }, 300_000);

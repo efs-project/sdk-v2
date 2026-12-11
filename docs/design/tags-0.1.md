@@ -837,25 +837,44 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    The same holds for remove-mine's marks inside X: a child's mark goes only in the publication that removes
    everything of the author's inside that child, else it waits (`PLAN_AGAIN`).
 
-   **The split-save window, closed by the sequence** (PM 2026-12-10). Rule 1 lets a save's walk take parts of its
-   own before the data's part (§7.2 step 6). The data part relies on those marks but does not write them, and a mark
-   written by an earlier part has no snapshot at plan time (its admission is known only once it lands), so no planner
-   can name it in a guard. A repair (or any cascade) by the same author from another device, between the parts, sees
-   empty walk-marked folders and releases them. So at each part's send (and on resume) the sequence reads, at the
-   latest block, every folder mark its committed earlier parts wrote that the part relies on (`actions/prior.ts`;
-   none for a part of marks alone, so the walk's own parts and saves without earlier marks make no extra request;
-   one request otherwise, in `limits.maxReadIds` chunks). A mark that is not what its part wrote (BOUND at the revision
-   after that part's action, same target and number) refuses the part unsent: reason `PRIOR_PART_MOVED`, retry
-   `after-replan`, with `prior` naming the part, the earlier part, the mark (`parent` shows `child`) and the head
-   found; the save stops `PARTIAL` there (earlier parts stay saved) and is planned again, which walks again. Otherwise
-   the deepest mark of each chain joins the part's read-set guard with the snapshot just read (computed from the head
-   read, never a copied hash; recorded per attempt as `SequencePart.priorGuard`, so a funds resend signs the same
-   guard), and the kernel refuses a move between that read and admission (`E_READSET_STALE`: a node that lies the
-   head is unmoved is refused the same way; tested). One head per chain at any depth (tested at 101 levels): no
-   tidy-up releases a mark while the mark below it stands, since a mark below counts as data at the level above in
-   the cascade, Unpin, remove-mine and the repair alike, and the STATED stop and a pin above only release less. The
-   kernel guard covers tidy-ups; the read covers every move up to the send, including an explicit Unpin or Hide of a
-   middle level from another device, which only the read sees.
+   **The split-save window, closed by the sequence** (PM 2026-12-10; review of 3f17ecd). Rule 1 lets a save's walk
+   take parts of its own before the data's part (§7.2 step 6), and a New folder's marks may take several parts too
+   (registration, then the marks top down, the folder's own last). A later part relies on marks it does not write,
+   and a mark written by an earlier part has no snapshot at plan time (its admission is known only once it lands), so
+   no planner can name it in a guard. A repair (or any cascade) by the same author from another device, between the
+   parts, sees empty walk-marked folders and releases them. So at each part's send (and on resume, and before a funds
+   resend) the sequence reads, at the latest block, the folder marks its committed earlier parts wrote on the chain
+   above a place the part writes at: its entries' folders, its tags' topics, its own marks' parents
+   (`actions/prior.ts`). Every part after one that wrote marks is read, a part of marks alone too (the New folder's
+   last part); a part that relies on none makes no extra request; otherwise one request, in `limits.maxReadIds`
+   chunks. A mark that no longer shows its folder (not BOUND, or naming another child) refuses the part unsent:
+   reason `PRIOR_PART_MOVED`, retry `after-replan`, with `prior` naming the part, the earlier part, the mark (`parent`
+   shows `child`) and the head found; the save stops `PARTIAL` there (earlier parts stay saved) and is planned again,
+   which walks again. A change of number or revision that still shows it (a pin from another device) is not a move.
+
+   Otherwise the deepest mark EACH earlier part wrote on each chain joins the part's read-set guard with the snapshot
+   just read (computed from the head read, never a copied hash; recorded per attempt as `SequencePart.priorGuard`, so
+   a funds resend signs the same guard), and the kernel refuses a move between that read and admission
+   (`E_READSET_STALE`: a node that lies the head is unmoved is refused the same way; tested). One head per earlier
+   part that marked, never one per level (tested at 101 levels). Why each part's: a tidy-up releases a folder's mark
+   only where the author has no data, and a mark below counts as data at the level above (the cascade, Unpin,
+   remove-mine and the repair alike; the contracts' folder library refuses it, `E_FOLDERS_HAS_DATA`), so it releases
+   bottom-up from the deepest mark it saw. A repair planned after part k landed saw part k's deepest as the bottom of
+   what it releases, so whatever it releases moves that head first, even when its count is stale because part k+1
+   then landed below it. A guard on the last part's deepest alone misses that (tested: a release planned between two
+   walk parts and landed after the second). The STATED stop and a pin above only release less. The kernel guard
+   covers tidy-ups; the read covers every move up to the send, including an explicit Unpin or Hide of a middle level
+   from another device, which only the read sees. In an atomic batch, only marks of parts committed before the request
+   count: a part in the same request lands with it or not at all.
+
+   Room and cost. In the read set the part's own writes come first, then the earlier parts' marks (they cover every
+   level the save marked), then the part's decision heads (levels that stood before the save; those nearest the data
+   kept). The planners price stand-in heads for the marks earlier parts will write (`reservePriorHeads`: each split
+   part's `gas` and `total`, so the review's per-part gas and fees and `packBatches` include them; the send prices
+   what it adds against them, execution terms for `gas`, the whole gas's for `total`). Whatever a part's guard does
+   not carry, for room, for another principal's grid, with the guard off, or because a part of one unit is over the
+   cap only with the added heads (then it is sent with the read as the only check there, never refused for good), is
+   recorded on the part (`unguarded`, `guardDropped`) and told once: the notice `UNGUARDED_HEADS` with the positions.
 
    The contracts' design §7.5 offers the other closure: the data part states the marks again, expecting the revisions
    the earlier part left, so a release in between fails `E_CAS`. Both close the window. The SDK takes the guard: it
