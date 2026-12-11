@@ -6,16 +6,18 @@ import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
-import type { ActionData } from "../../src/actions/types.ts";
+import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
 import { planCreateFile, planMoveEntries, planRemoveEntries } from "../../src/files/entries.ts";
-import type { PathRef } from "../../src/files/folders.ts";
+import { listFolder, type PathRef } from "../../src/files/folders.ts";
 import { topicLookupReaderAbi } from "../../src/generated/abis.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
-import { markAction, planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
+import { markAction, planFolderMark, planNewFolder, unmarkAction } from "../../src/tags/marks.ts";
 import { planTag, planUntag } from "../../src/tags/plan.ts";
+import { planRemoveMine } from "../../src/tags/removemine.ts";
+import { folderChain } from "../../src/tags/repair.ts";
 import { ROOT_PLACE, SUBFOLDER, subFolders } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { lyingEfs } from "./lying.ts";
@@ -288,5 +290,155 @@ describe("unpin's cascade (fixture)", () => {
     expect(released(p.review.cascade as never)).toEqual([]);
     expect(stops(p.review.cascade as never)).toEqual([["cq4", "DATA"]]);
     expect((await shown(A, [])).get("cq4")).toBe(0);
+  });
+});
+
+describe("remove what is mine in a folder (fixture)", () => {
+  const X = ["rmp", "rm1"];
+  const actionsOf = (p: { parts: { actions: ActionData[] }[] }) =>
+    p.parts.flatMap((x) => x.actions);
+
+  it("releases entries, tags and marks deepest first, the folder's own mark last, then the cascade; another author's stay", async () => {
+    await run(wa, planNewFolder(efs, wa, { path: X }));
+    await run(wa, planNewFolder(efs, wa, { path: [...X, "rm4"] }));
+    await file(wa, X, "a.txt");
+    await file(wa, [...X, "rm2"], "b.txt");
+    await file(wa, [...X, "rm2", "rm3"], "c.txt");
+    await state(wa, [
+      markAction(id(X), id([...X, "rm2"]), 0n, 0),
+      markAction(id([...X, "rm2"]), id([...X, "rm2", "rm3"]), 0n, 0),
+    ]);
+    const tagged = await planTag(efs, wa, {
+      topic: [...X, "rm2", "rm3"],
+      targets: [{ kind: "address", address: ben.address }],
+    });
+    if (tagged.status !== "PLANNED") throw new Error(toJson(tagged));
+    expect((await wa.runSequence(tagged.parts)).state).toBe("COMPLETE");
+    // ben's own file and marks in the same folder.
+    await file(wb, X, "ben.txt");
+    await state(wb, walkMarks(X));
+
+    const p = planned(await planRemoveMine(efs, wa, { path: X }));
+    const r = p.review;
+    expect(r.places.map((x) => [x.words.join("/"), x.entries, x.tags, x.marks])).toEqual([
+      ["rmp/rm1/rm2/rm3", 1, 1, 0],
+      ["rmp/rm1/rm2", 1, 0, 1],
+      ["rmp/rm1", 1, 0, 2],
+    ]);
+    expect(r.totals).toEqual({ entries: 3, tags: 1, marks: 3 });
+    expect(r.ownMark).toMatchObject({ before: 1, after: null, child: { words: X } });
+    expect(r.kept).toEqual([]);
+    expect(r.more).toBe(false);
+    expect(released(r.cascade as never)).toEqual(["rmp"]);
+    expect(stops(r.cascade as never)).toEqual([["", "ROOT"]]);
+    // Deepest first: rm3's entry and tag before rm2's mark of it; the folder's own mark, then the cascade, last.
+    const acts = actionsOf(p as never);
+    const markAt = (parent: string[], child: string[]) =>
+      acts.findIndex(
+        (a) => a.purpose === SUBFOLDER && a.subject === id(parent) && a.role === id(child),
+      );
+    const inRm3 = acts.findIndex((a) => a.subject === id([...X, "rm2", "rm3"]));
+    expect(inRm3).toBeLessThan(markAt([...X, "rm2"], [...X, "rm2", "rm3"]));
+    expect(markAt(["rmp"], X)).toBe(acts.length - 2);
+    expect(markAt([], ["rmp"])).toBe(acts.length - 1);
+    expect(acts.every((a) => a.kind === ACTION.RELEASE)).toBe(true);
+
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect((await shown(A, [])).has("rmp")).toBe(false);
+    expect((await shown(A, X)).size).toBe(0);
+    // ben's statements untouched.
+    expect((await shown(B, [])).get("rmp")).toBe(0);
+    expect((await shown(B, ["rmp"])).get("rm1")).toBe(0);
+    const bens = await listFolder(efs, path(...X), { lens: { principals: [B] } });
+    expect(bens.status === "PRESENT" && bens.rows.map((x) => x.name)).toEqual(["ben.txt"]);
+    // Nothing of ann's left.
+    expect(await planRemoveMine(efs, wa, { path: X })).toMatchObject({
+      status: "REFUSED",
+      code: "NOT_STATED",
+    });
+  });
+
+  it("interrupted, then planned again: it goes on from what is left, and a cut never hides a folder with data", async () => {
+    const Y = ["rmi", "rmj"];
+    await run(wa, planNewFolder(efs, wa, { path: Y }));
+    await file(wa, Y, "one.txt");
+    await file(wa, [...Y, "rmk"], "two.txt");
+    await state(wa, [markAction(id(Y), id([...Y, "rmk"]), 0n, 0)]);
+    const first = planned(await planRemoveMine(efs, wa, { path: Y }));
+    const acts = actionsOf(first as never);
+    // Run only the first action (rmk's entry): the run stops there.
+    await state(wa, [acts[0] as ActionData]);
+    expect((await shown(A, Y)).get("rmk")).toBe(0); // rmk's mark is still there: its release did not run
+    const again = planned(await planRemoveMine(efs, wa, { path: Y }));
+    expect(again.review.places.map((x) => [x.words.join("/"), x.entries, x.marks])).toEqual([
+      ["rmi/rmj", 1, 1],
+    ]);
+    expect(again.review.ownMark).toMatchObject({ before: 1 });
+    expect((await wa.runSequence(again.parts)).state).toBe("COMPLETE");
+    expect((await shown(A, ["rmi"])).has("rmj")).toBe(false);
+    expect((await shown(A, [])).has("rmi")).toBe(false);
+  });
+
+  it("an unknown count keeps the folder's mark (and every level up to it): never data inside a folder that no longer shows", async () => {
+    const Z = ["rmu"];
+    await run(wa, planNewFolder(efs, wa, { path: Z }));
+    await file(wa, Z, "u.txt");
+    const e = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "entryCount", (out) => {
+      const o = [...out];
+      o[1] = 2;
+      return o;
+    });
+    const w = await createWriter(e, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const p = planned(await planRemoveMine(e, w, { path: Z }));
+    expect(p.review).toMatchObject({
+      ownMark: null,
+      cascade: null,
+      kept: [{ words: Z, why: "COUNT_UNKNOWN" }],
+      totals: { entries: 1, tags: 0, marks: 0 },
+    });
+  });
+
+  it("nothing of yours inside and no mark: NOT_STATED", async () => {
+    await file(wb, ["rmn"], "b.txt");
+    expect(await planRemoveMine(efs, wa, { path: ["rmn"] })).toMatchObject({
+      status: "REFUSED",
+      code: "NOT_STATED",
+    });
+  });
+});
+
+describe("folderChain: the repair's read (fixture)", () => {
+  it("data at a place with unmarked levels: repair; once marked, none; a hidden level is listed", async () => {
+    const P = ["fc1", "fc2"];
+    await file(wa, P, "f.txt");
+    const before = await folderChain(efs, P, { me: ann.address });
+    if (before.status !== "PRESENT") throw new Error(toJson(before));
+    expect(before).toMatchObject({ dataAt: true, repair: true });
+    expect(before.unmarked.map((x) => x.words.join("/"))).toEqual(["fc1", "fc1/fc2"]);
+    expect(before.levels.map((x) => x.mine)).toEqual(["none", "none"]);
+    await state(wa, walkMarks(P));
+    const after = await folderChain(efs, P, { me: ann.address });
+    expect(after).toMatchObject({ dataAt: true, repair: false, unmarked: [], hidden: [] });
+    expect(after.status === "PRESENT" && after.levels.map((x) => [x.mine, x.number])).toEqual([
+      ["walk", 0],
+      ["walk", 0],
+    ]);
+    // Hidden by the author, released by the author: hidden is listed, released is unmarked.
+    await run(wa, planFolderMark(efs, wa, { path: ["fc1"], act: "notThis" }));
+    await state(wa, [unmarkAction(id(["fc1"]), id(P), 1n)]);
+    const mixed = await folderChain(efs, P, { me: ann.address });
+    expect(mixed).toMatchObject({
+      hidden: [{ words: ["fc1"] }],
+      unmarked: [{ words: P }],
+      repair: true,
+    });
+    // No data of ben's there: nothing to repair.
+    expect(await folderChain(efs, P, { me: ben.address })).toMatchObject({
+      dataAt: false,
+      repair: false,
+    });
   });
 });

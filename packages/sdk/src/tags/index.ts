@@ -6,12 +6,23 @@
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
  * give (labelOf, topicName) under a Lens. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
- * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
+ * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers. The cascade (cascadeSteps):
+ * the removal planners release the author's walk marks of folders they leave empty, in the same publication.
+ * planRemoveMine: release everything of the author's inside a folder, its own mark last. folderChain: the repair's read.
  * See docs/design/tags-0.1.md.
  */
 
 export type { TagAt, TagAtOpts } from "./at.js";
 export { tagAt } from "./at.js";
+export type {
+  CascadeLevel,
+  CascadeOwn,
+  CascadeReview,
+  CascadeSteps,
+  CascadeStop,
+  CascadeStopWhy,
+} from "./cascade.js";
+export { cascadeSteps, markStop } from "./cascade.js";
 export type {
   AuthorityRole,
   ConfigAuthorities,
@@ -123,6 +134,16 @@ export {
   topicPath,
   wordPage,
 } from "./read.js";
+export type {
+  RemoveMineInput,
+  RemoveMineKept,
+  RemoveMinePlace,
+  RemoveMinePlanResult,
+  RemoveMineReview,
+} from "./removemine.js";
+export { planRemoveMine } from "./removemine.js";
+export type { FolderChainLevel, FolderChainOpts, FolderChainResult } from "./repair.js";
+export { folderChain } from "./repair.js";
 export type {
   BroaderInput,
   LabelInput,
