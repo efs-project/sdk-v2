@@ -27,6 +27,8 @@ import {
   fundsRefusal,
   guardBuiltWrong,
   inFlightTwin,
+  nonceHolds,
+  nonceReason,
   notify,
   type SendOpts,
   twinReason,
@@ -130,6 +132,12 @@ export async function sendPlansAsBatch(
           const twin = await inFlightTwin(journal, lockKey(first), p, content);
           if (twin) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: twinReason(twin) };
         }
+        // A part whose ledger nonce an unmined attempt of another publication holds: only one could land. Every
+        // part's candidates are read in one request.
+        const nonces = await nonceHolds(efs, journal, lockKey(first), plans, o);
+        for (const n of nonces)
+          if (n.hold)
+            return { kind: "efs.sendBatch", status: "NOT_SENT", reason: nonceReason(n.hold) };
         // The document's fee schedule must be the chain's: the planning and the gas limits are set by it.
         const fee = await scheduleCheck(efs, o);
         if (!fee.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: fee.reason };
@@ -191,14 +199,21 @@ export async function sendPlansAsBatch(
         const atomic = await atomicBatchSupport(provider, first.account, first.chainId);
 
         // Write-ahead, every part: from here on a crash or a lost response is AMBIGUOUS, never "safe to resend".
-        const records = plans.map(
-          (p): AttemptRecord =>
-            stamp(
-              { schema: "efs-sdk-attempt/1", planId: p.id, plan: p, stage: "PLANNED", history: [] },
-              "SUBMISSION_POSSIBLE",
-              "wallet_sendCalls",
-            ),
-        );
+        const records = plans.map((p, k): AttemptRecord => {
+          const passed = nonces[k]?.passed;
+          return stamp(
+            {
+              schema: "efs-sdk-attempt/1",
+              planId: p.id,
+              plan: p,
+              stage: "PLANNED",
+              history: [],
+              ...(passed ? { passedHold: { planId: passed, at: Date.now() } } : {}),
+            },
+            "SUBMISSION_POSSIBLE",
+            "wallet_sendCalls",
+          );
+        });
         for (const r of records) await journal.put(r);
         mayHaveBroadcast = true;
         notify(o.onWalletRequest);

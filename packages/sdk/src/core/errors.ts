@@ -107,6 +107,26 @@ export interface Reason {
     sequenceId?: Hex;
     relation: "same-save" | "shared-part";
   };
+  /**
+   * Set on NONCE_IN_FLIGHT: the attempt of this journal that holds the ledger nonce the refused plan would use, its
+   * stage (SUBMISSION_POSSIBLE or SUBMITTED), its save when the journal knows it, the nonce, and `why`, read at the send:
+   * - "pending": its transaction has no receipt yet ("still on its way"). Once it is mined, resume: the part is planned
+   *   again, at the next nonce if it was admitted.
+   * - "unchecked": its receipt could not be read ("could not be checked": held anyway, fail closed; try again), or
+   *   `unanswered`: it has no transaction hash, because the wallet was asked and never answered (a hidden prompt, a
+   *   reload mid-prompt), so the wallet may still send it (retry "after-review"). Ask the person to reject that
+   *   request in the wallet first; to send anyway, send again with SendOpts.passHold set to this planId.
+   * A receipt of either status ends the hold (a reverted transaction left the nonce unspent and can't land), and so
+   * does a deadline behind the chain's latest block (the ledger refuses it in any later block).
+   */
+  nonceHolder?: {
+    planId: Hex;
+    stage: "SUBMISSION_POSSIBLE" | "SUBMITTED";
+    sequenceId?: Hex;
+    nonce: bigint;
+    why: "pending" | "unchecked";
+    unanswered?: true;
+  };
 }
 
 /** A contract revert, decoded only as far as the vendored contracts tables allow. Nothing here is guessed. */
@@ -203,6 +223,13 @@ export type ReasonCode =
    * first; nothing was sent.
    */
   | "ALREADY_ATTEMPTED"
+  /**
+   * NOT_SENT: another save from this account is still unmined with the same ledger nonce, or its receipt could not be
+   * checked (see `nonceHolder`): a part is planned with the nonce at the latest block, and only one of the two could be
+   * admitted, the other reverting with its fee spent. Nothing was sent and no wallet was asked; the save is NOT_STARTED
+   * (or PARTIAL). Once that one is mined, resume: the part is planned again.
+   */
+  | "NONCE_IN_FLIGHT"
   /** A part of the save is in flight (sent and not decided): reconcile it before abandoning the save. */
   | "IN_FLIGHT"
   /** The wallet's or the node's answer to a send was lost: it may have gone out (AMBIGUOUS). Reconcile decides. */
