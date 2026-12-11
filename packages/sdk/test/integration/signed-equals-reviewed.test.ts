@@ -722,6 +722,18 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
         stage: "folders",
       });
     }
+    // The cascade (folder-marks §7.5): a RELEASE at the mark purpose, on a level of the test's own word lists.
+    for (let i = 0; i < actions.length; i++) {
+      const a = at(i);
+      if (p.used.has(i) || a.purpose !== lower(SUBFOLDER) || a.kind !== ACTION.RELEASE) continue;
+      if (!levels.has(lower(positionKey(a.purpose, a.subject, a.role)))) continue;
+      use(i);
+      p.did.push({
+        code: "folders.mark",
+        args: { parent: a.subject, child: a.role, kind: String(a.kind) },
+        stage: "",
+      });
+    }
     // Statements about topics and homes.
     for (let i = 0; i < actions.length; i++) {
       const a = at(i);
@@ -799,7 +811,9 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
   const subject =
     per.flatMap((p) => p.did).find((x) => x.code.startsWith("tags."))?.args ??
     ({} as Record<string, string>);
-  const walks = per.some((p) => p.did.some((x) => x.code === "folders.mark"));
+  const walks = per.some((p) =>
+    p.did.some((x) => x.code === "folders.mark" && x.stage === "folders"),
+  );
   for (const p of per) {
     if (p.did.length === 0 && p.used.size === p.tx.actions.length && p.used.size > 0)
       p.did.push(
