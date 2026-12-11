@@ -445,11 +445,14 @@ const FLOORED = {
 const releases = (n: number) => Array.from({ length: n }, () => plain(ACTION.RELEASE));
 
 describe("the kernel's floor (formula 3)", () => {
-  it("a 64-entry remove is 55 + 9 on prague: bound by the floor V (54 + 10 at 04526b1 item 51, 58 at 6d11858, 64 at 3ca53ba; 615b511 item 87: tagReleases 54 -> 55)", () => {
+  // A RELEASE with no row is priced at the dearest release row (an unknown key), so a refit of any release row moves it:
+  // the emoji release (cc2411b) refitted the model and it is 54 + 10 again (the reference's tagReleases, priced at
+  // releaseTag, stays 55: floor-plan.test.ts).
+  it("a 64-entry remove is 54 + 10 on prague: bound by the floor V (54 + 10 at 04526b1 item 51, 58 at 6d11858, 64 at 3ca53ba; 615b511 item 87: 55 + 9; cc2411b: 54 + 10)", () => {
     const limits = { ...LIMITS, maxBindsPerPublication: 64 };
     const r = splitPublications(releases(64), { model: FLOORED, limits, txGasCap: CAP });
     if (!r.ok) throw new Error(r.reason.code);
-    expect(r.parts.map((p) => p.actions.length)).toEqual([55, 9]);
+    expect(r.parts.map((p) => p.actions.length)).toEqual([54, 10]);
     const rule = r.parts[0]?.rule;
     expect(rule?.V).toBeGreaterThan(rule?.E ?? 0);
     expect(Math.max(rule?.E ?? 0, rule?.V ?? 0)).toBeLessThanOrEqual(r.budget);
@@ -671,10 +674,12 @@ describe("first use (efs-gas-model/2 and /3, contracts 615b511 items 85 to 87; g
   // moved the terms slightly: 233,302, which tools/gas-plan.mjs firstUse gives for the same five keys, and an E of
   // 1,346,791 (was 1,346,787), which its planner("prague/amsterdam").check gives for the five actions. The raw-text
   // release (06c8d97, efs-gas-model/4, refitted): 245,345, and an E of 1,329,167, which check gives for the five
-  // actions with their record lists (withRecordLists, every count unread).
-  it("the release's worked example: 245,345 on prague/amsterdam's execution gas", () => {
-    expect(firstUseGas(createFile, X)).toBe(245_345);
-    expect(modelGas(createFile, X)).toBe(1_329_167);
+  // actions with their record lists (withRecordLists, every count unread). The emoji release (cc2411b, refitted):
+  // 245,318, which tools/gas-plan.mjs firstUse gives for the same five keys on split.executionGas, and an E of
+  // 1,329,152 (15 less, as the reference's check moves for the same five actions: 1,341,696 to 1,341,681).
+  it("the release's worked example: 245,318 on prague/amsterdam's execution gas", () => {
+    expect(firstUseGas(createFile, X)).toBe(245_318);
+    expect(modelGas(createFile, X)).toBe(1_329_152);
   });
 
   it("each distinct key once; the shared terms once each; CREATE alone has none", () => {
@@ -720,6 +725,6 @@ describe("first use (efs-gas-model/2 and /3, contracts 615b511 items 85 to 87; g
     const old = { ...X } as GasModel;
     delete (old as { first?: unknown }).first;
     expect(firstUseGas(createFile, old)).toBe(0);
-    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 245_345);
+    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 245_318);
   });
 });

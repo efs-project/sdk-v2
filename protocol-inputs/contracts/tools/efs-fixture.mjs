@@ -29,7 +29,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { concat as concatHex, createPublicClient, createWalletClient, custom, decodeAbiParameters, decodeFunctionResult, defineChain, encodeErrorResult, encodeFunctionData, getAddress, hexToString, keccak256, pad, sha256, size, toHex, zeroAddress } from "viem";
+import { concat as concatHex, createPublicClient, createWalletClient, custom, decodeAbiParameters, decodeFunctionResult, defineChain, encodeErrorResult, encodeFunctionData, getAddress, getContractAddress, hexToString, keccak256, pad, sha256, size, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   ACTION, ADMIN_SLOT, DEFAULTS, FACTORY, FACTORY_RUNTIME, FIXTURE_KEY, IMPLEMENTATION_SLOT,
@@ -55,6 +55,22 @@ const schemaVersion = (file) => { try { return Number(String(JSON.parse(readFile
 export const measuredPair = (target, schedule) => (PAIRS[pairKey(target, schedule)] ? pairKey(target, schedule) : null);
 /** The floor prices a Realm on a fee schedule activates (tools/deploy-plan.mjs GAS_SCHEDULES, the single table). */
 const floorOfSchedule = (schedule, plan) => (schedule === "amsterdam" ? GLAMSTERDAM_FLOOR : { ...floorPrices(schedule), kernelTail: plan.limits.kernelTail });
+/** The context table `TopicWordRule` creates in its constructor (TopicProfile.createContextTable) and reads for a
+ *  word with a joiner: its first creation, so it stands at the CREATE address of (the rule, nonce 1), and its code is
+ *  one STOP byte, then TopicContextTables.PICTOGRAPH and JOINING. The rule's own code does not hold the address (it
+ *  derives it), so the rule's code hash says nothing about the table: a rule put in place without its constructor has
+ *  none, and reverts E_TOPIC_NO_TABLE on a word that needs one. So the table is checked for itself, after the step
+ *  that creates the rule and in `verify`. test/profiles/EmojiIds.t.sol pins the same hash against the library's
+ *  constants, and tools/test/topic-context-table.test.mjs against the source file. */
+export const TOPIC_CONTEXT_TABLE = { creator: "TopicWordRule", nonce: 1, runtimeCodehash: "0x3818fda8f200a8594d9c62287ffa1ae39b8095568aa90c324c57a536d9165009", runtimeBytes: 4633 };
+/** Where the context table of the rule instance `rule` stands. */
+export const topicContextTableOf = (rule) => getContractAddress({ opcode: "CREATE", from: rule, nonce: BigInt(TOPIC_CONTEXT_TABLE.nonce) });
+/** What is wrong with the code at a rule's context table address, or null: `code` is the node's eth_getCode answer. */
+export const topicContextTableFault = (rule, code) => {
+  const at = topicContextTableOf(rule);
+  if (code === "0x") return `the TopicWordRule at ${rule} has no context table: ${at} holds no code, so the rule was put in place without its constructor and would revert E_TOPIC_NO_TABLE on a word with a joiner`;
+  return keccak256(code) === TOPIC_CONTEXT_TABLE.runtimeCodehash ? null : `the context table of the TopicWordRule at ${rule} is not the pinned one: ${at} holds ${size(code)} bytes with code hash ${keccak256(code)}, expected ${TOPIC_CONTEXT_TABLE.runtimeBytes} bytes with ${TOPIC_CONTEXT_TABLE.runtimeCodehash}`;
+};
 export const DEFAULT_TTL = 900;
 /** The local chain's rules. "osaka" is what mainnet and Sepolia run (Fusaka): anvil then enforces EIP-7825's
  *  per-transaction gas limit cap, but only with --enable-tx-gas-limit (measured on anvil 1.8.3: without the flag, or
@@ -497,7 +513,8 @@ async function deploy({ plan, rpc, pub, wallet, log, instance = {} }) {
  * and ends in the same state. A step that is needed goes through `send(step, {to, data, publication})`, which must
  * resolve with the receipt once the transaction is mined with status "success" (and reject otherwise).
  *   - CREATE2 and G11 (a descriptor blob): the address holds no code → send; then its code hash must be the plan's
- *     (an address that already holds other code stops the run);
+ *     (an address that already holds other code stops the run); for TopicWordRule, the context table its constructor
+ *     creates must then be at its address with the pinned code (TOPIC_CONTEXT_TABLE);
  *   - G18: RealmGenesis.controller() is zero → send; then the five creations' code hashes;
  *   - G20, G20b: the ledger's revision; then the execution set;
  *   - R3… (a ReaderDirectory listing): the reader is not listed yet → send;
@@ -520,6 +537,10 @@ export async function runPlanSteps({ plan, pub, sender, send, onStep = () => {} 
       if (before === "0x") receipt = await tx(step, step.kind === "CREATE2" ? { to: plan.factory } : {});
       const code = receipt ? await codeAt(step.address) : before;
       assert.equal(keccak256(code), step.runtimeCodehash, `${step.id} ${step.contract}: ${receipt ? "the created runtime's" : `${step.address} already holds other code; its`} codehash differs from the plan`);
+      if (step.contract === TOPIC_CONTEXT_TABLE.creator) {
+        const fault = topicContextTableFault(step.address, await codeAt(topicContextTableOf(step.address)));
+        assert.equal(fault, null, `${step.id} ${step.contract}: ${fault}`);
+      }
       why = "the address holds the planned code";
     } else if (step.id === "G18") {
       if ((await read(pub, step.to, "RealmGenesis", "controller")) === zeroAddress) receipt = await tx(step);
@@ -901,6 +922,10 @@ export async function verifyChain({
     eq(`codehash ${label}`, keccak256(c), u.runtimeCodehash);
     if (u.runtime) eq(`runtime ${label}`, c, u.runtime);
   }
+  // the word rule's context table: created by the rule's constructor, named by nothing but the rule's address
+  const contextTable = await code(topicContextTableOf(plan.units[TOPIC_CONTEXT_TABLE.creator].address));
+  eq("codehash TopicWordRule context table", keccak256(contextTable), TOPIC_CONTEXT_TABLE.runtimeCodehash);
+  eq("code TopicWordRule context table bytes", size(contextTable), TOPIC_CONTEXT_TABLE.runtimeBytes);
   for (const p of plan.profile) eq(`codehash blob ${p.type}`, keccak256(await code(p.blob)), p.blobCodehash);
 
   // 3. genesis: journal, predictions, single use

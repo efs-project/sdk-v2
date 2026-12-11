@@ -3,7 +3,7 @@
   "seedVersion": "efs-fixture-seed/6",
   "chainId": 31337,
   "ledger": "0xE7F5594462e4D955da9D76BA2b4C6C26037a6518",
-  "executionSet": "0xe94b72f1cf33ddc03c1bc9c335fbcb94458bb81c5053766bf3844dc927da4882",
+  "executionSet": "0x6b4f5f097a41898a9ce98a666110bdf570c245df7789536b8ca091d4bce6a7bf",
   "revision": 2,
   "root": {
     "directoryRecordId": "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
@@ -110,8 +110,8 @@
     "directory-alias/1": "0x0c48b987487897968c6b3688da60e3c6db8e645aac2b481b3a1cc36789aecb61",
     "realm-notice/1": "0xc9efe343865f6f02915f75a1793e2a303b257cbe4bbd4a128ab936cc18cf5c24",
     "files-span/1": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd",
-    "topic-word/1": "0x84e346d8637ca52be8dc432a1801176ff76acba99a22fce088bdca968601279d",
-    "topic/1": "0xf16432a5556a8679581e2bfcbbbb5aec0a0b9ac6f108436fd8d8416a340849e8",
+    "topic-word/1": "0xc0782f25fc50bca1bc5cf3883cdf3efd840b494959cf0714d2d0554f7fbc4471",
+    "topic/1": "0x9095c6d411fef5007eadcc994d318970d1f33d33e64a0b8485f06cd72812d394",
     "text/1": "0x87c98c0267eb6f0831e70015c7989f8ced400caa4eb7bc510fff231907a6fc78"
   },
   "catalogCount": 13,

@@ -607,16 +607,16 @@
       }
     },
     {
-      "label": "a zero-width joiner can't be in a word",
+      "label": "a zero-width joiner between two letters can't be in a word (code 15: out of context)",
       "input": "cars/a%E2%80%8Db",
       "fold": "ascii-test",
       "expect": {
         "status": "INVALID",
         "rule": "bad-word",
         "segment": 1,
-        "detail": "refused-character",
+        "detail": "out-of-context",
         "word": "a\u200db",
-        "code": 7
+        "code": 15
       }
     },
     {

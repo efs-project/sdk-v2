@@ -982,6 +982,94 @@ const files = {};
   files["nfc.ts"] = src;
 }
 
+// ---- The word rule's context tables (the emoji release, contracts cc2411b item 107; docs/design/emoji-ids.md §4, §5):
+// PICTOGRAPH (Extended_Pictographic) and JOINING (Joining_Type D, L, R, T), from test/vectors/fold.json
+// extendedPictographic and joiningType. checkWord reads them for a joiner (U+200D, U+200C), so they are in the startup
+// graph with the word table: checkWord judges stored chain bytes in reads and must never need the lazy fold chunk.
+// Packed as nfc.ts packs (base 36, deltas). Bound to the chain: rebuilt into the context table's code as
+// TopicWordRule's constructor creates it (0x00 | PICTOGRAPH lo 3 | hi 3 | JOINING lo 3 | hi 3 | class 1, class 1 D,
+// 2 L, 3 R, 4 T) and compared with the pinned code hash in tools/efs-fixture.mjs TOPIC_CONTEXT_TABLE.
+{
+  const fold = json("test/vectors/fold.json");
+  const CLASS = { D: 1, L: 2, R: 3, T: 4 };
+  const pict = fold.extendedPictographic;
+  const join_ = fold.joiningType;
+  const sorted = (rows, width) =>
+    Array.isArray(rows) &&
+    rows.every(
+      (r, i) =>
+        Array.isArray(r) &&
+        r.length === width &&
+        Number.isInteger(r[0]) &&
+        Number.isInteger(r[1]) &&
+        r[0] <= r[1] &&
+        r[1] <= 0x10ffff &&
+        (i === 0 || r[0] > rows[i - 1][1]),
+    );
+  if (!sorted(pict, 2))
+    throw new Error(
+      "codegen: fold.json extendedPictographic is not sorted, disjoint [lo, hi] rows",
+    );
+  if (!sorted(join_, 3) || !join_.every((r) => r[2] in CLASS))
+    throw new Error(
+      "codegen: fold.json joiningType is not sorted, disjoint [lo, hi, D|L|R|T] rows",
+    );
+  const pack = (rows, cls) => {
+    let hi = 0;
+    return rows
+      .map((r) => {
+        const out = [(r[0] - hi).toString(36), (r[1] - r[0]).toString(36)];
+        if (cls) out.push(String(CLASS[r[2]]));
+        hi = r[1];
+        return out.join(",");
+      })
+      .join(";");
+  };
+  const P = pack(pict, false);
+  const J = pack(join_, true);
+  // decode, as names/word-context.ts does, and compare
+  const unpack = (t, cls) => {
+    let hi = 0;
+    return t.split(";").map((r) => {
+      const [d, span, c] = r.split(",").map((x) => Number.parseInt(x, 36));
+      const lo = hi + d;
+      hi = lo + span;
+      return cls ? [lo, hi, "?DLRT"[c]] : [lo, hi];
+    });
+  };
+  if (JSON.stringify(unpack(P, false)) !== JSON.stringify(pict))
+    throw new Error("codegen: the packed PICTOGRAPH does not decode to fold.json's");
+  if (JSON.stringify(unpack(J, true)) !== JSON.stringify(join_))
+    throw new Error("codegen: the packed JOINING does not decode to fold.json's");
+  // The chain's own bytes: the context table's code, against the pinned code hash.
+  const u24 = (x) => [(x >> 16) & 0xff, (x >> 8) & 0xff, x & 0xff];
+  const code = [
+    0,
+    ...pict.flatMap(([lo, hi]) => [...u24(lo), ...u24(hi)]),
+    ...join_.flatMap(([lo, hi, c]) => [...u24(lo), ...u24(hi), CLASS[c]]),
+  ];
+  const fixture = read("tools/efs-fixture.mjs");
+  const m = fixture.match(
+    /TOPIC_CONTEXT_TABLE = \{[^}]*runtimeCodehash: "(0x[0-9a-f]{64})", runtimeBytes: (\d+)/,
+  );
+  if (!m) throw new Error("codegen: tools/efs-fixture.mjs has no TOPIC_CONTEXT_TABLE");
+  const codeHex = `0x${Buffer.from(code).toString("hex")}`;
+  if (code.length !== Number(m[2]) || keccak256(codeHex) !== m[1])
+    throw new Error(
+      `codegen: fold.json's context tables are not the chain's: ${code.length} bytes, keccak256 ${keccak256(codeHex)}; TOPIC_CONTEXT_TABLE is ${m[2]} bytes, ${m[1]}`,
+    );
+  let src = header(["test/vectors/fold.json", "tools/efs-fixture.mjs"]);
+  src += `/** The context table TopicWordRule reads (TOPIC_CONTEXT_TABLE): ${code.length} bytes, code hash ${m[1]}. */\n`;
+  src += `export const WORD_CONTEXT_TABLE = ${JSON.stringify({ bytes: code.length, codehash: m[1] })} as const;\n\n`;
+  src +=
+    "/** fold.json extendedPictographic (the chain's PICTOGRAPH), packed: rows split by ';', fields by ','; base 36; per row lo less the hi before, hi less lo. */\n";
+  src += `export const WORD_PICTOGRAPH = ${JSON.stringify(P)};\n\n`;
+  src +=
+    "/** fold.json joiningType (the chain's JOINING), packed as above, then the class: 1 D (Dual_Joining), 2 L, 3 R, 4 T (Transparent). */\n";
+  src += `export const WORD_JOINING = ${JSON.stringify(J)};\n`;
+  files["word-context.ts"] = src;
+}
+
 // ---- The ruled word fold's data (only when the bundle carries it; see FOLD_DATA_PATH)
 // Its own module, fold-data.ts: the JSON text (minified; parsed and validated by loadFoldData on first use), reached only
 // through WORD_FOLD_DATA.load's dynamic import in inputs.ts, so it is its own chunk and never in the main entry's static
@@ -1002,10 +1090,18 @@ if (foldSha !== undefined) {
       `codegen: ${FOLD_DATA_PATH} is Unicode ${data?.unicode}, not ${FOLD_DATA_UNICODE} (names/word-fold.ts)`,
     );
   // ONE NFC engine: names/nfc.ts, from generated/nfc.ts (above). The fold's chunk carries what the fold needs beyond
-  // NFC; decomposition, ccc and composition stay out of it.
-  const { decomposition: _d, ccc: _c, composition: _k, ...beyondNfc } = data;
+  // NFC and the word rule's context tables: decomposition, ccc and composition stay out of it, and so do
+  // extendedPictographic and joiningType (generated/word-context.ts has them, in the startup graph for checkWord).
+  const {
+    decomposition: _d,
+    ccc: _c,
+    composition: _k,
+    extendedPictographic: _p,
+    joiningType: _j,
+    ...beyondNfc
+  } = data;
   let src = header([FOLD_DATA_PATH]);
-  src += `/** The ruled word fold's data (Unicode ${FOLD_DATA_UNICODE}) less its NFC tables (generated/nfc.ts has them), as JSON text: names/word-fold.ts loadFoldData parses and checks it on first use. */\n`;
+  src += `/** The ruled word fold's data (Unicode ${FOLD_DATA_UNICODE}) less its NFC tables (generated/nfc.ts has them) and the word rule's context tables (generated/word-context.ts), as JSON text: names/word-fold.ts loadFoldData parses and checks it on first use. */\n`;
   src += `export const FOLD_DATA_JSON = ${JSON.stringify(JSON.stringify(beyondNfc))};\n`;
   files["fold-data.ts"] = src;
 }

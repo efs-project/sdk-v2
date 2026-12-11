@@ -268,10 +268,10 @@ describe("switched on: every async read and planner loads the data itself", SLOW
         } as never),
     ],
     [
-      "planSetting (a folded non-ASCII place)",
+      "planSetting (a typed path word: folded, PM ruling A)",
       async (efs) =>
         (await import("../src/tags/statements.ts")).planSetting(efs, writer, {
-          place: { kind: "path", words: ["école"] },
+          place: { kind: "path", words: ["École"] },
           key: "efs/community",
           value: { kind: "address", address: `0x${"22".repeat(20)}` },
         } as never),
@@ -296,7 +296,9 @@ describe("switched on: every async read and planner loads the data itself", SLOW
     ok: true,
     word: w.toLowerCase(),
   });
-  const accent: typeof lower = (w) => ({ ok: true, word: w === "cafe" ? "café" : w });
+  // "cafÉ": a word the chain's grammar refuses as it is, so its stability check needs the data ("café" would not: an
+  // admitted word is its own fold cold, fold-cold.test.ts).
+  const accent: typeof lower = (w) => ({ ok: true, word: w === "cafe" ? "caf\u00C9" : w });
   const own: [string, (efs: never) => Promise<unknown>][] = [
     [
       "planTag, typed non-ASCII",
@@ -387,6 +389,37 @@ describe("switched on: every async read and planner loads the data itself", SLOW
     await placeCount(efs, ["notes", "My Cars"]).catch(() => undefined);
     expect(fold.wordFoldLoaded()).toBe(false);
   });
+
+  // An admitted place word (école) is its own fold cold, so planSetting needs no data for it; a typed one that is not
+  // ("École") loads it (the cases above).
+  it("a call whose non-ASCII words the chain's grammar admits as they are loads nothing (the cold fold)", async () => {
+    const { fold, efs } = await fresh();
+    const { placeCount } = await import("../src/tags/read.ts");
+    const { planSetting } = await import("../src/tags/statements.ts");
+    const { planTag } = await import("../src/tags/plan.ts");
+    let thrown: unknown;
+    for (const call of [
+      () => placeCount(efs as never, ["\u00E9cole", "\u{1F469}\u200D\u{1F4BB}"]),
+      () =>
+        planSetting(efs as never, writer, {
+          place: { kind: "path", words: ["\u00E9cole"] },
+          key: "efs/community",
+          value: { kind: "address", address: `0x${"22".repeat(20)}` },
+        } as never),
+      () =>
+        planTag(
+          efs as never,
+          writer,
+          { topic: ["cafe"], targets: [{ kind: "file", subject: THING }] } as never,
+          { fold: (w: string) => ({ ok: true, word: w === "cafe" ? "caf\u00E9" : w }) },
+        ),
+    ])
+      await call().catch((e: unknown) => {
+        thrown = e;
+      });
+    expect(code(thrown)).not.toBe("FOLD_NOT_LOADED");
+    expect(fold.wordFoldLoaded()).toBe(false);
+  });
 });
 
 describe("switched on: a load that fails", SLOW, () => {
@@ -458,7 +491,7 @@ describe("switched on: a load that fails", SLOW, () => {
       "planSetting",
       async (efs) =>
         (await import("../src/tags/statements.ts")).planSetting(efs, writer, {
-          place: { kind: "path", words: ["école"] },
+          place: { kind: "path", words: ["École"] },
           key: "efs/community",
           value: { kind: "address", address: `0x${"22".repeat(20)}` },
         } as never),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Test-only: the ruled word fold's data as the vendored release carries it (protocol-inputs/contracts, contracts
-// 06c8d97): test/vectors/fold.json (the fold data, tools/unicode/out/fold.json) and test/vectors/nfc.json (33,791
+// cc2411b): test/vectors/fold.json (the fold data, tools/unicode/out/fold.json) and test/vectors/nfc.json (33,813
 // words with Unicode's own NFC answers), each checked against the sha-256 lock.json pins when read. Injected into the
 // fold switch with no network and no contracts checkout. (Until 06c8d97 was vendored these were copies from af45da8.)
 import { createHash } from "node:crypto";

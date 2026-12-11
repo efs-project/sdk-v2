@@ -14,6 +14,7 @@ import { lower } from "../src/core/hex.ts";
 import { PURPOSES } from "../src/generated/constants.ts";
 import { loadWordFold } from "../src/names/fold.ts";
 import { isFoldWhiteSpace, trimFoldWhiteSpace } from "../src/names/segment.ts";
+import { createWordFold, loadFoldData } from "../src/names/word-fold.ts";
 import { positionKey } from "../src/protocol/keys.ts";
 import { placeOf, planDeny, planTag, type TagPlanOpts } from "../src/tags/plan.ts";
 import { topicItems, wordPage } from "../src/tags/read.ts";
@@ -22,6 +23,7 @@ import { topicSynonyms } from "../src/tags/synonyms.ts";
 import { labelKey, textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 import { foldTyped } from "../src/tags/typed.ts";
 import { TYPED_LANG, typedLabelActions, typedLabelsOf } from "../src/tags/typedlabels.ts";
+import { foldData } from "./fold-data.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -226,6 +228,25 @@ describe("typedLabelsOf: variation selectors alone keep nothing (PM change 9)", 
     expect([...new TextEncoder().encode(kept[0]?.typed)]).toEqual([
       ...new TextEncoder().encode("Love\u2764\ufe0f"),
     ]);
+  });
+});
+
+describe("typedLabelsOf at the emoji release (contracts cc2411b): a word the fold keeps whole keeps nothing", () => {
+  const fold = createWordFold(loadFoldData(foldData())).foldWord;
+  it.each([
+    ["a family (U+200D)", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}"],
+    ["a woman technologist with a skin tone", "\u{1F469}\u{1F3FD}\u200D\u{1F4BB}"],
+    ["the flag of England", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"],
+    ["a Persian word with U+200C", "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645"],
+    [
+      "a heart typed with U+FE0F (the word drops it; a selector alone keeps nothing)",
+      "\u2764\uFE0F",
+    ],
+  ])("%s", (_name, typed) => {
+    const f = fold(typed);
+    expect(f.ok).toBe(true);
+    const word = (f as { word: string }).word;
+    expect(typedLabelsOf(T, [word], [typed])).toEqual([]);
   });
 });
 

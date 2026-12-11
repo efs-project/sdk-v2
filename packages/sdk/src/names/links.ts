@@ -192,7 +192,8 @@ export type LinkParse =
    * escaped or isolated, never as markup. `detail` is a closed union (WordDetail), so a client's message map can be
    * keyed on it and a rename is a type error. `code` is the chain's own refusal code (checkWord, TopicProfile: 1
    * length, 2 malformed UTF-8, 3 an ASCII byte outside a–z 0–9 - _ ., 4 ends with `.`, 6 address-shaped, 7 a refused
-   * character, 9 starts with `-`; 5 is unused since the list release) whenever the word grammar refused it; absent,
+   * character, 9 starts with `-`, 14 not its own NFC, 15 a joiner or a flag's tag character out of context; 5 is unused
+   * since the list release) whenever the word grammar refused it; absent,
    * with `detail` "fold-refused" and the fold's own `foldRule`, when the caller's fold refused it (foldWord never does).
    */
   | {
@@ -251,6 +252,7 @@ export type WordDetail =
   | "address-shaped"
   | "refused-character"
   | "not-nfc"
+  | "out-of-context"
   | "fold-refused";
 /** Every WordDetail once: a Record over the union, so a member missing here or extra is a type error. */
 const WORD_DETAIL_SET: Readonly<Record<WordDetail, true>> = {
@@ -265,6 +267,7 @@ const WORD_DETAIL_SET: Readonly<Record<WordDetail, true>> = {
   "address-shaped": true,
   "refused-character": true,
   "not-nfc": true,
+  "out-of-context": true,
   "fold-refused": true,
 };
 /** Every WordDetail, for a client that wants to check its message map at runtime too. */
@@ -675,7 +678,7 @@ const ADDRESS_SHAPE = /^0x[0-9a-f]{40}$/i;
 /** The link grammar's own fold-independent word rules (wordRule). */
 type OwnRule = Exclude<
   WordDetail,
-  "malformed-utf8" | "refused-character" | "not-nfc" | "fold-refused"
+  "malformed-utf8" | "refused-character" | "not-nfc" | "out-of-context" | "fold-refused"
 >;
 /** The chain's code (checkWord) for each of the link grammar's own word rules, and a name for the codes it lacks. */
 const RULE_CODE: Readonly<Record<OwnRule, number>> = {
@@ -689,8 +692,11 @@ const RULE_CODE: Readonly<Record<OwnRule, number>> = {
   "address-shaped": 6,
 };
 // The chain's word codes (topic-word/1, contracts 04526b1 item 53; 14 since the raw-text release, contracts 06c8d97:
-// a word that is not its own NFC); 5 is unused since the list release. Only 2, 7 and 14 can reach this table today (wordRule refuses the others first, typed or folded); every code is named anyway, and an
-// unnamed one is an INVARIANT fault, never a raw code in `detail`.
+// a word that is not its own NFC; 15 since the emoji release, contracts cc2411b: a joiner or a flag's tag character
+// out of context); 5 is unused since the list release. Only 2, 7, 14 and 15 can reach this table today (wordRule
+// refuses the others first, typed or folded; 15 only through a caller's own fold, since the ruled fold removes a
+// joiner out of context and refuses a stray tag character); every code is named anyway, and an unnamed one is an
+// INVARIANT fault, never a raw code in `detail`.
 /** @internal The detail for each of the chain's word codes (exported for the test that every code has one). */
 export const CODE_NAME: Readonly<Record<number, WordDetail>> = {
   1: "length",
@@ -701,6 +707,7 @@ export const CODE_NAME: Readonly<Record<number, WordDetail>> = {
   7: "refused-character",
   9: "leading-dash",
   14: "not-nfc",
+  15: "out-of-context",
 };
 
 /** Printable ASCII a word may hold, typed: a word's own (TOPICS.wordAscii), and A–Z and a space, which a fold changes. */

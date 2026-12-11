@@ -36,10 +36,17 @@ depend on anything in this repository yet.
   reads pinned "finalized" to ever fill. The periphery read makes the cache unnecessary.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
-- **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97. Its data is a
-  lazy chunk (about 41 KB gzipped, plus the 2.5 KB engine): an app that folds a word with a non-ASCII character
-  synchronously must `await loadWordFold()` first (else MISUSE `FOLD_NOT_LOADED`). The joiner, variation-selector and
-  tag-character cases follow the contracts' data, which is under review (emoji sequences, Persian and Indic joiners).
+- **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97; joined emoji,
+  flags and Persian and Indic joiners since the emoji release (contracts cc2411b). Its data is a lazy chunk (about 42
+  KB gzipped, plus the 3.4 KB engine). `checkWord` never needs it, and a word it admits as it is folds to itself
+  cold (`école`, a joined emoji, a flag: every word read from the chain). Only a non-ASCII word the grammar refuses
+  as typed (`École`, `Straße`, a heart with U+FE0F, a joiner out of context) needs the data: a synchronous caller
+  (`foldWord`, `checkStableWord`, `parseLink`, `placeId`, `namedKeyForm`) must `await loadWordFold()` first for it
+  (else MISUSE `FOLD_NOT_LOADED`); the async reads and planners load it themselves.
+- **No display helper for emoji yet.** A word never holds U+FE0F, so a heart shows as text-style where a font draws
+  it so. The helper that puts U+FE0F back for display (after an emoji without Emoji_Presentation; contracts
+  emoji-ids.md §2.4; display only, never an id) waits for the next contracts pin's `emojiPresentation` data; until
+  then show the `label:und` text, which keeps the form that was typed.
   The write guard's refusal is now `not-own-fold` (code `NOT_OWN_FOLD`; it was `unstable-until-ruled` / `UNSTABLE`);
   with the ruled fold no typed word reaches it.
 - **Plan-time reuse.** A part whose records all exist, or are being published by an attempt in flight, is still sent.
@@ -285,6 +292,10 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
   dynamic import; it shares the one NFC engine and its tables with the word grammar, so the chunk leaves them out
   (with them it was 3.3 + 58.8 KB gzip). With a bundler that splits chunks, the NFC tables become a shared chunk
   (`generated/nfc.js`, about 12 KB gzip) that the entry imports statically: the startup cost above is unchanged.
+  At the emoji release (contracts cc2411b, esbuild minified) the engine is 3.4 KB gzip and the data 42.2 KB; the
+  word rule's context tables (`generated/word-context.js`, 4.0 KB raw, 1.4 KB gzip minified) are in the startup
+  graph instead, because `checkWord` judges every stored word with them: the main entry's static graph went from
+  73.3 to 75.6 KB gzip, `@efs/sdk/links` from 25.2 to 27.5 KB.
 
 ## Residual trust
 

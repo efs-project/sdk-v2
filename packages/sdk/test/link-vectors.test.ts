@@ -137,6 +137,7 @@ describe("bad-word details are a closed union (WordDetail)", () => {
     "address-shaped": true,
     "refused-character": true,
     "not-nfc": true,
+    "out-of-context": true,
     "fold-refused": true,
   };
   it("WORD_DETAILS lists exactly the union", () => {
@@ -166,7 +167,7 @@ describe("bad-word details are a closed union (WordDetail)", () => {
     }
     // 2 (malformed UTF-8) never reaches the word rules through a link: the segment's escape is refused first
     // (bad-escape), and a fold returns a string, which is always well-formed. Every other code does.
-    expect([...seen].sort((a, b) => a - b)).toEqual([1, 3, 4, 6, 7, 9, 14]);
+    expect([...seen].sort((a, b) => a - b)).toEqual([1, 3, 4, 6, 7, 9, 14, 15]);
   });
 
   it("every code checkWord can return has a detail: parseLink's INVARIANT fault is unreachable", () => {
@@ -180,7 +181,7 @@ describe("bad-word details are a closed union (WordDetail)", () => {
     const chain = Object.keys(topics.grammar.wordCodes)
       .map(Number)
       .filter((n) => n !== 0 && n !== 8);
-    expect(chain.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 6, 7, 9, 14]);
+    expect(chain.sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 6, 7, 9, 14, 15]);
     // … and every code checkWord returns over the chain's vectors, each named
     const returned = new Set<number>();
     for (const w of topics.words) {
