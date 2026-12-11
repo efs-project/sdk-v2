@@ -2943,6 +2943,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
+| `planTextTag` | function | Plan "this text is in this topic": one reviewed save (planTag's, one publication for a topic whose words exist or a short new path) that registers the topic's missing words and path records, publishes the text/1 record when the chain lacks it, and tags it there. |
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
 | `propertiesAt` | function | A page of a subject's properties under a Lens: every key a Lens author states a value for, once, under the author who decides it (an earlier author's "no value here" hides it), with the value read back. |
@@ -2964,8 +2965,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `tagAt` | function | Whether a tag applies at (place, thing) under a Lens: every Lens author's head at the TAG position, read in one call at one block, under the tag Lens law (tags-0.1 §5.1). |
 | `TAGS_ARE_DATA_INSIDE` | const | Whether a tag at a place counts as data inside it (PM ruling 2026-12-10, reversible by James: it does). |
 | `tagsOf` | function | Every place a thing is filed at (TAG), either sign, newest first, each with its exact yes-count; no Lens. |
+| `TEXT_MAX_BYTES` | const | The most bytes a text holds: the text/1 Type's own limit on chain (TopicProfile.textRefusal refuses a longer one with code 20), so a longer text is refused before signing, never reverted. |
+| `textBytes` | function | A text's size as the chain counts it: its UTF-8 bytes (a string is encoded; bytes are counted as given). |
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
+| `textsAt` | function | A page of texts tagged at a place, newest first, under a Lens. |
 | `topicBroader` | function | "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics narrower than it. |
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
@@ -3075,6 +3079,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagReview` | interface |  |
 | `TagStatementReview` | interface |  |
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
+| `TextRefusal` | interface | A refusal, with the text's size and the limit. |
+| `TextRefusalCode` | type | Why a text can't be posted. |
+| `TextRow` | interface |  |
+| `TextsOpts` | interface |  |
+| `TextsPage` | type |  |
+| `TextTagInput` | interface |  |
+| `TextTagPlanResult` | type |  |
+| `TextTagReview` | interface |  |
 | `ThingKind` | type | What a row's thing is, at the page's block. |
 | `ThingTagRow` | interface | One place the thing is in, as the Lens decided it. |
 | `ThingTagsPage` | type |  |
@@ -3090,6 +3102,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type |  |
+| `UnreadableText` | type | Why a listed text could not be shown. |
 | `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
 | `WordSynonyms` | interface |  |

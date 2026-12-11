@@ -837,6 +837,61 @@ What a contract can do (James's north star: vital things work on chain):
 No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
 property today; the Foundry test contract above is the chain test.
 
+### 5.11 Texts at a topic (`planTextTag`, `textsAt`)
+
+```ts
+planTextTag(efs, w, { topic: TopicPlace, text: string | Uint8Array }, opts) // a text/1 record tagged at a topic
+textsAt(efs, topic: TopicPlace, { lens, view?: "everyone" | "mine", cursor?, limit? }) // a page of them
+TEXT_MAX_BYTES // 255: the text/1 Type's own limit on chain
+textBytes(text) // UTF-8 bytes, as the chain counts them
+type TextRow = { id: Hex; author: PrincipalId; entry: bigint; text: string | undefined; unreadable? };
+```
+
+A short text tagged at a topic, general on purpose: a client may call it a comment on a poll, a note or a reply; the
+SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
+
+- **The write** is planTag's save with one addition: after registering the topic's missing words and path records, it
+  publishes the text/1 record when the chain lacks it (read in the plan's own `records` batch, never guessed), kept in
+  one publication with the TAG that states it there. A first post at a new three-word thread is one publication; its
+  effect is `tags.tag` naming the topic and the record. The topic is words (registered as needed), a home, or a
+  topic by id (read back to its words by `topicPath`; REFUSED `TOPIC_ABSENT` when the chain has no such topic).
+- **Refusals, before signing**, with the text's size (`bytes`) and `max`: the chain's text grammar
+  (TopicProfile.textRefusal), code for code and nothing more: 20 is `TEXT_EMPTY` (no bytes) or `TEXT_TOO_LONG` (past
+  255); 21 (not strict UTF-8), 22 (a C0 or C1 control, or DEL) and 23 (a bidi control, an invisible character or a
+  noncharacter) are `TEXT_NOT_ALLOWED`, with `chainCode`. `test/texts.test.ts` checks every vendored text vector.
+- **Duplicates never revert.** The same text by another author is the same record: the save only tags it
+  (`publishes: false`). Your own text at the same topic again, when you already say yes there, is REFUSED
+  `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
+- **No folder marks.** planTag writes none (folder marks have their own planners, §5.9), so a text post works on a
+  chain that keeps no marks (Testnet 5).
+- **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage; default view Everyone: the
+  Lens's yeses plus the public tier, so a stranger's text shows wherever no Lens author has a stance). Each listed thing
+  is then read in one batched round trip: its record (`LedgerReads.record`) and its authors (`TopicLookupReader.byName`,
+  the position's author list). A record names no author, so a row is one author's yes to one text: Everyone lists every
+  author who says yes, Mine only the Lens's; the row's deciding Lens author is always among them. Rows are newest first
+  by the listing's entry (a text's newest filing), then its authors newest first; one text's rows share its `entry`.
+- **Row checks.** The text is decoded from the body, and the id is checked as `textRecordId` of that body (whatever
+  Type the endpoint names). A body that hashes to the id under neither text/1 nor the named Type is a row with
+  `unreadable: { code: "DIGEST_MISMATCH" }`; a text/1 record with no body served is `BODY_UNREADABLE` (with the
+  status); neither is dropped. A thing that isn't a text/1 record (a file, a folder, an address, another record) is
+  skipped and counted in `other`. With a text's whole author list read, Everyone must list exactly the listing's
+  yes count, and the deciding Lens author must be listed: else the endpoint lies and the read fails over.
+- **Coverage.** COMPLETE only when topicItems' listing is (whole from its origin in one call) and every text's authors
+  were read to the end; a text with more than 64 authors (byName's page) makes the page PARTIAL. A partial page is
+  never a COMPLETE empty.
+- **Bounds and cost.** `limit` is the things listed a page: default 20 (two calls a thing, so the second read is one
+  batch at the default batch size of 40), capped at the gas model's `reads.maxRows`, topicItems' per-call row bound,
+  so one list call can fill the page. A page is three round trips: the block pin every read makes, the list call, and
+  the batch (two when the page lists only addresses). No row carries a block number: no read on the page returns one.
+
+| Part | On chain? | Chain test |
+| --- | --- | --- |
+| the text record and its tag | contract-capable: EfsTopics' text record and tag builders, the same two actions in one call | contracts `topics.json` vectors (ids and actions) |
+| the refusals | contract-capable: TopicProfile.textRefusal is the rule; the SDK only maps its codes | `test/texts.test.ts` on the vendored vectors |
+| ALREADY_TAGGED, the record-exists skip | contract-capable: `LedgerViews.headsAt` and `records` | `test/integration/texts.test.ts` |
+| the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName per row | |
+| one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
+
 ## 6. What this design guards against
 
 | Pitfall | Guard |
