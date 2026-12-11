@@ -241,6 +241,30 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
   limit counts as answered, so a save where that endpoint and capped ones are the only ones left is NOT_SENT without
   `rpcGasCap`. The send is still refused; only the hint is lost.
 
+- **Open (gas refit): a send near the cap on prague and osaka is signed with a thin margin.** The gas limit there is
+  min(estimate × 5/4, cap), so a send whose estimate is within 20% of the 2^24 cap gets less than the usual 5/4
+  margin, down to none at the cap. A small change in state between the estimate and the block can then fail it on
+  chain and burn the whole limit. What the planners guarantee today: a planned part has E ≤ 0.85 × cap (the 15%
+  headroom), and with the model's largest under-prediction, intrinsic gas and the widest calldata, every schedule's
+  worst part stays under the 0.98 tripwire (test/gas-headroom.test.ts: prague 0.9154, amsterdam 0.9217 of execution
+  gas, shanghai 0.9143 at 06c8d97). So a planned part's estimate can reach about 0.85 to 0.92 of the cap: inside the
+  thin-margin zone, so the case IS reachable in normal use. A part from a caller who skips the planner can sit nearer
+  the cap still. Recommended (PM, 2026-12-11), for the refit: refuse a send unsent when its margin under the cap
+  falls below a stated figure, taken from the refit's measured spread between estimate and use and written beside
+  it with its reason, and keep the planners' part sizes under that figure, so normal use never meets the refusal.
+  amsterdam is not affected: its cap bounds execution only, and the limit's margin rides in the reservoir.
+
+## Bundle size
+
+- **The pinned Unicode tables add about 12 KB gzip** (re-vendor of contracts 06c8d97, 2026-12-11). The SDK
+  normalizes with the chain's own Unicode 18.0.0 data (decomposition 7.7 KB, composition 2.4 KB, ccc 0.9 KB, packed),
+  never the runtime's, so it refuses exactly what the chain refuses on any engine. That takes the main entry from
+  about 30.6 to 43.2 KB gzip, and `@efs/sdk/links` from 11.6 to 23.7 KB, because both carry the tables. This was
+  accepted under correct, then easy, then fast. sdk-v2 has no size-limit gate today, so there is no limit to raise; if
+  one is added, it starts from these figures. Levers for later, not taken: one table chunk shared by the entries
+  (loaded once, not bundled into each); deriving `composition` from `decomposition` plus the composition exclusions
+  (about 2.4 KB, but a second table set to keep in step with the chain's); a denser packed form.
+
 ## Residual trust
 
 A read takes nothing as fact from one endpoint that it can check: bodies are hash-checked against their

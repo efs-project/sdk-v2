@@ -60,10 +60,12 @@ assert.deepEqual(
     "@efs/sdk/dist/core/errors.js",
     "@efs/sdk/dist/core/platform.js",
     "@efs/sdk/dist/generated/constants.js", // the word limits and the refused-scalar table (data only)
+    "@efs/sdk/dist/generated/nfc.js", // the chain's pinned Unicode 18.0.0 NFC tables (data only; LIMITATIONS "Bundle size")
     "@efs/sdk/dist/links/index.js",
     "@efs/sdk/dist/names/fold.js", // the interim word fold (string code only)
     "@efs/sdk/dist/names/links.js",
     "@efs/sdk/dist/names/name.js", // checkName, for home path names
+    "@efs/sdk/dist/names/nfc.js", // NFC at the chain's pin, never the engine's (checkWord code 14, checkName)
     "@efs/sdk/dist/names/segment.js", // the wire segment codec
     "@efs/sdk/dist/names/shape.js", // the link shape (~app, @lens, ;view, ?params; string code only)
     "@efs/sdk/dist/names/word.js", // checkWord, the chain's word grammar
