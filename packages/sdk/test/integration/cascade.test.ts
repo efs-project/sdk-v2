@@ -11,7 +11,12 @@ import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
-import { planCreateFile, planMoveEntries, planRemoveEntries } from "../../src/files/entries.ts";
+import {
+  planCreateFile,
+  planCreateFolder,
+  planMoveEntries,
+  planRemoveEntries,
+} from "../../src/files/entries.ts";
 import { listFolder, type PathRef } from "../../src/files/folders.ts";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
@@ -396,6 +401,43 @@ describe("the cascade on removal (fixture)", () => {
     expect(await pathShows(C)).toBe(true);
   }, 300_000);
 
+  // The split-save window (PM 2026-12-10): a save whose walk takes parts of its own sends the marks first; the data
+  // part relies on them but does not write them, and their heads (written by part 1) have no snapshot at plan time, so
+  // no guard names them. A repair from another device between the parts sees empty walk-marked folders and releases
+  // them; the data part then lands in a folder that does not show. it.fails: this passes while the window is open
+  // (measured: every step up to the data part's send holds, and the data part lands COMPLETE); make it a plain `it`
+  // once the data part is refused.
+  it.fails("the split-save window: a repair between the walk's parts and the data part; the data part is refused at send, and the save planned again lands showing", async () => {
+    const P = Array.from({ length: 24 }, (_, k) => `css${k}`);
+    const save = () =>
+      planCreateFile(
+        efs,
+        wa,
+        { folder: path(...P), name: "s.txt", content: text("s\n") },
+        { txGasCap: 3_000_000n },
+      );
+    const p = planned(await save());
+    const walkParts = p.review.stages.filter((x) => x === "folders").length;
+    expect(walkParts).toBeGreaterThan(0);
+    expect(walkParts).toBeLessThan(p.parts.length);
+    expect((await wa.runSequence(p.parts.slice(0, walkParts))).state).toBe("COMPLETE");
+    // The author's other device: a repair at the path sees empty walk-marked folders, and releases them.
+    const tab = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const r = planned(await planRepair(efs, tab, { path: P }));
+    expect(released(r.review.cascade as never).length).toBeGreaterThan(0);
+    expect((await tab.runSequence(r.parts)).state).toBe("COMPLETE");
+    expect(await pathShows(P)).toBe(false);
+    // The data part, planned before the repair: refused at send, never landed in a folder that does not show.
+    const rest = await wa.runSequence(p.parts.slice(walkParts));
+    expect(rest.state).not.toBe("COMPLETE");
+    // Planned again: it walks again and lands with its folders showing.
+    await run(wa, save());
+    expect(await pathShows(P)).toBe(true);
+  }, 300_000);
+
   it("a pinned folder stays: the cascade stops there, and the pin is guarded as a head it decided on", async () => {
     // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked by its file's save.
     await run(wa, planNewFolder(efs, wa, { path: ["cp1", "cp2"] }));
@@ -428,6 +470,39 @@ describe("the cascade on removal (fixture)", () => {
     );
     expect(p.review.cascade).toMatchObject({ releases: [] });
     expect(stops(p.review.cascade as never)).toEqual([["cn1", "NEVER_MARKED"]]);
+  });
+
+  it("no tidy-up at a place that is not a shared path: a created folder and a home plan no cascade, no mark release", async () => {
+    const noRelease = (parts: readonly { actions: ActionData[] }[]) =>
+      expect(parts.flatMap((x) => x.actions).some((a) => a.purpose === SUBFOLDER)).toBe(false);
+    // A created folder (its record, not a shared path): its last file removed, nothing to cascade.
+    const root = { kind: "folder" as const, directory: deployment.root.directoryRecordId as Hex };
+    const made = planned(
+      await planCreateFolder(efs, wa, { folder: root, name: `cnc-${Date.now()}`, lens: [A] }),
+    );
+    expect((await wa.runSequence(made.parts)).state).toBe("COMPLETE");
+    const dir = { kind: "folder" as const, directory: made.review.created.directory };
+    await run(wa, planCreateFile(efs, wa, { folder: dir, name: "c.txt", content: text("c\n") }));
+    const rm = await run(
+      wa,
+      planRemoveEntries(efs, wa, { entries: [{ folder: dir, name: "c.txt" }] }),
+    );
+    expect(rm.review.cascade ?? null).toBeNull();
+    noRelease(rm.parts as never);
+    // A home: its last file removed, and its last tag taken back: nothing to cascade either.
+    const home = { kind: "home" as const, address: ann.address };
+    await run(wa, planCreateFile(efs, wa, { folder: home, name: "cnh.txt", content: text("h\n") }));
+    const rh = await run(
+      wa,
+      planRemoveEntries(efs, wa, { entries: [{ folder: home, name: "cnh.txt" }] }),
+    );
+    expect(rh.review.cascade ?? null).toBeNull();
+    noRelease(rh.parts as never);
+    const tagged = { kind: "address" as const, address: ben.address };
+    await run(wa, planTag(efs, wa, { topic: home, targets: [tagged] }));
+    const ut = await run(wa, planUntag(efs, wa, { topic: home, targets: [tagged] }));
+    expect(ut.review.cascade ?? null).toBeNull();
+    noRelease(ut.parts as never);
   });
 
   it("an unknown count stops the cascade (an endpoint that says a count is not complete): nothing released", async () => {

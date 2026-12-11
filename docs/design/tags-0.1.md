@@ -831,10 +831,24 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
    The same holds for remove-mine's marks inside X: a child's mark goes only in the publication that removes
    everything of the author's inside that child, else it waits (`PLAN_AGAIN`).
 
+   **Open: the split-save window.** Rule 1 lets a save's walk take parts of its own before the data's part (§7.2 step
+   6). The data part relies on those marks but does not write them, and a mark written by part 1 has no snapshot at
+   plan time (its admission is known only once it lands), so no guard names it: the same gap as the race below. A
+   repair (or any cascade) by the same author from another device, between the parts, sees empty walk-marked folders
+   and releases them; the data part then lands, COMPLETE, in a folder that does not show. Measured by
+   `test/integration/cascade.test.ts` ("the split-save window", an `it.fails` until it is closed). Riding the data
+   with the deepest mark does not close it: the marks above it still land first, and the cascade starts from the
+   deepest mark it finds. What would: the sequence guards, at each part's send, the heads earlier parts of the same
+   sequence wrote and this part relies on, from a read taken just before the send (expected: the revision each
+   earlier part wrote); a head moved since is refused, named, and the save is planned again (it walks again). That
+   narrows the window to one send's, as for the cascade. Not built: a sequence change, for the SDK dev.
+
 - **The cascade** (§7.5) rides in the publication of every planner that makes one of the author's statements at a
   shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of
   `planMoveEntries`, `planUntag` and `planDeny` over a yes (a tag is data inside: `TAGS_ARE_DATA_INSIDE`), and Unpin
-  (`planFolderMark` "unmark" that releases, from the parent). From each such place X, up: stop at the root, or when
+  (`planFolderMark` "unmark" that releases, from the parent). Only at a shared path: a home or a created folder is
+  no place in a chain of marks, so a removal or an untag there plans no cascade and no release (the contract's twin
+  returns none; tested). From each such place X, up: stop at the root, or when
   the author has data at X counting this publication's own actions; release the author's mark (parent(X), X) when it is a yes of number
   exactly 0 whose target is X; stop at anything else (`PINNED`, `OTHER_NUMBER`, `HIDDEN`, `RELEASED`,
   `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`). A count that is not PRESENT and
