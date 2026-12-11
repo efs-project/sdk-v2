@@ -16,7 +16,7 @@
 // the entry goes as its own request beside or before the calls: it still catches an endpoint that does not hold the pin
 // at all, not a balancer or a mapping landing mid-read (LIMITATIONS.md, "The pin guard").
 import { type AbortSignalLike, type Reason, reason, throwIfAborted } from "../core/errors.js";
-import { type Address, type Hex, lower } from "../core/hex.js";
+import { type Address, type Hex, isWord, lower, quantityOf } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import type { BasisPolicy, Session, Step } from "./pool.js";
 import { DEFAULT_MAX_BATCH, type RpcOutcome, type RpcRequest } from "./rpc.js";
@@ -34,14 +34,19 @@ const asStep = <T>(out: RpcOutcome, map: (result: unknown) => T | null, what: st
     ? { ok: false, retryElsewhere: true, reason: reason("RPC_ERROR", "transient", `bad ${what}`) }
     : { ok: true, value: v };
 };
+/** A block's number and hash from a reply, or null when either is not well formed (never a throw). */
+const blockId = (r: unknown): { number: bigint; hash: Hex } | null => {
+  const b = r as { number?: unknown; hash?: unknown } | null;
+  if (!b || typeof b !== "object") return null;
+  const number = quantityOf(b.number);
+  return number === undefined || !isWord(b.hash) ? null : { number, hash: lower(b.hash) };
+};
+/** A block from a reply, or null when its number, hash or timestamp (absent: 0) is not well formed (never a throw). */
 const block = (r: unknown): Block | null => {
-  const b = r as { number?: string; hash?: string; timestamp?: string } | null;
-  if (!b || typeof b.hash !== "string" || typeof b.number !== "string") return null;
-  return {
-    number: BigInt(b.number),
-    hash: b.hash.toLowerCase() as Hex,
-    timestamp: BigInt(b.timestamp ?? "0x0"),
-  };
+  const id = blockId(r);
+  const t = (r as { timestamp?: unknown } | null)?.timestamp;
+  const timestamp = t === undefined ? 0n : quantityOf(t);
+  return id && timestamp !== undefined ? { ...id, timestamp } : null;
 };
 
 export async function getBlock(s: Session, at: BasisPolicy | bigint): Promise<Step<Block>> {
@@ -99,7 +104,8 @@ function verdict(
   if (!out.ok) return { absent: false, reason: out.reason };
   if (out.result === null || out.result === undefined)
     return { absent: true, reason: notHeld(pin.blockHash, "eth_getBlockByHash answered null") };
-  const b = block(out.result);
+  // Only the block's identity: a field the guard does not judge (its timestamp) is its reader's to check.
+  const b = blockId(out.result);
   if (!b)
     return {
       absent: false,

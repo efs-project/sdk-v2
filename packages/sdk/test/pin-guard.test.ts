@@ -169,6 +169,41 @@ describe("the pin guard: every pinned batch carries eth_getBlockByHash(pin) in t
     expect(r3.ok).toBe(true);
   });
 
+  it("a malformed block in the guard's answer is refused, never a throw; a field it does not judge is not its to refuse", async () => {
+    const withBlock = (
+      edit: (b: Record<string, unknown>) => Record<string, unknown>,
+    ): FetchLike => {
+      const node = honest();
+      return async (url, init) => {
+        const res = await node.fetch(url, init);
+        const sent = JSON.parse(init.body ?? "null") as Req | Req[];
+        if (!Array.isArray(sent)) return res; // the chain check
+        const got = JSON.parse(await res.text()) as { id: number; result?: unknown }[];
+        for (const o of got)
+          if (sent.find((r) => r.id === o.id)?.method === "eth_getBlockByHash")
+            o.result = edit(o.result as Record<string, unknown>);
+        const text = JSON.stringify(got);
+        return { ...res, text: async () => text };
+      };
+    };
+    for (const bad of [
+      { number: "0x" },
+      { number: "" },
+      { number: "1e3" },
+      { hash: "0x12" },
+      { hash: 7 },
+    ]) {
+      const r = await onEndpoint(poolOf(withBlock((b) => ({ ...b, ...bad }))), read(HEAD.hash));
+      expect(!r.ok && r.reason.code, JSON.stringify(bad)).toBe("PIN_NOT_HELD");
+    }
+    // The timestamp is the block's reader's to check (planPublication signs from it): the guard answers the batch.
+    const r = await onEndpoint(
+      poolOf(withBlock((b) => ({ ...b, timestamp: "0x" }))),
+      read(HEAD.hash),
+    );
+    expect(r.ok).toBe(true);
+  });
+
   it("a guard entry the node refuses: the whole batch is refused with its reason, never answered", async () => {
     const node = honest();
     const refusing: FetchLike = async (url, init) => {

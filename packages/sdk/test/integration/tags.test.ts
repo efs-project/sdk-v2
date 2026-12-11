@@ -636,11 +636,22 @@ describe("tags: the review's cases (fixture)", () => {
       });
       if (!big.length) return fetch(url, init as RequestInit) as never;
       refusals += big.length;
-      const out = reqs.map((r) => ({
-        jsonrpc: "2.0",
-        id: r.id,
-        error: { code: -32000, message: "out of gas" },
-      }));
+      // The node refuses each too-big call on its own; the batch's other entries (the pin guard's
+      // eth_getBlockByHash, smaller calls) it answers as ever.
+      const rest = reqs.filter((r) => !big.includes(r));
+      const answered = rest.length
+        ? ((await (
+            await fetch(url, { ...(init as RequestInit), body: JSON.stringify(rest) })
+          ).json()) as { id: number }[])
+        : [];
+      const out = reqs.map(
+        (r) =>
+          answered.find((x) => x.id === r.id) ?? {
+            jsonrpc: "2.0",
+            id: r.id,
+            error: { code: -32000, message: "out of gas" },
+          },
+      );
       const text = JSON.stringify(Array.isArray(sent) ? out : out[0]);
       return { ok: true, status: 200, headers: new Headers(), text: async () => text } as never;
     };
