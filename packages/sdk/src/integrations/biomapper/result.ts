@@ -5,6 +5,7 @@
 //
 // The winner is the choice with the most votes; a tie goes to the earliest of the tied choices (the curator's order),
 // and with no votes at all the first choice shows. `decidedBy` says which, so a page can say "tied" or "no votes yet".
+// The poll's effect is its winner's target: a winner with no target (a text-only choice) has none.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { type CallRequest, callsAt } from "../../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../../chain/pool.js";
@@ -17,7 +18,7 @@ import { eligibilityAbi, gatedPollAbi } from "./abi.js";
 import { biomappingCall, uintOf } from "./check.js";
 import { basisAt, type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
-import { generationOfScope } from "./poll.js";
+import { generationOfScope, type PollChoice } from "./poll.js";
 
 /** @internal A poll's key fields as the counter takes them. */
 export const pollTuple = (
@@ -57,10 +58,15 @@ export type PollResult =
       /** Votes per choice, in the poll's order. */
       counts: readonly bigint[];
       total: bigint;
+      /**
+       * The winning choice. Its `target` is the poll's effect: a consumer acts only when it is there. A winner with no
+       * target (a text-only choice) has no effect, so what the poll decides shows as it would with no poll.
+       */
       winner: {
         index: number;
         label: string;
-        target: Hex;
+        /** The winning choice's revision, when it names one. */
+        target?: Hex;
         /** votes: the most votes; tie: the earliest of the tied; no-votes: nobody has voted, the first choice. */
         decidedBy: "votes" | "tie" | "no-votes";
       };
@@ -254,7 +260,7 @@ export async function pollResult(
   const v = r.value;
   const mine = v.mine;
   const w = winnerOf(v.counts);
-  const wc = poll.poll.choices[w.index] as { label: string; target: Hex };
+  const wc = poll.poll.choices[w.index] as PollChoice;
   return {
     kind,
     status: "PRESENT",
@@ -263,7 +269,12 @@ export async function pollResult(
     countChain: countChainOf(side.chainId),
     counts: v.counts,
     total: v.total,
-    winner: { index: w.index, label: wc.label, target: wc.target, decidedBy: w.decidedBy },
+    winner: {
+      index: w.index,
+      label: wc.label,
+      ...(wc.target !== undefined ? { target: wc.target } : {}),
+      decidedBy: w.decidedBy,
+    },
     ...(voter && mine
       ? {
           voter: {
