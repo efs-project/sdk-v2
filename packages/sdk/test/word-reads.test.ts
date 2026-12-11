@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import type { FetchLike } from "../src/chain/rpc.ts";
 import { createEfs } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
+import { FOLD_RULE } from "../src/names/fold.ts";
 import { checkWord } from "../src/names/word.ts";
 import {
   authorCount,
@@ -35,7 +36,13 @@ const fetch: FetchLike = async () => {
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch });
 const THING = `0x${"ab".repeat(32)}` as const;
 
-const REFUSED = ["a\u202eb", "a\u200db", "a\u00a0b", "a\\b"];
+// Under the ruled fold (its data vendored) a joiner is removed and a no-break space is white space (`ab`, `a_b`: words),
+// so its refused words are a bidi override and an invisible (refused by the fold), a control and a backslash (by the
+// grammar: codes 3).
+const RULED = (FOLD_RULE as string) === "efs/fold/1";
+const REFUSED = RULED
+  ? ["a\u202eb", "a\u2060b", "a\u0007b", "a\\b"]
+  : ["a\u202eb", "a\u200db", "a\u00a0b", "a\\b"];
 
 /** Every read by words, called with `words` (a sync throw and a rejection both count). */
 const READS: Record<string, (words: string[]) => unknown> = {
@@ -65,7 +72,7 @@ describe("reads by words refuse a word the chain refuses, before any request", (
     expect(REFUSED.map((w) => checkWord(w))).toMatchObject([
       { ok: false, code: 7 },
       { ok: false, code: 7 },
-      { ok: false, code: 7 },
+      { ok: false, code: RULED ? 3 : 7 },
       { ok: false, code: 3 },
     ]);
   });

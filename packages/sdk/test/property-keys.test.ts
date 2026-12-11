@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { encodeAbiParameters, keccak256, toHex } from "viem";
 import { describe, expect, it } from "vitest";
 import type { Hex } from "../src/core/hex.ts";
-import { FOLD_RULE } from "../src/names/fold.ts";
+import { FOLD_RULE, loadWordFold } from "../src/names/fold.ts";
 import {
   COMMUNITY_KEY,
   LENS_LIST_KEY,
@@ -127,9 +127,11 @@ describe("the named lane: the authoring profile", () => {
 
   // A full-width colon (U+FF1A) folds to ':' under NFKC_Casefold; it must not become a separator. Only the pinned
   // tables fold it (today it is refused earlier, as any non-ASCII byte is), so this runs once they are vendored.
+  // fold-flipped.test.ts runs it now, with the release's fold data injected.
   it.skipIf(!RULED_FOLD)(
     "separator injection: a segment whose fold holds ':' is refused (needs the vendored fold tables)",
-    () => {
+    async () => {
+      await loadWordFold();
       expect(namedKeyForm("a：b")).toMatchObject({
         ok: false,
         code: "SEPARATOR_IN_SEGMENT",

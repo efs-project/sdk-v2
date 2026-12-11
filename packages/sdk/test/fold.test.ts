@@ -12,6 +12,8 @@ import { FOLD_RULE, foldWord } from "../src/names/fold.ts";
 import { parseLink } from "../src/names/links.ts";
 import { checkWord, pathId } from "../src/tags/topics.ts";
 
+/** The interim fold's own cases (non-ASCII as typed, its name) run while it is the fold; ASCII cases run always. */
+const INTERIM = FOLD_RULE === "efs-sdk/fold/interim-ascii-1";
 const fold = (w: string) => {
   const f = foldWord(w);
   if (!f.ok) throw new Error(f.rule);
@@ -48,12 +50,13 @@ describe("foldWord (interim, all-ASCII words only)", () => {
     ["Ｔesla", "Ｔesla"],
     ["My École", "My École"],
   ];
-  it.each(vectors)("%j folds to %j", (typed, word) => {
+  const ascii = vectors.filter(([typed]) => [...typed].every((c) => c.charCodeAt(0) < 0x80));
+  it.each(INTERIM ? vectors : ascii)("%j folds to %j", (typed, word) => {
     expect(fold(typed)).toBe(word);
   });
 
   it("folding twice is folding once", () => {
-    for (const [typed] of vectors) expect(fold(fold(typed))).toBe(fold(typed));
+    for (const [typed] of INTERIM ? vectors : ascii) expect(fold(fold(typed))).toBe(fold(typed));
   });
 
   it("a folded all-ASCII word passes the chain's grammar; only spaces folds to empty, which it refuses", () => {
@@ -62,18 +65,21 @@ describe("foldWord (interim, all-ASCII words only)", () => {
     expect(checkWord(fold("   "))).toMatchObject({ ok: false, code: 1 });
   });
 
-  it("mixed words stay as today: an ASCII capital is still refused, and other capitals pass as typed", () => {
-    expect(checkWord(fold("Straße"))).toMatchObject({ ok: false, code: 3 });
-    expect(checkWord(fold("My École"))).toMatchObject({ ok: false, code: 3 });
-    // É is not ASCII: the grammar admits it today, as typed (a word a ruling may fold differently: Q53).
-    expect(checkWord(fold("École")).ok).toBe(true);
-  });
+  it.skipIf(!INTERIM)(
+    "mixed words stay as today: an ASCII capital is still refused, and other capitals pass as typed",
+    () => {
+      expect(checkWord(fold("Straße"))).toMatchObject({ ok: false, code: 3 });
+      expect(checkWord(fold("My École"))).toMatchObject({ ok: false, code: 3 });
+      // É is not ASCII: the grammar admits it today, as typed (a word a ruling may fold differently: Q53).
+      expect(checkWord(fold("École")).ok).toBe(true);
+    },
+  );
 
   it("`a b` and `a_b` are one topic", () => {
     expect(pathId(T, [fold("Cars"), fold("a b")])).toBe(pathId(T, ["cars", "a_b"]));
   });
 
-  it("is named, so an app can say which fold it applied", () => {
+  it.skipIf(!INTERIM)("is named, so an app can say which fold it applied", () => {
     expect(FOLD_RULE).toBe("efs-sdk/fold/interim-ascii-1");
   });
 });
