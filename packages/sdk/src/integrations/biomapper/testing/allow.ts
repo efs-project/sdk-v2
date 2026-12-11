@@ -147,9 +147,11 @@ export type TestAllowSendResult =
       gasUsed: bigint;
     }
   | { kind: "biomapper.testAllowSend"; status: "REVERTED"; txHash: Hex; blockNumber: bigint }
+  /** Sent, and no mined receipt in the wait, or an abort or a throwing read after the hash: check again with it. */
   | { kind: "biomapper.testAllowSend"; status: "SUBMITTED"; txHash: Hex }
   | { kind: "biomapper.testAllowSend"; status: "NOT_SENT"; reason: Reason }
-  | { kind: "biomapper.testAllowSend"; status: "AMBIGUOUS"; reason: Reason };
+  /** The wallet may have sent it, or a mined receipt came without a valid status (`txHash`: whenever answered). */
+  | { kind: "biomapper.testAllowSend"; status: "AMBIGUOUS"; reason: Reason; txHash?: Hex };
 
 export interface TestAllowOpts extends CallOpts {
   /** The most tip per gas offered (default TIP_CEILING). */
@@ -333,7 +335,8 @@ export async function planTestAllow(
 /**
  * Send a planned allow through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt on the
  * plan's chain: the client's own, or `count`'s. Checks the wallet's chain and account first: on another, NOT_SENT
- * WALLET_MISMATCH, nothing asked. Never retried.
+ * WALLET_MISMATCH, nothing asked. Never retried. The signal never reaches the wallet. Once the wallet has answered a
+ * hash, every result carries it: an abort or a read that throws ends the wait at once, SUBMITTED with the hash.
  */
 export async function sendTestAllow(
   efs: Efs,

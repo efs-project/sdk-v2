@@ -13,7 +13,7 @@ import {
 import { type Eip1193Like, type RpcOutcome, throttled } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
-import { type Address, type Hex, lower, quantityOf } from "../core/hex.js";
+import { type Address, type Hex, isWord, lower, quantityOf } from "../core/hex.js";
 import { errorAbi } from "../generated/abis.js";
 import { ERROR_CATALOG } from "../generated/errors.js";
 import { planGasLimit } from "./gaslimit.js";
@@ -24,9 +24,11 @@ import {
   type Journal,
   journalScope,
   lockKey,
+  type ReceiptSeen,
   storedNotices,
 } from "./journal.js";
 import { actionsHash, checkPlan } from "./plan.js";
+import { noteReceipt, readReceiptsAt } from "./receipt.js";
 import { scheduleCheck } from "./schedule.js";
 import { txGasCapOf } from "./split.js";
 import { ACTION, type Plan, type SendResult } from "./types.js";
@@ -65,6 +67,15 @@ export interface SendOpts extends CallOpts {
    * whose document states a fixed base fee (elsewhere the wallet picks its own fees).
    */
   tipCeiling?: bigint;
+  /**
+   * Send even though an earlier attempt of this journal holds this plan's ledger nonce, when that attempt is the one
+   * named here (its planId) and has no transaction hash: the wallet was asked and never answered (a hidden prompt, a
+   * reload mid-prompt), so the SDK can't read whether it went out. The person's choice, after "reject the earlier
+   * request in your wallet" (NONCE_IN_FLIGHT, `nonceHolder.unanswered`). Never passes a holder with a hash (still on
+   * its way, or one whose receipt could not be read). The new attempt records it (`passedHold`). A 32-byte hex word,
+   * else MISUSE. runSequence, resume and the batch pass it to every send.
+   */
+  passHold?: Hex;
 }
 
 /**
@@ -74,8 +85,13 @@ export interface SendOpts extends CallOpts {
  */
 export const TIP_CEILING = 100_000_000_000n;
 
-/** @internal Throws MISUSE when SendOpts.tipCeiling is set and is not a positive bigint. */
+/** @internal Throws MISUSE when SendOpts.tipCeiling is not a positive bigint, or passHold is not a plan id. */
 export function checkSendOpts(o: SendOpts): void {
+  if (o.passHold !== undefined && !isWord(o.passHold))
+    throw new EfsFault(
+      "MISUSE",
+      `passHold is a plan id (a 32-byte hex word); got ${String(o.passHold)}`,
+    );
   const c = o.tipCeiling as unknown;
   if (c !== undefined && (typeof c !== "bigint" || c <= 0n))
     throw new EfsFault(
@@ -852,6 +868,175 @@ export const twinReason = (twin: {
   },
 });
 
+/** @internal An attempt of this journal that may still take a plan's ledger nonce (nonceInFlight). */
+export interface NonceCandidate {
+  record: AttemptRecord;
+  sequenceId?: Hex;
+}
+
+/** @internal What holds a plan back under the nonce rule: the attempt, and whether it is "pending" or "unchecked". */
+export interface NonceHold extends NonceCandidate {
+  why: "pending" | "unchecked";
+  /** Unchecked because it has no transaction hash: the wallet was asked and never answered (passable by name). */
+  unanswered?: true;
+  detail?: string;
+}
+
+/**
+ * @internal Every attempt of this journal that is on its way (SUBMISSION_POSSIBLE or SUBMITTED) with the ledger nonce
+ * `plan` would use: the same lock key (chain, realm, ledger, account), the same principal and nonce, another plan id;
+ * each with its save when the journal knows it. A part is planned just before it is sent, with the principal's nonce at
+ * the latest block, so a second save started while the first one's transaction waits to be mined takes that
+ * transaction's nonce: at most one of the two can be admitted, and the other reverts with its fee spent (PM ruling
+ * 2026-12-11). Journal facts only: whether one still holds the nonce is decided by its receipt, read at the send
+ * (nonceHold). A COMMITTED attempt has spent its nonce, so a plan of the same nonce is the ledger's to refuse (STALE).
+ * Another journal's attempts (another app or device, a memoryJournal per tab) are not seen.
+ */
+export async function nonceInFlight(
+  journal: Journal,
+  lock: string,
+  plan: Plan,
+): Promise<NonceCandidate[]> {
+  const principal = lower(plan.principal);
+  const records = (await journal.unresolved(lock)).filter(
+    (r) =>
+      r.planId !== plan.id &&
+      (r.stage === "SUBMISSION_POSSIBLE" || r.stage === "SUBMITTED") &&
+      r.plan.nonce === plan.nonce &&
+      typeof r.plan.principal === "string" &&
+      lower(r.plan.principal) === principal,
+  );
+  if (records.length === 0) return [];
+  const open = await journal.openSequences(lock);
+  return records.map((record) => {
+    const seq = open.find((q) => q.parts.some((p) => p.planId === record.planId));
+    return { record, ...(seq ? { sequenceId: seq.sequenceId } : {}) };
+  });
+}
+
+/**
+ * @internal The nonce rule's decision, from what was read at the send. A candidate whose deadline is behind the chain's
+ * latest block (`headTimestamp`, its timestamp) holds nothing: the ledger refuses it in any later block, mined or
+ * not. Otherwise a candidate holds the plan while it can still take the nonce: no receipt yet ("pending"), a receipt
+ * that could not be read ("unchecked"), or no transaction hash to read one by ("unchecked", `unanswered`: the wallet
+ * was asked and never answered). A receipt of either status ends its hold: "success" moved the nonce (the plan is
+ * then the ledger's to refuse), "reverted" left it unspent, and that transaction is dead short of a reorg. An
+ * unanswered holder is passed only when `passHold` names it (`passed`); nothing else is ever passed. A pending holder
+ * is named before an unchecked one. No head read: no deadline is applied (fail closed). A zero deadline never expires:
+ * the ledger's direct path reads 0 as no deadline.
+ */
+export function nonceHoldOf(
+  read: readonly {
+    candidate: NonceCandidate;
+    seen: ReceiptSeen | { unread: string } | { noHash: true };
+  }[],
+  at: { headTimestamp?: bigint; passHold?: Hex } = {},
+): { hold?: NonceHold; passed?: Hex } {
+  const live = read.filter(
+    (x) =>
+      at.headTimestamp === undefined ||
+      typeof x.candidate.record.plan.deadline !== "bigint" ||
+      x.candidate.record.plan.deadline === 0n || // the ledger reads 0 as no deadline (LedgerIngress)
+      x.candidate.record.plan.deadline >= at.headTimestamp,
+  );
+  const pending = live.find((x) => "status" in x.seen && x.seen.status === "none");
+  if (pending) return { hold: { ...pending.candidate, why: "pending" } };
+  const unread = live.find((x) => "unread" in x.seen);
+  if (unread)
+    return {
+      hold: {
+        ...unread.candidate,
+        why: "unchecked",
+        detail: (unread.seen as { unread: string }).unread,
+      },
+    };
+  const named = at.passHold?.toLowerCase();
+  const unanswered = live.filter((x) => "noHash" in x.seen);
+  const held = unanswered.find((x) => x.candidate.record.planId.toLowerCase() !== named);
+  if (held)
+    return {
+      hold: {
+        ...held.candidate,
+        why: "unchecked",
+        unanswered: true,
+        detail: "the wallet was asked and never answered (no transaction hash is journaled for it)",
+      },
+    };
+  const passed = unanswered[0]?.candidate.record.planId;
+  return passed ? { passed } : {};
+}
+
+/**
+ * @internal The nonce rule at the send (under the account's lock), for one plan or every part of a batch: each plan's
+ * candidates (nonceInFlight), then one batched read for all of them, when there are any (no read otherwise): every
+ * hashed candidate's receipt and the latest block (the chain's clock, for the deadlines). Each receipt is kept on its
+ * attempt as a report (noteReceipt). Then the decision per plan (nonceHoldOf), in the plans' order.
+ */
+export async function nonceHolds(
+  efs: Efs,
+  journal: Journal,
+  lock: string,
+  plans: readonly Plan[],
+  o: SendOpts = {},
+): Promise<{ hold?: NonceHold; passed?: Hex }[]> {
+  const each = await Promise.all(plans.map((p) => nonceInFlight(journal, lock, p)));
+  if (each.every((c) => c.length === 0)) return plans.map(() => ({}));
+  const hashes = [
+    ...new Set(
+      each.flatMap((cs) =>
+        cs.flatMap((c) => (isWord(c.record.txHash) ? [lower(c.record.txHash)] : [])),
+      ),
+    ),
+  ];
+  const got = await readReceiptsAt(efs, hashes, o);
+  if (got.ok)
+    for (const [k, h] of hashes.entries()) {
+      const c = each.flat().find((x) => isWord(x.record.txHash) && lower(x.record.txHash) === h);
+      if (c)
+        await bestEffort(
+          noteReceipt(journal, c.record.planId, h, got.value.receipts[k] as ReceiptSeen),
+        );
+    }
+  const unread = got.ok
+    ? ""
+    : `its receipt could not be read (${got.reason.detail ?? got.reason.code})`;
+  return each.map((candidates) =>
+    nonceHoldOf(
+      candidates.map((candidate) => {
+        if (!isWord(candidate.record.txHash)) return { candidate, seen: { noHash: true as const } };
+        if (!got.ok) return { candidate, seen: { unread } };
+        const k = hashes.indexOf(lower(candidate.record.txHash));
+        return { candidate, seen: got.value.receipts[k] as ReceiptSeen };
+      }),
+      {
+        ...(got.ok ? { headTimestamp: got.value.headTimestamp } : {}),
+        ...(o.passHold ? { passHold: o.passHold } : {}),
+      },
+    ),
+  );
+}
+
+/** @internal NOT_SENT's reason when the nonce rule holds a plan (nonceHolds). */
+export const nonceReason = (held: NonceHold): Reason => ({
+  ...reason(
+    "NONCE_IN_FLIGHT",
+    held.unanswered ? "after-review" : "transient",
+    held.why === "pending"
+      ? `an earlier save from this account is still on its way with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}, no receipt yet): only one of the two could land, so this call sent nothing; send again once it is mined`
+      : held.unanswered
+        ? `an earlier save from this account with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}) could not be checked: the wallet was asked and never answered, so it may still send it. Reject that request in your wallet first; then send again, naming it (passHold: ${held.record.planId}) to send anyway. This call sent nothing`
+        : `an earlier save from this account with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}) could not be checked: ${held.detail ?? "no receipt read"}; this call sent nothing`,
+  ),
+  nonceHolder: {
+    planId: held.record.planId,
+    stage: held.record.stage as "SUBMISSION_POSSIBLE" | "SUBMITTED",
+    ...(held.sequenceId ? { sequenceId: held.sequenceId } : {}),
+    nonce: held.record.plan.nonce,
+    why: held.why,
+    ...(held.unanswered ? { unanswered: true as const } : {}),
+  },
+});
+
 export async function sendPlan(
   efs: Efs,
   journal: Journal,
@@ -908,6 +1093,16 @@ export async function sendPlan(
       const twin = await inFlightTwin(journal, lock, plan, contentTypesOf(efs.deployment));
       if (twin)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: twinReason(twin) };
+      // Another publication of this account still unmined with this plan's ledger nonce: only one could land.
+      const [nonce] = await nonceHolds(efs, journal, lock, [plan], o);
+      if (nonce?.hold)
+        return {
+          kind: "efs.send",
+          status: "NOT_SENT",
+          planId: plan.id,
+          reason: nonceReason(nonce.hold),
+        };
+      const passedHold = nonce?.passed;
       // The document's fee schedule must be the chain's: the gas limit is set by it.
       const fee = await scheduleCheck(efs, o);
       if (!fee.ok)
@@ -956,10 +1151,18 @@ export async function sendPlan(
       // to estimate through its own RPC, which has neither the failover nor the cap handling (PM 2026-12-05).
       if (gas === undefined && "unknown" in est)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: noEstimate(est) };
-      let record: AttemptRecord =
-        resending && prior
-          ? stamp(prior, "SUBMISSION_POSSIBLE", "sent again after a funds refusal")
-          : { schema: "efs-sdk-attempt/1", planId: plan.id, plan, stage: "PLANNED", history: [] };
+      let record: AttemptRecord = {
+        ...(resending && prior
+          ? stamp(withoutReceipt(prior), "SUBMISSION_POSSIBLE", "sent again after a funds refusal")
+          : {
+              schema: "efs-sdk-attempt/1",
+              planId: plan.id,
+              plan,
+              stage: "PLANNED",
+              history: [],
+            }),
+        ...(passedHold ? { passedHold: { planId: passedHold, at: Date.now() } } : {}),
+      };
 
       if (authorizer.kind === "eip1193") {
         const p = authorizer.provider;
@@ -1175,6 +1378,13 @@ export async function sendPlan(
   }
   return got === "BUSY" ? { kind: "efs.send", status: "BUSY", planId: plan.id } : got;
 }
+
+/** A record sent again is a new attempt: the receipt read for the earlier one is not its own. */
+const withoutReceipt = (r: AttemptRecord): AttemptRecord => {
+  const { receipt: _old, ...rest } = r;
+  void _old;
+  return rest;
+};
 
 const journalDown = (e: EfsFault): Reason => reason("JOURNAL_UNAVAILABLE", "transient", e.message);
 

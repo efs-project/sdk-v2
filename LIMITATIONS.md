@@ -45,6 +45,12 @@ depend on anything in this repository yet.
   (ALREADY_ATTEMPTED). A content part (only files-bytes/1 and files-span/1 PUBLISHes) goes once that attempt is
   COMMITTED; any other publish-only part (a text/1 record) waits until it is final. Reuse is parked until after the
   MVP: it waits on a design note settling occurrences (what reads an author's own occurrence).
+- **A second save's ledger nonce is checked against one journal only** (PM ruling 2026-12-11). A save started while
+  another save's transaction from the same account waits to be mined (no receipt when read at the send) is held before
+  the wallet (NOT_SENT NONCE_IN_FLIGHT, `nonceHolder`), but only when the earlier attempt is in the same journal (api-0.1, "A second save
+  while the first one's transaction is unmined"). Two journals (another origin or app, another device, a separate
+  `fileJournal` directory, a `memoryJournal` per tab) still both reach the wallet: one reverts on chain with its fee
+  spent and resume completes it once finality proves it EXPIRED. Tabs of one origin share the IndexedDB journal.
 - **Chunk reuse.** For the same reason, an edit re-publishes every chunk of its content, including chunks already on
   chain. Each repeat adds one occurrence, an admission row and postings, and costs about 297k gas per 8,192-byte chunk
   on prague (measured; the model says publishExisting + perByte × 8,192 = 273,391); the bytes, the record ids and
