@@ -559,7 +559,8 @@ export function createWordFold(t: FoldTables): WordFold {
   }
 
   const foldWord: FoldStep = (typed) => {
-    const first = whiteSpaceStep(codePoints(typed));
+    const cps = codePoints(typed);
+    const first = whiteSpaceStep(cps);
     const inFlag = flagTags(first);
     const mapped: number[] = [];
     for (let i = 0; i < first.length; i++) {
@@ -570,7 +571,19 @@ export function createWordFold(t: FoldTables): WordFold {
       }
       const n = find(t.neverActions, c); // step 3: dropped, or refused, as the data says (NEVER GROUPS)
       if (n?.remove) continue;
-      if (n !== undefined && t.nfkcCasefold.has(c)) return { ok: false, rule: n.rule };
+      if (n !== undefined && t.nfkcCasefold.has(c)) {
+        // The character, where it stands in what was typed: the white-space step keeps every character of `never`
+        // in order (none is white space), so it is the same occurrence of c there.
+        let k = 0;
+        for (let p = 0; p < i; p++) if (first[p] === c) k++;
+        let index = -1;
+        for (let p = 0; p < cps.length; p++)
+          if (cps[p] === c && k-- === 0) {
+            index = p;
+            break;
+          }
+        return { ok: false, rule: n.rule, index, codePoint: c };
+      }
       if (c === ZWJ || c === ZWNJ || t.emojiKept.has(c)) mapped.push(c);
       else {
         const m = t.nfkcCasefold.get(c);

@@ -33,7 +33,7 @@ import {
   ledgerViewsAbi,
 } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, scopeKey } from "../protocol/keys.js";
@@ -43,6 +43,7 @@ import { pinOf } from "./paging.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import { topicPath } from "./read.js";
 import { checkWord, pathIds, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
+import { foldTyped } from "./typed.js";
 
 // Raisable defaults (PM 2026-12-08 limits pass), no upper bound: the walk is cycle-safe and stops at `maxTopics`, so
 // these bound only the reads the caller asks for, and a view that hit one says so (`limited`).
@@ -589,15 +590,7 @@ async function wordsOf(
   const extra: Evidence = { attempts: [], requests: 0 };
   if (Array.isArray(topic)) {
     if (topic.length === 0) throw misuse("a topic is at least one word");
-    const words = (topic as readonly string[]).map((typed, i) => {
-      const f = (o.fold ?? foldWord)(typed);
-      if (!f.ok) throw misuse(`word ${i} does not fold (${f.rule})`);
-      const w = f.word;
-      const c = checkWord(w);
-      if (!c.ok)
-        throw misuse(`word ${i} is not a word the chain admits (code ${c.code}: ${c.rule})`);
-      return w;
-    });
+    const words = (topic as readonly unknown[]).map((typed, i) => foldTyped(typed, i, o.fold).word);
     return { ok: true, words, extra };
   }
   const p = await topicPath(efs, (topic as { id: Hex }).id, o);

@@ -65,9 +65,12 @@ try {
 
   // 2. Tag it into a topic. What people type is folded first (foldWord, the word fold efs/fold/1: NFKC_Casefold and
   //    the white-space step, at the chain's Unicode 18.0.0): it is trimmed, its spaces become underscores, and its
-  //    letters fold to lower case, so "Notes" saves as "notes" and "Straße" as "strasse". Say so ("Saved as notes").
-  //    An all-ASCII word folds at once; for any other word the fold needs its data, its own chunk: await
-  //    loadWordFold() once before calling foldWord yourself (planTag and the reads load it on their own).
+  //    letters fold to lower case, so "Notes" saves as "notes" and "Straße" as "strasse". Every planner folds what was
+  //    typed and says so: the review's place holds the words stored and, when one differs, what was typed
+  //    (`place.typed`). The save also keeps the typed form as the word's `und` label, on the word's own page (its
+  //    review's `typedLabels`), so names show "École" where the chain stores école. An all-ASCII word folds at once;
+  //    for any other word the fold needs its data, its own chunk: await loadWordFold() once before calling foldWord
+  //    yourself, say for an as-you-type line (planTag and the reads load it on their own).
   assert.equal(FOLD_RULE, "efs/fold/1");
   assert.equal(foldWord("Notes").word, "notes");
   await loadWordFold();
@@ -85,13 +88,18 @@ try {
     school.review.newTopics.map((t) => t.words),
     [["école"]],
   );
+  assert.deepEqual([school.review.place.words, school.review.place.typed], [["école"], ["École"]]);
+  assert.deepEqual(
+    school.review.typedLabels.map((l) => [l.word, l.typed, l.write]),
+    [["école", "École", true]],
+  );
   const inSchool = await topicItems(efs, [typed], { lens });
   assert.equal(inSchool.status, "PRESENT");
   assert.deepEqual(
     inSchool.rows.map((r) => r.thing),
     [file.subject],
   );
-  say("tag", `hello.txt filed in /école, typed as "École"`);
+  say("tag", `hello.txt filed in /école, typed as "École" (kept as the word's und label)`);
   const tagged = await save(await planTag(efs, writer, { topic: ["Notes"], targets: [file] }));
   assert.deepEqual(
     tagged.review.newTopics.map((t) => t.words),
@@ -124,15 +132,21 @@ try {
   assert.deepEqual(tags.rows.map((r) => r.topic).sort(), [items.place, inSchool.place].sort());
   say("read", "/notes lists hello.txt, and hello.txt's tags list /notes and /école");
 
-  // 4. Names. A topic's name is a label (per language, lowercased BCP 47) from the Lens, else the word itself; a file
-  //    shown in a topic takes its tagger's own name for it, then its creator's. A failed read is UNKNOWN, never "no
-  //    name".
-  await save(await planLabel(efs, writer, { topic: ["notes"], lang: "en", text: "Notes" }));
+  // 4. Names. A topic's name is a label in the reader's languages (lowercased BCP 47) from the Lens, else the typed
+  //    form (the `und` label), else the word itself (EfsProperties.displayName's order); a file shown in a topic takes
+  //    its tagger's own name for it, then its creator's. A failed read is UNKNOWN, never "no name".
+  const typedName = await topicName(efs, ["école"], { lens, langs: ["fr"] });
+  assert.equal(typedName.status, "PRESENT");
+  assert.deepEqual(
+    typedName.segments.map((s) => [s.name, s.source]),
+    [["École", "typed"]],
+  );
+  await save(await planLabel(efs, writer, { topic: ["notes"], lang: "en", text: "My notes" }));
   const name = await topicName(efs, ["notes"], { lens, langs: ["en"] });
   assert.equal(name.status, "PRESENT");
   assert.deepEqual(
     name.segments.map((s) => [s.name, s.source]),
-    [["Notes", "word"]],
+    [["My notes", "label"]],
   );
   const names = await fileNames(efs, [{ file: file.subject, tagger: writer.principal }], { lens });
   assert.equal(names.status, "PRESENT");
@@ -141,7 +155,10 @@ try {
   const shown = efs.lens.displayOf(writer.principal);
   assert.equal(shown.kind, "address");
   assert.equal(shown.address.toLowerCase(), me.toLowerCase());
-  say("names", `/notes is "Notes"; the file is "hello.txt" by ${shown.address.slice(0, 6)}…`);
+  say(
+    "names",
+    `/école is "École" (typed); /notes is "My notes" (en); the file is "hello.txt" by ${shown.address.slice(0, 6)}…`,
+  );
 
   // 5. A word nobody has used is proven absent: never an error, and never "can't be read".
   assert.equal((await wordPage(efs, "never-used")).status, "ABSENT_PROVEN");

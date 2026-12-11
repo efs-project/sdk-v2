@@ -194,6 +194,8 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
             expect(sw.foldWord(`a${String.fromCodePoint(cp)}b`), `U+${cp.toString(16)}`).toEqual({
               ok: false,
               rule,
+              index: 1,
+              codePoint: cp,
             });
             checked++;
           }

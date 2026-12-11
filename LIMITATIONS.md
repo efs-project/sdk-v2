@@ -47,7 +47,8 @@ depend on anything in this repository yet.
   it so. The helper that puts U+FE0F back for display (after an emoji without Emoji_Presentation; contracts
   emoji-ids.md §2.4; display only, never an id) waits for the next contracts pin's `emojiPresentation` data; until
   then show the `label:und` text, which keeps the form that was typed.
-  The write guard's refusal keeps the interim's rule name, `unstable-until-ruled`.
+  The write guard's refusal is now `not-own-fold` (code `NOT_OWN_FOLD`; it was `unstable-until-ruled` / `UNSTABLE`);
+  with the ruled fold no typed word reaches it.
 - **Plan-time reuse.** A part whose records all exist, or are being published by an attempt in flight, is still sent.
   An identical publish-only part (the same bytes saved again) is held back while its first attempt may still go out
   (ALREADY_ATTEMPTED). A content part (only files-bytes/1 and files-span/1 PUBLISHes) goes once that attempt is

@@ -267,6 +267,15 @@ describe("switched on: every async read and planner loads the data itself", SLOW
           value: { kind: "text", text: "x" },
         } as never),
     ],
+    [
+      "planSetting (a typed path word: folded, PM ruling A)",
+      async (efs) =>
+        (await import("../src/tags/statements.ts")).planSetting(efs, writer, {
+          place: { kind: "path", words: ["École"] },
+          key: "efs/community",
+          value: { kind: "address", address: `0x${"22".repeat(20)}` },
+        } as never),
+    ],
   ];
 
   it.each(cases)("%s", async (_name, call) => {
@@ -381,7 +390,8 @@ describe("switched on: every async read and planner loads the data itself", SLOW
     expect(fold.wordFoldLoaded()).toBe(false);
   });
 
-  // planSetting's place words must already be words the chain admits (checkPlace), so it never needs the data now.
+  // An admitted place word (école) is its own fold cold, so planSetting needs no data for it; a typed one that is not
+  // ("École") loads it (the cases above).
   it("a call whose non-ASCII words the chain's grammar admits as they are loads nothing (the cold fold)", async () => {
     const { fold, efs } = await fresh();
     const { placeCount } = await import("../src/tags/read.ts");
@@ -475,6 +485,15 @@ describe("switched on: a load that fails", SLOW, () => {
           subject: ["notes"],
           key: "Clé",
           value: { kind: "text", text: "x" },
+        } as never),
+    ],
+    [
+      "planSetting",
+      async (efs) =>
+        (await import("../src/tags/statements.ts")).planSetting(efs, writer, {
+          place: { kind: "path", words: ["École"] },
+          key: "efs/community",
+          value: { kind: "address", address: `0x${"22".repeat(20)}` },
         } as never),
     ],
   ];

@@ -71,6 +71,14 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
+import {
+  readTypedLabels,
+  type TypedLabelReview,
+  type TypedLabelSeen,
+  typedLabelActions,
+  typedLabelsOf,
+  typedPartUnits,
+} from "./typedlabels.js";
 
 const word32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const mark = (
@@ -123,10 +131,12 @@ export interface FolderReview {
   kind: "efs.folderReview";
   author: PrincipalId;
   act: "newFolder" | FolderAct;
-  folder: { words: readonly string[]; id: TopicId };
+  /** The folder: its words as stored, and (`typed`) what was typed, one per word, when a word differs. */
+  folder: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
   parent: { words: readonly string[]; id: Hex };
   /** The topics this save registers (each missing prefix, root first). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
+  /** Records the save publishes: the registration, and the typed forms' new text records (typedLabels). */
   records: number;
   /** Every mark statement, in publication order: the walk's (top down), then the folder's own. */
   marks: readonly FolderMarkReview[];
@@ -139,6 +149,11 @@ export interface FolderReview {
    * then rides the save's read-set guard, and a change refuses the publication.
    */
   unguarded: readonly { words: readonly string[]; id: TopicId }[];
+  /**
+   * The typed forms this save keeps (PM ruling B; newFolder and notThis): each word typed other than it is stored,
+   * `write: true` when the save writes it as the word page's `und` label, `false` when yours there is that text.
+   */
+  typedLabels: readonly TypedLabelReview[];
   /**
    * unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). A
    * RELEASE also says `cascade: "not run"`: the walk's marks of the levels above, now perhaps empty, stay.
@@ -267,7 +282,9 @@ async function plan(
     const why = ready ? await foldLoaded(ready) : null;
     if (why) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: why };
   }
-  const { words, ids } = placeOf(t, path, o.fold, adds);
+  const { words, typed, ids } = placeOf(t, path, o.fold, adds);
+  // The typed forms this save keeps (PM ruling B): a word typed other than it is stored gets its und label.
+  const typedLabels = adds && o.keepTyped !== false ? typedLabelsOf(t, words, typed) : [];
   // Level k: the folder of the first k + 1 words in its parent (the root for k = 0).
   const levels = ids.map((id, k) => ({
     parent: k === 0 ? lower(ROOT_PLACE) : lower(ids[k - 1] as Hex),
@@ -296,6 +313,7 @@ async function plan(
     heads: Map<number, Head>;
     snapshots: Map<number, Snapshot>;
     live: (bigint | null)[];
+    typedSeen: TypedLabelSeen;
   };
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
@@ -429,7 +447,10 @@ async function plan(
           return badReply("entryCount (more live entries than entries)");
         live.push(st === "PRESENT" && Number(cov) === 3 ? BigInt(n) : null);
       }
-      return { ok: true, value: { present, heads, snapshots, live } };
+      // The writer's own und label at each typed word's page, at the same block.
+      const typedSeen = await readTypedLabels(s, basis, ctx, me, typedLabels, guard.on);
+      if (!typedSeen.ok) return typedSeen;
+      return { ok: true, value: { present, heads, snapshots, live, typedSeen: typedSeen.value } };
     },
     o,
   );
@@ -591,7 +612,14 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const split = splitPublications([...registration, ...planned], {
+  // The typed forms, after the marks: each its text record (when new) and its bind, in one publication.
+  const kept = typedLabelActions(t, me, typedLabels, seen.typedSeen, {
+    firstGroup: 1,
+    guarded: guard.on,
+  });
+  const typedSet = new Set(kept.actions);
+  const typedByPage = new Map(kept.review.map((x) => [x.page, x]));
+  const split = splitPublications([...registration, ...planned, ...kept.actions], {
     model: gas.model,
     limits: d.limits,
     txGasCap: gas.txGasCap,
@@ -621,26 +649,33 @@ async function plan(
   const folder = levels[X] as (typeof levels)[number];
   const parentWords = words.slice(0, X);
   const parts = split.parts.map((part, k): SequencePartInput => {
-    const stmts = part.actions.filter((a) => !regSet.has(a));
-    const effects: EffectView[] = stmts.length
-      ? stmts.map((a) => ({
-          code: "folders.mark",
-          args: {
-            parent: a.action.subject,
-            child: a.action.role,
-            kind: String(a.action.kind),
-            part: String(k + 1),
-            parts: String(total),
-          },
-          text: `${act === "notThis" ? "Hide" : act === "unhide" ? "Unhide" : act === "unmark" ? "Unmark" : "Show"} /${(levelWords.get(lower(a.action.role)) ?? words).join("/")}`,
-        }))
-      : [
-          {
-            code: "folders.register",
-            args: { folder: folder.child, part: String(k + 1), parts: String(total) },
-            text: `Register /${words.join("/")}`,
-          },
-        ];
+    const stmts = part.actions.filter((a) => !regSet.has(a) && !typedSet.has(a));
+    const typedUnits = typedPartUnits(part.actions, typedSet, typedByPage, k + 1, total);
+    const effects: EffectView[] =
+      stmts.length || typedUnits.effects.length
+        ? [
+            ...stmts.map(
+              (a): EffectView => ({
+                code: "folders.mark",
+                args: {
+                  parent: a.action.subject,
+                  child: a.action.role,
+                  kind: String(a.action.kind),
+                  part: String(k + 1),
+                  parts: String(total),
+                },
+                text: `${act === "notThis" ? "Hide" : act === "unhide" ? "Unhide" : act === "unmark" ? "Unmark" : "Show"} /${(levelWords.get(lower(a.action.role)) ?? words).join("/")}`,
+              }),
+            ),
+            ...typedUnits.effects,
+          ]
+        : [
+            {
+              code: "folders.register",
+              args: { folder: folder.child, part: String(k + 1), parts: String(total) },
+              text: `Register /${words.join("/")}`,
+            },
+          ];
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
@@ -682,10 +717,14 @@ async function plan(
     kind: "efs.folderReview",
     author: me,
     act,
-    folder: { words: folder.words, id: folder.child },
+    folder: {
+      words: folder.words,
+      id: folder.child,
+      ...(typed.some((x, i) => x !== words[i]) ? { typed } : {}),
+    },
     parent: { words: parentWords, id: folder.parent },
     newTopics,
-    records: registration.length,
+    records: registration.length + kept.records,
     marks: statements.map((x) => ({
       parent: { words: words.slice(0, x.k), id: levels[x.k]?.parent as Hex },
       child: { words: levels[x.k]?.words as string[], id: levels[x.k]?.child as TopicId },
@@ -695,6 +734,7 @@ async function plan(
     })),
     hiddenAbove,
     unguarded,
+    typedLabels: kept.review,
     ...(dataInside !== undefined ? { dataInside } : {}),
     ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
     ...(outcome ? { outcome } : {}),

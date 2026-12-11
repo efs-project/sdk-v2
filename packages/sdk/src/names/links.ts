@@ -140,10 +140,13 @@ export interface PlaceLink {
   /** The sender's suggested view (`@`; `?lenses=` and `?lens=` read too): never the reader's own Lens (see SuggestedLens). */
   suggested?: SuggestedLens;
 }
-/** One fold step, supplied by the caller until the fold rule is chosen: a word, or the rule the segment breaks. */
+/**
+ * One fold step (foldWord, or a caller's own): a word, or the rule the segment breaks. A refusal may name the
+ * character that broke it: `index`, its place among the segment's code points, and `codePoint` (foldWord always does).
+ */
 export type FoldStep = (
   segment: string,
-) => { ok: true; word: string } | { ok: false; rule: string };
+) => { ok: true; word: string } | { ok: false; rule: string; index?: number; codePoint?: number };
 export interface ParseLinkOpts {
   /**
    * Fold each topic segment to its word. Default: foldWord (efs/fold/1), so a typed `Cars/Tesla`

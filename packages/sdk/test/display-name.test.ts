@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: MIT
-// The SDK's topicName and labelOf against the chain's display-name vectors (contracts 06c8d97,
-// docs/design/display-name.md: EfsProperties.displayName, the rows test/consumer/DisplayName.t.sol asserts). The SDK's
-// reading order is NOT changed here: each row runs the SDK's own read over a fake chain (the Lens law valuesAt applies:
-// per (subject, label key) the first listed author whose head is a yes, unless an earlier author's "not this" comes
-// first; a taken-back head is no head), then maps its answer onto displayName's (text, source, language, author).
-// Rows where the SDK answers differently are listed in DIFFERS by id and run as known failures (it.fails), so the gate
-// stays honest: a row that starts agreeing fails here until it leaves the list.
-//
-// Mapping: topicName names a topic subject (a word page: the root segment of [word]; a path: its last segment). A
-// segment named by a path-level label, or by a label on the word's page, is source 1 (a label) at its language's index;
-// a segment with no label is source 3 (the word). labelOf names any other subject (a file, a home, the root, any id):
-// PRESENT is source 1, ABSENT_PROVEN source 0 with empty text. The SDK has no source 2 (the typed form, "und") and no
-// maxBytes: it reads "und" only when the caller lists it, and gives the whole text whatever its length.
+// The SDK's names against the chain's display-name vectors (contracts 06c8d97, docs/design/display-name.md:
+// EfsProperties.displayName, the rows test/consumer/DisplayName.t.sol asserts). Each row runs the SDK's own reads over
+// a fake chain (subject → label key → author → head; a taken-back head is no head) and maps the answer onto
+// displayName's (text, source, language, author): topicName's last segment for a topic given as words, and displayName
+// for every row (words, a topic, a home or any id). The `label` rows (d', e1') are labelOf's, the label law's twin.
+// The fake answers spokenAt (every author who has spoken, displayName's read), valuesAt (the Lens winner, labelOf's)
+// and readRecords (what an id is: a word page, a path, a text record, or no record).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Basis, Session, Step } from "../src/chain/pool.ts";
 import { createEfs, type Efs } from "../src/client.ts";
-import type { Address, Hex, PrincipalId } from "../src/core/hex.ts";
-import { labelOf, topicName } from "../src/tags/names.ts";
+import { type Address, type Hex, hexToBytes, type PrincipalId } from "../src/core/hex.ts";
+import { utf8Encode } from "../src/core/platform.ts";
+import { displayName, labelOf, topicName } from "../src/tags/names.ts";
 import type { Stated } from "../src/tags/properties.ts";
 import { ROOT_PLACE } from "../src/tags/subfolders.ts";
-import { homeId, labelKey, pathIds, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
+import {
+  homeId,
+  labelKey,
+  pathBody,
+  pathIds,
+  topicTypesOf,
+  wordPageId,
+} from "../src/tags/topics.ts";
 
 /** The fake chain: subject → label key → author → head. */
 type Head = { yes: Stated["value"] } | "no";
@@ -63,6 +65,39 @@ vi.mock("../src/tags/properties.ts", async (orig) => ({
     }
     return { ok: true, value: { found, blocked } };
   },
+  spokenAt: async (
+    _ctx: unknown,
+    _s: unknown,
+    _b: unknown,
+    principals: readonly PrincipalId[],
+    cells: readonly { subject: Hex; key: Hex }[],
+  ) => ({
+    ok: true,
+    value: cells.map(({ subject, key }) => {
+      const heads = chain.get(subject.toLowerCase())?.get(key.toLowerCase());
+      return principals.flatMap((p) => {
+        const h = heads?.get(p);
+        if (h === undefined) return [];
+        return h === "no"
+          ? [{ author: p, said: "no" }]
+          : [{ author: p, said: "yes", stated: { author: p, target: REC, value: h.yes } }];
+      });
+    }),
+  }),
+}));
+/** The fake ledger's records: id → Type and body (word pages, paths, the text record); any other id has none. */
+const registry = new Map<string, { typeId: Hex; body: Uint8Array }>();
+vi.mock("../src/content/records.ts", async (orig) => ({
+  ...(await orig<typeof import("../src/content/records.ts")>()),
+  readRecords: async (_s: unknown, _d: unknown, _h: unknown, ids: readonly Hex[]) => ({
+    ok: true,
+    value: ids.map((id) => {
+      const r = registry.get(id.toLowerCase());
+      return r
+        ? { id, status: "PRESENT", typeId: r.typeId, length: r.body.length, body: r.body }
+        : { id, status: "ABSENT_PROVEN", typeId: `0x${"00".repeat(32)}`, length: 0 };
+    }),
+  }),
 }));
 
 const deployment = JSON.parse(
@@ -555,51 +590,11 @@ const LABEL_ROWS: Row[] = [
 ];
 
 /**
- * The rows the SDK answers differently (2026-12-11, SDK reading order unchanged). Each runs as it.fails. Why, in
- * groups: the SDK stops at an author's "not this" or non-text value (d, d2, e1, e2, e4, f…, h9…; d': the SDK reports
- * no label, where label() reverts "hidden"); the SDK has no "und" step, on
- * the subject or on the path's last word's page (f…, h7…, h8b, h9…, h10…, h11…, i3, k8, l2, u4); the SDK reads a
- * path's last word's page in every listed language (h4); the SDK needs at least one language (h7c, l1, l2); the SDK
- * has no maxBytes (k…); the SDK gives a word-page label as a label, never as the typed form (h7d, h7e, h10b, h11b).
+ * The rows the SDK answers differently. Empty since typed names (2026-12-11): every row agrees. A row that starts to
+ * differ fails here; one listed here runs as a known failure (it.fails), so a row that starts agreeing fails too until
+ * it leaves the list.
  */
-const DIFFERS = new Set([
-  "d",
-  "d2",
-  "e1",
-  "e2",
-  "e4",
-  "f1",
-  "f2",
-  "f3",
-  "f4",
-  "h4",
-  "h7",
-  "h7b",
-  "h7c",
-  "h7d",
-  "h7e",
-  "h7f",
-  "h8b",
-  "h9",
-  "h9b",
-  "h10b",
-  "h10c",
-  "h11",
-  "h11b",
-  "i3",
-  "k1",
-  "k2",
-  "k3",
-  "k5",
-  "k6",
-  "k7",
-  "k8",
-  "l1",
-  "l1/en-only",
-  "l2",
-  "u4",
-  "d'",
-]);
+const DIFFERS = new Set<string>([]);
 
 function load(state: S[]): void {
   chain.clear();
@@ -623,29 +618,62 @@ function load(state: S[]): void {
   }
 }
 
+/** A TOO_LONG's record by the doc's names: a word page by its subject's name, any text record as "text record". */
+const recordName = (record: Hex): string => {
+  if (record.toLowerCase() === REC.toLowerCase()) return "text record";
+  for (const name of Object.keys(PATHS))
+    if (idOf(name).toLowerCase() === record.toLowerCase()) return name;
+  return record;
+};
+const shown = (n: {
+  text: string;
+  code: 0 | 1 | 2 | 3;
+  language: number;
+  author: PrincipalId | null;
+}) => ok(n.text, n.code, n.language, n.author === null ? "0" : (NAME_OF.get(n.author) ?? "?"));
+const tooLong = (t: { record: Hex; length: number; maxBytes: number }) =>
+  err(`E_EFS_TOO_LONG(${recordName(t.record)}, ${t.length}, ${t.maxBytes})`);
+
+/** topicName's last segment, for a topic given as words (null for any other subject). */
+async function topicAnswer(row: Row): Promise<Answer | null> {
+  load(row.state);
+  const lens = (row.authors ?? ["A", "B"]).map((a) => WHO[a] as PrincipalId);
+  const words = PATHS[row.subject];
+  if (!words) return null;
+  try {
+    const r = await topicName(efs, words, {
+      lens,
+      langs: row.langs,
+      ...(row.maxBytes !== undefined ? { maxBytes: row.maxBytes } : {}),
+    });
+    if (r.status === "TOO_LONG") return tooLong(r.tooLong);
+    if (r.status !== "PRESENT") return { error: `topicName ${r.status}` };
+    const seg = r.segments[r.segments.length - 1];
+    return seg ? shown(seg) : { error: "no segment" };
+  } catch (e) {
+    return { error: `throws ${(e as { code?: string }).code ?? (e as Error).message}` };
+  }
+}
+
+/** displayName of the row's subject: words for a topic, a home, or the id. */
 async function sdkAnswer(row: Row): Promise<Answer> {
   load(row.state);
   const lens = (row.authors ?? ["A", "B"]).map((a) => WHO[a] as PrincipalId);
-  const index = (lang: string) => [...new Set(row.langs.map((l) => l.toLowerCase()))].indexOf(lang);
+  const words = PATHS[row.subject];
+  const subject = words
+    ? words
+    : row.subject === "home"
+      ? ({ kind: "home", address: HOME } as const)
+      : ({ kind: "record", id: idOf(row.subject) } as const);
   try {
-    const words = PATHS[row.subject];
-    if (words) {
-      const r = await topicName(efs, words, { lens, langs: row.langs });
-      if (r.status !== "PRESENT") return { error: `topicName ${r.status}` };
-      const seg = r.segments[r.segments.length - 1];
-      if (!seg) return { error: "no segment" };
-      if (!seg.label) return word(seg.word);
-      return ok(seg.label.text, 1, index(seg.label.lang), NAME_OF.get(seg.label.author) ?? "?");
-    }
-    const target =
-      row.subject === "home"
-        ? ({ kind: "home", address: HOME } as const)
-        : ({ kind: "topic", id: idOf(row.subject) } as const);
-    const r = await labelOf(efs, target, { lens, langs: row.langs });
-    if (r.status === "PRESENT")
-      return ok(r.label.text, 1, index(r.label.lang), NAME_OF.get(r.label.author) ?? "?");
-    if (r.status === "ABSENT_PROVEN") return none;
-    return { error: `labelOf ${r.status}` };
+    const r = await displayName(efs, subject, {
+      lens,
+      langs: row.langs,
+      ...(row.maxBytes !== undefined ? { maxBytes: row.maxBytes } : {}),
+    });
+    if (r.status === "TOO_LONG") return tooLong(r.tooLong);
+    if (r.status === "UNKNOWN") return { error: `displayName ${r.status}` };
+    return shown(r.name);
   } catch (e) {
     return { error: `throws ${(e as { code?: string }).code ?? (e as Error).message}` };
   }
@@ -656,9 +684,11 @@ async function labelAnswer(row: Row): Promise<Answer> {
   const lens = (row.authors ?? ["A", "B"]).map((a) => WHO[a] as PrincipalId);
   const r = await labelOf(efs, PATHS[row.subject] as string[], { lens, langs: row.langs });
   if (r.status === "PRESENT") return ok(r.label.text, 1, 0, NAME_OF.get(r.label.author) ?? "?");
-  // ABSENT_PROVEN with the unusable winner named is the SDK's form of E_EFS_NOT_TEXT; nothing names a hidden key.
+  // ABSENT_PROVEN with the unusable winner named is the SDK's form of E_EFS_NOT_TEXT, with a hidden language named
+  // E_EFS_PROPERTY_HIDDEN.
   const u = r.status === "ABSENT_PROVEN" ? r.unusable[0] : undefined;
   if (u) return err(`E_EFS_NOT_TEXT(position, ${NAME_OF.get(u.author)}, address word, 3, 0)`);
+  if (r.status === "ABSENT_PROVEN" && r.hidden[0]) return err("E_EFS_PROPERTY_HIDDEN(position)");
   return { error: `labelOf ${r.status}` };
 }
 
@@ -702,6 +732,19 @@ beforeAll(() => {
     if (!id) throw new Error(`no subject ${subject}`);
     return id;
   };
+  // Every topic of the table is registered: each word's page and each path record; the text record is text/1.
+  for (const words of Object.values(PATHS)) {
+    const ids = pathIds(t, words);
+    for (const [i, w] of words.entries()) {
+      registry.set(wordPageId(t, w).toLowerCase(), { typeId: t.word, body: utf8Encode(w) });
+      if (i > 0)
+        registry.set((ids[i] as Hex).toLowerCase(), {
+          typeId: t.path,
+          body: hexToBytes(pathBody(t, ids[i - 1] as Hex, w)),
+        });
+    }
+  }
+  registry.set(REC.toLowerCase(), { typeId: t.text, body: utf8Encode("a text") });
 });
 
 describe("display-name vectors (contracts 06c8d97): topicName and labelOf against EfsProperties.displayName", () => {
@@ -716,6 +759,13 @@ describe("display-name vectors (contracts 06c8d97): topicName and labelOf agains
       const sdk = await sdkAnswer(row);
       if (process.env["EFS_DISPLAY_NAME_REPORT"])
         console.log(`ROW\t${row.id}\t${JSON.stringify(sdk)}\t${JSON.stringify(row.chain)}`);
+      expect(agrees(sdk, row.chain, row), JSON.stringify(sdk)).toBe(true);
+    });
+  }
+  for (const row of ROWS.filter((r) => PATHS[r.subject])) {
+    const test = DIFFERS.has(row.id) ? it.fails : it;
+    test(`${row.id} (topicName, last segment): ${JSON.stringify(row.chain)}`, async () => {
+      const sdk = (await topicAnswer(row)) as Answer;
       expect(agrees(sdk, row.chain, row), JSON.stringify(sdk)).toBe(true);
     });
   }

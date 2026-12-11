@@ -296,11 +296,15 @@ const WORD = /^0x[0-9a-fA-F]{64}$/;
  * once). Else undefined: no Files effect, a malformed one, or effects of different kinds (nothing single to name).
  */
 export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEffect | undefined {
+  // A typed form a save keeps (tags.typed, the word page's und label) rides with its statements: never the kind.
   const all = parts
     .flatMap((p) => p.effects)
     .filter(
       (e) =>
-        e.code.startsWith("files.") || e.code.startsWith("tags.") || e.code.startsWith("settings."),
+        (e.code.startsWith("files.") ||
+          e.code.startsWith("tags.") ||
+          e.code.startsWith("settings.")) &&
+        e.code !== "tags.typed",
     );
   // A tag or setting save's registration-only parts (tags.register) fold into its statements' kind.
   const statements = all.filter((e) => e.code !== "tags.register");

@@ -89,6 +89,25 @@ const fail = (code: number): GrammarCheck => ({
 });
 
 /**
+ * checkWord's one scan, front to back over well-formed scalars: the first that fails, and its code (3 an ASCII byte
+ * outside the 39, 15 a joiner or a flag's tag character out of context, 7 any other refused scalar), or null.
+ */
+function scanScalars(cps: readonly number[]): { code: 3 | 7 | 15; index: number } | null {
+  const st: ContextScan = { flagEnd: -1 };
+  for (let i = 0; i < cps.length; i++) {
+    const c = cps[i] as number;
+    if (c < 0x80) {
+      if (!WORD_ASCII[c]) return { code: 3, index: i };
+      continue;
+    }
+    if (needsContext(c)) {
+      if (!inContext(cps, i, st)) return { code: 15, index: i };
+    } else if (wordRefuses(c)) return { code: 7, index: i };
+  }
+  return null;
+}
+
+/**
  * The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the emoji release, contracts cc2411b): 1–255 bytes
  * of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table, except a joiner or a flag's
  * tag character in context; its own NFC; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex
@@ -131,23 +150,11 @@ export function checkWord(word: string | Uint8Array): GrammarCheck {
     cps.push(s.cp);
     i += s.n;
   }
-  // One scan, front to back: the first scalar that fails decides the code.
-  const st: ContextScan = { flagEnd: -1 };
-  let wide = false;
-  for (let i = 0; i < cps.length; i++) {
-    const c = cps[i] as number;
-    if (c < 0x80) {
-      if (!WORD_ASCII[c]) return fail(3);
-      continue;
-    }
-    wide = true;
-    if (needsContext(c)) {
-      if (!inContext(cps, i, st)) return fail(15);
-    } else if (wordRefuses(c)) return fail(7);
-  }
+  const first = scanScalars(cps);
+  if (first !== null) return fail(first.code);
   if (malformed) return fail(2);
   // NFC at the chain's pinned Unicode (18.0.0), from the vendored tables: never the engine's normalize()
-  if (wide && !isNfcScalars(cps)) return fail(14);
+  if (cps.some((c) => c >= 0x80) && !isNfcScalars(cps)) return fail(14);
   if (b[b.length - 1] === 0x2e) return fail(4);
   if (b[0] === 0x2d) return fail(9);
   if (
@@ -158,4 +165,36 @@ export function checkWord(word: string | Uint8Array): GrammarCheck {
   )
     return fail(6);
   return { ok: true, bytes: b };
+}
+
+/**
+ * The character a word refusal names, where it stands: its place among the word's code points and the code point,
+ * for the refusals that are about one character (2 malformed UTF-8: the first unpaired surrogate; 3 an ASCII
+ * character; 7 a refused character; 15 a joiner or a flag's tag character out of context: the scalar checkWord's scan
+ * judged; 4 the trailing '.'; 9 the leading '-'). Null for the others (1 the length, 6 the
+ * address shape, 14 NFC: about the word as a whole) and for a word checkWord admits.
+ */
+export function wordRefusalAt(word: string): { index: number; codePoint: number } | null {
+  const c = checkWord(word);
+  if (c.ok) return null;
+  const cps = [...word].map((ch) => ch.codePointAt(0) as number);
+  const at = (index: number) =>
+    index >= 0 && index < cps.length ? { index, codePoint: cps[index] as number } : null;
+  switch (c.code) {
+    case 2:
+      return at(cps.findIndex((cp) => cp >= 0xd800 && cp <= 0xdfff));
+    case 3:
+    case 7:
+    case 15: {
+      // the scalar checkWord's own scan judged (a malformed scalar is code 2, so none is before it)
+      const first = scanScalars(cps);
+      return first === null ? null : at(first.index);
+    }
+    case 4:
+      return at(cps.length - 1);
+    case 9:
+      return at(0);
+    default:
+      return null;
+  }
 }

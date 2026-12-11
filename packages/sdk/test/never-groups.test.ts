@@ -31,11 +31,11 @@ describe("the never groups' action is read from the data", () => {
   it("absent (the pinned data, contracts cc2411b): every group refuses", () => {
     expect("neverAction" in foldData()).toBe(false);
     const f = fold(foldData());
-    expect(f("a\u00ADb")).toEqual({ ok: false, rule: "invisible" });
-    expect(f("a\u200Bb")).toEqual({ ok: false, rule: "invisible" });
-    expect(f("a\u202Eb")).toEqual({ ok: false, rule: "bidi-control" });
-    expect(f("a\u{E0067}b")).toEqual({ ok: false, rule: "tag-character" });
-    expect(f(`\u{1F3F4}\u200B${ENGLAND_TAGS}`)).toEqual({ ok: false, rule: "invisible" });
+    expect(f("a\u00ADb")).toMatchObject({ ok: false, rule: "invisible" });
+    expect(f("a\u200Bb")).toMatchObject({ ok: false, rule: "invisible" });
+    expect(f("a\u202Eb")).toMatchObject({ ok: false, rule: "bidi-control" });
+    expect(f("a\u{E0067}b")).toMatchObject({ ok: false, rule: "tag-character" });
+    expect(f(`\u{1F3F4}\u200B${ENGLAND_TAGS}`)).toMatchObject({ ok: false, rule: "invisible" });
     // a refusing group's character the mapping keeps is left for the chain's grammar
     expect(f("a\u0080b")).toEqual({ ok: true, word: "a\u0080b" });
     expect(code("a\u0080b")).toBe(7);
