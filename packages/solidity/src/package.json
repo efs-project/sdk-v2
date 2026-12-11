@@ -1,9 +1,17 @@
 {
   "name": "@efs/solidity",
-  "version": "0.0.0",
-  "private": true,
-  "description": "EFS Solidity interfaces and internal libraries (the contracts' consumer closure), compiled into your contract",
+  "version": "0.1.0-alpha.0",
+  "description": "EFS on-chain SDK: Solidity interfaces and internal libraries a contract compiles in to write and read the Ethereum File System as itself",
+  "keywords": [
+    "efs",
+    "ethereum-file-system",
+    "solidity",
+    "foundry",
+    "hardhat"
+  ],
   "license": "MIT",
+  "homepage": "https://github.com/efs-project/sdk-v2/tree/main/packages/solidity/src#readme",
+  "bugs": "https://github.com/efs-project/sdk-v2/issues",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/efs-project/sdk-v2.git",
@@ -14,5 +22,8 @@
     "PROVENANCE.json",
     "LICENSE",
     "README.md"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
