@@ -342,6 +342,7 @@ describe("the walk in the other entry writers (fixture)", () => {
       wa,
       planLinkEntries(efs, wa, {
         entries: [{ folder: path("wslink"), name: "l.txt", target: f.review.file }],
+        lens: { principals: [A] },
       }),
     );
     expect(p.review.marks.map((m) => m.child.words.join("/"))).toEqual(["wslink"]);
