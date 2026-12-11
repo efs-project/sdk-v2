@@ -4,7 +4,7 @@
 // so CI fails if this stops being true.
 import assert from "node:assert/strict";
 import { startFixtureChain } from "@efs/fixture";
-import { checkStableWord, createEfs, foldWord } from "@efs/sdk";
+import { checkStableWord, createEfs, FOLD_RULE, foldWord, loadWordFold } from "@efs/sdk";
 import { createWriter, memoryJournal } from "@efs/sdk/actions";
 import { listFolder, openHome, planCreateFile } from "@efs/sdk/files";
 import {
@@ -63,23 +63,35 @@ try {
   );
   say("home", `hello.txt in ${me.slice(0, 8)}…'s home`);
 
-  // 2. Tag it into a topic. What people type is folded first (foldWord, interim until the fold rule is ruled): an
-  //    all-ASCII word is trimmed, its spaces become underscores, and A–Z become a–z, so "Notes" saves as "notes". Say
-  //    so ("Saved as notes"). A word that mixes ASCII capitals with other text is left as typed, and refused.
+  // 2. Tag it into a topic. What people type is folded first (foldWord, the word fold efs/fold/1: NFKC_Casefold and
+  //    the white-space step, at the chain's Unicode 18.0.0): it is trimmed, its spaces become underscores, and its
+  //    letters fold to lower case, so "Notes" saves as "notes" and "Straße" as "strasse". Say so ("Saved as notes").
+  //    An all-ASCII word folds at once; for any other word the fold needs its data, its own chunk: await
+  //    loadWordFold() once before calling foldWord yourself (planTag and the reads load it on their own).
+  assert.equal(FOLD_RULE, "efs/fold/1");
   assert.equal(foldWord("Notes").word, "notes");
-  await assert.rejects(
-    planTag(efs, writer, { topic: ["Straße"], targets: [file] }),
-    /not a word the chain admits/,
-  );
-  //    The chain refuses a word holding a character its fold would change, such as a capital outside ASCII: "École"
-  //    is refused, "école" is fine (type the word as it folds). Apps can check as the person types (checkStableWord).
+  await loadWordFold();
+  assert.equal(foldWord("Straße").word, "strasse");
+  const typed = "École";
+  const folded = foldWord(typed);
+  assert.deepEqual(folded, { ok: true, word: "école" });
+  say("fold", `"${typed}" saved as ${folded.word}`);
+  //    A word is stable when it is its own fold: "école" is, "École" (as typed) is not. Apps can show the folded word
+  //    as the person types (foldWord), and write it.
   assert.equal(checkStableWord("école").ok, true);
-  assert.equal(checkStableWord("École").ok, false);
-  await assert.rejects(planTag(efs, writer, { topic: ["École"], targets: [file] }), (e) => {
-    assert.equal(e.code, "MISUSE");
-    assert.match(e.details.rule, /^a refused character/);
-    return true;
-  });
+  assert.equal(checkStableWord(typed).ok, false);
+  const school = await save(await planTag(efs, writer, { topic: [typed], targets: [file] }));
+  assert.deepEqual(
+    school.review.newTopics.map((t) => t.words),
+    [["école"]],
+  );
+  const inSchool = await topicItems(efs, [typed], { view: "mine", lens });
+  assert.equal(inSchool.status, "PRESENT");
+  assert.deepEqual(
+    inSchool.rows.map((r) => r.thing),
+    [file.subject],
+  );
+  say("tag", `hello.txt filed in /école, typed as "École"`);
   const tagged = await save(await planTag(efs, writer, { topic: ["Notes"], targets: [file] }));
   assert.deepEqual(
     tagged.review.newTopics.map((t) => t.words),
@@ -109,11 +121,8 @@ try {
   // And the other way round: this file's tags, as this Lens sees them (tagsOf is the unfiltered list).
   const tags = await lensTagsOf(efs, file.subject, { lens });
   assert.equal(tags.status, "PRESENT");
-  assert.deepEqual(
-    tags.rows.map((r) => r.topic),
-    [items.place],
-  );
-  say("read", "/notes lists hello.txt, and hello.txt's tags list /notes");
+  assert.deepEqual(tags.rows.map((r) => r.topic).sort(), [items.place, inSchool.place].sort());
+  say("read", "/notes lists hello.txt, and hello.txt's tags list /notes and /école");
 
   // 4. Names. A topic's name is a label (per language, lowercased BCP 47) from the Lens, else the word itself; a file
   //    shown in a topic takes its tagger's own name for it, then its creator's. A failed read is UNKNOWN, never "no

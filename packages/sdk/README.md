@@ -108,11 +108,11 @@ if (edit.status === "BASE_CHANGED") {
   again" (`resume`, or `send` of the same plan) sends the same plan again, so it can't land twice; if the wallet had
   queued the original and it landed, nothing more is sent. With under a minute left before the plan's deadline, it
   waits for reconcile instead. A wallet that just disables its confirm button gives a plain `USER_REJECTED`.
-- **What people type is folded, and some words wait.** Tag words go through `foldWord` (interim, until the tag text
-  rule is chosen): an all-ASCII word is trimmed, its spaces become underscores, and A–Z become a–z ("Notes" saves as
-  `notes`: say so). Adding a tag refuses a word with a non-ASCII character a candidate rule would change (MISUSE,
-  `details.rule: "unstable-until-ruled"`): "can't be used until the tag text rule is chosen". `checkStableWord` lets
-  a field say it as the person types.
+- **What people type is folded.** Tag words go through `foldWord` (the word fold `efs/fold/1`: NFKC_Casefold plus
+  the white-space step, at the chain's Unicode 18.0.0): a word is trimmed, its spaces become underscores, and its
+  letters fold to lower case ("Notes" saves as `notes`, "École" as `école`, "Straße" as `strasse`: say so). An
+  all-ASCII word folds at once; for any other, `await loadWordFold()` once before calling `foldWord` yourself (its data
+  is a lazy chunk; the planners and reads load it themselves).
 - **Words and names keep links working.** Of ASCII, a tag word holds only a–z, 0–9, `-`, `_` and `.` after the fold
   (letters of other scripts and emoji are judged by the word rules, not refused as ASCII), never ends with `.` and
   never starts with `-` (`checkWord` gives the chain's code: "c++" is code 3, "inc." 4, "-x" 9). A

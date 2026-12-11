@@ -36,10 +36,11 @@ depend on anything in this repository yet.
   reads pinned "finalized" to ever fill. The periphery read makes the cache unnecessary.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
-- **The tag text rule (Q53, James).** Until it is ruled, the interim `foldWord` trims, joins and lowercases all-ASCII
-  words and leaves any other word as typed. The word guard refuses, on writes that add a tag, any non-ASCII word a
-  candidate rule would change. The ruled rule extends the interim one and never contradicts it. Topic ids can still
-  move when the refused-character table is regenerated from the pinned Unicode version.
+- **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97. Its data is a
+  lazy chunk (about 41 KB gzipped, plus the 2.5 KB engine): an app that folds a word with a non-ASCII character
+  synchronously must `await loadWordFold()` first (else MISUSE `FOLD_NOT_LOADED`). The joiner, variation-selector and
+  tag-character cases follow the contracts' data, which is under review (emoji sequences, Persian and Indic joiners).
+  The write guard's refusal keeps the interim's rule name, `unstable-until-ruled`.
 - **Plan-time reuse.** A part whose records all exist, or are being published by an attempt in flight, is still sent.
   An identical publish-only part (the same bytes saved again) is held back while its first attempt may still go out
   (ALREADY_ATTEMPTED). A content part (only files-bytes/1 and files-span/1 PUBLISHes) goes once that attempt is
@@ -264,6 +265,11 @@ fails if a file carrying the `S0 placeholder` marker is missing from this list.
   one is added, it starts from these figures. Levers for later, not taken: one table chunk shared by the entries
   (loaded once, not bundled into each); deriving `composition` from `decomposition` plus the composition exclusions
   (about 2.4 KB, but a second table set to keep in step with the chain's); a denser packed form.
+- **The word fold's data is a lazy chunk** (the fold switch, merged into the re-vendor of 06c8d97). The fold's engine
+  (`names/word-fold.js`, 2.5 KB gzip) and its data (`generated/fold-data.js`, 41 KB gzip) load on first use by a
+  dynamic import; it shares the one NFC engine and its tables with the word grammar, so the chunk leaves them out
+  (with them it was 3.3 + 58.8 KB gzip). With a bundler that splits chunks, the NFC tables become a shared chunk
+  (`generated/nfc.js`, about 12 KB gzip) that the entry imports statically: the startup cost above is unchanged.
 
 ## Residual trust
 
