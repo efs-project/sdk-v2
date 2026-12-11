@@ -2870,6 +2870,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
 | `planRemoveMine` | function | Plan releasing everything of yours inside a folder, the folder's own mark last, then the cascade (§7.6). |
+| `planRepair` | function | The repair's write (§7.2, "the walk also repairs"): the walk for one place, alone. |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
@@ -2934,6 +2935,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FolderInput` | interface |  |
 | `FolderMarkReview` | interface |  |
 | `FolderPlanResult` | type |  |
+| `FolderRepairPlanResult` | type |  |
+| `FolderRepairReview` | interface | What planRepair would write: the walk's review (its marks, the levels hidden and unguarded) and the parts. |
 | `FolderReview` | interface |  |
 | `GrammarCheck` | type |  |
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |
@@ -2968,6 +2971,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RemoveMinePlace` | interface | One place inside the folder (the folder itself included), with what this plan releases of yours there. |
 | `RemoveMinePlanResult` | type |  |
 | `RemoveMineReview` | interface |  |
+| `RepairInput` | interface | The repair's write: the place's path. |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |

@@ -8,7 +8,8 @@
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers. The cascade (cascadeSteps):
  * the removal planners release the author's walk marks of folders they leave empty, in the same publication.
- * planRemoveMine: release everything of the author's inside a folder, its own mark last. folderChain: the repair's read.
+ * planRemoveMine: release everything of the author's inside a folder, its own mark last. folderChain: the repair's
+ * read; planRepair: its write (the walk for one place).
  * See docs/design/tags-0.1.md.
  */
 
@@ -142,8 +143,15 @@ export type {
   RemoveMineReview,
 } from "./removemine.js";
 export { planRemoveMine } from "./removemine.js";
-export type { FolderChainLevel, FolderChainOpts, FolderChainResult } from "./repair.js";
-export { folderChain } from "./repair.js";
+export type {
+  FolderChainLevel,
+  FolderChainOpts,
+  FolderChainResult,
+  FolderRepairPlanResult,
+  FolderRepairReview,
+  RepairInput,
+} from "./repair.js";
+export { folderChain, planRepair } from "./repair.js";
 export type {
   BroaderInput,
   LabelInput,

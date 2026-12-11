@@ -19,7 +19,7 @@ import { positionKey } from "../../src/protocol/keys.ts";
 import { markAction, planFolderMark, planNewFolder, unmarkAction } from "../../src/tags/marks.ts";
 import { planTag, planUntag } from "../../src/tags/plan.ts";
 import { planRemoveMine } from "../../src/tags/removemine.ts";
-import { folderChain } from "../../src/tags/repair.ts";
+import { folderChain, planRepair } from "../../src/tags/repair.ts";
 import { ROOT_PLACE, SUBFOLDER, subFolders } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { lyingEfs } from "./lying.ts";
@@ -86,8 +86,17 @@ async function shown(who: PrincipalId, parent: readonly string[]): Promise<Map<s
   if (p.status !== "PRESENT") throw new Error(toJson(p));
   return new Map(p.rows.map((r) => [r.word, r.number as number]));
 }
-const file = (w: typeof wa, words: string[], name: string) =>
-  run(w, planCreateFile(efs, w, { folder: path(...words), name, content: text(`${name}\n`) }));
+/** A file saved at a shared path: its save walks (every level shown for its author), unless `walk` is false. */
+const file = (w: typeof wa, words: string[], name: string, walk = true) =>
+  run(
+    w,
+    planCreateFile(
+      efs,
+      w,
+      { folder: path(...words), name, content: text(`${name}\n`) },
+      walk ? {} : { walk: false },
+    ),
+  );
 const released = (r: { releases: readonly { child: { words: readonly string[] } }[] }) =>
   r.releases.map((x) => x.child.words.join("/"));
 const stops = (r: { stops: readonly { words: readonly string[]; why: string }[] }) =>
@@ -106,7 +115,6 @@ describe("the cascade on removal (fixture)", () => {
     const deep = ["cz1", "cz2", "cz3"];
     await file(wa, deep, "a.txt");
     await file(wa, ["cz1"], "top.txt");
-    await state(wa, walkMarks(deep));
     // ben marks the same chain: his marks are his, never touched.
     await state(wb, walkMarks(deep));
     expect((await shown(A, ["cz1"])).get("cz2")).toBe(0);
@@ -142,7 +150,6 @@ describe("the cascade on removal (fixture)", () => {
   it("the last entry anywhere in the chain: the releases reach the root", async () => {
     const deep = ["cr1", "cr2"];
     await file(wa, deep, "only.txt");
-    await state(wa, walkMarks(deep));
     const p = await run(
       wa,
       planRemoveEntries(efs, wa, { entries: [{ folder: path(...deep), name: "only.txt" }] }),
@@ -153,10 +160,9 @@ describe("the cascade on removal (fixture)", () => {
   });
 
   it("a pinned folder stays: the cascade stops there, and the pin is guarded as a head it decided on", async () => {
-    // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked with a file.
+    // cp1 walk-marked, cp1/cp2 pinned (New folder), cp1/cp2/cp3 walk-marked by its file's save.
     await run(wa, planNewFolder(efs, wa, { path: ["cp1", "cp2"] }));
     await file(wa, ["cp1", "cp2", "cp3"], "f.txt");
-    await state(wa, [markAction(id(["cp1", "cp2"]), id(["cp1", "cp2", "cp3"]), 0n, 0)]);
     const p = await run(
       wa,
       planRemoveEntries(efs, wa, {
@@ -178,7 +184,7 @@ describe("the cascade on removal (fixture)", () => {
 
   it("a removal at a created folder or with no marks: no cascade review, or one that stops at once", async () => {
     // No walk marks at all: the cascade reaches the place, finds it empty, and stops at the never-set mark.
-    await file(wa, ["cn1"], "x.txt");
+    await file(wa, ["cn1"], "x.txt", false);
     const p = await run(
       wa,
       planRemoveEntries(efs, wa, { entries: [{ folder: path("cn1"), name: "x.txt" }] }),
@@ -190,7 +196,6 @@ describe("the cascade on removal (fixture)", () => {
   it("an unknown count stops the cascade (an endpoint that says a count is not complete): nothing released", async () => {
     const deep = ["cu1", "cu2"];
     await file(wa, deep, "u.txt");
-    await state(wa, walkMarks(deep));
     const e = lyingEfs(fixture.rpcUrl, deployment, topicLookupReaderAbi, "entryCount", (out) => {
       const o = [...out];
       o[1] = 2; // coverage PARTIAL: every other output kept
@@ -211,11 +216,8 @@ describe("the cascade on removal (fixture)", () => {
   it("a yes whose target is not the child is not a mark: the cascade stops there", async () => {
     const deep = ["cx1", "cx2"];
     await file(wa, deep, "x.txt");
-    // ann's yes at (cx1, cx2) names cx1 as its target: no mark of cx2.
-    await state(wa, [
-      { ...markAction(id(["cx1"]), id(deep), 0n, 0), target: id(["cx1"]) },
-      markAction(ROOT_PLACE, id(["cx1"]), 0n, 0),
-    ]);
+    // ann's yes at (cx1, cx2), bound again naming cx1 as its target: no mark of cx2.
+    await state(wa, [{ ...markAction(id(["cx1"]), id(deep), 1n, 0), target: id(["cx1"]) }]);
     const p = await run(
       wa,
       planRemoveEntries(efs, wa, { entries: [{ folder: path(...deep), name: "x.txt" }] }),
@@ -228,7 +230,6 @@ describe("the cascade on removal (fixture)", () => {
 describe("the cascade on a move and an untag (fixture)", () => {
   it("a move out of a folder releases its mark; the destination's level stops it", async () => {
     await file(wa, ["cm1", "cm2"], "m.txt");
-    await state(wa, walkMarks(["cm1", "cm2"]));
     const p = await run(
       wa,
       planMoveEntries(efs, wa, {
@@ -246,7 +247,6 @@ describe("the cascade on a move and an untag (fixture)", () => {
 
   it("a rename in place leaves the folder as it is", async () => {
     await file(wa, ["cn2"], "old.txt");
-    await state(wa, walkMarks(["cn2"]));
     const p = await run(
       wa,
       planMoveEntries(efs, wa, {
@@ -266,7 +266,6 @@ describe("the cascade on a move and an untag (fixture)", () => {
     });
     if (tagged.status !== "PLANNED") throw new Error(toJson(tagged));
     expect((await wa.runSequence(tagged.parts)).state).toBe("COMPLETE");
-    await state(wa, walkMarks(words));
     const p = await run(
       wa,
       planUntag(efs, wa, { topic: words, targets: [{ kind: "address", address: ben.address }] }),
@@ -320,31 +319,31 @@ describe("unpin's cascade (fixture)", () => {
   });
 
   it("unpin under a pinned parent: the pin joins the guard; with the guard off it is named once, in the cascade's list", async () => {
-    await run(wa, planNewFolder(efs, wa, { path: ["cr1"] }));
-    await run(wa, planNewFolder(efs, wa, { path: ["cr1", "cr2"] }));
-    const pin = positionKey(SUBFOLDER, ROOT_PLACE, id(["cr1"])).toLowerCase();
+    await run(wa, planNewFolder(efs, wa, { path: ["cpq1"] }));
+    await run(wa, planNewFolder(efs, wa, { path: ["cpq1", "cpq2"] }));
+    const pin = positionKey(SUBFOLDER, ROOT_PLACE, id(["cpq1"])).toLowerCase();
     const off = await createWriter(efs, {
       authorizer: { kind: "local", profile: "direct", account: ann },
       journal: memoryJournal(),
       guard: "never",
     });
-    const u = planned(await planFolderMark(efs, off, { path: ["cr1", "cr2"], act: "unmark" }));
+    const u = planned(await planFolderMark(efs, off, { path: ["cpq1", "cpq2"], act: "unmark" }));
     expect(u.review.unguarded).toEqual([]);
     expect(u.review.cascade).toMatchObject({
       releases: [],
-      stops: [{ words: ["cr1"], why: "PINNED" }],
-      unguarded: [{ words: ["cr1"], id: id(["cr1"]), position: pin }],
+      stops: [{ words: ["cpq1"], why: "PINNED" }],
+      unguarded: [{ words: ["cpq1"], id: id(["cpq1"]), position: pin }],
     });
-    const p = await run(wa, planFolderMark(efs, wa, { path: ["cr1", "cr2"], act: "unmark" }));
+    const p = await run(wa, planFolderMark(efs, wa, { path: ["cpq1", "cpq2"], act: "unmark" }));
     expect(p.review.unguarded).toEqual([]);
     expect((p.review.cascade as NonNullable<typeof p.review.cascade>).unguarded).toEqual([]);
     const guards = (p.parts as unknown as { guard?: { position: Hex; term: string }[] }[]).flatMap(
       (x) => x.guard ?? [],
     );
     expect(guards.map((g) => g.position).sort()).toEqual(
-      [positionKey(SUBFOLDER, id(["cr1"]), id(["cr1", "cr2"])).toLowerCase(), pin].sort(),
+      [positionKey(SUBFOLDER, id(["cpq1"]), id(["cpq1", "cpq2"])).toLowerCase(), pin].sort(),
     );
-    expect((await shown(A, [])).get("cr1")).toBe(1);
+    expect((await shown(A, [])).get("cpq1")).toBe(1);
   });
 });
 
@@ -359,19 +358,14 @@ describe("remove what is mine in a folder (fixture)", () => {
     await file(wa, X, "a.txt");
     await file(wa, [...X, "rm2"], "b.txt");
     await file(wa, [...X, "rm2", "rm3"], "c.txt");
-    await state(wa, [
-      markAction(id(X), id([...X, "rm2"]), 0n, 0),
-      markAction(id([...X, "rm2"]), id([...X, "rm2", "rm3"]), 0n, 0),
-    ]);
     const tagged = await planTag(efs, wa, {
       topic: [...X, "rm2", "rm3"],
       targets: [{ kind: "address", address: ben.address }],
     });
     if (tagged.status !== "PLANNED") throw new Error(toJson(tagged));
     expect((await wa.runSequence(tagged.parts)).state).toBe("COMPLETE");
-    // ben's own file and marks in the same folder.
+    // ben's own file in the same folder (its save walks: his marks).
     await file(wb, X, "ben.txt");
-    await state(wb, walkMarks(X));
 
     const p = planned(await planRemoveMine(efs, wa, { path: X }));
     const r = p.review;
@@ -440,7 +434,6 @@ describe("remove what is mine in a folder (fixture)", () => {
     await run(wa, planNewFolder(efs, wa, { path: Y }));
     await file(wa, Y, "one.txt");
     await file(wa, [...Y, "rmk"], "two.txt");
-    await state(wa, [markAction(id(Y), id([...Y, "rmk"]), 0n, 0)]);
     const first = planned(await planRemoveMine(efs, wa, { path: Y }));
     const acts = actionsOf(first as never);
     // Run only the first action (rmk's entry): the run stops there.
@@ -518,7 +511,6 @@ describe("remove what is mine in a folder (fixture)", () => {
     await run(wa, planNewFolder(efs, wa, { path: W }));
     await file(wa, W, "w.txt");
     await file(wa, inner, "x.txt");
-    await state(wa, [markAction(id(W), id(inner), 0n, 0)]);
     // Only the counts at rmw/rmx are unknown.
     const e = lyingEfs(
       fixture.rpcUrl,
@@ -563,7 +555,7 @@ describe("remove what is mine in a folder (fixture)", () => {
 describe("folderChain: the repair's read (fixture)", () => {
   it("data at a place with unmarked levels: repair; once marked, none; a hidden level is listed", async () => {
     const P = ["fc1", "fc2"];
-    await file(wa, P, "f.txt");
+    await file(wa, P, "f.txt", false);
     const before = await folderChain(efs, P, { me: ann.address });
     if (before.status !== "PRESENT") throw new Error(toJson(before));
     expect(before).toMatchObject({ dataAt: true, repair: true });
@@ -594,7 +586,7 @@ describe("folderChain: the repair's read (fixture)", () => {
 
   it("a level whose yes points at another target is unmarked (the walk binds it again): data inside, repair", async () => {
     const P = ["fo1", "fo2"];
-    await file(wa, P, "o.txt");
+    await file(wa, P, "o.txt", false);
     // ann's (fo1, fo1/fo2) head: an old yes naming fo1 as its target, no mark of fo2; fo1 itself walk-marked.
     await state(wa, [
       markAction(ROOT_PLACE, id(["fo1"]), 0n, 0),
@@ -604,5 +596,54 @@ describe("folderChain: the repair's read (fixture)", () => {
     if (c.status !== "PRESENT") throw new Error(toJson(c));
     expect(c.levels.map((x) => x.mine)).toEqual(["walk", "other"]);
     expect(c).toMatchObject({ dataAt: true, repair: true, unmarked: [{ words: P }], hidden: [] });
+  });
+
+  it("the repair's write: marks every level folderChain lists unmarked, with the walk's rule; then nothing to repair", async () => {
+    const P = ["frp1", "frp2", "frp3"];
+    await file(wa, P, "r.txt");
+    // The file's save walked; take its marks back by hand at two levels (a stale state the repair is for), and make
+    // the middle one a yes naming another target (no mark of it).
+    await state(wa, [
+      unmarkAction(ROOT_PLACE, id(["frp1"]), 1n),
+      { ...markAction(id(["frp1"]), id(["frp1", "frp2"]), 1n, 0), target: id(["frp1"]) },
+    ]);
+    const before = await folderChain(efs, P, { me: ann.address });
+    if (before.status !== "PRESENT") throw new Error(toJson(before));
+    expect(before).toMatchObject({ dataAt: true, repair: true });
+    expect(before.unmarked.map((x) => x.words.join("/"))).toEqual(["frp1", "frp1/frp2"]);
+    const p = planned(await planRepair(efs, wa, { path: P }));
+    expect(p.kind).toBe("efs.folderRepairPlan");
+    expect(p.review).toMatchObject({
+      kind: "efs.folderRepairReview",
+      walk: "WALKED",
+      hiddenAbove: [],
+    });
+    expect(p.review.marks.map((m) => [m.child.words.join("/"), m.after])).toEqual([
+      ["frp1", 0],
+      ["frp1/frp2", 0],
+    ]);
+    // The level it relies on (frp3, already a walk mark) rides as a guarded head; the effect names each mark.
+    const named = new Set(
+      p.parts.flatMap((x) => (x.guard ?? []).map((g) => g.position.toLowerCase())),
+    );
+    expect(named.has(positionKey(SUBFOLDER, id(["frp1", "frp2"]), id(P)).toLowerCase())).toBe(true);
+    expect(sequenceEffect(p.parts)).toEqual({
+      kind: "folders.mark",
+      marks: [
+        { place: id([]), child: id(["frp1"]) },
+        { place: id(["frp1"]), child: id(["frp1", "frp2"]) },
+      ],
+    });
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect(await folderChain(efs, P, { me: ann.address })).toMatchObject({
+      repair: false,
+      unmarked: [],
+    });
+    expect((await shown(A, ["frp1", "frp2"])).has("frp3")).toBe(true);
+    expect(await planRepair(efs, wa, { path: P })).toMatchObject({
+      kind: "efs.folderRepairPlan",
+      status: "REFUSED",
+      code: "UNCHANGED",
+    });
   });
 });

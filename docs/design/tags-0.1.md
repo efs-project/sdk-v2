@@ -758,6 +758,7 @@ a client never composes it:
 cascadeSteps(levels, { starts, removed?, placed? }, tagsAreData?)     // the pure step logic, for tests and twins
 planRemoveMine(efs, writer, { path }, opts)                            // "Remove what is mine in it" (§7.6)
 folderChain(efs, path, { me })                                         // the repair's read (§7.2)
+planRepair(efs, writer, { path }, opts)                                 // the repair's write: the walk for one place
 ```
 
 The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
@@ -804,8 +805,15 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   inside and no yes mark of X. Parts carry `folders.removeMine` effects.
 - **folderChain** reads, raw at one basis, the author's mark at every level of a place's chain and their counts at the
   place: `levels` (each `mine` as `subFolders` names it), `unmarked` (never set, released, or a yes naming another
-  target: the levels the walk marks, by the walk's own rule), `hidden`, `dataAt` (null when a count is unknown) and `repair` (data and an unmarked level). The write is the
-  walk for that place (the save planners' walk helper).
+  target: the levels the walk marks, by the walk's own rule), `hidden`, `dataAt` (null when a count is unknown) and
+  `repair` (data and an unmarked level).
+- **planRepair** is the repair's write: the walk (§5.10) for one place, alone. It marks with 0 every level of the
+  place's chain, the root's included, that is not a mark of its own place, top level down; a level the author hides
+  is left. The levels it relies on (already marks) ride as guarded heads on its last mark, within the read set's room
+  (never a refusal for depth; the rest named in `unguarded`). Kind `"efs.folderRepairPlan"`, review
+  `"efs.folderRepairReview"` (the walk's review: `marks`, `hiddenAbove`, `unguarded`, `walk`); REFUSED `UNCHANGED` when
+  every level already shows the place. Its effect is `folders.mark`. It does not read the data: offer it where
+  `folderChain` says `repair`. A level whose path record is missing is the kernel's `E_TARGET_MISSING` at send.
 
 ## 6. What this design guards against
 
