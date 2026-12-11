@@ -91,7 +91,7 @@ try {
 
   // 3. Read the topic. `finished` is true only when the chain said the list ended: a short or empty page with
   //    `finished: false` means "read on" with `next`, never "that's all".
-  const items = await topicItems(efs, ["notes"], { view: "mine", lens });
+  const items = await topicItems(efs, ["notes"], { lens });
   assert.equal(items.status, "PRESENT");
   assert.equal(items.finished, true);
   assert.deepEqual(
@@ -101,7 +101,7 @@ try {
   // Each row says what it is. A created subject is "subject" (a file, or another app's subject) until you ask for the
   // exact tier (its HEAD read too); `kinds: ["file"]` turns it on, so "Files only" never lets another app's subject in.
   assert.equal(items.rows[0].kind, "subject");
-  const onlyFiles = await topicItems(efs, ["notes"], { view: "mine", lens, kinds: ["file"] });
+  const onlyFiles = await topicItems(efs, ["notes"], { lens, kinds: ["file"] });
   assert.equal(onlyFiles.status, "PRESENT");
   assert.deepEqual(
     onlyFiles.rows.map((r) => r.kind),
