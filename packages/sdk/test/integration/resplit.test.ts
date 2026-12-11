@@ -92,7 +92,9 @@ async function packedTag(journal: Journal = memoryJournal(), k: { atomic?: boole
     kind: "address" as const,
     address: `0x${(tagRun * 1000 + i + 1).toString(16).padStart(40, "a")}` as Hex,
   }));
-  const plan = await planTag(efs, writer, { topic: words, targets });
+  // Without the walk's folder marks (tags-0.1 §5.10): with them, 30 statements and 12 levels pass the 64 actions a
+  // publication may hold. The walk's marks under a re-split are signed-equals-reviewed's case.
+  const plan = await planTag(efs, writer, { topic: words, targets }, { walk: false });
   if (plan.status !== "PLANNED") throw new Error(JSON.stringify(plan));
   expect(plan.parts.length).toBeGreaterThan(1);
   const merged: SequencePartInput = {
