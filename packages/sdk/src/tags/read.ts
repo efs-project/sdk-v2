@@ -17,16 +17,19 @@ import { feeScheduleOf } from "../actions/split.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { type RpcOutcome, throttled } from "../chain/rpc.js";
-import { checkLensSize, checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
-import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
-  type Address,
-  bytesToHex,
-  type Hex,
-  lower,
-  type PrincipalId,
-  uniquePrincipals,
-} from "../core/hex.js";
+  checkLensSize,
+  checkViewLensAt,
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  lensArg,
+  lensKey,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
+import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
+import { type Address, bytesToHex, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { checkKinds, type ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, decodeHead, EMPTY_BASIS, type Evidence, headCall } from "../files/bytes.js";
@@ -102,6 +105,11 @@ export const THING_KINDS: readonly ThingKind[] = [
 ];
 
 export interface TopicRow {
+  /**
+   * By an author who is not one of the Lens's listed authors, token or no token: the public tier of the Everyone view
+   * (decider "public").
+   */
+  fromEveryone?: true;
   /** The thing (the position's role): a file's subject, a record id, or a padded address. */
   thing: Hex;
   /** What the thing is (ThingKind). Without the exact tier a created subject is "subject", never "file". */
@@ -509,10 +517,22 @@ export async function listing<R>(
   const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
   if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
   // Resolved in every view, so a wrong shape is MISUSE in Raw too; Raw reads no Lens.
-  const resolved = uniquePrincipals(lensArg(efs, o.lens).principals);
-  const lensList = view === "raw" ? [] : resolved;
-  if (view !== "raw" && lensList.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, lensList.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  if (view !== "raw") checkLensSize(efs, split.authors.length);
+  // The everyone token: S2 makes the token decide what `view` decides today. Until then, Everyone and Mine answer
+  // not-yet rather than read the Lens's authors alone as if they were everyone. Raw reads no Lens: the token changes
+  // nothing there.
+  if (split.everyone && view !== "raw")
+    return {
+      kind: "efs.topicPage",
+      status: "UNKNOWN",
+      view,
+      place: id,
+      reason: everyoneNotYet("topicItems", "S2: tags and texts"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const lensList = view === "raw" ? [] : split.authors;
+  if (view !== "raw" && lensList.length === 0) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const query = keccak256(
     utf8Encode(
@@ -524,7 +544,8 @@ export async function listing<R>(
         view,
         id,
         o.below === true,
-        lensList,
+        // The Lens with its token (lensKey): [A] and [A, everyone] never share a cursor. Raw reads no Lens.
+        view === "raw" ? [] : lensKey(split),
         o.sample ?? 0,
         ...tail.query,
       ]),
@@ -1196,6 +1217,7 @@ export function rowOf(
           };
   return {
     ...base,
+    ...(decider.kind === "public" ? { fromEveryone: true as const } : {}),
     number: Number(p.number),
     decider,
     statements: BigInt(p.statements),

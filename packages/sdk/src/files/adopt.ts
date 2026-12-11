@@ -17,7 +17,7 @@ import { batchGasOf, type GasModel, splitPublications } from "../actions/split.j
 import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, plannerAuthors } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
 import {
   type Hex,
@@ -26,7 +26,6 @@ import {
   type PrincipalId,
   type RecordId,
   type SubjectId,
-  uniquePrincipals,
   ZERO_WORD,
 } from "../core/hex.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
@@ -154,7 +153,8 @@ export async function planAdoptRevision(
   const revision = lower(input.revision) as RecordId;
   const me = lower(writer.principal) as PrincipalId;
   const lens = lensArg(efs, input.lens);
-  const lensList = uniquePrincipals(lens.principals).map((p) => lower(p) as PrincipalId);
+  // A write stands on the Lens's listed authors only: the token is skipped, the token alone is MISUSE (PM ruling 1).
+  const lensList = plannerAuthors(lens, "planAdoptRevision");
   checkLensSize(efs, lensList.length);
   const d = efs.deployment;
 

@@ -23,9 +23,19 @@ import { decodeFunctionResult, keccak256 } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { checkLensSize, checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  checkViewLensAt,
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  lensArg,
+  lensKey,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
@@ -233,9 +243,19 @@ export async function topicItemsMerged(
   const d = efs.deployment;
   const reader = view === "mine" ? d.readers.topicMine : d.readers.topicEveryone;
   if (!reader) throw misuse("this deployment names no topic readers (it predates the tag release)");
-  const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (lensList.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, lensList.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  if (split.everyone)
+    return {
+      kind: "efs.mergedTopicPage",
+      status: "UNKNOWN",
+      view,
+      place: id,
+      reason: everyoneNotYet("topicItemsMerged", "S2: tags and texts"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const lensList = split.authors;
+  if (lensList.length === 0) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const { filter, exact } = kindsQuery(o);
   const maxHops = atLeast("synonyms.maxHops", o.synonyms?.maxHops ?? HOPS_DEFAULT, 1);
@@ -255,7 +275,7 @@ export async function topicItemsMerged(
           view,
           id,
           below,
-          lensList,
+          lensKey(split),
           sample,
           filter ? { kinds: filter, exact } : null,
           lists.map((l) => [l.place, l.how, l.hops]),

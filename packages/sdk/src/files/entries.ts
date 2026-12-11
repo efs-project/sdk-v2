@@ -37,7 +37,14 @@ import { type PartStage, partStage } from "../actions/stage.js";
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { type Efs, type Lens, type LensInput, lensArg } from "../client.js";
+import {
+  type Efs,
+  type Lens,
+  type LensInput,
+  lensArg,
+  NO_AUTHORS,
+  plannerAuthors,
+} from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
 import { recordCall } from "../content/records.js";
@@ -48,7 +55,6 @@ import {
   type PrincipalId,
   type RecordId,
   type SubjectId,
-  uniquePrincipals,
   ZERO_WORD,
 } from "../core/hex.js";
 import { indexAbi, ledgerAbi, ledgerViewsAbi } from "../generated/abis.js";
@@ -745,8 +751,10 @@ const targetOf = (h: RawHead): EntryTarget =>
     ? { kind: "folder", directory: lower(h.target) as RecordId }
     : { kind: "file", subject: lower(h.target) as SubjectId };
 const lensPrincipals = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
-  const ps = uniquePrincipals(lensArg(efs, lens).principals);
-  if (ps.length === 0) throw misuse("a Lens names at least one principal");
+  // A write, a hide included, stands on the Lens's listed authors only: the token is skipped, and a Lens that is the
+  // token alone is MISUSE (PM ruling 1, 2026-12-11).
+  const ps = plannerAuthors(lensArg(efs, lens), "a folder planner");
+  if (ps.length === 0) throw misuse(NO_AUTHORS);
   if (ps.length > READ_CHUNK) throw misuse(`a Lens names at most ${READ_CHUNK} principals`);
   return ps;
 };

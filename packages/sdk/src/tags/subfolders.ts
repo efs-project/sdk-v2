@@ -16,7 +16,15 @@
 // and COMPLETE is unknown, never zero. `empty` says whether that author has data inside (tags count; one switch).
 import { bytesToHex, keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  lensArg,
+  lensKey,
+  noListedAuthors,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -25,7 +33,6 @@ import {
   isAddress,
   lower,
   type PrincipalId,
-  uniquePrincipals,
 } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
@@ -75,6 +82,8 @@ export type SubfolderGroup = "marked" | "hidden" | "unmarked";
 const GROUPS: readonly SubfolderGroup[] = ["marked", "hidden", "unmarked"];
 
 export interface SubfolderRow {
+  /** By an author who is not one of the Lens's listed authors, token or no token (set from S3b; never set today). */
+  fromEveryone?: true;
   group: SubfolderGroup;
   /** The child place, checked as the parent's child by id. */
   place: TopicId;
@@ -181,7 +190,12 @@ export type SubfoldersPage =
       notListed: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" } | null;
       /** Marks that are not a sub-folder (not a child of this parent by id, or a target that is not the child). */
       skipped: { notAChild: number };
-      basis: Basis;
+      /**
+       * Set for a hidden-only listing under a Lens that is the everyone token alone (NO_LISTED_AUTHORS): no listed
+       * author hides anything, nothing was read, no `basis`.
+       */
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -267,11 +281,11 @@ function parentOf(efs: Efs, p: SubfolderParent, fold?: FoldStep): { id: Hex; roo
   return { id: lower(id), root: false };
 }
 
-/** @internal The listing's identity: its chain and Realm, parent, Lens and groups. */
+/** @internal The listing's identity: its chain and Realm, parent, Lens (lensKey: with its token) and groups. */
 export const subfoldersQuery = (
   efs: Efs,
   parent: Hex,
-  principals: readonly Hex[],
+  principals: readonly string[],
   groups: readonly SubfolderGroup[],
 ): Hex =>
   keccak256(
@@ -604,8 +618,19 @@ export async function subFolders(
   const counts = o.counts ?? true;
   if (o.me !== undefined && !isAddress(o.me)) throw misuse("me is an address");
   const me = o.me === undefined ? null : lower(efs.lens.principalOf(o.me as Address));
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(lower);
-  const query = subfoldersQuery(efs, id, principals, groups);
+  const split = splitLens(lensArg(efs, o.lens));
+  // The marked and unmarked groups will serve everyone (S3b). Hides are only ever a listed author's: for the hidden
+  // group the token is skipped (PM ruling 1, 2026-12-11), so a hidden-only listing reads the Lens's listed authors.
+  if (split.everyone && groups.some((g) => g !== "hidden"))
+    return {
+      kind: "efs.subfoldersPage",
+      status: "UNKNOWN",
+      parent: id,
+      reason: everyoneNotYet("subFolders", "S3b: sub-folders"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const principals: Hex[] = split.authors;
+  const query = subfoldersQuery(efs, id, lensKey(split), groups);
   const c = o.cursor;
   if (c && (c.v !== 1 || c.query !== query))
     throw misuse("this cursor belongs to another listing (chain, parent, Lens or groups)");
@@ -619,6 +644,21 @@ export async function subFolders(
       parent: id,
       groups: others,
       why: "NO_CHILD_LIST_AT_ROOT",
+    };
+  // The token alone, hidden only: no listed author hides anything, so the group is empty and nothing is read.
+  if (split.everyone && split.authors.length === 0)
+    return {
+      kind: "efs.subfoldersPage",
+      status: "PRESENT",
+      parent: id,
+      rows: [],
+      finished: true,
+      part: 2,
+      coverage: { state: "COMPLETE" },
+      notListed: null,
+      skipped: { notAChild: 0 },
+      reason: noListedAuthors("subFolders (the hidden group)"),
+      evidence: { attempts: [], requests: 0 },
     };
   const part2 = !root && others.length > 0;
   const notListed =

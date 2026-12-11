@@ -10,9 +10,18 @@
 import { keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  lensArg,
+  lensKey,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { selectionAgrees } from "../files/folders.js";
@@ -63,6 +72,11 @@ export interface LensTagsOpts extends CallOpts {
 }
 /** One place the thing is in, as the Lens decided it. */
 export interface ThingTagRow {
+  /**
+   * By an author who is not one of the Lens's listed authors, token or no token: the public tier of the Everyone view
+   * (decider "public").
+   */
+  fromEveryone?: true;
   topic: Hex;
   position: Hex;
   /** The deciding statement's number: the Lens author's, or 0 for the public tier. */
@@ -145,13 +159,23 @@ export async function lensTagsOf(
   const lookup = d.readers.topicLookup;
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
-  const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (lensList.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, lensList.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  if (split.everyone)
+    return {
+      kind: "efs.thingTagsPage",
+      status: "UNKNOWN",
+      view,
+      thing: asked,
+      reason: everyoneNotYet("lensTagsOf", "S2: tags and texts"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const lensList = split.authors;
+  if (lensList.length === 0) throw misuse(NO_AUTHORS);
   const memory = dedupMemoryOf(o.dedupMemory);
   const sample = o.sample ?? 0;
   const query = keccak256(
-    utf8Encode(JSON.stringify(["efs-sdk/thing-tags/1", view, asked, lensList, sample])),
+    utf8Encode(JSON.stringify(["efs-sdk/thing-tags/1", view, asked, lensKey(split), sample])),
   );
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor belongs to another listing (view, thing, Lens or sample)");
@@ -312,6 +336,7 @@ export async function lensTagsOf(
             dropped++;
           }
           rows.push({
+            ...(decider.kind === "public" ? { fromEveryone: true as const } : {}),
             topic,
             position: lower(p.position),
             number,

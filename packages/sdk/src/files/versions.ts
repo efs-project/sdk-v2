@@ -16,7 +16,17 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  type LensSplit,
+  lensArg,
+  lensKey,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Hex,
@@ -24,7 +34,6 @@ import {
   type PrincipalId,
   type RecordId,
   type SubjectId,
-  uniquePrincipals,
   ZERO_WORD,
 } from "../core/hex.js";
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
@@ -105,6 +114,11 @@ export interface FileVersionsOpts extends CallOpts {
  */
 export type FileVersion =
   | {
+      /**
+       * By an author who is not one of the Lens's listed authors, token or no token: every public-tier row, and the
+       * creator's row when the creator is not in the Lens.
+       */
+      fromEveryone?: true;
       author: PrincipalId;
       state: "PRESENT";
       revision: RecordId;
@@ -115,7 +129,16 @@ export type FileVersion =
       revisionPublisher: PrincipalId;
       creator: boolean;
     }
-  | { author: PrincipalId; state: "MASKED" | "RELEASED"; creator: boolean };
+  | {
+      /**
+       * By an author who is not one of the Lens's listed authors, token or no token: every public-tier row, and the
+       * creator's row when the creator is not in the Lens.
+       */
+      fromEveryone?: true;
+      author: PrincipalId;
+      state: "MASKED" | "RELEASED";
+      creator: boolean;
+    };
 /** A version before its revision's publisher is read (every row gets one, in one batch, at the read's block). */
 type DraftVersion =
   | Omit<Extract<FileVersion, { state: "PRESENT" }>, "revisionPublisher">
@@ -237,7 +260,8 @@ function versionOf(
   return null;
 }
 
-const lensKey = (ps: readonly PrincipalId[]): string => ps.join(",");
+/** The cursor's Lens: lensKey (with its token), so [A] and [A, everyone] never share a cursor. */
+const cursorLens = (s: LensSplit): string => lensKey(s).join(",");
 
 /**
  * Everyone's versions of a file under a Lens: the Lens decision, the Lens tier, the creator's row and a page of the
@@ -254,11 +278,17 @@ export async function fileVersions(
   o: FileVersionsOpts = {},
 ): Promise<FileVersionsResult> {
   const subject = fileRefOf(file, "file");
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(
-    (p) => lower(p) as PrincipalId,
-  );
-  if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, principals.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  if (!split.everyone && split.authors.length === 0) throw misuse(NO_AUTHORS);
+  if (split.everyone)
+    return {
+      kind: "efs.fileVersions",
+      status: "UNKNOWN",
+      reason: everyoneNotYet("fileVersions", "S4: a file at a path"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const principals = split.authors;
   const limit = o.limit ?? MAX_VERSIONS_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VERSIONS_PAGE)
     throw misuse(`limit must be 1 to ${MAX_VERSIONS_PAGE}`);
@@ -268,7 +298,7 @@ export async function fileVersions(
     c &&
     (c.kind !== "efs.fileVersionsCursor" ||
       lower(c.file) !== subject ||
-      c.lens !== lensKey(principals) ||
+      c.lens !== cursorLens(split) ||
       c.includeRemoved !== includeRemoved ||
       ![c.before, c.found, c.count, c.live].every((n) => Number.isInteger(n) && n >= 0) ||
       (c.lowest !== undefined && !/^(\d+)?$/.test(c.lowest)))
@@ -387,7 +417,9 @@ export async function fileVersions(
           return badReply(`headsAt (the creator's head reads ${chainStatus(ch.value[0])})`);
         const head = ch.value[3][0];
         if (!head || ch.value[3].length !== 1) return badReply("headsAt (the creator's head)");
-        creatorRow = versionOf(creator, head, creator, includeRemoved) ?? undefined;
+        // The creator is not one of the Lens's listed authors: from everyone, as the definition reads.
+        const row = versionOf(creator, head, creator, includeRemoved);
+        creatorRow = row ? { ...row, fromEveryone: true } : undefined;
         creatorBound = headState(head.state) === "BOUND";
       }
 
@@ -558,7 +590,7 @@ export async function fileVersions(
           if (shownApart.has(author)) continue;
           const v = versionOf(author, hs[k] as RawHead, creator, includeRemoved);
           if (!v) continue;
-          rows.push(v);
+          rows.push({ ...v, fromEveryone: true });
           if (v.state === "PRESENT") found++;
         }
       }
@@ -573,7 +605,7 @@ export async function fileVersions(
               found,
               count: c ? c.count : count,
               live: c ? c.live : live,
-              lens: lensKey(principals),
+              lens: cursorLens(split),
               includeRemoved,
               lowest,
             }

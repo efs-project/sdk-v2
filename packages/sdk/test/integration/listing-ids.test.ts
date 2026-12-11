@@ -766,6 +766,7 @@ describe("listing ids round-trip (fixture)", () => {
         revision: innerV.revision,
         revisionPublisher: pV,
         creator: false,
+        fromEveryone: true, // the public tier: not a Lens author, not the creator
       },
     ]);
     for (const [who, rev] of [
