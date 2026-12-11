@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "06c8d97a8a29c2ad6f3089d5c7a956eccb90d79f",
+  "contractsCommit": "cc2411b73bd0214a3956f73ca97a534ab3e812b9",
   "case": "pin-mismatch",
   "note": "efs.pin() with a forged LensReader code hash in the document",
   "result": {
@@ -11,15 +11,15 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0x2afe7cd2e90d2b1da3e760da2d02ea7964c0be8612a40277bbccfe9367c995ea",
+      "blockHash": "0xeef4c52536eeb887b93f144e7439fd888b0e0c8eb57588aec4ed354477cd2889",
       "timestamp": {
-        "$efs:bigint": "1796979696"
+        "$efs:bigint": "1796990111"
       },
-      "executionSet": "0xe94b72f1cf33ddc03c1bc9c335fbcb94458bb81c5053766bf3844dc927da4882",
+      "executionSet": "0x6b4f5f097a41898a9ce98a666110bdf570c245df7789536b8ca091d4bce6a7bf",
       "admissions": {
         "$efs:bigint": "31"
       },
-      "endpoint": "http://127.0.0.1:18830"
+      "endpoint": "http://127.0.0.1:18900"
     },
     "mismatches": [
       {
@@ -31,7 +31,7 @@
     "evidence": {
       "attempts": [
         {
-          "endpoint": "http://127.0.0.1:18830",
+          "endpoint": "http://127.0.0.1:18900",
           "outcome": "FAILED",
           "reason": {
             "code": "NOT_VERIFIED_DEPLOYMENT",
