@@ -984,9 +984,14 @@ export async function pinAt(efs: Efs, at: CursorBasis | undefined, o: CallOpts):
   const evidence = { attempts: [...pin.evidence.attempts, ...probe.attempts], requests };
   if (probe.ok) return { ok: true, basis: cursorBasis(at), live: pin.live, evidence };
   const answered = probe.attempts.filter((x) => x.outcome === "FAILED");
+  // Gone: every endpoint refused the probe (a pruned block's error), or held no such block (PIN_NOT_HELD, the pin guard).
   const gone =
     answered.length > 0 &&
-    answered.every((x) => x.reason?.code === "RPC_ERROR" && x.reason.retry === "never");
+    answered.every(
+      (x) =>
+        (x.reason?.code === "RPC_ERROR" && x.reason.retry === "never") ||
+        x.reason?.code === "PIN_NOT_HELD",
+    );
   return {
     ok: false,
     reason: gone ? stale("no endpoint still serves the block this read began at") : probe.reason,

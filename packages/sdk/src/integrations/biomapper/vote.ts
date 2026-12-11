@@ -263,7 +263,7 @@ async function planCall(
     side.pool,
     async (s) => {
       requests++;
-      const [prior] = await callsAt(s, basis.blockHash, [
+      const [prior] = await callsAt(s, basis, [
         {
           to: count.counter,
           data: encodeFunctionData({

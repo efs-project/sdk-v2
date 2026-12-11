@@ -1197,7 +1197,7 @@ async function otherPage(
         })),
       };
     ctx.requests += 1;
-    const [out] = await callsIn(s, page.basis.blockHash, [
+    const [out] = await callsIn(s, page.basis, [
       callOf(efs.deployment.readers.lens as Hex, lensReaderAbi, "resolveManyAt", [
         a.principals,
         children.map((x) => ({ purpose: SUBFOLDER, subject: a.id, role: x.place })),
@@ -1270,7 +1270,7 @@ async function otherPage(
           ]),
         );
         ctx.requests += calls.length;
-        const outs = await callsIn(s, page.basis.blockHash, calls);
+        const outs = await callsIn(s, page.basis, calls);
         for (const [i, x] of silent.entries()) {
           const n = decoded<[{ status: number }, number, bigint, bigint]>(
             topicLookupReaderAbi,

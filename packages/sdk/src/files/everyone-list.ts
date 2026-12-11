@@ -237,7 +237,7 @@ export async function everyoneTier(
     // The next page of the place list: names, with who decides each.
     const limit = Math.max(1, Math.min(PAGE, left.n));
     ctx.requests += 1;
-    const [out] = await callsAt(s, basis.blockHash, [
+    const [out] = await callsAt(s, basis, [
       {
         to: reader,
         data: encodeFunctionData({
@@ -355,7 +355,7 @@ async function rowOf(
     ...(target?.kind === "folder" ? [recordCallOf(ctx.efs, target.directory)] : []),
   ];
   ctx.requests += calls.length;
-  const outs = await callsAt(s, basis.blockHash, calls);
+  const outs = await callsAt(s, basis, calls);
   const nameOut = outs[0];
   if (!nameOut?.ok)
     return {

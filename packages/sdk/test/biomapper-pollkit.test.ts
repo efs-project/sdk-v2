@@ -19,6 +19,7 @@ import {
   pollScopeFor,
   scopeOfGeneration,
 } from "../src/integrations/biomapper/index.ts";
+import { held } from "./held.ts";
 
 const art = JSON.parse(
   readFileSync(join(import.meta.dirname, "integration/biomapper/poll-artifacts.json"), "utf8"),
@@ -46,7 +47,7 @@ const basisOn = (chainId: number): Basis => ({
   endpoint: "fake",
 });
 
-type Fault = "none" | "code" | "head";
+type Fault = "none" | "code" | "head" | "unmapped";
 /**
  * A fake endpoint on `chainId`: codes by address (the test gate at two addresses, Humanode's mock log, Testnet 5's
  * Biomapper gate in front of the mock at Testnet 5's log address, GatedPoll, some other code), generationsHead at the
@@ -74,12 +75,19 @@ function endpoint(o: { chainId?: number; fault?: Fault; head?: bigint } = {}) {
     const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
     const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
     if (m.method === "eth_chainId") return ok(`0x${chainId.toString(16)}`);
+    // the pin guard: the latest block below at 0x10, a test's basis at its own number
+    // "unmapped": Frontier at a block hash it cannot map: getBlockByHash null, eth_getCode "0x" with no error
+    if (m.method === "eth_getBlockByHash")
+      return o.fault === "unmapped"
+        ? ok(null)
+        : ok(held(m.params, m.params[0] === `0x${"c".repeat(64)}` ? 0x10 : 17_000_000));
     seen.push({ method: m.method, block: m.params?.[m.method === "eth_call" ? 1 : 1] });
     if (m.method === "web3_clientVersion") return ok("anvil/v1.4.3");
     if (m.method === "eth_getBlockByNumber")
       return ok({ number: "0x10", hash: `0x${"c".repeat(64)}`, timestamp: "0x1" });
     if (m.method === "eth_getCode") {
       if (o.fault === "code") return no;
+      if (o.fault === "unmapped") return ok("0x");
       return ok(codes[(m.params[0] as string).toLowerCase()] ?? "0x");
     }
     if (m.method === "eth_call") {
@@ -228,6 +236,14 @@ describe("pollScopeFor: the scope a poll behind this gate takes", () => {
     }
     // a listed chain's Biomapper gate code at another chain is not recognised (as the label does not): custom
     await expect(pollScopeFor(efs, T5_GATE, { basis })).rejects.toMatchObject({ code: "MISUSE" });
+  });
+
+  it("Frontier at a block it does not hold (eth_getCode 0x, getBlockByHash null): UNKNOWN PIN_NOT_HELD, never no code", async () => {
+    const { efs, basis } = endpoint({ fault: "unmapped" });
+    for (const gate of [MOCK_LOG, NOBODY]) {
+      const r = await pollScopeFor(efs, gate, { basis, scope: keccak256("0x99") });
+      expect(r, gate).toMatchObject({ status: "UNKNOWN", reason: { code: "PIN_NOT_HELD" } });
+    }
   });
 
   it("a read that fails is UNKNOWN with its reason", async () => {

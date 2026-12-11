@@ -848,7 +848,7 @@ export async function pageDetails(
   if (withSize) for (const id of headIds) calls.push(bodySliceCall(efs, id, 0, 128));
   if (calls.length === 0) return { ok: true, value: null };
   ctx.requests += calls.length;
-  const outs = await callsAt(s, basis.blockHash, calls);
+  const outs = await callsAt(s, basis, calls);
   const lengths: (number | undefined)[] = [];
   if (ri >= 0) {
     const out = outs[ri];
@@ -895,7 +895,7 @@ export async function pageDetails(
     ctx.requests += later.length;
     const outs2 = await callsAt(
       s,
-      basis.blockHash,
+      basis,
       later.map((x) => bodySliceCall(efs, x.descriptor, 128, 32)),
     );
     for (const [i, x] of later.entries()) {
@@ -1068,7 +1068,7 @@ async function listFolderTiers(
     async (s) => {
       // The folder itself, as listFolder checks it.
       ctx.requests += 1;
-      const [rec] = await callsAt(s, basis.blockHash, [parentCall(efs, dir)]);
+      const [rec] = await callsAt(s, basis, [parentCall(efs, dir)]);
       const self = decodeParent(efs, dir, rec);
       if (!self.ok) return self;
       if (self.value.status === "ABSENT_PROVEN")
@@ -1195,7 +1195,7 @@ async function listFolderOnce(
     efs._internal.pool,
     async (s) => {
       ctx.requests += 2;
-      const [rec, out] = await callsAt(s, basis.blockHash, [
+      const [rec, out] = await callsAt(s, basis, [
         parentCall(efs, dir),
         {
           to: d.readers.filesPage,
@@ -1346,7 +1346,7 @@ async function listFolderOnce(
             }),
           });
         ctx.requests += calls.length;
-        const outs = await callsAt(s, basis.blockHash, calls);
+        const outs = await callsAt(s, basis, calls);
         if (fi >= 0) {
           for (const [k, id] of fresh.entries()) {
             const fr = decodeFolderRecord(efs, id, outs[fi + k]);
@@ -1684,7 +1684,7 @@ export async function lookupAt(
       }) - 1
     : -1;
   const fi = verifyFolder ? calls.push(parentCall(ctx.efs, folder)) - 1 : -1;
-  const outs = await callsAt(s, basis.blockHash, calls);
+  const outs = await callsAt(s, basis, calls);
   const h = outs[0];
   const l = li >= 0 ? outs[li] : undefined;
   if (!h?.ok) return failed(h);
@@ -1807,7 +1807,7 @@ export async function lookupAt(
     }
     if (r.target?.kind === "folder") {
       ctx.requests += 1;
-      const [rec] = await callsAt(s, basis.blockHash, [
+      const [rec] = await callsAt(s, basis, [
         recordCall(ctx.efs.deployment, lower(r.target.directory)),
       ]);
       const fr = decodeFolderRecord(ctx.efs, r.target.directory, rec);
@@ -1883,7 +1883,7 @@ export async function stepAt(
   } else {
     // The folder itself, as lookupAt checks it in its batch: a name in something that is not a folder is never absent.
     ctx.requests += 1;
-    const [rec] = await callsAt(s, basis.blockHash, [parentCall(ctx.efs, folder)]);
+    const [rec] = await callsAt(s, basis, [parentCall(ctx.efs, folder)]);
     const fr = decodeParent(ctx.efs, folder, rec);
     if (!fr.ok) return fr;
     if (fr.value.status === "ABSENT_PROVEN") return { ok: true, value: { status: "NO_RECORD" } };
@@ -1937,9 +1937,7 @@ export async function stepAt(
   };
   if (full && target?.kind === "folder") {
     ctx.requests += 1;
-    const [rec] = await callsAt(s, basis.blockHash, [
-      recordCall(ctx.efs.deployment, target.directory),
-    ]);
+    const [rec] = await callsAt(s, basis, [recordCall(ctx.efs.deployment, target.directory)]);
     const fr = decodeFolderRecord(ctx.efs, target.directory, rec);
     if (!fr.ok) return fr;
     if (fr.value.status === "PRESENT" && fr.value.directory)
@@ -1977,7 +1975,7 @@ export async function versionRow(
 ): Promise<Step<null>> {
   const t = ctx.efs.deployment.typeIds as Record<string, Hex>;
   ctx.requests += 1;
-  const [out] = await callsAt(s, basis.blockHash, [recordsCall(ctx.efs, [v.target])]);
+  const [out] = await callsAt(s, basis, [recordsCall(ctx.efs, [v.target])]);
   if (!out?.ok) return failed(out);
   let statuses: readonly number[];
   let headers: readonly { typeId: Hex }[];
@@ -2464,6 +2462,7 @@ function watchCalls(s: Session): { session: Session; callFailed: () => boolean }
     session: {
       port: s.port,
       chainId: s.chainId,
+      ...(s.signal ? { signal: s.signal } : {}),
       send: async (requests) => (await s.send(requests)).map(note),
       request: async (method, params) => note(await s.request(method, params)),
     },
@@ -2528,7 +2527,7 @@ export async function openObject(
       // openFile does. The HEAD answer is read only when the kind is FILE, and discarded otherwise.
       // Under everyone the HEAD is the picker's (fileThroughEveryone), read once the kind is FILE.
       ctx.requests += split.everyone ? 2 : 3;
-      const [rec, sub, head] = await callsAt(s, basis.blockHash, [
+      const [rec, sub, head] = await callsAt(s, basis, [
         recordCall(efs.deployment, lower(target)),
         subjectInfoCall(efs, target),
         ...(split.everyone ? [] : [headCall(efs, lens, target)]),
@@ -2707,7 +2706,7 @@ export async function openHome(
     efs._internal.pool,
     async (s) => {
       requests += 1;
-      const [out] = await callsAt(s, basis.blockHash, [principalProbe(home.address)]);
+      const [out] = await callsAt(s, basis, [principalProbe(home.address)]);
       return decodePrincipal(efs, home.address, out);
     },
     read,

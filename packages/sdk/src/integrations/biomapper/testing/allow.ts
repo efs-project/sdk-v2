@@ -11,7 +11,7 @@
 // allow(scope, account)). TypeScript only: the review's words, and the fee arithmetic shown before signing.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { feesOf, TIP_CEILING } from "../../../actions/send.js";
-import { callsAt } from "../../../chain/basis.js";
+import { callsAt, sendAt } from "../../../chain/basis.js";
 import { type Basis, onEndpoint } from "../../../chain/pool.js";
 import type { Eip1193Like } from "../../../chain/rpc.js";
 import type { Efs } from "../../../client.js";
@@ -209,12 +209,12 @@ export async function planTestAllow(
     async (s) => {
       requests++;
       const at = { blockHash: basis.blockHash, requireCanonical: true };
-      const [code] = await s.send([{ method: "eth_getCode", params: [gate, at] }]);
+      const [code] = await sendAt(s, basis, [{ method: "eth_getCode", params: [gate, at] }]);
       const ch = codeHash(code);
       if (!ch.ok) return ch;
       if (ch.value !== expected)
         return { ok: true as const, value: { outcome: "refused", codehash: ch.value } as Got };
-      const [was] = await callsAt(s, basis.blockHash, [
+      const [was] = await callsAt(s, basis, [
         {
           to: gate,
           data: encodeFunctionData({

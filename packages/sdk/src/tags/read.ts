@@ -55,11 +55,11 @@ import { callsIn } from "./filenames.js";
 import {
   budgetOf,
   canRead,
+  goneAt,
   leftOf,
   type Meter,
   meterOf,
   pinOf,
-  prunedState,
   staleStep,
 } from "./paging.js";
 import { badReply, READ_IDS } from "./plan.js";
@@ -852,9 +852,8 @@ export async function listing<R>(
                 GAS_RESERVE,
               ]);
         ctx.requests += 1;
-        const [out] = await callsAt(s, basis.blockHash, [call]);
-        if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
-          return staleStep();
+        const [out] = await callsAt(s, basis, [call]);
+        if (cursor?.basis && goneAt(out)) return staleStep();
         if (
           out &&
           !out.ok &&
@@ -1227,7 +1226,7 @@ export async function hiddenBelow(
     ctx.requests += asks.length;
     const outs = await callsAt(
       s,
-      basis.blockHash,
+      basis,
       asks.map((p) =>
         callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [d.ledger, lens, p]),
       ),
@@ -1306,7 +1305,7 @@ export async function kindsOf(
   const subjAt = calls.length;
   for (const id of ids) calls.push(subjectInfoCall(ctx.efs, id));
   ctx.requests += calls.length;
-  const outs = await callsIn(s, basis.blockHash, calls);
+  const outs = await callsIn(s, basis, calls);
   const records = recordKinds(outs, chunks);
   if (!records.ok) return records;
   const subjects: { id: Hex; creator: PrincipalId }[] = [];
@@ -1337,7 +1336,7 @@ export async function kindsOf(
   // The exact tier: a file is a subject whose creator's HEAD is bound to a Files revision.
   const heads = subjects.map((x) => headCall(ctx.efs, { principals: [x.creator] }, x.id));
   ctx.requests += heads.length;
-  const headOuts = await callsIn(s, basis.blockHash, heads);
+  const headOuts = await callsIn(s, basis, heads);
   const bound: { id: Hex; target: Hex }[] = [];
   for (const [i, x] of subjects.entries()) {
     const h = decodeHead(headOuts[i], {
@@ -1362,7 +1361,7 @@ export async function kindsOf(
     tChunks.push({ at: at - 1, ids: chunk });
   }
   ctx.requests += tCalls.length;
-  const tRecords = recordKinds(await callsIn(s, basis.blockHash, tCalls), tChunks);
+  const tRecords = recordKinds(await callsIn(s, basis, tCalls), tChunks);
   if (!tRecords.ok) return tRecords;
   for (const b of bound) {
     const rec = tRecords.value.get(b.target);
@@ -1599,9 +1598,7 @@ export async function paged<R, X>(
           ? [key, o.sample ?? 0, EMPTY_BASIS, cont, limit]
           : [key, EMPTY_BASIS, cont, limit];
       ctx.requests += 1;
-      const [out] = await callsAt(s, basis.blockHash, [
-        callOf(lookup, topicLookupReaderAbi, fn, args),
-      ]);
+      const [out] = await callsAt(s, basis, [callOf(lookup, topicLookupReaderAbi, fn, args)]);
       const dec = decoded<[RawInfo, readonly X[]]>(topicLookupReaderAbi, fn, out);
       if (!dec.ok) return dec;
       const [info, raw] = dec.value;
@@ -1752,7 +1749,7 @@ async function bodies(
   ctx.requests += ids.length;
   const outs = await callsAt(
     s,
-    basis.blockHash,
+    basis,
     ids.map((id) =>
       callOf(d.readers.ledgerReads, ledgerReadsAbi, "bodySlice", [d.ledger, id, 0, length]),
     ),
@@ -1965,7 +1962,7 @@ export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<To
       let at = lower(id);
       for (let depth = 0; ; depth++) {
         ctx.requests += 1;
-        const [rec] = await callsAt(s, basis.blockHash, [
+        const [rec] = await callsAt(s, basis, [
           callOf(d.readers.ledgerReads, ledgerReadsAbi, "record", [d.ledger, at]),
         ]);
         const h = decoded<[number, { typeId: Hex }]>(ledgerReadsAbi, "record", rec);
@@ -2120,9 +2117,7 @@ async function counted<C>(
     efs._internal.pool,
     async (s) => {
       ctx.requests += 1;
-      const [out] = await callsAt(s, basis.blockHash, [
-        callOf(lookup, topicLookupReaderAbi, fn, args),
-      ]);
+      const [out] = await callsAt(s, basis, [callOf(lookup, topicLookupReaderAbi, fn, args)]);
       const d = decoded<[{ status: number }, number, bigint, bigint]>(
         topicLookupReaderAbi,
         fn,

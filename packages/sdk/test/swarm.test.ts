@@ -15,6 +15,7 @@ import { checkRetrieval, planAddLocation } from "../src/files/location.ts";
 import { unverifiedChunks } from "../src/files/unverified.ts";
 import { swarmStamp, uploadToSwarm } from "../src/swarm/index.ts";
 import { mockBee } from "../src/testing/bee.ts";
+import { held } from "./held.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -331,6 +332,7 @@ describe("checkRetrieval, the review's cases", () => {
       const out = reqs.map((r: { id: number; method: string; params: unknown[] }) => {
         let result: unknown = null;
         if (r.method === "eth_chainId") result = `0x${chainId.toString(16)}`;
+        if (r.method === "eth_getBlockByHash") result = held(r.params, 0x10); // the pin guard
         if (r.method === "eth_getBlockByNumber")
           result = {
             number: "0x10",

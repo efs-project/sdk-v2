@@ -366,7 +366,7 @@ async function readSeen(
       },
     };
   ctx.requests += calls.length;
-  const outs = await callsAt(s, basis.blockHash, calls);
+  const outs = await callsAt(s, basis, calls);
   let k = 0;
   const mine: RawHead[] = [];
   for (const c of keyChunks) {
@@ -1535,7 +1535,7 @@ async function liveCounts(
   const nulls = lists.map(() => null);
   if (!family || !d.index.address || lists.length === 0) return { ok: true, value: nulls };
   ctx.requests += 1;
-  const [ix] = await callsAt(s, basis.blockHash, [
+  const [ix] = await callsAt(s, basis, [
     { to: d.ledger, data: encodeFunctionData({ abi: ledgerAbi, functionName: "index" }) },
   ]);
   if (!ix?.ok) return failed(ix);
@@ -1555,7 +1555,7 @@ async function liveCounts(
   ctx.requests += lists.length;
   const outs = await callsAt(
     s,
-    basis.blockHash,
+    basis,
     lists.map(([a, key]) => ({
       to: index,
       data: encodeFunctionData({
@@ -2089,7 +2089,7 @@ export async function planFolderEntry(
     const seen = r.value;
     // The target's own record, hash-checked: it must be a files-directory/1 record at the basis.
     ctx.requests += 1;
-    const [out] = await callsAt(s, basis.blockHash, [recordCall(efs.deployment, target)]);
+    const [out] = await callsAt(s, basis, [recordCall(efs.deployment, target)]);
     const t = decodeFolderRecord(efs, target, out);
     if (!t.ok) return t;
     if (t.value.status !== "PRESENT" || !t.value.directory)
@@ -2300,7 +2300,7 @@ async function planHeadStatement(
   return atOneBasis(efs, o, async (ctx, s, basis) => {
     const d = ctx.efs.deployment;
     ctx.requests += guard.on ? 3 : 2;
-    const [sub, hd, snap] = await callsAt(s, basis.blockHash, [
+    const [sub, hd, snap] = await callsAt(s, basis, [
       subjectInfoCall(ctx.efs, file),
       {
         to: d.readers.ledgerViews,
@@ -2700,7 +2700,7 @@ export async function planLinkEntries(
       ctx.requests += createdSubjects.length;
       const outs = await callsAt(
         s,
-        basis.blockHash,
+        basis,
         createdSubjects.map((x) => headCall(efs, lens, x)),
       );
       for (const [k, x] of createdSubjects.entries()) {

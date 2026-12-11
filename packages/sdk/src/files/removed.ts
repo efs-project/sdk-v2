@@ -260,7 +260,7 @@ export async function listRemoved(
       // always exists: it has no record to read).
       const home = folder.kind === "home";
       ctx.requests += home ? 3 : 4;
-      const outs1 = await callsAt(s, basis.blockHash, [
+      const outs1 = await callsAt(s, basis, [
         call(d.ledger, ledgerAbi, "index"),
         call(indexAddress, indexAbi, "bitmapStore"),
         call(indexAddress, indexAbi, "coverage", [scopeFamily, scope]),
@@ -313,7 +313,7 @@ export async function listRemoved(
         };
       // 2. The author's scope list under this folder: its length, and this page's binding ordinals.
       ctx.requests += 2;
-      const outs2 = await callsAt(s, basis.blockHash, [
+      const outs2 = await callsAt(s, basis, [
         call(bitmapStore, bitmapStoreAbi, "scopeHead", [scope]),
         call(bitmapStore, bitmapStoreAbi, "scopeSlice", [scope, from, limit]),
       ]);
@@ -346,7 +346,7 @@ export async function listRemoved(
         ctx.requests += ordinals.length;
         const outs3 = await callsAt(
           s,
-          basis.blockHash,
+          basis,
           ordinals.map((ord) =>
             call(d.readers.ledgerReads, ledgerReadsAbi, "bindingPosition", [d.ledger, ord]),
           ),
@@ -364,7 +364,7 @@ export async function listRemoved(
       const rows: RemovedRow[] = [];
       if (positions.length > 0) {
         ctx.requests += 1 + positions.length;
-        const outs4 = await callsAt(s, basis.blockHash, [
+        const outs4 = await callsAt(s, basis, [
           call(d.readers.ledgerViews, ledgerViewsAbi, "heads", [
             d.ledger,
             positions.map((p) => bindingKey(author, p)),
@@ -412,7 +412,7 @@ export async function listRemoved(
           ctx.requests += removed.length;
           const names = await callsAt(
             s,
-            basis.blockHash,
+            basis,
             removed.map((x) =>
               call(d.readers.ledgerReads, ledgerReadsAbi, "bodySlice", [
                 d.ledger,
@@ -685,7 +685,7 @@ export async function lastBoundTarget(
     // Two hops a version the call may reach (the version, and the hops a mask takes back to its last BIND's kind),
     // never fewer than the 64 a default walk always asked: historyAt walks no further than it needs.
     const hops = Math.min(MAX_HOPS, Math.max(2 * HISTORY_WALK_VERSIONS, 2 * stop));
-    const [out] = await callsAt(s, basis.blockHash, [
+    const [out] = await callsAt(s, basis, [
       call(d.readers.ledgerViews, ledgerViewsAbi, "historyAt", [d.ledger, key, asOf, hops]),
     ]);
     const h = decode<[number, RawHead]>(ledgerViewsAbi, "historyAt", out);

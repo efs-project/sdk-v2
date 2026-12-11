@@ -157,13 +157,50 @@ depend on anything in this repository yet.
   picks the winner at a position, so the pick is TypeScript (`files/everyone.ts`), reading the position's author list
   a page at a time within the call's budget (chain-read; raisable by the caller's `budget`, paged past it).
 - **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block;
-  when a call at that block fails, the SDK reads the error text for a pruned state ("missing trie node", "pruned",
-  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts) and answers
-  BASIS_STALE, "read again from the start". Every paged everyone read does so (the tag reads, the paths, `openFile`
-  with a FileRef, `fileVersions`' decision, `listFolder`, `subFolders`), mid-read as well as at the cursor's probe. "missing trie node" and "header not found" are Geth's wordings (the tests
-  inject the first); the others were written as likely wordings and were not checked against a named client.
-  A false match is safe (an RPC error becomes "read again from the start"); a missed one leaves the RPC error as it
-  is. The match by text goes when the nodes give pruned state its own error code.
+  when a call at that block fails, the SDK reads the error text for a pruned state (tags/paging.ts `prunedState`,
+  files/everyone.ts) and answers BASIS_STALE, "read again from the start". Every paged everyone read does so (the tag
+  reads, the paths, `openFile` with a FileRef, `fileVersions`' decision, `listFolder`, `subFolders`), mid-read as well
+  as at the cursor's probe. The wordings: Geth's "missing trie node" and "header not found"; "pruned", "pruning",
+  "state (is) not available", "historical state … is not available" and "no state available for block" (Erigon,
+  reth and Nethermind style); Substrate's "UnknownBlock" and "State already discarded"; and Frontier's eth_call answer
+  at pruned state, "failed to retrieve Runtime Api version" (Frontier ff7ccb16 execute.rs:132, which throws the real
+  cause away: it can also mean a broken runtime, so a false match there is possible). Each is tested at the transport
+  (test/integration/frontier-pin.test.ts). The match is made only for a call at a cursor's block: a fresh read's call
+  keeps the node's error. A false match is safe (an RPC error becomes "read again from the start"); a missed one
+  leaves the RPC error as it is. The match by text goes when the nodes give pruned state its own error code.
+- **The pin guard: a pinned batch is answered from only when the endpoint holds its block** (PM 2026-12-11, seen live
+  on Humanode Testnet 5). Every batch of calls at a block hash (eth_call, and the pinned eth_getCode and
+  eth_getStorageAt) carries `eth_getBlockByHash(pin, false)` first, in the same HTTP batch (chain/basis.ts `sendAt`);
+  unless it names the pin (its hash, and its number where the read knows it), the whole batch is refused
+  (PIN_NOT_HELD) and the read moves to the next endpoint. The entry is not a read: it never counts in a read's
+  `budget` or `requests`. Why: Frontier (Substrate's EVM) runs eth_call at a hash it cannot map to a canonical block
+  (unknown, not yet mapped, or off the canonical chain) on its best block, or on the pending block for a deployless
+  call, with no error, and answers eth_getCode / eth_getStorageAt there 0x / 0; it parses `requireCanonical` and
+  ignores it. A node a moment behind its own mapping (the pin is its newest head: Frontier's eth_getBlockByNumber
+  reads past the mapping) gets the same batch again at the same pin, 3 sends over 1.5 s (`PIN_WAITS_MS`, its reason
+  beside it), before the next endpoint. What the guard leaves open:
+  - **It is not atomic with the calls.** The guard and the calls are separate lookups in one batch; jsonrpsee (0.16,
+    Frontier's server) runs a batch's entries interleaved on one task, answers in order. The guard goes first, so a
+    server that runs entries in order looks the pin up before the calls, and a mapping only grows; but a reorg that
+    retracts the pin, or (with the guard after an unmapped lookup) a mapping landing mid-batch, between the guard's
+    lookup and a call's, is not caught. An in-call witness would be atomic; see the report of 2026-12-11 (not built).
+  - **A transport that cannot batch gets it as a separate request.** An EIP-1193 provider (no batch: the entry is asked
+    alongside the calls) and an endpoint with `maxBatch: 1` (the entry goes just before each call) catch an endpoint
+    that does not hold the pin at all, not a balancer that sends the entry and the calls to different backends.
+  - **Pruned state can pass the guard on Frontier.** Frontier's eth_getBlockByHash reads the block from state, so at
+    pruned state it answers null (PIN_NOT_HELD; at a cursor's block, BASIS_STALE) unless the block is still in its LRU
+    block cache, which answers without touching state (fc-rpc cache/mod.rs). A listing's pin is asked for in every
+    batch, so it is often cached. Then eth_call answers "failed to retrieve Runtime Api version" (matched above), but
+    eth_getCode and eth_getStorageAt answer 0x / 0 with no error. The SDK's pinned eth_getCode and eth_getStorageAt
+    (the cold pin's ERC-1967 slot, the Biomapper label, scope and test-gate code reads) read at a fresh basis taken
+    just before, far inside any pruning window, never at an old cursor's block. Reading eth_getCode by number is just
+    as silent, so the SDK does not switch to numbers.
+  - **`requireCanonical` is not relied on.** The SDK still sends it (EIP-1898), and Geth-family nodes honour it; on
+    Frontier the guard stands in for it, since a non-canonical hash answers null. The SDK's own canonical checks are the
+    pin's `atLeast` check (`reorgedSince`: the endpoint's block at that height against the hash asked for), which a
+    reconcile and a paged read's cursor use, and a cursor's probe. They check a block before a read, on that endpoint's
+    word; none makes a batch's calls atomic with the check. (`stillCanonical` in chain/basis.ts is the same check by
+    number; no read calls it today.)
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 

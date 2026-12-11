@@ -28,9 +28,9 @@
 // head's `last`, each entry is a PUBLISH admission whose record has this Type and this first admission, and, for a
 // reference list, the record's reference in that slot (its body word `slot`) is the referenced record.
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
-import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type CallRequest, callsAt, callsPerBatch, type PinRef, readsIn } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { DEFAULT_MAX_BATCH, type RpcOutcome } from "../chain/rpc.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type RecordId } from "../core/hex.js";
@@ -334,8 +334,9 @@ async function readList(efs: Efs, list: RecordListOf, o: RecordListOpts): Promis
     async (raw: Session) => {
       const s: Session = {
         ...raw,
+        // The pin guard's entry is not a read (chain/basis.ts readsIn): never counted.
         send: (rq) => {
-          requests += rq.length;
+          requests += readsIn(rq);
           return raw.send(rq);
         },
         request: (method, params) => {
@@ -627,10 +628,10 @@ function decoded<T>(
 /** callsAt in pieces of the endpoint's own batch size (as tags' callsIn), so a long page is never one request. */
 async function callsIn(
   s: Session,
-  blockHash: Hex,
+  blockHash: PinRef,
   calls: readonly CallRequest[],
 ): Promise<RpcOutcome[]> {
-  const size = s.port.maxBatch ?? DEFAULT_MAX_BATCH;
+  const size = callsPerBatch(s); // one guarded batch each (chain/basis.ts)
   const out: RpcOutcome[] = [];
   for (let i = 0; i < calls.length; i += size)
     out.push(...(await callsAt(s, blockHash, calls.slice(i, i + size))));

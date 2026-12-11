@@ -20,7 +20,7 @@
 // An entry an endpoint drops or swaps (an admitted record it calls absent, a record of another digest) is that
 // endpoint's fault: the read moves to the next endpoint, never returns a shorter list.
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
-import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type CallRequest, callsAt, readsIn } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import { type Efs, type Lens, lensArg, splitLens } from "../client.js";
@@ -322,8 +322,9 @@ async function readDigestList(
       // Every eth_call this read sends, counted for its evidence (cached record bodies send none).
       const s: Session = {
         ...raw,
+        // The pin guard's entry is not a read (chain/basis.ts readsIn): never counted.
         send: (rq) => {
-          requests += rq.length;
+          requests += readsIn(rq);
           return raw.send(rq);
         },
         request: (method, params) => {

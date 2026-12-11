@@ -4,6 +4,7 @@
 // stitched across endpoints or bases. Every endpoint is checked against the expected chain id before first use.
 
 import {
+  type AbortSignalLike,
   type CallOpts,
   type Reason,
   reason,
@@ -88,6 +89,8 @@ export function createPool(
 export interface Session {
   readonly port: RpcPort;
   readonly chainId: number;
+  /** The read's own signal: a wait inside the read (the pin step, chain/basis.ts) ends as soon as it fires. */
+  readonly signal?: AbortSignalLike;
   send(requests: readonly RpcRequest[]): Promise<RpcOutcome[]>;
   /** `o.timeoutMs` replaces the pool's timeout for this one request (eth_estimateGas waits longer than a read). */
   request(
@@ -137,13 +140,15 @@ export type PoolResult<T> =
 
 /**
  * Failures that say nothing about the document's limits: before the read was answered (wrong chain, unreachable or
- * timed out, behind), or an answer at another basis (BASIS_STALE). They count neither way toward LIMITS_MISMATCH.
+ * timed out, behind, not holding the read's block: PIN_NOT_HELD), or an answer at another basis (BASIS_STALE). They
+ * count neither way toward LIMITS_MISMATCH.
  */
 export const NOT_REACHED: ReadonlySet<string> = new Set([
   "CHAIN_MISMATCH",
   "RPC_UNAVAILABLE",
   "BASIS_STALE",
   "BEHIND",
+  "PIN_NOT_HELD",
 ]);
 
 /** Run `read` on the first healthy endpoint; on a retryable failure, restart it on the next one. */
@@ -172,6 +177,7 @@ export async function onEndpoint<T>(
     const session: Session = {
       port,
       chainId: pool.chainId,
+      ...(o.signal ? { signal: o.signal } : {}),
       send: (requests) => port.send(requests, call),
       request: async (method, params, t) =>
         (

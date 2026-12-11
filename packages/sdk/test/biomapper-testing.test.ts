@@ -18,6 +18,7 @@ import {
   sendTestAllow,
   testGateAbi,
 } from "../src/integrations/biomapper/testing/index.ts";
+import { held } from "./held.ts";
 
 const art = JSON.parse(
   readFileSync(join(import.meta.dirname, "integration/biomapper/poll-artifacts.json"), "utf8"),
@@ -61,6 +62,9 @@ function endpoint(o: { chainId?: number; fault?: Fault } = {}) {
     const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
     const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
     if (m.method === "eth_chainId") return ok(`0x${chainId.toString(16)}`);
+    // the pin guard: the latest block below at 0x10, a test's basis at its own number
+    if (m.method === "eth_getBlockByHash")
+      return ok(held(m.params, m.params[0] === `0x${"c".repeat(64)}` ? 0x10 : 17_000_000));
     seen.push({ method: m.method, params: m.params });
     if (m.method === "eth_getBlockByNumber")
       return ok({

@@ -252,7 +252,7 @@ export async function planPublication(
           retryElsewhere: true,
           reason: reason("RPC_ERROR", "transient", "the basis block carries no timestamp"),
         };
-      const outs = await callsAt(s, basis.blockHash, [
+      const outs = await callsAt(s, basis, [
         {
           to: d.ledger,
           data: encodeFunctionData({ abi: ledgerAbi, functionName: "nonceOf", args: [principal] }),

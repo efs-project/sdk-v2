@@ -8,9 +8,9 @@
 // entry counts only while that author still binds this file there: the backlink list is append-only), and the name
 // record's body (its hash must be the role). Every check failing is the endpoint's fault (UNKNOWN), never "no name".
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
-import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type CallRequest, callsAt, callsPerBatch, type PinRef } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
-import { DEFAULT_MAX_BATCH, type RpcOutcome } from "../chain/rpc.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -100,16 +100,17 @@ type Entry = {
 };
 
 /**
- * @internal callsAt in pieces of the endpoint's own batch size (its `maxBatch`, PM 2026-12-08), each piece one request
- * with its own timeout, so a read of any size is never one deadline for many batches. A provider with no batch (EIP-1193)
- * goes DEFAULT_MAX_BATCH (40) at a time: a bound on concurrent requests, the HTTP default.
+ * @internal callsAt in pieces of the endpoint's own batch size (its `maxBatch` less the pin guard's entry, PM
+ * 2026-12-08 and 2026-12-11), each piece one request with its own timeout, so a read of any size is never one deadline
+ * for many batches. A provider with no batch (EIP-1193) goes DEFAULT_MAX_BATCH (40) at a time: a bound on concurrent
+ * requests, the HTTP default (chain/basis.ts callsPerBatch).
  */
 export async function callsIn(
   s: Session,
-  blockHash: Hex,
+  blockHash: PinRef,
   calls: readonly CallRequest[],
 ): Promise<RpcOutcome[]> {
-  const size = s.port.maxBatch ?? DEFAULT_MAX_BATCH;
+  const size = callsPerBatch(s); // one guarded batch each (chain/basis.ts)
   const out: RpcOutcome[] = [];
   for (let i = 0; i < calls.length; i += size)
     out.push(...(await callsAt(s, blockHash, calls.slice(i, i + size))));

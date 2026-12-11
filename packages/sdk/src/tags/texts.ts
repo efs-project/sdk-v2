@@ -557,7 +557,7 @@ export async function textRowsAt(
       : byNameCall(lookup, r.position, next);
   const calls: CallRequest[] = asked.flatMap((r) => [recordCall(d, r.thing), authorsCall(r, "0x")]);
   ctx.requests += calls.length;
-  const outs = calls.length ? await callsIn(s, basis.blockHash, calls) : [];
+  const outs = calls.length ? await callsIn(s, basis, calls) : [];
   const bodies: TextBody[] = [];
   const authors: AuthorsRead[] = [];
   for (const [i, r] of asked.entries()) {
@@ -585,7 +585,7 @@ export async function textRowsAt(
       byNameCall(lookup, (asked[i] as BareRow).position, a.next ?? "0x"),
     );
     ctx.requests += mc.length;
-    const mo = await callsIn(s, basis.blockHash, mc);
+    const mo = await callsIn(s, basis, mc);
     for (const [k, { a, i }] of more.entries()) {
       const got = decodeAuthors(mo[k]);
       if (!got.ok) return got;

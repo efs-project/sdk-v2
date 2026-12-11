@@ -156,7 +156,7 @@ async function topicKinds(
   ctx.requests += parts.length;
   const outs = await callsIn(
     s,
-    basis.blockHash,
+    basis,
     parts.map((part) => callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, part])),
   );
   for (const [k, part] of parts.entries()) {
@@ -442,7 +442,7 @@ export async function topicSynonyms(
     async (s: Session) => {
       // Only the generation the deployment names (its family ids are that generation's).
       ctx.requests += 1;
-      const [ix] = await callsIn(s, basis.blockHash, [callOf(d.ledger, ledgerAbi, "index", [])]);
+      const [ix] = await callsIn(s, basis, [callOf(d.ledger, ledgerAbi, "index", [])]);
       const live = decoded<Hex>(ledgerAbi, "index", ix);
       if (!live.ok) return live;
       if (lower(live.value) !== d.index.address)
@@ -517,7 +517,7 @@ export async function topicSynonyms(
       const distinct = [...new Set(wordPages)];
       const outs = await callsIn(
         s,
-        basis.blockHash,
+        basis,
         distinct.map((p) =>
           callOf(d.readers.ledgerReads, ledgerReadsAbi, "bodySlice", [d.ledger, p, 0, 256]),
         ),
@@ -696,7 +696,7 @@ export async function topicBroader(
     efs._internal.pool,
     async (s: Session) => {
       ctx.requests += 1;
-      const [ix] = await callsIn(s, basis.blockHash, [callOf(d.ledger, ledgerAbi, "index", [])]);
+      const [ix] = await callsIn(s, basis, [callOf(d.ledger, ledgerAbi, "index", [])]);
       const live = decoded<Hex>(ledgerAbi, "index", ix);
       if (!live.ok) return live;
       if (lower(live.value) !== d.index.address)

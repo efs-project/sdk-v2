@@ -224,7 +224,7 @@ export async function pollResult(
           },
           eligibilityCall(poll, voter),
         );
-      const outs = await callsAt(s, basis.blockHash, calls);
+      const outs = await callsAt(s, basis, calls);
       const t = decodedAs<readonly [Hex, readonly bigint[], bigint]>("tally", outs[0]);
       if (!t.ok) return t;
       const [id, counts, total] = t.value;

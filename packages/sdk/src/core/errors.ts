@@ -158,6 +158,14 @@ export type ReasonCode =
   | "CHAIN_MISMATCH"
   | "BASIS_STALE"
   /**
+   * No endpoint holds the block this read is pinned at: each one's eth_getBlockByHash, asked in the same batch as the
+   * read's calls, answered null or another block (it may be unmapped, pruned or off the canonical chain), so nothing it
+   * answered was used. Transient: read again (a fresh read takes a fresh block). A node a moment behind its own newest
+   * block is waited for briefly first (chain/basis.ts PIN_WAITS_MS). A paged read at a cursor's block answers
+   * BASIS_STALE instead, "read again from the start".
+   */
+  | "PIN_NOT_HELD"
+  /**
    * NOT_SENT: no block since before the plan's deadline (by this device's clock), so any block that could include it
    * would be stamped past it (E_EXPIRED) and the fee spent for nothing. `stall` says how long since the last block:
    * "the network hasn't made a block for N minutes". Wait for the chain (a dev chain: mine a block), then send again.

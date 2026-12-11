@@ -223,7 +223,7 @@ export async function revisionAuthorship(
       );
       if (!rows.ok) return rows;
       requests += 1;
-      const [out] = await callsAt(s, basis.blockHash, [
+      const [out] = await callsAt(s, basis, [
         callOf(d.readers.ledgerReads, ledgerReadsAbi, "describe", [d.ledger]),
       ]);
       const desc = decoded<{ domainSeparator: Hex }>(ledgerReadsAbi, "describe", out);
