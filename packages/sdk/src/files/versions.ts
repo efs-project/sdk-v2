@@ -40,6 +40,7 @@ import { PURPOSES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState, STATUS_CODES, strictlyIncreasing } from "../protocol/status.js";
+import { staleIfPruned } from "../tags/paging.js";
 import {
   type Ctx,
   decodeHead,
@@ -709,8 +710,15 @@ export async function fileVersions(
     attempts: [...pin.evidence.attempts, ...r.attempts],
     requests: ctx.requests,
   };
+  // A call at the decision cursor's block that the node answers as pruned: read again from the start.
   if (!r.ok)
-    return { kind: "efs.fileVersions", status: "UNKNOWN", reason: r.reason, basis, evidence };
+    return {
+      kind: "efs.fileVersions",
+      status: "UNKNOWN",
+      reason: pickCursor ? staleIfPruned(r.reason) : r.reason,
+      basis,
+      evidence,
+    };
   if (r.value.absent)
     return { kind: "efs.fileVersions", status: "ABSENT_PROVEN", file: subject, basis, evidence };
   const v = r.value;

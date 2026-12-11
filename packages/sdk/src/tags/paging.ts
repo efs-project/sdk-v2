@@ -12,7 +12,7 @@
 import type { Basis, Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type LensSplit, pageBudget } from "../client.js";
-import { type CallOpts, reason } from "../core/errors.js";
+import { type CallOpts, type Reason, reason } from "../core/errors.js";
 import type { LiveDeployment, PinResult } from "../deployment/pin.js";
 import type { Ctx } from "../files/bytes.js";
 
@@ -40,6 +40,19 @@ export const staleStep = (): Step<never> => ({
     "the block this read began at is no longer served: read again from the start",
   ),
 });
+
+/**
+ * @internal A reason for a read at a cursor's block: an RPC error whose wording is a pruned state's (the node no longer
+ * holds that block) is BASIS_STALE, "read again from the start"; any other reason as it is.
+ */
+export const staleIfPruned = (r: Reason): Reason =>
+  r.code === "RPC_ERROR" && prunedState(r.detail)
+    ? reason(
+        "BASIS_STALE",
+        "after-replan",
+        "the block this read began at is no longer served: read again from the start",
+      )
+    : r;
 
 /**
  * @internal A read's meter under the token: `budget` reads (eth_calls) one attempt makes, counted on `ctx.requests`

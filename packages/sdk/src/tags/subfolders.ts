@@ -18,8 +18,9 @@ import { bytesToHex, keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import {
   type Efs,
-  everyoneNotYet,
+  type EveryoneUnfinished,
   type LensInput,
+  type LensSplit,
   lensArg,
   lensKey,
   noListedAuthors,
@@ -33,9 +34,14 @@ import {
   isAddress,
   lower,
   type PrincipalId,
+  ZERO_WORD,
 } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
+import type { LiveDeployment } from "../deployment/pin.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
+import { cursorRefused, seal, sealed } from "../files/cursor-seal.js";
+import { basisOfCursor, type CursorBasis, everyoneBudget, pinAt } from "../files/everyone.js";
+import type { Budget, EveryoneListState } from "../files/everyone-list.js";
 import {
   ledgerReadsAbi,
   ledgerViewsAbi,
@@ -49,6 +55,7 @@ import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
+import { staleIfPruned, withPin } from "./paging.js";
 import { callOf, decoded } from "./plan.js";
 import {
   type PositionsCoverage,
@@ -57,6 +64,7 @@ import {
   positionsAt,
 } from "./positions.js";
 import { placeId, type TopicPlace, topicChildren } from "./read.js";
+import { marksTier } from "./subfolders-everyone.js";
 import { checkWord, childId, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
 
 // ---- the statement (folder-marks.md §1–§3; test/vectors/folder-marks.json). Named here once.
@@ -83,7 +91,11 @@ export type SubfolderGroup = "marked" | "hidden" | "unmarked";
 const GROUPS: readonly SubfolderGroup[] = ["marked", "hidden", "unmarked"];
 
 export interface SubfolderRow {
-  /** By an author who is not one of the Lens's listed authors, token or no token (set from S3b; never set today). */
+  /**
+   * A marked row the everyone token answered (S3b): no listed author decides the child, and someone outside them marks
+   * it. `author` is the newest mark's author (the highest admission among the BOUND heads at the mark's position),
+   * `lensIndex` the token's own (after every listed author), `number`, `pinned`, the counts and `empty` that author's.
+   */
   fromEveryone?: true;
   group: SubfolderGroup;
   /** The child place, checked as the parent's child by id. */
@@ -151,6 +163,14 @@ export interface SubfoldersCursor {
   /** The children part 2 found marked yes so far (part 2): at the end, the same tally as `shown`. */
   found?: SubfoldersTally;
   children?: { v: 1; query: Hex; next: Hex };
+  /**
+   * Under a Lens ending with the everyone token: the block every page of the listing reads at (the first call's), the
+   * everyone tier's place in the parent's mark list (absent while the Lens tier is read), and the seal over the whole
+   * cursor (files/cursor-seal.ts): a cursor changed in any byte, or made by another client, is CURSOR_REFUSED.
+   */
+  at?: CursorBasis;
+  everyone?: EveryoneListState;
+  seal?: Hex;
 }
 
 export interface SubfoldersOpts extends CallOpts {
@@ -166,6 +186,12 @@ export interface SubfoldersOpts extends CallOpts {
   fold?: FoldStep;
   /** The reader: every row returned carries their own raw head (`mine`), one more read a row. */
   me?: Address;
+  /**
+   * Under a Lens ending with the everyone token: the most reads the everyone tier makes this call (its mark list's
+   * entries, each child's pick and each row's checks), a whole number of at least 1; default DEFAULT_EVERYONE_BUDGET.
+   * Ignored without the token.
+   */
+  budget?: number;
 }
 
 export type SubfoldersPage =
@@ -367,26 +393,42 @@ async function recordsAt(
  * never a Lens reader: folder-marks.md §7.1). One head for the one principal asked, its state agreeing with its
  * revision and with the reply's status; anything else is the endpoint's fault.
  */
-async function minesAt(
+const minesAt = (
   ctx: Ctx,
   s: Session,
   at: Hex,
   parent: Hex,
   me: Hex,
   places: readonly Hex[],
+): Promise<Step<Map<Hex, SubfolderMine>>> =>
+  rawMarks(
+    ctx,
+    s,
+    at,
+    parent,
+    places.map((place) => ({ place, who: me })),
+  );
+
+/** @internal Each (child, author)'s own raw head at (parent, SUBFOLDER, child), at `at`, keyed by child (minesAt). */
+async function rawMarks(
+  ctx: Ctx,
+  s: Session,
+  at: Hex,
+  parent: Hex,
+  pairs: readonly { place: Hex; who: Hex }[],
 ): Promise<Step<Map<Hex, SubfolderMine>>> {
   const d = ctx.efs.deployment;
-  const calls = places.map((p) =>
+  const calls = pairs.map((x) =>
     callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
       d.ledger,
-      [me],
-      positionKey(SUBFOLDER, parent, p),
+      [x.who],
+      positionKey(SUBFOLDER, parent, x.place),
     ]),
   );
   ctx.requests += calls.length;
   const out = await callsIn(s, at, calls);
   const mines = new Map<Hex, SubfolderMine>();
-  for (const [i, p] of places.entries()) {
+  for (const [i, { place: p }] of pairs.entries()) {
     const h = decoded<
       [
         number,
@@ -624,22 +666,14 @@ export async function subFolders(
   if (o.me !== undefined && !isAddress(o.me)) throw misuse("me is an address");
   const me = o.me === undefined ? null : lower(efs.lens.principalOf(o.me as Address));
   const split = splitLens(lensArg(efs, o.lens));
-  // The marked and unmarked groups will serve everyone (S3b). Hides are only ever a listed author's: for the hidden
-  // group the token is skipped (PM ruling 1, 2026-12-11), so a hidden-only listing reads the Lens's listed authors.
-  if (split.everyone && groups.some((g) => g !== "hidden"))
-    return {
-      kind: "efs.subfoldersPage",
-      status: "UNKNOWN",
-      parent: id,
-      reason: everyoneNotYet("subFolders", "S3b: sub-folders"),
-      evidence: { attempts: [], requests: 0 },
-    };
+  // Hides are only ever a listed author's: for the hidden group alone the token is skipped (PM ruling 1, 2026-12-11),
+  // so a hidden-only listing reads the Lens's listed authors. With marked or unmarked asked, everyone is read (S3b).
+  const tokenRead = split.everyone && groups.some((g) => g !== "hidden");
   const principals: Hex[] = split.authors;
   const query = subfoldersQuery(efs, id, lensKey(split), groups);
   const c = o.cursor;
   if (c && (c.v !== 1 || c.query !== query))
     throw misuse("this cursor belongs to another listing (chain, parent, Lens or groups)");
-  if (c && c.part !== 1 && c.part !== 2) throw misuse("this cursor was altered");
   const others = groups.filter((g) => g !== "marked");
   // At the root there is no list of children (every word ever used is a page): part 2 is not read there.
   if (root && !groups.includes("marked"))
@@ -650,8 +684,18 @@ export async function subFolders(
       groups: others,
       why: "NO_CHILD_LIST_AT_ROOT",
     };
+  // A cursor of a listing through the token is sealed: changed, or another client's, it is refused before any read.
+  if (tokenRead && c && (!sealed(efs, c) || !c.at))
+    return {
+      kind: "efs.subfoldersPage",
+      status: "UNKNOWN",
+      parent: id,
+      reason: cursorRefused(),
+      evidence: { attempts: [], requests: 0 },
+    };
+  if (c && c.part !== 1 && c.part !== 2) throw misuse("this cursor was altered");
   // The token alone, hidden only: no listed author hides anything, so the group is empty and nothing is read.
-  if (split.everyone && split.authors.length === 0)
+  if (split.everyone && !tokenRead && split.authors.length === 0)
     return {
       kind: "efs.subfoldersPage",
       status: "PRESENT",
@@ -668,12 +712,266 @@ export async function subFolders(
   const part2 = !root && others.length > 0;
   const notListed =
     root && others.length > 0 ? { groups: others, why: "NO_CHILD_LIST_AT_ROOT" as const } : null;
-  const { lens: _l, groups: _g, rows: _r, counts: _c, cursor: _x, fold: _f, me: _m, ...call } = o;
+  const {
+    lens: _l,
+    groups: _g,
+    rows: _r,
+    counts: _c,
+    cursor: _x,
+    fold: _f,
+    me: _m,
+    budget: _b,
+    ...call
+  } = o;
   const common = { id, groups, rows, principals, query, call, me };
+  if (tokenRead)
+    return subFoldersTiers(efs, {
+      ...common,
+      root,
+      counts,
+      part2,
+      notListed,
+      c,
+      split,
+      budget: everyoneBudget(o.budget, "subFolders"),
+    });
   return (c?.part ?? 1) === 1
     ? markedPage(efs, { ...common, root, counts, part2, notListed, c })
     : otherPage(efs, { ...common, c: c as SubfoldersCursor });
 }
+
+/**
+ * subFolders under a Lens ending with the everyone token (S3b), groups `marked` or `unmarked` asked: one listing in
+ * three steps, every page at the first call's block (the sealed cursor's `at`):
+ *   1. the Lens tier: the listed authors' marked rows, exactly as a Lens of them alone lists them (a listed "not this"
+ *      hides; none for the token alone);
+ *   2. the everyone tier: the children someone marks where the listed authors are silent (subfolders-everyone.ts),
+ *      rows `fromEveryone` under the newest mark's author; together with 1, part 1, the snapshot part 2 is read against;
+ *   3. part 2, below a place: the registered children no one shows, `hidden` (a listed author's "not this") or
+ *      `unmarked` (no listed author decides and nobody says yes: TopicLookupReader.authorCount).
+ * The budget counts the everyone tier's reads. Coverage is MORE_PAGES until part 1 ends, then the Lens tier's own
+ * (COMPLETE for the token alone: the everyone reader serves a page only when its lists are COMPLETE).
+ */
+async function subFoldersTiers(
+  efs: Efs,
+  a: Common & {
+    root: boolean;
+    counts: boolean;
+    part2: boolean;
+    notListed: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" } | null;
+    c: SubfoldersCursor | undefined;
+    split: LensSplit;
+    budget: number;
+  },
+): Promise<SubfoldersPage> {
+  const c = a.c;
+  const unknown = (r: Reason, evidence: Evidence, basis?: Basis): SubfoldersPage => ({
+    kind: "efs.subfoldersPage",
+    status: "UNKNOWN",
+    parent: a.id,
+    // A call at a cursor's block that the node answers as pruned: read again from the start (tags/paging.ts).
+    reason: c ? staleIfPruned(r) : r,
+    ...(basis ? { basis } : {}),
+    evidence,
+  });
+  if (!efs.deployment.readers.topicEveryone)
+    return unknown(
+      reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "this deployment names no everyone reader: no list of a place's marks from anyone",
+      ),
+      { attempts: [], requests: 0 },
+    );
+  const pin = await pinAt(efs, c?.at, a.call);
+  if (!pin.ok) return unknown(pin.reason, pin.evidence);
+  const basis = pin.basis;
+  const at = basisOfCursor(basis);
+  const tok = { basis, live: pin.live };
+  const authors = a.split.authors;
+  /** A page read by an inner part: the pin's evidence added, its `next` sealed at this listing's block. */
+  const finish = (page: SubfoldersPage): SubfoldersPage => {
+    if (page.status === "NOT_LISTED") return page;
+    const evidence: Evidence = {
+      attempts: [...pin.evidence.attempts, ...page.evidence.attempts],
+      requests: pin.evidence.requests + page.evidence.requests,
+    };
+    if (page.status === "UNKNOWN") return unknown(page.reason, evidence, page.basis);
+    return {
+      ...page,
+      ...(page.next ? { next: seal(efs, { ...page.next, at }) as SubfoldersCursor } : {}),
+      evidence,
+    };
+  };
+  // 1. The Lens tier, while it lasts. Its last page starts the everyone tier: part 1 is not over.
+  if (authors.length > 0 && (!c || (c.part === 1 && c.everyone === undefined)))
+    return finish(
+      await markedPage(efs, {
+        ...a,
+        principals: authors,
+        tok: {
+          ...tok,
+          handOn: (shown, origin, coverage) => ({
+            v: 1,
+            query: a.query,
+            part: 1,
+            shown,
+            origin: origin.toString(),
+            coverage,
+            everyone: { next: "0x", done: false, queue: [], seen: [] },
+          }),
+        },
+      }),
+    );
+  // 3. Part 2.
+  if (c?.part === 2) return finish(await otherPage(efs, { ...a, c, principals: authors, tok }));
+  // 2. The everyone tier.
+  const st0: EveryoneListState = c?.everyone ?? { next: "0x", done: false, queue: [], seen: [] };
+  const shown0 = c ? tallyIn(c.shown) : EMPTY_TALLY;
+  // The token alone: no Lens tier, so nothing for the index to vouch for but the everyone reader's own lists.
+  const coverage0: PositionsCoverage = c?.coverage ? coverageIn(c.coverage) : { state: "COMPLETE" };
+  const origin = c?.origin ?? "0";
+  if (!/^(0|[1-9][0-9]{0,19})$/.test(origin) || BigInt(origin) > MAX_U64)
+    throw misuse("this cursor was altered");
+  const want = a.groups.includes("marked");
+  const me = want ? a.me : null;
+  const counts = want && a.counts;
+  // A row's checks: the author's head, the role's record (and its word page below the root), counts, the reader's.
+  const rowCost = 1 + (a.root ? 2 : 4) + (counts ? 3 : 0) + (me ? 1 : 0);
+  const ctx: Ctx = { efs, requests: 0 };
+  const left: Budget = { n: a.budget, moved: false };
+  const r = await onEndpoint(
+    efs._internal.pool,
+    (s) =>
+      marksTier<SubfolderRow>(
+        ctx,
+        s,
+        basis,
+        a.id,
+        SUBFOLDER,
+        a.split,
+        { limit: a.rows, rowCost },
+        st0,
+        // A fresh budget each endpoint attempt: a failed one's reads were not this call's answer.
+        { ...left },
+        async (m) => {
+          // The author's own head, raw: a yes for this child (the target is the child, a record), and its number.
+          const h = await rawMarks(ctx, s, basis.blockHash, a.id, [
+            { place: m.role, who: m.author },
+          ]);
+          if (!h.ok) return h;
+          const mk = h.value.get(lower(m.role));
+          if (mk?.state !== "pinned" && mk?.state !== "walk")
+            return fault("the picked mark's own head is not a yes for its child");
+          const d = await decorate(
+            ctx,
+            s,
+            basis.blockHash,
+            a.id,
+            a.root,
+            [
+              {
+                role: m.role,
+                target: m.role,
+                targetKind: "record",
+                author: m.author,
+                lensIndex: authors.length,
+                number: mk.number,
+              },
+            ],
+            counts,
+            me,
+          );
+          if (!d.ok) return d;
+          const row = d.value.rows[0];
+          if (!row) return { ok: true, value: { child: false } };
+          return {
+            ok: true,
+            value: { child: true, ...(want ? { row: { fromEveryone: true, ...row } } : {}) },
+          };
+        },
+      ),
+    a.call,
+  );
+  const evidence: Evidence = {
+    attempts: [...pin.evidence.attempts, ...r.attempts],
+    requests: pin.evidence.requests + ctx.requests,
+  };
+  if (!r.ok) return unknown(r.reason, evidence, basis);
+  const t = r.value;
+  const shown = tallyOut(tallyAdd(shown0, t.children));
+  const base = { v: 1 as const, query: a.query, shown, origin, coverage: coverage0 };
+  if (!t.end) {
+    const next = seal(efs, {
+      ...base,
+      part: 1 as const,
+      everyone: t.state,
+      at,
+    }) as SubfoldersCursor;
+    // The budget ran out before any child was decided: nothing to show yet, never "nothing here".
+    if (t.stopped && t.children.length === 0 && t.notAChild === 0) {
+      const why: EveryoneUnfinished<SubfoldersCursor> = {
+        ...reason(
+          "UNFINISHED",
+          "transient",
+          "a child's pick was not read to its end within the budget: read on from next",
+        ),
+        code: "UNFINISHED",
+        retry: "transient",
+        next,
+      };
+      return {
+        kind: "efs.subfoldersPage",
+        status: "UNKNOWN",
+        parent: a.id,
+        reason: why,
+        basis,
+        evidence,
+      };
+    }
+    return {
+      kind: "efs.subfoldersPage",
+      status: "PRESENT",
+      parent: a.id,
+      rows: t.rows,
+      finished: false,
+      next,
+      part: 1,
+      coverage: { state: "PARTIAL", why: "MORE_PAGES" },
+      notListed: a.notListed,
+      skipped: { notAChild: t.notAChild },
+      basis,
+      evidence,
+    };
+  }
+  const next = a.part2
+    ? (seal(efs, {
+        ...base,
+        part: 2 as const,
+        found: tallyOut(EMPTY_TALLY),
+        at,
+      }) as SubfoldersCursor)
+    : undefined;
+  return {
+    kind: "efs.subfoldersPage",
+    status: "PRESENT",
+    parent: a.id,
+    rows: t.rows,
+    finished: next === undefined,
+    ...(next ? { next } : {}),
+    part: 1,
+    coverage: coverage0,
+    notListed: a.notListed,
+    skipped: { notAChild: t.notAChild },
+    basis,
+    evidence,
+  };
+}
+
+/** A listing through the token reads every part at its one block: the pin an inner read is given (tags/paging.ts). */
+type Pinned = { basis: Basis; live: LiveDeployment };
+const pinnedAt = <O extends object>(o: O, tok: Pinned | undefined): O =>
+  tok ? withPin(o, tok.basis, tok.live) : o;
 
 type Common = {
   id: Hex;
@@ -695,6 +993,17 @@ async function markedPage(
     part2: boolean;
     notListed: { groups: readonly SubfolderGroup[]; why: "NO_CHILD_LIST_AT_ROOT" } | null;
     c: SubfoldersCursor | undefined;
+    /**
+     * The Lens tier of a listing through the token: read at the listing's block, and its last page hands on to the
+     * everyone tier (`handOn`'s cursor), so it never ends the listing.
+     */
+    tok?: Pinned & {
+      handOn: (
+        shown: SubfoldersTally,
+        origin: bigint,
+        coverage: PositionsCoverage,
+      ) => SubfoldersCursor;
+    };
   },
 ): Promise<SubfoldersPage> {
   if (a.c && (a.c.marked === undefined || a.c.origin !== undefined || a.c.found !== undefined))
@@ -703,13 +1012,16 @@ async function markedPage(
   const page = await positionsAt(
     efs,
     { purpose: SUBFOLDER, subject: a.id },
-    {
-      ...a.call,
-      lens: { principals: a.principals as PrincipalId[] },
-      policy: "mask",
-      rows: a.rows,
-      ...(a.c?.marked ? { cursor: a.c.marked } : {}),
-    },
+    pinnedAt(
+      {
+        ...a.call,
+        lens: { principals: a.principals as PrincipalId[] },
+        policy: "mask" as const,
+        rows: a.rows,
+        ...(a.c?.marked ? { cursor: a.c.marked } : {}),
+      },
+      a.tok,
+    ),
   );
   if (page.status !== "PRESENT")
     return {
@@ -767,17 +1079,19 @@ async function markedPage(
   );
   const next: SubfoldersCursor | undefined = !page.finished
     ? { v: 1, query: a.query, part: 1, marked: page.next as PositionsCursor, shown }
-    : a.part2
-      ? {
-          v: 1,
-          query: a.query,
-          part: 2,
-          shown,
-          origin: page.origin.toString(),
-          coverage: page.coverage,
-          found: tallyOut(EMPTY_TALLY),
-        }
-      : undefined;
+    : a.tok
+      ? a.tok.handOn(shown, page.origin, page.coverage)
+      : a.part2
+        ? {
+            v: 1,
+            query: a.query,
+            part: 2,
+            shown,
+            origin: page.origin.toString(),
+            coverage: page.coverage,
+            found: tallyOut(EMPTY_TALLY),
+          }
+        : undefined;
   return {
     kind: "efs.subfoldersPage",
     status: "PRESENT",
@@ -786,7 +1100,8 @@ async function markedPage(
     finished: next === undefined,
     ...(next ? { next } : {}),
     part: 1,
-    coverage: page.coverage,
+    // Through the token, the everyone tier follows the Lens tier's last page: part 1 is not over.
+    coverage: a.tok ? { state: "PARTIAL", why: "MORE_PAGES" } : page.coverage,
     notListed: a.notListed,
     skipped: { notAChild: d.value.notAChild },
     basis: page.basis,
@@ -794,7 +1109,17 @@ async function markedPage(
   };
 }
 
-async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise<SubfoldersPage> {
+async function otherPage(
+  efs: Efs,
+  a: Common & {
+    c: SubfoldersCursor;
+    /**
+     * Through the token: read at the listing's block, and a child no listed author decides is `unmarked` only when
+     * nobody says yes to it (the everyone tier showed it otherwise). The Lens may list no author (the token alone).
+     */
+    tok?: Pinned;
+  },
+): Promise<SubfoldersPage> {
   const text = a.c.origin ?? "";
   const origin = /^(0|[1-9][0-9]{0,19})$/.test(text) ? BigInt(text) : -1n;
   if (origin < 0n || origin > MAX_U64 || a.c.marked !== undefined)
@@ -806,11 +1131,14 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
   const page = await topicChildren(
     efs,
     { kind: "topic", id: a.id },
-    {
-      ...a.call,
-      limit: Math.min(a.rows, 64),
-      ...(a.c.children ? { cursor: a.c.children } : {}),
-    },
+    pinnedAt(
+      {
+        ...a.call,
+        limit: Math.min(a.rows, 64),
+        ...(a.c.children ? { cursor: a.c.children } : {}),
+      },
+      a.tok,
+    ),
   );
   const unknown = (why: Reason, basis?: Basis, evidence?: Evidence): SubfoldersPage => ({
     kind: "efs.subfoldersPage",
@@ -845,65 +1173,140 @@ async function otherPage(efs: Efs, a: Common & { c: SubfoldersCursor }): Promise
   if (page.status !== "PRESENT") return unknown(page.reason, page.basis);
   const ctx: Ctx = { efs, requests: 0 };
   const children = page.rows.map((r) => ({ place: lower(r.topic), word: r.word as string }));
+  type Sel = {
+    status: number;
+    target: Hex;
+    targetKind: number;
+    principalId: Hex;
+    selectedIndex: number;
+    strength: number;
+  };
+  // Each child's mark position under the Lens, as of the marked listing's origin: the same snapshot. A Lens of the
+  // token alone lists no author: no child is decided by one.
+  const lensDecides = async (s: Session): Promise<Step<readonly Sel[]>> => {
+    if (a.principals.length === 0)
+      return {
+        ok: true,
+        value: children.map(() => ({
+          status: 3, // ABSENT_PROVEN
+          target: ZERO_WORD,
+          targetKind: 0,
+          principalId: ZERO_WORD,
+          selectedIndex: 0,
+          strength: 0,
+        })),
+      };
+    ctx.requests += 1;
+    const [out] = await callsIn(s, page.basis.blockHash, [
+      callOf(efs.deployment.readers.lens as Hex, lensReaderAbi, "resolveManyAt", [
+        a.principals,
+        children.map((x) => ({ purpose: SUBFOLDER, subject: a.id, role: x.place })),
+        origin,
+        EMPTY_BASIS,
+      ]),
+    ]);
+    const r = decoded<
+      [
+        { status: number },
+        readonly {
+          status: number;
+          target: Hex;
+          targetKind: number;
+          principalId: Hex;
+          selectedIndex: number;
+          strength: number;
+        }[],
+      ]
+    >(lensReaderAbi, "resolveManyAt", out);
+    if (!r.ok) return r;
+    const [q, sels] = r.value;
+    const qs = chainStatus(Number(q.status));
+    // The origin came from an endpoint that had reached it: this one is behind. Another may not be.
+    if (qs === "BASIS_STALE")
+      return {
+        ok: false,
+        retryElsewhere: true,
+        reason: reason("BASIS_STALE", "transient", "this endpoint is behind the listing's origin"),
+      };
+    if (qs === "UNKNOWN")
+      return {
+        ok: false,
+        retryElsewhere: false,
+        reason: reason("NOT_YET_DECIDABLE", "transient", "the Lens can't decide a child yet"),
+      };
+    if (qs !== "PRESENT" || sels.length !== children.length)
+      return fault(`resolveManyAt answered ${qs}`);
+    return { ok: true, value: sels };
+  };
   const d = await onEndpoint<{ rows: SubfolderRow[]; yes: Hex[] }>(
     efs._internal.pool,
     async (s): Promise<Step<{ rows: SubfolderRow[]; yes: Hex[] }>> => {
       if (children.length === 0) return { ok: true, value: { rows: [], yes: [] } };
-      // Each child's mark position under the Lens, as of the marked listing's origin: the same snapshot.
-      ctx.requests += 1;
-      const [out] = await callsIn(s, page.basis.blockHash, [
-        callOf(efs.deployment.readers.lens as Hex, lensReaderAbi, "resolveManyAt", [
-          a.principals,
-          children.map((x) => ({ purpose: SUBFOLDER, subject: a.id, role: x.place })),
-          origin,
-          EMPTY_BASIS,
-        ]),
-      ]);
-      const r = decoded<
-        [
-          { status: number },
-          readonly {
-            status: number;
-            target: Hex;
-            targetKind: number;
-            principalId: Hex;
-            selectedIndex: number;
-            strength: number;
-          }[],
-        ]
-      >(lensReaderAbi, "resolveManyAt", out);
-      if (!r.ok) return r;
-      const [q, sels] = r.value;
-      const qs = chainStatus(Number(q.status));
-      // The origin came from an endpoint that had reached it: this one is behind. Another may not be.
-      if (qs === "BASIS_STALE")
-        return {
-          ok: false,
-          retryElsewhere: true,
-          reason: reason(
-            "BASIS_STALE",
-            "transient",
-            "this endpoint is behind the listing's origin",
-          ),
-        };
-      if (qs === "UNKNOWN")
-        return {
-          ok: false,
-          retryElsewhere: false,
-          reason: reason("NOT_YET_DECIDABLE", "transient", "the Lens can't decide a child yet"),
-        };
-      if (qs !== "PRESENT" || sels.length !== children.length)
-        return fault(`resolveManyAt answered ${qs}`);
+      const sel = await lensDecides(s);
+      if (!sel.ok) return sel;
+      const sels = sel.value;
+      // Through the token, a child no listed author decides shows in the everyone tier when anyone says yes to it.
+      const silent = children.filter(
+        (_, i) =>
+          chainStatus(Number((sels[i] as (typeof sels)[number]).status)) === "ABSENT_PROVEN",
+      );
+      const marked = new Set<string>();
+      if (a.tok && silent.length > 0) {
+        const lookup = efs.deployment.readers.topicLookup;
+        if (!lookup)
+          return {
+            ok: false,
+            retryElsewhere: false,
+            reason: reason(
+              "UNSUPPORTED_PROFILE",
+              "never",
+              "this deployment names no topic lookup reader: no count of who marks a child",
+            ),
+          };
+        const calls = silent.map((x) =>
+          callOf(lookup, topicLookupReaderAbi, "authorCount", [
+            positionKey(SUBFOLDER, a.id, x.place),
+            EMPTY_BASIS,
+          ]),
+        );
+        ctx.requests += calls.length;
+        const outs = await callsIn(s, page.basis.blockHash, calls);
+        for (const [i, x] of silent.entries()) {
+          const n = decoded<[{ status: number }, number, bigint, bigint]>(
+            topicLookupReaderAbi,
+            "authorCount",
+            outs[i],
+          );
+          if (!n.ok) return n;
+          const [q, cov, statements, yes] = n.value;
+          const st = chainStatus(Number(q.status));
+          if (st === "UNKNOWN")
+            return {
+              ok: false,
+              retryElsewhere: false,
+              reason: reason(
+                "NOT_YET_DECIDABLE",
+                "transient",
+                "the index can't vouch for who marks a child yet",
+              ),
+            };
+          if (st !== "PRESENT" || Number(cov) !== 3 || BigInt(yes) > BigInt(statements))
+            return fault(`authorCount answered ${st} for a child's mark`);
+          if (BigInt(yes) > 0n) marked.add(x.place);
+        }
+      }
       const rows: SubfolderRow[] = [];
       const yes: Hex[] = [];
       for (const [i, x] of children.entries()) {
         const sel = sels[i] as (typeof sels)[number];
         const st = chainStatus(Number(sel.status));
         if (st === "ABSENT_PROVEN") {
-          rows.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
+          if (marked.has(x.place)) yes.push(x.place as Hex);
+          else rows.push({ group: "unmarked", place: x.place as TopicId, word: x.word });
           continue;
         }
         if (st !== "PRESENT" && st !== "MASKED") return fault(`a child's mark answered ${st}`);
+
         const k = Number(sel.selectedIndex);
         if (lower(a.principals[k] ?? "0x") !== lower(sel.principalId))
           return fault("a selection names another author than its Lens index");

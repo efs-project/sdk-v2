@@ -7,8 +7,7 @@
 //   - READ (S2): the tag and text reads (topicItems, textsAt, topicItemsMerged, tagAt, lensTagsOf) read everyone after
 //     the listed authors; their `view` is gone but for Raw (the Lens decides), and a Mine or Everyone view is MISUSE.
 //     S3a files in a folder and S4 a file at a path are served too: test/everyone-s4.test.ts.
-//   - NOT YET: the reads a later slice makes honour the token (S3b sub-folders). UNKNOWN, reason EVERYONE_NOT_YET
-//     ("never" in this SDK), naming the slice: never a Lens-only answer passed off as everyone's.
+//     S3b sub-folders too (marked and unmarked): test/everyone-s3b.test.ts. No read answers "not yet" any more.
 //   - REFUSED: positionsAt (a generic read of LensReader.list). UNKNOWN, UNSUPPORTED_PROFILE "never".
 //   - An empty list is no one, never everyone (ruling 2): it reads as on main.
 // The reads here reach an unreachable RPC: a read that goes on answers UNKNOWN after counted requests.
@@ -245,11 +244,13 @@ describe("skipped (ruling 1): [A, everyone] reads as [A]; [everyone] is the no-a
     expect(o.what).not.toMatch(/EVERYONE_NOT_YET/);
   });
 
-  it("subFolders: the hidden group with marked or unmarked waits for S3b like the rest", async () => {
+  it("subFolders: the hidden group with marked or unmarked reads everyone (S3b)", async () => {
+    requests = 0;
     const r = (await subFolders(efs, ["a", "b"], { lens: [A, EVERYONE] })) as {
       reason?: { code: string };
     };
-    expect(r.reason?.code).toBe("EVERYONE_NOT_YET");
+    expect(r.reason?.code).not.toMatch(/NO_LISTED_AUTHORS|CURSOR_REFUSED/);
+    expect(requests).toBeGreaterThan(0);
   });
 });
 
@@ -361,34 +362,6 @@ describe("still refused", () => {
       }),
     ).rejects.toThrow(/no room/);
   });
-});
-
-const notYet: Record<string, [string, (lens: unknown) => Promise<unknown>]> = {
-  "subFolders (marked, unmarked)": [
-    "S3b",
-    (lens) => subFolders(efs, ["a"], { lens, groups: ["marked", "unmarked"] } as never),
-  ],
-};
-
-describe("not yet: UNKNOWN EVERYONE_NOT_YET naming the slice, before any request", () => {
-  for (const [name, [slice, call]] of Object.entries(notYet))
-    it(`${name} (${slice})`, async () => {
-      for (const [label, lens] of TOKENS) {
-        requests = 0;
-        const r = (await call(lens)) as {
-          status: string;
-          reason?: { code: string; retry: string; detail?: string };
-        };
-        expect(r.status, `${name} ${label}`).toBe("UNKNOWN");
-        expect(r.reason?.code, `${name} ${label}`).toBe("EVERYONE_NOT_YET");
-        expect(r.reason?.retry).toBe("never");
-        expect(r.reason?.detail).toContain(slice);
-        expect(requests, `${name} ${label} sent requests`).toBe(0);
-      }
-      // The same read with the authors alone goes on as before.
-      const plain = (await call([A])) as { reason?: { code: string } };
-      expect(plain.reason?.code).not.toBe("EVERYONE_NOT_YET");
-    });
 });
 
 const s2: Record<string, (lens: unknown, more?: object) => Promise<unknown>> = {

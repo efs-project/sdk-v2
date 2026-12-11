@@ -57,6 +57,7 @@ import { checkName, decodeScalars, NAME_PROFILE, type NameRule } from "../names/
 import { checkWord } from "../names/word.js";
 import { contractPrincipal, keyPrincipal, positionKey } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState } from "../protocol/status.js";
+import { staleIfPruned } from "../tags/paging.js";
 import { pathId, topicTypesOf } from "../tags/topics.js";
 import {
   type Ctx,
@@ -965,7 +966,8 @@ async function listFolderTiers(
     kind: "efs.folderPage",
     status: "UNKNOWN",
     folder: dir,
-    reason: r,
+    // A call at a cursor's block that the node answers as pruned (the probe found it served): read again from the start.
+    reason: c ? staleIfPruned(r) : r,
     evidence,
   });
   if (c && (!sealed(efs, c) || !c.at)) return refused(cursorRefused(), NONE);
@@ -2101,7 +2103,15 @@ export async function lookupEntry(
     requests: ctx.requests,
   };
   if (!r.ok)
-    return { kind: "efs.entry", status: "UNKNOWN", entry: e, reason: r.reason, basis, evidence };
+    return {
+      kind: "efs.entry",
+      status: "UNKNOWN",
+      entry: e,
+      // A call at a cursor's block that the node answers as pruned: read again from the start.
+      reason: cursor ? staleIfPruned(r.reason) : r.reason,
+      basis,
+      evidence,
+    };
   // The folder itself is checked in the same batch: a name in something that is not a folder is never "absent".
   // No record with the folder's id at this block may only mean the folder is newer than it: read again.
   if (r.value.status === "NO_RECORD")
@@ -2349,7 +2359,15 @@ export async function resolvePath(
     attempts: [...pin.evidence.attempts, ...r.attempts],
     requests: ctx.requests,
   };
-  if (!r.ok) return { kind: "efs.path", status: "UNKNOWN", reason: r.reason, basis, evidence };
+  // A call at a cursor's block that the node answers as pruned (the probe found it served): read again from the start.
+  if (!r.ok)
+    return {
+      kind: "efs.path",
+      status: "UNKNOWN",
+      reason: cursor ? staleIfPruned(r.reason) : r.reason,
+      basis,
+      evidence,
+    };
   const v = r.value;
   if (v.status === "PRESENT") {
     const lastStep = v.chain[v.chain.length - 1] as PathStep;
@@ -2581,7 +2599,13 @@ export async function openObject(
         basis,
         evidence,
       };
-    return { kind: "efs.object", status: "UNKNOWN", reason: r.reason, basis, evidence };
+    return {
+      kind: "efs.object",
+      status: "UNKNOWN",
+      reason: cursor ? staleIfPruned(r.reason) : r.reason,
+      basis,
+      evidence,
+    };
   }
   const v = r.value;
   if (v.kind === "folder")
