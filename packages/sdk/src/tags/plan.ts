@@ -114,8 +114,8 @@ export interface TagPlanOpts extends CallOpts, GasOpts {
   /**
    * Keep each word typed other than it is stored as the word page's `und` label, in the same save (default true; PM
    * ruling B). False: no typed form, no read for it, and the review's `typedLabels` is empty. It costs: on prague a
-   * first tag bind is 393,105 gas by the vendored model, and a first typed form adds 553,193 measured (its text
-   * record and its bind). planUntag never keeps one.
+   * first tag bind is 393,105 gas by the vendored model, and a first typed form (its text record and its bind) adds
+   * about 607,000 (contracts display-name.md, row a2). planUntag never keeps one.
    */
   keepTyped?: boolean;
 }
