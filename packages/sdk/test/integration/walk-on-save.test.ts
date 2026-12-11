@@ -9,6 +9,7 @@ import { pad, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { partStage } from "../../src/actions/stage.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
@@ -168,6 +169,16 @@ describe("the walk in planCreateFile (fixture)", () => {
       "folders.mark",
       "files.create",
     ]);
+    // The save's effect (what a client's save hold keys on): the file, and each level the walk marks.
+    expect(sequenceEffect(p.parts)).toMatchObject({
+      kind: "files.create",
+      name: "a.txt",
+      marks: [
+        { place: ROOT_PLACE.toLowerCase(), child: id(["wsone"]) },
+        { place: id(["wsone"]), child: id(["wsone", "wstwo"]) },
+        { place: id(["wsone", "wstwo"]), child: id(words) },
+      ],
+    });
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
     await shownAll(words);
     expect((await shown(["wsone", "wstwo"])).get("wsthree")).toMatchObject({
@@ -320,6 +331,14 @@ describe("the walk in planCreateFile (fixture)", () => {
       );
     expect(marksIn(p).map((a) => a.role)).toEqual([id(["wsbig"]), id(words)]);
     expect(p.parts[0]?.effects.every((e) => e.code.startsWith("folders."))).toBe(true);
+    // The walk's own parts and the data's are one save: its effect is the file's, with the walk's marks.
+    expect(sequenceEffect(p.parts)).toMatchObject({
+      kind: "files.create",
+      marks: [
+        { place: ROOT_PLACE.toLowerCase(), child: id(["wsbig"]) },
+        { place: id(["wsbig"]), child: id(words) },
+      ],
+    });
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
     await shownAll(words);
   });
@@ -430,6 +449,11 @@ describe("the walk in the other entry writers (fixture)", () => {
         planCreateFile(efs, wa, { folder: path("wsmd", w), name: "k.txt", content: text("k\n") }),
       );
     const names = Array.from({ length: 6 }, (_, i) => `m${i}.txt`);
+    // A file that stays: the source keeps data, so no cascade rides on the last move (this test is the walk's).
+    await run(
+      wa,
+      planCreateFile(efs, wa, { folder: path("wsmsrc"), name: "stay.txt", content: text("s\n") }),
+    );
     for (const name of names)
       await run(
         wa,
@@ -537,6 +561,14 @@ describe("the walk in planTag (fixture)", () => {
     const kinds = p.parts.flatMap((x) => x.actions.map((a) => a.purpose.toLowerCase()));
     const tagAt = kinds.findIndex((k) => k !== ZERO_WORD && k !== SUBFOLDER.toLowerCase());
     expect(kinds.lastIndexOf(SUBFOLDER.toLowerCase())).toBeLessThan(tagAt);
+    expect(sequenceEffect(p.parts)).toMatchObject({
+      kind: "tags.tag",
+      topic: id(["wstag", "wscats"]),
+      marks: [
+        { place: ROOT_PLACE.toLowerCase(), child: id(["wstag"]) },
+        { place: id(["wstag"]), child: id(["wstag", "wscats"]) },
+      ],
+    });
     await shownAll(["wstag", "wscats"]);
     expect((await shown(["wstag"])).get("wscats")).toMatchObject({ empty: false });
     // Tagged again: every level shows, so no mark; each level relied on rides as a guarded head on the tag.
