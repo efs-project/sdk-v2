@@ -98,8 +98,10 @@ if (edit.status === "BASE_CHANGED") {
   block this client can't know about (a worker, a link).
 - **The same save is never sent twice.** Saving parts that are already on their way, or saved and not yet final,
   sends nothing: `NOT_SENT` (a save: `NOT_STARTED`) with reason `ALREADY_ATTEMPTED` and `reason.twin`, which names
-  the earlier save. Show its progress instead. A lost wallet answer is `IN_FLIGHT`, never "not sent":
-  `reconcileSequence` settles it from the ledger.
+  the earlier save. `twin.relation` says whether it is the same save (`"same-save"`: "Already being saved", show its
+  progress) or another save that shares this part (`"shared-part"`: the same bytes elsewhere; this save continues once
+  that part is in). A file's content parts wait only while the earlier part is on its way, not until it is final. A
+  lost wallet answer is `IN_FLIGHT`, never "not sent": `reconcileSequence` settles it from the ledger.
 - **A wallet short of funds is named.** An account that can't cover the gas limit is `AMBIGUOUS` (a save stops
   `IN_FLIGHT`) with reason `INSUFFICIENT_FUNDS` and, for a single send, `reason.funds.gasLimit`: "Your wallet needs
   enough to cover the gas limit of N; a save is charged only the gas it uses." Once the account is topped up, "Send
