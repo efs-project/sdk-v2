@@ -4,8 +4,9 @@
 // label on the WORD's page in the same save, through the label path, and its review says both (place.typed beside
 // place.words, and typedLabels). Only when different, never again when the writer's own `und` label there is that
 // text already, and rewritten when typed another way. displayName and topicName then show the typed form (source
-// "typed", the chain's NAME_TYPED 2). Gas: the save's marginal cost of a typed form, measured from receipts (logged,
-// not asserted) beside the chain's read figures in display-name.md.
+// "typed", the chain's NAME_TYPED 2). Gas: a difference of two saves at two DIFFERENT new words, logged and not
+// asserted. It is no measure of the typed form alone (the two registrations and first tags differ too); the reference
+// figures are the contracts dev's rows in display-name.md "What a write costs" (a2: 607,461 execution).
 // Two accounts of anvil's public development mnemonic (indexes 970 and 971, used by no other test file), funded here;
 // every word carries this run's suffix, so a shared chain (CI) never sees them from another run.
 import { readFileSync } from "node:fs";
@@ -260,7 +261,7 @@ describe("the other planners keep it too (fixture)", () => {
   });
 });
 
-describe("what a typed form costs (fixture, prague; logged, not asserted)", () => {
+describe("two saves, one keeping a typed form (fixture, prague; logged, not asserted; not a clean measure)", () => {
   it("a first typed form, and a rewrite: a save less the same save typed as stored", async () => {
     // Two fresh one-word topics, same length, each a first tag: one typed other than stored.
     const fresh = await run(
@@ -286,7 +287,7 @@ describe("what a typed form costs (fixture, prague; logged, not asserted)", () =
     const first = fresh.gas - plain.gas;
     const again = rewrite.gas - plain2.gas;
     console.log(
-      `[typed-names gas, prague] first typed form (text record + und bind, fresh): ${first} ` +
+      `[typed-names gas, prague; two different words, not a clean measure] typed first tag less plain first tag: ${first} ` +
         `(save ${fresh.gas} vs ${plain.gas}); rewrite (new text + re-bind): ${again} (save ${rewrite.gas} vs ${plain2.gas})`,
     );
     expect(first).toBeGreaterThan(0n);

@@ -421,11 +421,14 @@ type TagTarget =
     - **Opting out.** `keepTyped: false` (TagPlanOpts, every planner that keeps a typed form; default true): no typed
       form, no read for it, and `typedLabels` is empty; the review still says what was typed (`place.typed`). The
       cost it saves: on prague a first tag bind is 393,105 gas by the vendored model (`bindTagFresh`), and a first
-      typed form adds 553,193 measured.
-  - What it costs, measured on the fixture chain (`prague`, receipts; `test/integration/typed-names.test.ts`, logged,
-    not asserted): a first typed form (a new text/1 record and a fresh `und` bind) adds 553,193 gas to its save; a
-    rewrite (a new text and a re-bind) adds 458,194. Beside it, the chain's read of it (display-name.md, one cold
-    call): "the typed form of a path's last word, one language", 362,663.
+      typed form adds about 607,000 (the contracts dev's row a2, below).
+  - What it costs, by the contracts dev's measured rows (contracts docs/design/display-name.md "What a write costs",
+    rows a2 and a3, vendored with the contracts pin after cc2411b; prague, each from one state with one difference). A first typed form on a new page, by an author who has labelled
+    another word before (row a2, the dearest: plan for it) adds 607,461 gas in execution, 612,793 as a transaction;
+    by an author's first-ever label 585,059 (590,391); with the word registered in the same save 590,936 (596,340).
+    A rewrite (a new text and a re-bind) adds 458,814. Beside it, the chain's read of it (display-name.md, one cold
+    call): "the typed form of a path's last word, one language", 362,663. (The SDK's integration test logs a
+    difference of two saves at two different words; it is no measure of the typed form alone.)
   - A save refused UNCHANGED (the statement is already so) keeps no typed form: re-saying it in another typing writes
     nothing. To change only the typed form, set the word's `und` label (planLabel, `lang: "und"`).
 
