@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 /**
  * One rule, used by every folder-mark writer and the cascade: a yes is the author's folder mark of a child only when
  * it points at the child's own record (folder-marks.md §5.2; PM ruling, 2026-12-10). The reader (§5.8) hides any
