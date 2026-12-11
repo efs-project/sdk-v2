@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 // A file's comment thread on a real chain (fileThread): a comment on a file in its author's HOME (no shared path) is
-// posted and read back; the file is then renamed, moved into a created folder, hardlinked into a second one and given
-// a new revision, and after each step the file opened through its path (the SDK's own open result, never the create
-// call's) names the same subject, so the same thread, where the comment still reads back. A second author's first
-// comment registers no word. Gas: the first, a later author's first and the same author's second comment, against the
-// same three at a shared place [talk, <a run word>] (planned on this deployment's schedule and on shanghai's, and the
-// receipt's gasUsed). The integration files share one chain: every name carries the run's suffix. Accounts: anvil's
-// public development mnemonic, indexes 776 and 777 (770–779 is this block; solidity-filebox uses 770 and 771).
+// posted and read back; the file is then renamed, moved into a created folder, hardlinked into a second one, given a
+// new revision and then another author's version, and after each step the file opened through its path (the SDK's own
+// open result, never the create call's) names the same subject, so the same thread, where the comment still reads back.
+// A second author's first comment registers no word. Gas: the first, a later author's first and the same author's
+// second comment, against the same three at a shared place [talk, <a run word>] (planned on this deployment's schedule
+// and on shanghai's, and the receipt's gasUsed). The integration files share one chain: every name carries the run's
+// suffix. Accounts: anvil's public development mnemonic, indexes 776 and 777 (770–779 is this block; solidity-filebox
+// uses 770 and 771).
 import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -35,6 +36,7 @@ import { PURPOSES } from "../../src/generated/constants.ts";
 import type { HomeLink, PathLink } from "../../src/names/links.ts";
 import { bindingKey, positionKey } from "../../src/protocol/keys.ts";
 import {
+  fileOfThread,
   fileThread,
   pathId,
   planTextTag,
@@ -174,8 +176,11 @@ const present = (p: TextsPage) => {
   return p;
 };
 /** The file a path opens to, from the SDK's own open result (the Lens: the folder's creator or the home's owner). */
-const subjectAt = async (link: HomeLink | PathLink): Promise<SubjectId> => {
-  const o = await openPath(efs, link);
+const subjectAt = async (
+  link: HomeLink | PathLink,
+  lens?: { principals: PrincipalId[] },
+): Promise<SubjectId> => {
+  const o = await openPath(efs, link, lens ? { lens } : {});
   if (o.status !== "PRESENT" || o.target.kind !== "file")
     throw new Error(`not a file at ${JSON.stringify(link)}: ${o.status}`);
   return o.target.subject;
@@ -324,6 +329,39 @@ describe("a file's comment thread (fixture)", () => {
     expect(after.file.revision).not.toBe(before.file.revision);
     await same(inFolder(X, RENAMED));
     await same(inFolder(Y, LINKED));
+  });
+
+  it("another author's version of the file (their own HEAD on the same subject) keeps the thread", async () => {
+    const thread = pathId(T, fileThread(created.subject));
+    // dan saves his own version of cat's file: planEditFile from cat's revision, under a Lens with dan first.
+    const lens = { principals: [D, C] };
+    const file: FileRef = { kind: "file", subject: await subjectAt(inFolder(Y, LINKED), lens) };
+    const before = await openFile(efs, file, { lens });
+    if (before.status !== "PRESENT") throw new Error(before.status);
+    expect(before.file.author).toBe(C);
+    const edit = await run(
+      wd,
+      planEditFile(efs, wd, {
+        file,
+        base: { kind: "revision", recordId: before.file.revision },
+        content: bytes('{"q":3}'),
+        lens,
+      }),
+    );
+    expect(edit.review).toMatchObject({ author: D, guard: "lens", visibleInLens: true });
+    const after = await openFile(efs, file, { lens });
+    if (after.status !== "PRESENT") throw new Error(after.status);
+    expect([after.file.author, after.file.revision]).toEqual([D, edit.review.revision]);
+    // Reopened through each path under that Lens: the same subject, so the same thread, where cat's comment shows.
+    for (const link of [inFolder(X, RENAMED), inFolder(Y, LINKED)]) {
+      const subject = await subjectAt(link, lens);
+      expect(pathId(T, fileThread(subject))).toBe(thread);
+      expect(fileOfThread(fileThread(subject))).toBe(created.subject);
+      const page = present(await textsAt(efs, fileThread(subject), { lens }));
+      expect(page.rows).toContainEqual(
+        expect.objectContaining({ id: textRecordId(T, FIRST), author: C, text: FIRST }),
+      );
+    }
   });
 
   it("a second author's first comment registers no word; gas against a shared place", async () => {

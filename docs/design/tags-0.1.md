@@ -983,11 +983,14 @@ people share a path; a file in a home or a created folder has none, so it gets i
   - a **move** does the same into another folder;
   - a **second link** (`planLinkEntries`) binds one more name, in any folder, to the same subject;
   - a **new revision** (`planEditFile`) is a new files-child/1 record naming the subject, and HEAD at (HEAD, subject)
-    moves to it.
+    moves to it;
+  - **another author's version** (`planEditFile` from the file's revision, or `planAdoptRevision`) is that author's
+    own HEAD on the same subject, so a reader whose Lens shows their version opens the same subject and thread.
 
   So `fileThread` of the file opened through any of its paths, before or after any of these, is the same thread.
   `test/integration/file-thread.test.ts` opens the file through each path after each step (the SDK's own `openPath`
-  result, never the create call's) and reads the first comment back each time.
+  result, never the create call's), another author's version included (under a Lens with that author first), and
+  reads the first comment back each time.
 - **Who registers what, and who pays.** The thread is an ordinary two-word topic, registered by planTag's rules. The
   word page `talk` is registered once per chain, by the first commenter ever (on any file). The id word's page and the
   path record `[talk, id]` are registered by each file's first commenter, in the same publication as the comment.
