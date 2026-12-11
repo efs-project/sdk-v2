@@ -2904,7 +2904,6 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
-| `checkPropertyKey` | function | A property key's id in the form it is written (propertyKeyForm, keyform.ts: the shipped mode is free text: 1–255 bytes of the text grammar, NFC, no case fold, a `label:` key's language folded A–Z). |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
@@ -2914,7 +2913,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
-| `labelKey` | const | A label's key in one language: the property key of "label:" ‖ the BCP 47 tag with ASCII A–Z lowercased, exactly as EfsTopics.labelKey folds it (`pt-BR` and `pt-br` are one key). |
+| `labelKey` | const | The label helper: a label's key in one language, the property key of "label:" ‖ labelLang(lang) (EfsTopics.labelKey's twin, so `pt-BR` and `pt-br` are one key). |
 | `labelOf` | function | What a topic or home is called under a Lens: its label in the reader's first language that has one. |
 | `langTag` | function | A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). |
 | `LENS_LIST_KEY` | const | A reader's lens list, saved to the chain to fill new devices (a config key, read by loadConfig). |
@@ -2925,6 +2924,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
 | `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). |
+| `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
@@ -2946,14 +2946,13 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
 | `propertiesAt` | function | A page of a subject's properties under a Lens: every key a Lens author states a value for, once, under the author who decides it (an earlier author's "no value here" hides it), with the value read back. |
-| `PROPERTY_KEY_MODE` | const | The mode this SDK writes and reads keys in (pending the PM's ruling on the key grammar). |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
 | `propertyAuthors` | function | Everyone who set one key on a subject (every author, not a Lens): UNSUPPORTED on every deployment of this release. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
-| `propertyKeyForm` | function | A key's written form and id in `mode` (default: the shipped mode), or why it has none. |
 | `propertyOf` | function | One property of a subject under a Lens: the first Lens author who has spoken at (subject, key) decides; a yes is the value, a "no value here" (MASKED) is ABSENT_PROVEN with `blockedBy`. |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
+| `resolvePropertyKey` | function | Any key, in its lane, to its role id: MISUSE (with the refusal's code) when it has none. |
 | `ROOT_PLACE` | const | The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. |
 | `ROOT_PLACE_WORD` | const | The root's name: `/`, the place above every one-word path. |
 | `sameAction` | const | "subject is the same topic as other": (SAME, subject, other) → other. |
@@ -3017,6 +3016,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MergedPage` | type |  |
 | `MergedRow` | interface |  |
 | `MissingList` | interface | A list the chain refused: named, so the client can say "N synonyms couldn't be read". |
+| `NamedKeyForm` | type |  |
+| `NamedKeyRefusal` | type | Why a named key has no canonical form. |
 | `NameOpts` | interface |  |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
@@ -3032,13 +3033,13 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PropertyAuthorsResult` | type |  |
 | `PropertyFound` | interface | A property the Lens decided: the key, who stated it, the stated word and the value it reads as. |
 | `PropertyInput` | type | What planProperty states: a value for `key` on `subject`, or with `remove` takes yours back. |
-| `PropertyKeyForm` | type |  |
-| `PropertyKeyMode` | type |  |
-| `PropertyKeyRefusal` | type | Why a key has no written form: not a string, a refused text or word (with the chain's own code), not NFC. |
+| `PropertyKeyBytes` | interface | Exact key bytes: hashed as given. |
+| `PropertyKeyInput` | type | A property key in one of the three lanes: a named key (a string), exact key bytes, or an exact role id. |
 | `PropertyOpts` | interface |  |
 | `PropertyPlanResult` | type |  |
 | `PropertyResult` | type |  |
 | `PropertyReview` | interface | What a property plan does, for the person to read before they sign. |
+| `PropertyRoleId` | interface | An exact role id: the 32 bytes as given, never hashed again. |
 | `PropertyRow` | interface | One key of the subject and its value, decided by the Lens author `author`. |
 | `PropertySubject` | type | What a property is about: a topic by its words (registered as needed by a write) or a home, or any existing record or created subject: a file, a revision, a folder or a topic by id. |
 | `PropertySubjectView` | type | What a property is about, as planned: a topic (its words) or a home, or a record or created subject (`thing`). |
@@ -3046,6 +3047,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PropertyValueRead` | type | A value as read: the target's kind decides it; a record is read back and checked against its id. |
 | `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
+| `ResolvedPropertyKey` | type | A key resolved to its role id, with what the lane knows of it. |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |
