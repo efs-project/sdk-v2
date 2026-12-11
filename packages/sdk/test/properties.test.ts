@@ -12,8 +12,9 @@ import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "../src/tags/config.ts";
 import { resolvePropertyKey, settingKeyId } from "../src/tags/keyform.ts";
+import { labelOf } from "../src/tags/names.ts";
 import { propertiesAt, propertyAuthors, propertyOf } from "../src/tags/properties.ts";
-import { planProperty } from "../src/tags/statements.ts";
+import { langTag, planLabel, planProperty } from "../src/tags/statements.ts";
 import { labelKey, propertyKey } from "../src/tags/topics.ts";
 
 const deployment = JSON.parse(
@@ -65,6 +66,27 @@ describe("planProperty's input (MISUSE before any request)", () => {
     );
     await expect(plan({ subject: ["a"], key: "a::b", value: FILE })).rejects.toThrow(/segment 1/);
     await expect(plan(null)).rejects.toThrow(/planProperty takes/);
+  });
+});
+
+describe("a label's language tag: the raw string is checked, never the engine's lowercase of it", () => {
+  // U+212A (KELVIN SIGN) lowercases to ASCII "k" and U+0130 (I WITH DOT ABOVE) to "i" plus a combining dot: a tag
+  // holding either is not ASCII, so it is MISUSE, never a key (the chain's labelKey would keep those bytes).
+  const bad = ["\u212Am", "en-\u212A", "\u0130t", "tr-\u0130"];
+  it("langTag refuses them, and lowers only A-Z of a good tag", () => {
+    for (const t of bad) expect(() => langTag(t)).toThrow(/BCP 47/);
+    expect(langTag("pt-BR")).toBe("pt-br");
+    expect(langTag("EN")).toBe("en");
+  });
+  it("planLabel and labelOf refuse them before any request", async () => {
+    for (const lang of bad) {
+      await expect(planLabel(efs, ME, { topic: ["a"], lang, text: "x" } as never)).rejects.toThrow(
+        /BCP 47/,
+      );
+      await expect(labelOf(efs, ["a"], { lens: [ME.principal], langs: [lang] })).rejects.toThrow(
+        /BCP 47/,
+      );
+    }
   });
 });
 

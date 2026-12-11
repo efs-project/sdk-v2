@@ -138,10 +138,23 @@ describe("the named lane: the authoring profile", () => {
     },
   );
 
-  it("is never a runtime-Unicode decision: no String.prototype.normalize and no \\p{…} in the key form", () => {
-    const src = readFileSync(join(here, "../src/tags/keyform.ts"), "utf8");
-    expect(src).not.toMatch(/\.normalize\(/);
-    expect(src).not.toMatch(/\\p\{/);
+  it("is never a runtime-Unicode decision: no file on the key and label path asks the engine's Unicode", () => {
+    // The engine's case mapping, normalization and Unicode data are not the chain's: U+212A (Kelvin) lowercases to
+    // ASCII "k", so an engine call would decide a key's identity. Allowed by name: labelLang's A-Z replace (each
+    // match is an ASCII capital, so its lowercase is fixed), EfsTopics.labelKey's twin.
+    const FORBIDDEN = /\.normalize\(|\\p\{|toLowerCase|toUpperCase|localeCompare/;
+    const ALLOWED = [
+      "export const labelLang = (lang: string): string => lang.replace(/[A-Z]/g, (c) => c.toLowerCase());",
+    ];
+    const offending: string[] = [];
+    for (const f of ["keyform", "topics", "statements", "names", "properties"]) {
+      const lines = readFileSync(join(here, `../src/tags/${f}.ts`), "utf8").split("\n");
+      lines.forEach((line, i) => {
+        if (FORBIDDEN.test(line) && !ALLOWED.includes(line.trim()))
+          offending.push(`${f}.ts:${i + 1}: ${line.trim()}`);
+      });
+    }
+    expect(offending).toEqual([]);
   });
 });
 
