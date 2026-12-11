@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import type { PartUnit, SequencePart } from "../src/actions/journal.ts";
 import { actionsHash } from "../src/actions/plan.ts";
-import { MAX_SPLIT_DEPTH, resplit } from "../src/actions/sequence.ts";
+import { MAX_SPLIT_DEPTH, partsHashOf, resplit } from "../src/actions/sequence.ts";
 import type { ActionData, EffectView } from "../src/actions/types.ts";
 import { type Hex, ZERO_WORD } from "../src/core/hex.ts";
 
@@ -45,6 +45,25 @@ function tagPart(reg: number, stmts: number): SequencePart {
 }
 
 describe("resplit", () => {
+  it("keeps the save's path links on the first piece and the part's reads on every piece; both are in partsHash", () => {
+    const levels = [
+      { parent: word(1), child: word(2) },
+      { parent: word(2), child: word(3) },
+    ];
+    const reads = [
+      { principal: word(7), position: word(8), expected: word(9), term: "oneWord" as const },
+    ];
+    const part = { ...tagPart(3, 4), levels, reads };
+    const pieces = resplit(part, 2) as SequencePart[];
+    expect(pieces.map((p) => p.levels)).toEqual([levels, undefined]);
+    expect(pieces.map((p) => p.reads)).toEqual([reads, reads]);
+    // what a save keeps is hashed: a part whose links or reads were changed is not the part recorded
+    const base = partsHashOf([tagPart(3, 4)]);
+    expect(partsHashOf([{ ...tagPart(3, 4), levels }])).not.toBe(base);
+    expect(partsHashOf([{ ...tagPart(3, 4), reads }])).not.toBe(base);
+    expect(partsHashOf([{ ...tagPart(3, 4), levels: [] }])).toBe(base); // none hashes as before
+  });
+
   it("cuts only between units, in order, into near-equal pieces", () => {
     const part = tagPart(3, 4); // units: [reg×3] s s s s
     const pieces = resplit(part, 2);
