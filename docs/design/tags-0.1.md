@@ -882,7 +882,9 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 - **Bounds and cost.** `limit` is the things listed a page: default 20 (two calls a thing, so the second read is one
   batch at the default batch size of 40), capped at the gas model's `reads.maxRows`, topicItems' per-call row bound,
   so one list call can fill the page. A page is three round trips: the block pin every read makes, the list call, and
-  the batch (two when the page lists only addresses). No row carries a block number: no read on the page returns one.
+  the batch (two when the page lists only addresses; one more list call each time a call meets only repeats or rows
+  that don't show, as topicItems reads on to fill a page). No row carries a block number: no read on the page returns
+  one.
 
 | Part | On chain? | Chain test |
 | --- | --- | --- |
