@@ -125,7 +125,11 @@
       "fold": "none",
       "expect": {
         "status": "OK",
-        "target": { "kind": "home", "address": "0xabcdef0123456789abcdef0123456789abcdef01", "names": ["links", "trailing."] },
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["links", "trailing."]
+        },
         "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/links/trailing%2E"
       }
     },
@@ -135,7 +139,11 @@
       "fold": "none",
       "expect": {
         "status": "OK",
-        "target": { "kind": "home", "address": "0xabcdef0123456789abcdef0123456789abcdef01", "names": ["links", "a\u202eb"] },
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["links", "a\u202eb"]
+        },
         "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/links/a%E2%80%AEb"
       }
     },
@@ -145,7 +153,11 @@
       "fold": "none",
       "expect": {
         "status": "OK",
-        "target": { "kind": "home", "address": "0xabcdef0123456789abcdef0123456789abcdef01", "names": ["links", "trail "] },
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["links", "trail "]
+        },
         "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/links/trail%20"
       }
     },
