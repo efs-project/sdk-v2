@@ -26,8 +26,10 @@ export const POLL_DOMAIN: Hex = keccak256(toBytes("efs.integrations.GatedPoll.po
 export const MAX_CHOICES = 256;
 /** The largest poll file read: a poll is a question and a list of ids. */
 export const MAX_POLL_BYTES: number = 64 * 1024;
-const MAX_QUESTION = 1024; // UTF-8 bytes
-const MAX_LABEL = 256;
+/** The longest question a poll file takes, in UTF-8 bytes. */
+export const MAX_QUESTION = 1024;
+/** The longest choice label a poll file takes, in UTF-8 bytes. */
+export const MAX_LABEL = 256;
 
 export interface PollChoice {
   label: string;
