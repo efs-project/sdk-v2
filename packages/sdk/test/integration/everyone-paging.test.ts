@@ -6,6 +6,7 @@
 //       never a mix of two states. A fresh read sees the write.
 //   (b) A dead block: when the node no longer serves the cursor's block (pruned: "missing trie node"), the next page is
 //       UNKNOWN BASIS_STALE, "read again from the start", whether the first probe finds it gone or a later call does.
+//       openFile (a FileRef) and fileVersions' decision, paged the same way, too.
 // The node's error is injected at the transport, as the other paging tests do. Accounts 985 to 987 of anvil's public
 // development mnemonic (used by no other test file); every name is run-unique.
 import { readFileSync } from "node:fs";
@@ -16,10 +17,12 @@ import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
 import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import type { FileRef } from "../../src/files/bytes.ts";
+import { openFile } from "../../src/files/bytes.ts";
 import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { EveryoneCursor } from "../../src/files/everyone.ts";
 import { type FolderRef, openPath, resolvePath } from "../../src/files/folders.ts";
 import { readText } from "../../src/files/read.ts";
+import { fileVersions } from "../../src/files/versions.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { rewrittenReplies } from "./tamper.ts";
 
@@ -38,6 +41,7 @@ let wc: Writer;
 let A: PrincipalId;
 let L: { principals: LensEntry[] };
 let P: FolderRef;
+let DOC: FileRef; // B's doc: no listed author has a version of it, so under [A, everyone] anyone's decides
 const root = (): FolderRef => ({
   kind: "folder",
   directory: efs.deployment.root.directoryRecordId as RecordId,
@@ -105,7 +109,7 @@ beforeAll(async () => {
       planCreateFolder(efs, wa, { folder: root(), name: `${RUN}-p`, lens: { principals: [A] } }),
     )
   ).created;
-  await fileIn(wb, P, "doc", "B's doc\n"); // a stranger's file: the only one at the name, for now
+  DOC = (await fileIn(wb, P, "doc", "B's doc\n")).file; // a stranger's file: the only one at the name, for now
 }, 300_000);
 
 describe("a paged path read through everyone", () => {
@@ -166,6 +170,38 @@ describe("a paged path read through everyone", () => {
         if (probe && state.probeServed) return undefined;
         return { error: { code: -32000, message: "missing trie node" } };
       }),
+    });
+
+  /** The file reads paged under the token: openFile (a FileRef) and fileVersions' decision; their `next`. */
+  const fileReads = {
+    openFile: async (client: typeof efs, budget: number, cursor?: EveryoneCursor) => {
+      const r = await openFile(client, DOC, { lens: L, budget, ...(cursor ? { cursor } : {}) });
+      return { r, next: nextOf(r) };
+    },
+    fileVersions: async (client: typeof efs, budget: number, cursor?: EveryoneCursor) => {
+      const r = await fileVersions(client, DOC, {
+        lens: L,
+        everyone: { budget, ...(cursor ? { cursor } : {}) },
+      });
+      const d = r.status === "PRESENT" ? r.decision : undefined;
+      const next = d?.kind === "unknown" ? (d.reason as { next?: EveryoneCursor }).next : nextOf(r);
+      return { r, next };
+    },
+  };
+
+  for (const [name, read] of Object.entries(fileReads))
+    it(`(b) a dead block met mid-read by ${name} (a FileRef, paged): BASIS_STALE, read again from the start`, async () => {
+      const state: { pruned?: string | undefined; probeServed: boolean } = { probeServed: true };
+      const client = pruningClient(state);
+      const first = await read(client, 1);
+      expect(first.next, `${name}: a budget of 1 pages it`).toBeDefined();
+      state.pruned = first.next?.basis.blockHash;
+      await rpc("evm_mine"); // the cursor's block is an old one now
+      const { r } = (await read(client, 1, first.next)) as {
+        r: { status: string; reason?: { code: string; detail?: string } };
+      };
+      expect(r, name).toMatchObject({ status: "UNKNOWN", reason: { code: "BASIS_STALE" } });
+      expect(r.reason?.detail, name).toMatch(/read again from the start/);
     });
 
   for (const probeServed of [false, true])

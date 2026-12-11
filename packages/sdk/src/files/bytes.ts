@@ -63,6 +63,7 @@ import { LENS_READER_MAX_PRINCIPALS } from "../deployment/manifest.js";
 import { lensReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { chainStatus } from "../protocol/status.js";
+import { staleIfPruned } from "../tags/paging.js";
 import {
   chainSource,
   checkCursor,
@@ -705,7 +706,15 @@ async function openEveryone(
     attempts: [...pin.evidence.attempts, ...r.attempts],
     requests: ctx.requests,
   };
-  if (!r.ok) return { kind: "efs.open", status: "UNKNOWN", reason: r.reason, basis, evidence };
+  // A call at a cursor's block that the node answers as pruned (the probe found it served): read again from the start.
+  if (!r.ok)
+    return {
+      kind: "efs.open",
+      status: "UNKNOWN",
+      reason: cursor ? staleIfPruned(r.reason) : r.reason,
+      basis,
+      evidence,
+    };
   return everyoneResult(r.value, basis, evidence);
 }
 

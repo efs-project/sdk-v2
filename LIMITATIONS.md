@@ -157,8 +157,9 @@ depend on anything in this repository yet.
   a page at a time within the call's budget (chain-read; raisable by the caller's `budget`, paged past it).
 - **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block;
   when a call at that block fails, the SDK reads the error text for a pruned state ("missing trie node", "pruned",
-  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts; the paged path reads
-  and `subFolders` through everyone too, mid-read as well as at the cursor's first probe) and answers
+  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts; every paged everyone
+  read too (paths, `openFile` with a FileRef, `fileVersions`' decision, `subFolders`), mid-read as well as at the
+  cursor's first probe) and answers
   BASIS_STALE, "read again from the start". "missing trie node" and "header not found" are Geth's wordings (the tests
   inject the first); the others were written as likely wordings and were not checked against a named client.
   A false match is safe (an RPC error becomes "read again from the start"); a missed one leaves the RPC error as it
