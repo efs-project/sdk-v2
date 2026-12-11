@@ -8,7 +8,16 @@ import { cacheGet, cachePut } from "../cache/stores.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Attempt, type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { FetchLike, RpcOutcome } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type Lens, type LensInput, lensArg } from "../client.js";
+import {
+  chainAuthors,
+  checkLensSize,
+  type Efs,
+  everyoneNotYet,
+  type Lens,
+  type LensInput,
+  lensArg,
+  splitLens,
+} from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import {
   CARRIER,
@@ -47,7 +56,6 @@ import {
   type PrincipalId,
   type RecordId,
   type SubjectId,
-  uniquePrincipals,
   ZERO_WORD,
 } from "../core/hex.js";
 import { clearTimer, setTimer } from "../core/platform.js";
@@ -123,7 +131,18 @@ export interface OpenedFile {
 }
 
 export type OpenResult =
-  | { kind: "efs.open"; status: "PRESENT"; file: OpenedFile; basis: Basis; evidence: Evidence }
+  | {
+      kind: "efs.open";
+      status: "PRESENT";
+      /**
+       * The file's version is by an author who is not one of the Lens's listed authors, token or no token (set from S4;
+       * never set today).
+       */
+      fromEveryone?: true;
+      file: OpenedFile;
+      basis: Basis;
+      evidence: Evidence;
+    }
   | {
       kind: "efs.open";
       status: "ABSENT_PROVEN" | "MASKED" | "CONFLICT" | "UNKNOWN" | "INVALID";
@@ -225,7 +244,7 @@ export function headCall(efs: Efs, lens: Lens, subject: Hex): CallRequest {
       abi: lensReaderAbi,
       functionName: "resolve",
       args: [
-        uniquePrincipals(lens.principals),
+        chainAuthors(lens, "headCall"),
         { purpose: PURPOSES.head, subject, role: ZERO_WORD },
         EMPTY_BASIS,
       ],
@@ -269,7 +288,7 @@ export function decodeHead(out: RpcOutcome | undefined, lens: Lens): Step<HeadSe
   } catch {
     return fault("LensReader.resolve did not decode");
   }
-  const principals = uniquePrincipals(lens.principals).map((p) => lower(p));
+  const principals = chainAuthors(lens, "decodeHead");
   // LensReader.resolve: q.status equals the selection's status (PRESENT, MASKED, ABSENT_PROVEN, UNKNOWN), or is a
   // refusal (INVALID, LIMIT_EXCEEDED, BASIS_STALE, UNSUPPORTED). Anything else is not guessed at.
   const qs = chainStatus(q.status);
@@ -601,8 +620,18 @@ export async function openFile(
   o: ReadOpts = {},
 ): Promise<OpenResult> {
   const t = openTargetOf(target);
-  if (o.lens !== undefined)
-    checkLensSize(efs, uniquePrincipals(lensArg(efs, o.lens).principals).length);
+  if (o.lens !== undefined) {
+    const split = splitLens(lensArg(efs, o.lens));
+    checkLensSize(efs, split.authors.length);
+    // A revision is that revision whatever the Lens: only a file's HEAD is picked by it.
+    if (split.everyone && t.kind === "file")
+      return {
+        kind: "efs.open",
+        status: "UNKNOWN",
+        reason: everyoneNotYet("openFile", "S4: a file at a path"),
+        evidence: { attempts: [], requests: 0 },
+      };
+  }
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED") {

@@ -9,9 +9,17 @@
 // tried, since the order is the reader's own preference. A failed read is UNKNOWN, never "no name".
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  type LensInput,
+  lensArg,
+  NO_AUTHORS,
+  noListedAuthors,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
@@ -63,13 +71,15 @@ export type LabelResult =
     }
   /**
    * No usable label (proven at the basis) in any of these languages: none at all, or (`unusable`, in the reader's
-   * order) winners that state something that is not a text.
+   * order) winners that state something that is not a text. A Lens that is the everyone token alone lists no author:
+   * nothing is read (no `basis`), and `reason` (NO_LISTED_AUTHORS) says why.
    */
   | {
       kind: "efs.label";
       status: "ABSENT_PROVEN";
       unusable: UnusableLabel[];
-      basis: Basis;
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | { kind: "efs.label"; status: "UNKNOWN"; reason: Reason; basis?: Basis; evidence: Evidence };
@@ -91,7 +101,12 @@ export type TopicNameResult =
       status: "PRESENT";
       /** One per word, root first. */
       segments: readonly SegmentName[];
-      basis: Basis;
+      /**
+       * Set when the Lens is the everyone token alone (NO_LISTED_AUTHORS): no label was read, every segment is its
+       * word. `basis` is then the words' read, or absent when the words were given (nothing was read).
+       */
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -103,11 +118,15 @@ export type TopicNameResult =
       evidence: Evidence;
     };
 
+/**
+ * The Lens's listed authors: names and labels are never read from everyone (James 2026-12-03: a stranger never names a
+ * thing for you), so the token is skipped (PM ruling 1, 2026-12-11). An empty array: the token alone, nothing to read.
+ */
 const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
-  const ps = uniquePrincipals(lensArg(efs, lens).principals);
-  if (ps.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, ps.length);
-  return ps;
+  const s = splitLens(lensArg(efs, lens));
+  if (s.authors.length === 0 && !s.everyone) throw misuse(NO_AUTHORS);
+  checkLensSize(efs, s.authors.length);
+  return s.authors;
 };
 const langsOf = (langs: readonly string[] | undefined): string[] => {
   if (!Array.isArray(langs) || langs.length === 0)
@@ -168,6 +187,14 @@ export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promi
   const principals = lensOf(efs, o.lens);
   const langs = langsOf(o.langs);
   const { id } = placeId(efs, subject, o.fold);
+  if (principals.length === 0)
+    return {
+      kind: "efs.label",
+      status: "ABSENT_PROVEN",
+      unusable: [],
+      reason: noListedAuthors("labelOf"),
+      evidence: { attempts: [], requests: 0 },
+    };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -215,6 +242,7 @@ export async function topicName(
   const principals = lensOf(efs, o.lens);
   const langs = langsOf(o.langs);
   let words: string[];
+  let extraBasis: Basis | undefined;
   const extra: Evidence = { attempts: [], requests: 0 };
   if (Array.isArray(topic)) {
     if (topic.length === 0) throw misuse("a topic is at least one word");
@@ -240,6 +268,7 @@ export async function topicName(
         evidence: extra,
       };
     words = [...p.words];
+    extraBasis = p.basis;
   }
   // No depth cap: a topic is as deep as the chain holds, and the transport batches the reads (two subjects a word).
   const ids = pathIds(t, words).map((x) => lower(x) as TopicId);
@@ -247,6 +276,22 @@ export async function topicName(
   // Subjects: every place below the root (path level), then every word's page (word level; the root is one).
   const placeSubjects = ids.slice(1);
   const subjects = [...placeSubjects, ...pages];
+  // The token alone: no label is read, every segment is its word (the words' own read, if any, is the only one).
+  if (principals.length === 0)
+    return {
+      kind: "efs.topicName",
+      status: "PRESENT",
+      segments: words.map((word, i) => ({
+        word,
+        id: ids[i] as TopicId,
+        name: word,
+        source: "none" as const,
+        unusable: [],
+      })),
+      reason: noListedAuthors("topicName"),
+      ...(extraBasis ? { basis: extraBasis } : {}),
+      evidence: extra,
+    };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {

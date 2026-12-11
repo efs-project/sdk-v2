@@ -34,7 +34,7 @@
 // Ids are 0x + 64 lowercase hex. `~efs` is a prefix the name profile reserves, so no name can look like an object
 // link, and the word rules refuse `~` anywhere and the address shape, so no topic can look like one either. A first
 // segment that starts `0x` and is not 0x/0X and 40 hex digits is a word (`0xsplits`), as on the chain.
-import type { Lens } from "../client.js";
+import type { Everyone, Lens } from "../client.js";
 import { EfsFault, misuse } from "../core/errors.js";
 import type { Address, PrincipalId, RecordId, SubjectId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
@@ -450,6 +450,12 @@ function senderOf(s: unknown, what: string): readonly PrincipalId[] {
  */
 export function suggestLens(lens: Lens): SuggestedLens {
   const ps = (lens as { principals?: unknown } | null)?.principals;
+  // EVERYONE, spelled here: this module imports nothing at run time from the client (its import graph is checked).
+  const everyone: Everyone = "everyone";
+  if (Array.isArray(ps) && ps.includes(everyone))
+    throw misuse(
+      "suggestLens: a link's suggested view never reads through everyone: it names the sender's authors only",
+    );
   return { from: "link", lens: { sender: [...checkSender(ps, "suggestLens")] } };
 }
 

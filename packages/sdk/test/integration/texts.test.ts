@@ -244,11 +244,22 @@ describe("texts at a topic (fixture)", () => {
     await post(ws, sam, STRANGER);
     const id = textRecordId(T, STRANGER);
     const everyone = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
-    expect(everyone.rows[0]).toEqual({ id, author: S, entry: expect.any(BigInt), text: STRANGER });
-    const items = await topicItems(efs, THREAD, { lens: { principals: [A] } });
-    expect(items.status === "PRESENT" && items.rows.find((r) => r.thing === id)?.decider).toEqual({
-      kind: "public",
+    expect(everyone.rows[0]).toEqual({
+      id,
+      author: S,
+      entry: expect.any(BigInt),
+      text: STRANGER,
+      fromEveryone: true,
     });
+    const items = await topicItems(efs, THREAD, { lens: { principals: [A] } });
+    const row = items.status === "PRESENT" ? items.rows.find((r) => r.thing === id) : undefined;
+    expect(row?.decider).toEqual({ kind: "public" });
+    expect(row?.fromEveryone).toBe(true);
+    // A row a Lens author decided is not from everyone.
+    expect(
+      items.status === "PRESENT" &&
+        items.rows.filter((r) => r.decider.kind === "lens").map((r) => r.fromEveryone),
+    ).not.toContain(true);
     const mine = present(await textsAt(efs, THREAD, { view: "mine", lens: { principals: [A] } }));
     expect(mine.rows.some((r) => r.author !== A)).toBe(false);
     expect(mine.rows.map((r) => r.text)).toEqual([SECOND, FIRST]);

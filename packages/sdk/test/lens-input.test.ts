@@ -75,6 +75,7 @@ describe("resolveLens", () => {
     const mixed = [addr(1), pid(2).toUpperCase().replace("0X", "0x"), pid(2), addr(1)];
     expect(resolveLens(mixed, def)).toEqual(efs.lens.from(mixed as never));
     expect(resolveLens(mixed, def).principals).toEqual([efs.lens.principalOf(addr(1)), pid(2)]);
+    // An empty list is no one, never everyone (PM ruling 2, 2026-12-11): only the token is.
     expect(resolveLens([], def)).toEqual({ principals: [] });
   });
 
