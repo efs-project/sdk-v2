@@ -143,15 +143,22 @@ depend on anything in this repository yet.
   reads take a row's target kind as the files validator (FilesFinalValidator, the index's final-phase validator) left
   it: a HEAD is a revision record (it reverts code 7 for an address, 8 for anything but a files-root/1 or files-child/1
   record of the bind's own file), a FOLDER entry a created subject or a directory record with a files-name/3 record
-  (codes 1, 4, 5, 6). A row against that law is the endpoint's fault. A Realm deployed without that validator unit is
-  not supported for everyone reads.
+  (codes 1, 4, 5, 6), a folder mark (purpose child-mark) a yes whose target is its child, a record (law 19; S3b,
+  sub-folders through everyone). A row against that law is the endpoint's fault. A Realm deployed without that
+  validator unit is not supported for everyone reads.
 - **A listing's everyone cursor grows with the folder's public names** (PM 2026-12-11). The chain's place list files a
   name once per author's first yes, so the listing keeps every name it has taken (32 bytes each) in its cursor to list
-  each once. Reason: no deployed reader lists a folder's names once each; a reader that did would let the cursor keep
-  only its place in the list.
+  each once. The same holds for `subFolders` through everyone (S3b): its cursor keeps every publicly marked child it
+  has taken. Reason (paged, not capped): no deployed reader lists a place's entries once each; a reader that did would
+  let the cursor keep only its place in the list.
+- **A public sub-folder's row is its newest mark** (S3b). Through everyone, a child no listed author decides is shown
+  under the author of the newest yes at its mark position (by placement), as a file at a path is: no deployed reader
+  picks the winner at a position, so the pick is TypeScript (`files/everyone.ts`), reading the position's author list
+  a page at a time within the call's budget (chain-read; raisable by the caller's `budget`, paged past it).
 - **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block;
   when a call at that block fails, the SDK reads the error text for a pruned state ("missing trie node", "pruned",
-  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts) and answers
+  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts; the paged path reads
+  and `subFolders` through everyone too, mid-read as well as at the cursor's first probe) and answers
   BASIS_STALE, "read again from the start". "missing trie node" and "header not found" are Geth's wordings (the tests
   inject the first); the others were written as likely wordings and were not checked against a named client.
   A false match is safe (an RPC error becomes "read again from the start"); a missed one leaves the RPC error as it

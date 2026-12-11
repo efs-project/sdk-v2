@@ -361,8 +361,8 @@ token: an empty list never means everyone (PM ruling 2).
   Lens's listed authors, token or no token. Set today: `topicItems` / `topicItemsMerged` / `lensTagsOf` everyone-tier
   rows (decider `public`), `textsAt` everyone-tier rows, `tagAt` answered by everyone's count, `fileVersions` public-tier rows and the
   creator's row when the creator is not in the Lens, and `otherLocations` rows by a publisher outside the Lens (a
-  stranger's, the file's author's, or an on-chain copy's). Declared, set from their slices: `FolderRow`,
-  `SubfolderRow`, `EntryLookup` and `OpenResult` (PRESENT).
+  stranger's, the file's author's, or an on-chain copy's), `FolderRow`, `SubfolderRow`, `EntryLookup` and
+  `OpenResult` (PRESENT).
 - **Paging.** Every all-authors list is append-only, newest first-stated first, and can't be read whole within a fixed
   bound. The everyone reads take `EveryonePageOpts` `{ budget?, cursor? }`: a caller-chosen budget (any whole number
   of at least 1; no fixed cap) and the last page's cursor. Leaving `budget` out takes the read's own default, for a
@@ -376,7 +376,7 @@ token: an empty list never means everyone (PM ruling 2).
 | `tagAt` (S2) | A's stance decides; with none, `applies` when anyone says yes (`everyone` counts, `fromEveryone`) | everyone's count alone |
 | `topicItems` view `raw` | reads (Raw reads no Lens) | reads |
 | `listFolder` | reads (S3a): "Files in a folder through everyone" below | the same |
-| `subFolders` with `marked` or `unmarked` | UNKNOWN `EVERYONE_NOT_YET`: S3b | the same |
+| `subFolders` with `marked` or `unmarked` | reads (S3b): "Sub-folders through everyone" below | the same: every marked child, nothing hidden |
 | `openFile` (a FileRef), `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions`, `openPlaceLink` | reads (S4): "A file at a path through everyone" below | the same |
 | `openFile` (a RevisionRef) | reads: a revision is itself whatever the Lens | reads |
 | `loadView` | as `[A]` | ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request |
@@ -393,8 +393,7 @@ token: an empty list never means everyone (PM ruling 2).
 | `otherLocations` | as `[A]`: the digest list is everyone's already | as `[]` |
 | `suggestLens` (S2) | `{ sender: [A], everyone: true }` (`@A,everyone`) | `{ sender: [], everyone: true }` (`@everyone`) |
 
-  `EVERYONE_NOT_YET` is a reason of its own (retry "never" in this SDK) rather than `UNSUPPORTED_PROFILE`: the
-  deployment can answer these, this SDK can't yet, and a client keys "coming" apart from "never" on it.
+  No read answers "not yet" any more: the reason `EVERYONE_NOT_YET` is removed (S3b).
 - **S2: tags and texts through the token** (PM rulings 2026-12-11). The token decides what `view` decided:
   - **Removed:** `topicItems`' `view` values `"mine"` and `"everyone"` (Mine is a Lens of authors; Everyone is the
     Lens ending with `EVERYONE`), and the default `"everyone"` (a Lens without the token now reads its authors alone);
@@ -560,6 +559,37 @@ twice or drops one:
 - **On chain today vs TypeScript only.** The place list, the name lists and `lookupName` are contract reads; the
   tiers' order and each name's pick are TypeScript only (as S4's picker).
 
+#### Sub-folders through everyone (S3b)
+
+`subFolders` with `marked` or `unmarked` under a Lens ending with the token lists in the same order as a Lens of
+authors (marked rows, part 1; then, below a place, the other registered children, part 2), with one sealed cursor
+(`SubfoldersCursor`, keyed on `lensKey`) and every page at the first call's block (the cursor's `at`):
+
+- **The Lens tier**: the listed authors' marks, exactly as a Lens of them alone lists them (rows by lens index, a
+  listed "not this" hides the child). None under the token alone. Its last page's `next` starts the everyone tier.
+- **The everyone tier**: the place list at (child-mark purpose, parent) (`TopicEveryoneReader.everyone`, the root
+  included, with the listed authors as its lens) gives each child with someone's yes and who decides it. A child a
+  listed author decides was in the Lens tier, or is hidden; the reader leaves out the ones they hid. Each public child
+  (`decider` 255) is answered by the S4 picker over its mark position's authors (the newest yes by placement), and the
+  picked author's own head gives the row's `number` and `pinned`. Rows `fromEveryone: true`, `author` the newest
+  mark's, `lensIndex` the token's index (the number of listed authors). A stranger's "not this" hides nothing.
+- **Part 2 under the token**: a registered child no listed author decides is `unmarked` only when nobody says yes
+  (`TopicLookupReader.authorCount` at its mark position, at the listing's block); one somebody marks was a row of the
+  everyone tier. `hidden` is the listed authors' hides, as without the token.
+- **Paging.** `budget` (default `DEFAULT_EVERYONE_BUDGET`) bounds the everyone tier's reads in one call (the place
+  list's entries, each pick's reads, each row's checks); `rows` the rows. Past the budget the rows so far come back
+  with `next`, or UNKNOWN `UNFINISHED` with `next` when no child was decided. A `budget` without the token is ignored.
+  A cursor that fails its seal is UNKNOWN `CURSOR_REFUSED` before any request; a block the node no longer serves is
+  `BASIS_STALE`, read again from the start.
+- **The end is testable.** Coverage is PARTIAL MORE_PAGES until part 1 ends; then the Lens tier's own (COMPLETE for
+  the token alone: the everyone reader serves a page only when its lists are COMPLETE, else the read is UNKNOWN
+  `NOT_YET_DECIDABLE`).
+- **`hidden` alone** still skips the token (hides never come from strangers): `[EVERYONE]` is PRESENT, no rows,
+  `NO_LISTED_AUTHORS`, no request.
+- **On chain today vs TypeScript only.** The place list, the position-author lists, `authorCount` and every head are
+  contract reads, and FilesFinalValidator law 19 (a mark's target is its child, a record) is relied on, with the
+  reader's row check kept. The tiers' order and each child's pick (newest yes) are TypeScript only, as S4's picker.
+
 ```ts
 
 export interface CallOpts { signal?: AbortSignal }
@@ -640,7 +670,6 @@ export type ReasonCode =
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
-  | "EVERYONE_NOT_YET"          // UNKNOWN, never (this SDK): the Lens names everyone and this read doesn't yet (detail: the slice)
   | "UNFINISHED"                // UNKNOWN, transient: an all-authors list read stopped at the budget; read on from `next`
   | "CURSOR_REFUSED"            // UNKNOWN, after-replan: an everyone cursor failed its seal (changed, or another client's)
   | "NO_LISTED_AUTHORS"         // never: the Lens is the everyone token alone and this read never reads everyone (no request)

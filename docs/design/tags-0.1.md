@@ -687,7 +687,7 @@ positionsAt(efs, { purpose, subject }, { lens?, policy?, rows?, entries?, cursor
 ### 5.8 Sub-folders under a Lens (`subFolders`)
 
 ```ts
-subFolders(efs, parent, { lens?, groups?, rows?, counts?, me?, cursor?, fold? }) // a page of a place's sub-folders
+subFolders(efs, parent, { lens?, groups?, rows?, counts?, me?, cursor?, fold?, budget? }) // a page of a place's sub-folders
 ```
 
 Folder marks (contracts `docs/design/folder-marks.md`, vectors `test/vectors/folder-marks.json`, vendored at
@@ -749,6 +749,19 @@ other bits are reserved, and a reader shows any yes.
 - **Faults in part 2.** An endpoint behind part 1's origin answers BASIS_STALE: the read fails over to another
   endpoint. A place that answers "no such place" on a continuation page, or after part 1 showed children of it,
   contradicts what was read and is the endpoint's fault, never the end.
+- **Through the token** (S3b; api-0.1 "Sub-folders through everyone"). A Lens ending with `EVERYONE`, `marked` or
+  `unmarked` asked: part 1 is the listed authors' marked rows (this section, unchanged), then the everyone tier, the
+  children someone marks where no listed author decides: `TopicEveryoneReader.everyone` at (SUBFOLDER, parent), the
+  root included, rows of `decider` 255 only (the reader leaves out what a listed author hid). Each such child is the
+  S4 picker's newest yes over its position's authors (`TopicLookupReader.authorCount` / `byName`); the picked target
+  must be its child record (FilesFinalValidator law 19, else the endpoint's fault), the author's raw head gives
+  `number` and `pinned`, and the row goes through the child check, counts and `mine` above. Rows `fromEveryone`,
+  `lensIndex` = the number of listed authors. A stranger's "not this" hides nothing; a listed author's hides from
+  both tiers. Part 2 sorts a child no listed author decides by `authorCount` at its position: someone's yes, shown by
+  the everyone tier (in the tally, not a row); else `unmarked`. Every page reads at the first call's block (the
+  sealed cursor's `at`, `withPin` for the inner reads); `budget` bounds the everyone tier's reads a call; UNFINISHED,
+  CURSOR_REFUSED and BASIS_STALE as for `listFolder` (S3a). The tiers' order and the pick are TypeScript only; every
+  list and head they read is a contract read.
 
 ### 5.9 Folder-mark writers (`planNewFolder`, `planFolderMark`)
 
