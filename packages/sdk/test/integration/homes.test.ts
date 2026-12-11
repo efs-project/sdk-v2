@@ -279,6 +279,14 @@ describe("homes: attaching to someone's address (fixture)", () => {
     const mine = await openHome(efs, bob.address, { reader: bob.address });
     expect(mine).toMatchObject({ status: "PRESENT", home: { address: bobAddress, owner: B } });
     expect(mine.status === "PRESENT" && mine.lens.principals[0]).toBe(B);
+    // An empty base is no base authors, as on main (PM ruling 2, 2026-12-11; S1 had read it as everyone, a
+    // regression): the reader and the owner only.
+    const bare = await openPath(efs, parsed.target, { reader: alice.address, base: [] });
+    expect(bare).toMatchObject({ status: "PRESENT", target: { kind: "file" } });
+    expect("lens" in bare && bare.lens.principals).toEqual([A, B]);
+    const bareHome = await openHome(efs, bob.address, { reader: bob.address, base: [] });
+    expect(bareHome).toMatchObject({ status: "PRESENT", home: { address: bobAddress, owner: B } });
+    expect(bareHome.status === "PRESENT" && bareHome.lens.principals).toEqual([B]);
 
     // A home link carrying its own Lens needs no separate owner read: it walks the names directly. Counted on the
     // wire: one code probe, the one resolvePath batches with the first name to check the home itself; the default

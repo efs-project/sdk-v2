@@ -9,10 +9,21 @@
 // from the SAME statements that name it (Keys.backlinkList(SAME, topic)). Whether it holds is the Lens law at its
 // position: the first Lens author with a stance there decides (BOUND: the same, MASKED: not), whoever filed the entry.
 // By default 4 hops, cycle-safe, 16 topics, the 16 newest entries per list, each raisable; a view that hit a bound says so.
+// Joins never come from strangers, by rule (PM 2026-12-11): a SAME or BROADER statement is read only from the Lens's
+// listed authors, so the everyone token is skipped. (The chain keeps no all-authors list of them either, but that is
+// not the reason: a stranger never joins your topics.)
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  type LensInput,
+  lensArg,
+  NO_AUTHORS,
+  noListedAuthors,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, hexToBytes, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, hexToBytes, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import {
   bitmapStoreAbi,
@@ -91,7 +102,12 @@ export type SynonymsResult =
        * `limited`): a missing synonym is proven absent.
        */
       complete: boolean;
-      basis: Basis;
+      /**
+       * Set when the Lens is the everyone token alone (NO_LISTED_AUTHORS): no statement was read, nothing is joined.
+       * `basis` is then the words' read, or absent when the words were given (nothing was read).
+       */
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -372,7 +388,8 @@ async function topicEdges(
 /**
  * The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places
  * joined to it, and each of its words' word-level synonyms. Ids are never merged; a merged read of their items is a
- * later step. A topic named by id reads its words first.
+ * later step. A topic named by id reads its words first. Joins never come from strangers, by rule: the Lens's EVERYONE
+ * token is skipped, and a Lens that is the token alone is PRESENT with nothing joined (reason NO_LISTED_AUTHORS).
  */
 export async function topicSynonyms(
   efs: Efs,
@@ -381,9 +398,11 @@ export async function topicSynonyms(
 ): Promise<SynonymsResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, principals.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  // Joins never come from strangers, by rule: the token is skipped (PM ruling 1, 2026-12-11).
+  const principals = split.authors;
+  if (principals.length === 0 && !split.everyone) throw misuse(NO_AUTHORS);
   const maxHops = atLeast("maxHops", o.maxHops ?? HOPS_DEFAULT, 1);
   const maxTopics = atLeast("maxTopics", o.maxTopics ?? TOPICS_DEFAULT, 2);
   const scan = scanOf(o.scan);
@@ -392,6 +411,20 @@ export async function topicSynonyms(
   const { words, extra } = named;
   const id = lower(pathIds(t, words)[words.length - 1] as Hex) as TopicId;
   const pages = words.map((w) => lower(wordPageId(t, w)) as TopicId);
+  // The token alone: no listed author, so nothing is joined (only the words were read, if named by id).
+  if (principals.length === 0)
+    return {
+      kind: "efs.synonyms",
+      status: "PRESENT",
+      topic: { words, id },
+      places: [],
+      words: words.map((word, i) => ({ word, page: pages[i] as TopicId, synonyms: [] })),
+      limited: false,
+      complete: true,
+      reason: noListedAuthors("topicSynonyms"),
+      ...(named.basis ? { basis: named.basis } : {}),
+      evidence: extra,
+    };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -532,7 +565,7 @@ async function wordsOf(
   topic: readonly string[] | { kind: "topic"; id: Hex },
   o: CallOpts & { fold?: FoldStep },
 ): Promise<
-  | { ok: true; words: string[]; extra: Evidence }
+  | { ok: true; words: string[]; extra: Evidence; basis?: Basis }
   | {
       ok: false;
       failed: {
@@ -570,7 +603,7 @@ async function wordsOf(
         evidence: extra,
       },
     };
-  return { ok: true, words: [...p.words], extra };
+  return { ok: true, words: [...p.words], extra, ...(p.basis ? { basis: p.basis } : {}) };
 }
 
 /** One topic a Lens says the asked one is under (broader), or that is under it (narrower). */
@@ -595,7 +628,9 @@ export type BroaderResult =
       limited: boolean;
       /** Every list was read to its start, the index vouches for it, and none was cut: an absence is proven. */
       complete: boolean;
-      basis: Basis;
+      /** As SynonymsResult's: the everyone token alone (NO_LISTED_AUTHORS), nothing read but the words. */
+      reason?: Reason;
+      basis?: Basis;
       evidence: Evidence;
     }
   | {
@@ -610,7 +645,8 @@ export type BroaderResult =
  * "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics
  * narrower than it. Found from both sides (each Lens author's own statements, and the list of statements naming the
  * topic), each decided by the Lens law at its position (an earlier "not this" decides it). No closure: a broader
- * topic's own broader topics are its own read.
+ * topic's own broader topics are its own read. Joins never come from strangers, by rule: the token is skipped, as in
+ * topicSynonyms.
  */
 export async function topicBroader(
   efs: Efs,
@@ -619,14 +655,30 @@ export async function topicBroader(
 ): Promise<BroaderResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, principals.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  // Joins never come from strangers, by rule: the token is skipped (PM ruling 1, 2026-12-11).
+  const principals = split.authors;
+  if (principals.length === 0 && !split.everyone) throw misuse(NO_AUTHORS);
   const scan = scanOf(o.scan);
   const named = await wordsOf(efs, topic, o);
   if (!named.ok) return { kind: "efs.broader", ...named.failed };
   const { words, extra } = named;
   const id = lower(pathIds(t, words)[words.length - 1] as Hex) as TopicId;
+  // The token alone: no listed author, so nothing is under or over it (only the words were read, if named by id).
+  if (principals.length === 0)
+    return {
+      kind: "efs.broader",
+      status: "PRESENT",
+      topic: { words, id },
+      broader: [],
+      narrower: [],
+      limited: false,
+      complete: true,
+      reason: noListedAuthors("topicBroader"),
+      ...(named.basis ? { basis: named.basis } : {}),
+      evidence: extra,
+    };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {

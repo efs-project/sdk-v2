@@ -2,9 +2,18 @@
 // One stance at (place, thing) under a Lens (v1 parity gap #3): "is this nsfw under my Lens?". Every Lens author's head
 // at the TAG position, in one call at one block, under the tag Lens law (tags-0.1 §5.1).
 import { type Basis, onEndpoint } from "../chain/pool.js";
-import { checkLensSize, checkViewLensAt, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  checkViewLensAt,
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  lensArg,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
@@ -100,9 +109,17 @@ export async function tagAt(
     );
   const { id, at } = placeId(efs, place, o.fold);
   checkViewLensAt(o.lens, at, "tagAt");
-  const lensList = uniquePrincipals(lensArg(efs, o.lens).principals);
-  if (lensList.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, lensList.length);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  if (split.everyone)
+    return {
+      kind: "efs.tagAt",
+      status: "UNKNOWN",
+      reason: everyoneNotYet("tagAt", "S2: tags and texts"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const lensList = split.authors;
+  if (lensList.length === 0) throw misuse(NO_AUTHORS);
   const position = lower(positionKey(PURPOSES.tag, id, asked));
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")

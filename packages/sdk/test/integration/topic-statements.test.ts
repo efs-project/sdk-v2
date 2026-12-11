@@ -719,6 +719,9 @@ describe("lensTagsOf: a thing's tags as a Lens sees them (fixture)", () => {
       decider: { kind: "lens", index: 0, author: C, number: 5 },
     });
     expect(byTopic[lt2]).toMatchObject({ number: 0, decider: { kind: "public" }, yes: 1n });
+    // fromEveryone: by an author who is not one of the Lens's listed authors (the public tier); a Lens row never.
+    expect(byTopic[lt2]?.fromEveryone).toBe(true);
+    expect(byTopic[lt1]?.fromEveryone).toBeUndefined();
     // Dov first: his "not this" at lt1 decides it (hidden, counted); his own yes at lt2 is the Lens tier.
     const dovFirst = await lensTagsOf(efs, X(), { lens: lens(D, C) });
     if (dovFirst.status !== "PRESENT") throw new Error(dovFirst.status);

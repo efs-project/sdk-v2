@@ -105,6 +105,17 @@ describe("orderSiblings", () => {
       true,
       false,
     ]);
+    // fromEveryone: by an author who is not one of the Lens's listed authors (the file's author and an on-chain copy
+    // included), token or no token.
+    expect(got.map((x) => x.fromEveryone === true)).toEqual([
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+    ]);
     // Only the withdrawn one says so; the others carry no `withdrawn` at all.
     expect(got.map((x) => ("withdrawn" in x ? x.withdrawn : "none"))).toEqual([
       "none",

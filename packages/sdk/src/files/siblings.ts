@@ -23,7 +23,7 @@ import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak25
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type Lens, lensArg } from "../client.js";
+import { type Efs, type Lens, lensArg, splitLens } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import { CARRIER, decodeContent, decodeExternal } from "../content/codec.js";
 import { canonicalOf, checkLocator } from "../content/locator.js";
@@ -78,6 +78,11 @@ export interface Sibling {
   ledger?: { layout: "chunk" | "span"; root: RecordId };
   /** Published by an author outside the Lens (and not the file's author): no redirect off its gateway is followed. */
   stranger?: true;
+  /**
+   * Published by an author who is not one of the Lens's listed authors (the file's author and an on-chain copy's
+   * publisher included), token or no token.
+   */
+  fromEveryone?: true;
   /** Every publication of its record was withdrawn (occurrences 0): it is tried last. */
   withdrawn?: true;
 }
@@ -106,7 +111,13 @@ export function orderSiblings(
   candidates: readonly SiblingCandidate[],
   who: { author: PrincipalId | null; lens: readonly PrincipalId[]; ownUris: ReadonlySet<string> },
 ): Sibling[] {
-  const ranked: { c: SiblingCandidate; tier: number; at: number; stranger: boolean }[] = [];
+  const ranked: {
+    c: SiblingCandidate;
+    tier: number;
+    at: number;
+    stranger: boolean;
+    listed: boolean;
+  }[] = [];
   const own = new Set([...who.ownUris].map(spelling));
   for (const c of candidates) {
     const lensAt = who.lens.indexOf(c.publisher);
@@ -120,7 +131,7 @@ export function orderSiblings(
       if (tier === 2) at = lensAt * 1_000_000 + c.at;
     }
     if (c.withdrawn) tier = 4;
-    ranked.push({ c, tier, at, stranger: !trusted });
+    ranked.push({ c, tier, at, stranger: !trusted, listed: lensAt >= 0 });
   }
   ranked.sort((a, b) => a.tier - b.tier || a.at - b.at);
   const seen = new Set<string>();
@@ -133,6 +144,7 @@ export function orderSiblings(
       loc: { ...r.c.loc, other: { publisher: r.c.publisher } },
       ...(r.c.ledger ? { ledger: r.c.ledger } : {}),
       ...(r.stranger && !r.c.ledger ? { stranger: true as const } : {}),
+      ...(r.listed ? {} : { fromEveryone: true as const }),
       ...(r.c.withdrawn ? { withdrawn: true as const } : {}),
     });
   }
@@ -290,7 +302,9 @@ async function readDigestList(
   const own = new Set(file.locations.flatMap((l) => (l.descriptor ? [lower(l.descriptor)] : [])));
   const ownUris = new Set(file.locations.flatMap((l) => (l.uri ? [l.uri] : [])));
   const author = file.author ? lower(file.author) : null;
-  const lens = lensOf.principals.map((p) => lower(p));
+  // The Lens orders the authors it names; everyone else is listed after them whether or not it names EVERYONE (the
+  // digest list is everyone's), so the token changes nothing here.
+  const lens = splitLens(lensOf).authors;
   const contentType = d.typeIds["files-content/1"];
   const externalType = d.typeIds["files-external/1"];
 
@@ -567,6 +581,11 @@ export interface OtherLocation {
    */
   stranger?: true;
   /**
+   * Published by an author who is not one of the Lens's listed authors (the file's author and an on-chain copy's
+   * publisher included), token or no token: the digest list is everyone's, listed after the Lens's authors.
+   */
+  fromEveryone?: true;
+  /**
    * Every publication of this location's record was withdrawn. It is still listed, last, only because a whole-file
    * read may still try it (the bytes are checked before anything is returned).
    */
@@ -651,6 +670,7 @@ export async function otherLocations(
       publisher: x.loc.other?.publisher as PrincipalId,
       ...(x.ledger ? { onLedger: x.ledger } : {}),
       ...(x.stranger ? { stranger: true as const } : {}),
+      ...(x.fromEveryone ? { fromEveryone: true as const } : {}),
       ...(x.withdrawn ? { withdrawn: true as const } : {}),
     })),
     coverage: siblingCoverage(r.coverage, r.count, siblingScanOf(o.scan)),

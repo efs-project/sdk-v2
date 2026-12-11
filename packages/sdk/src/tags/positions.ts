@@ -31,9 +31,17 @@ import { decodeAbiParameters, encodeAbiParameters, encodeFunctionData, keccak256
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import { throttled } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  checkLensSize,
+  type Efs,
+  type LensInput,
+  lensArg,
+  lensKey,
+  NO_AUTHORS,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals, ZERO_WORD } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { indexAbi, lensReaderAbi } from "../generated/abis.js";
@@ -455,9 +463,25 @@ export async function positionsAt(
   const subject = lower(at.subject);
   const policy = o.policy ?? "mask";
   if (POLICY[policy] === undefined) throw misuse('a policy is "mask" or "silence"');
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(lower);
-  if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, principals.length, "positionsAt");
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length, "positionsAt");
+  // positionsAt is LensReader.list, which takes authors only (an empty list is INVALID there): the everyone lists are
+  // TopicEveryoneReader's, read by topicItems (S2) and listFolder (S3a).
+  if (split.everyone)
+    return {
+      kind: "efs.positionsPage",
+      status: "UNKNOWN",
+      purpose,
+      subject,
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "positionsAt reads LensReader.list, which takes a Lens's authors only: everyone is read by the place's own read",
+      ),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const principals = split.authors;
+  if (principals.length === 0) throw misuse(NO_AUTHORS);
   const whole = (v: number | undefined, what: string, def: number) => {
     const x = v ?? def;
     if (!Number.isSafeInteger(x) || x < 1) throw misuse(`${what} is a whole number of at least 1`);
@@ -482,7 +506,7 @@ export async function positionsAt(
         d.realmId,
         purpose,
         subject,
-        principals,
+        lensKey(split),
         policy,
       ]),
     ),
