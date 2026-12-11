@@ -239,7 +239,8 @@ describe("texts at a topic (fixture)", () => {
           ...(next ? { cursor: next } : {}),
         }),
       );
-      expect(n.requests - at).toBe(3);
+      // three, or two for a page of addresses only (an address is never a record: no batch)
+      expect(n.requests - at).toBe(p.rows.length ? 3 : 2);
       expect(p.coverage).toBe("PARTIAL");
       rows.push(...p.rows.map((r) => `${r.author}:${r.text}`));
       if (!p.next) break;

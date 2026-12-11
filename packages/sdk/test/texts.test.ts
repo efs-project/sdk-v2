@@ -165,7 +165,7 @@ const reply = (abi: readonly unknown[], fn: string, over: readonly unknown[]): R
   const outs = (item?.outputs ?? []).map((o, i) => abiValue(o, over[i]));
   return {
     ok: true,
-    result: encodeFunctionResult({ abi: abi as never, functionName: fn, result: outs as never }),
+    result: encodeFunctionResult({ abi, functionName: fn, result: outs } as never),
   } as RpcOutcome;
 };
 const recordReply = (status: string, typeId: Hex, body: Uint8Array): RpcOutcome =>
