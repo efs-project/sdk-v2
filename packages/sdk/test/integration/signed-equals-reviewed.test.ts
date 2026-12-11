@@ -66,6 +66,7 @@ import {
   planUntag,
   topicTypesOf,
 } from "../../src/tags/index.ts";
+import { ROOT_PLACE, SUBFOLDER } from "../../src/tags/subfolders.ts";
 import { wordPageId } from "../../src/tags/topics.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -211,13 +212,17 @@ async function headsBefore(data: Hex): Promise<Map<Hex, Head>> {
 
 /** The node's snapshot (LedgerViews.headSnapshots) of the writer's head at each bind-kind action's position, now. */
 async function snapshotsBefore(data: Hex): Promise<Map<Hex, Hex>> {
-  const { actions } = execute(data);
+  const { actions, guard } = execute(data);
   const positions = [
-    ...new Set(
-      actions
+    ...new Set([
+      ...actions
         .filter((a) => BIND_KINDS.includes(a.kind))
         .map((a) => lower(positionKey(a.purpose, a.subject, a.role))),
-    ),
+      // and the heads a guard names without writing them (a walk's decision heads)
+      ...(guard === "0x"
+        ? []
+        : decodeAbiParameters(READ_SET, guard)[0].positions.map((x) => lower(x))),
+    ]),
   ];
   const out = new Map<Hex, Hex>();
   for (let at = 0; at < positions.length; at += 256) {
@@ -693,6 +698,22 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
         }
       }
     }
+    // Folder marks (the walk, folder-marks §7.2): a BIND of number 0 at the mark purpose whose target is its child,
+    // on a level of the test's own word lists.
+    const levels = levelsOf(k);
+    for (let i = 0; i < actions.length; i++) {
+      const a = at(i);
+      if (p.used.has(i) || a.purpose !== lower(SUBFOLDER) || a.kind !== ACTION.BIND) continue;
+      if (!levels.has(lower(positionKey(a.purpose, a.subject, a.role)))) continue;
+      expect(a.target).toBe(a.role);
+      expect(BigInt(a.saltOrStrength)).toBe(0n);
+      use(i);
+      p.did.push({
+        code: "folders.mark",
+        args: { parent: a.subject, child: a.role, kind: String(a.kind) },
+        stage: "folders",
+      });
+    }
     // Statements about topics and homes.
     for (let i = 0; i < actions.length; i++) {
       const a = at(i);
@@ -765,17 +786,27 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
     });
     for (const r of owners) p.did.push({ code: r.code, args: r.args, stage: "content" });
   }
-  // A part that only registers names the save's subject, as its statement part does.
+  // A part that only registers names the save's subject, as its statement part does; a save that writes folder marks
+  // registers as the walk's own part (stage "folders"), the deepest folder its path.
   const subject =
     per.flatMap((p) => p.did).find((x) => x.code.startsWith("tags."))?.args ??
     ({} as Record<string, string>);
+  const walks = per.some((p) => p.did.some((x) => x.code === "folders.mark"));
   for (const p of per) {
     if (p.did.length === 0 && p.used.size === p.tx.actions.length && p.used.size > 0)
-      p.did.push({
-        code: "tags.register",
-        args: { topic: (subject["topic"] ?? subject["subject"]) as string },
-        stage: "register",
-      });
+      p.did.push(
+        walks
+          ? {
+              code: "folders.register",
+              args: { folder: subject["topic"] as string },
+              stage: "folders",
+            }
+          : {
+              code: "tags.register",
+              args: { topic: (subject["topic"] ?? subject["subject"]) as string },
+              stage: "register",
+            },
+      );
     p.tx.actions.forEach((_, i) => {
       if (!p.used.has(i))
         p.did.push({ code: "UNEXPLAINED", args: { index: String(i) }, stage: "" });
@@ -783,6 +814,18 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
   }
   return per.map((p) => p.did);
 }
+
+/** The folder-mark position of every level of the test's own word lists, the root's included (the walk's reads). */
+const levelsOf = (k: Known): Set<Hex> => {
+  const out = new Set<Hex>();
+  for (const w of k.words) {
+    const ids = pathIds(topics, w).map((x) => lower(x));
+    ids.forEach((child, i) =>
+      out.add(lower(positionKey(SUBFOLDER, i === 0 ? ROOT_PLACE : (ids[i - 1] as Hex), child))),
+    );
+  }
+  return out;
+};
 
 const READ_SET = [
   {
@@ -796,14 +839,16 @@ const READ_SET = [
 ] as const;
 /**
  * The read-set guard a request signs, from its decoded actions alone: it names the writer at exactly the positions its
- * BIND, UNBIND and RELEASE actions write (each once, nothing else), and every expected snapshot is the node's own
- * snapshot of that head just before the request, so the guard passes on an honest chain. A request that writes no
- * head carries none.
+ * BIND, UNBIND and RELEASE actions write (each once), plus only the folder-mark positions of the save's own path chain
+ * it relied on without writing (the walk's decision heads, folder-marks §7.2), and every expected snapshot is the
+ * node's own snapshot of that head just before the request, so the guard passes on an honest chain. A request that
+ * writes no head carries none.
  */
 function guardIsTheWrittenHeads(
   e: ReturnType<typeof execute>,
   x: Asked,
   mode: "written" | "none",
+  levels: ReadonlySet<Hex>,
 ): void {
   const written = [
     ...new Set(
@@ -818,7 +863,11 @@ function guardIsTheWrittenHeads(
   }
   const [rs] = decodeAbiParameters(READ_SET, e.guard);
   expect(rs.principals.map((p) => lower(p))).toEqual([lower(ME)]);
-  expect([...rs.positions.map((p) => lower(p))].sort()).toEqual([...written].sort());
+  const named = rs.positions.map((p) => lower(p));
+  expect(new Set(named).size).toBe(named.length);
+  for (const w of written) expect(named).toContain(w);
+  for (const p of named)
+    if (!written.includes(p)) expect(levels.has(p), `a read head ${p}`).toBe(true);
   expect(rs.expectedHeads.map((h) => lower(h))).toEqual(
     rs.positions.map((p) => x.snapshots.get(lower(p))),
   );
@@ -838,7 +887,7 @@ function signedIsReviewed(
     expect(x.to).toBe(lower(d.ledger));
     expect(x.from).toBe(W);
     const e = execute(x.data);
-    guardIsTheWrittenHeads(e, x, k.guard ?? "written");
+    guardIsTheWrittenHeads(e, x, k.guard ?? "written", levelsOf(k));
     return { ...e, pre: x.pre, withdraws: x.withdraws };
   });
   // Which part each request is: the same actions and bodies, in order (a refused part is asked again on resume).
@@ -1345,7 +1394,8 @@ describe("where a part is planned again just in time", () => {
       offset += p.actions.length;
       return g;
     });
-    expect(guard.length).toBe(targets.length);
+    // each statement's head, and each level of the path (a folder mark written, or a level relied on)
+    expect(guard.length).toBe(targets.length + words.length);
     const one: SequencePartInput = {
       actions: t.parts.flatMap((p) => p.actions),
       bodies: t.parts.flatMap((p) => p.bodies),
@@ -1390,7 +1440,7 @@ describe("where a part is planned again just in time", () => {
         ...new Set(
           ps
             .flatMap((p) => p.effects)
-            .filter((e) => e.code !== "tags.register")
+            .filter((e) => e.code !== "tags.register" && e.code !== "folders.register")
             .map((e) => key(didOf(e))),
         ),
       ].sort();
