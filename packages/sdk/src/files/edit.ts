@@ -29,7 +29,7 @@ import type { EffectView } from "../actions/types.js";
 import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
 import { type CallOpts, EfsFault, type Reason, reason } from "../core/errors.js";
@@ -39,7 +39,6 @@ import {
   type PrincipalId,
   type RecordId,
   type SubjectId,
-  uniquePrincipals,
   ZERO_WORD,
 } from "../core/hex.js";
 import { ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
@@ -261,7 +260,9 @@ export async function planEditFile(
   const asked = askedMediaType(input.mediaType);
   const me = lower(writer.principal) as PrincipalId;
   const lens = lensArg(efs, input.lens);
-  checkLensSize(efs, uniquePrincipals(lens.principals).length);
+  // A write never stands on everyone's data (PM 2026-12-11: nothing with an effect reads through the token).
+  const authors = refuseEveryone(lens, "planEditFile");
+  checkLensSize(efs, authors.length);
   const content = input.content;
   checkContent(content);
   const maxParts = o.maxParts ?? 64;
@@ -363,7 +364,7 @@ export async function planEditFile(
             : null;
       // The guard's heads (G6): every Lens author up to and including the one whose version decided the base, and you.
       // An author after the decider can't change the base while those before it don't move, so they are not read.
-      const lensList = uniquePrincipals(lens.principals).map((p) => lower(p) as PrincipalId);
+      const lensList = authors;
       const decider = lensList.indexOf(lower(h.author) as PrincipalId);
       const prefix = lensList.slice(0, decider + 1);
       const read: PrincipalId[] = guard.on ? [...prefix, ...(prefix.includes(me) ? [] : [me])] : [];
@@ -596,8 +597,8 @@ export async function planEditFile(
       },
     };
 
-  const authorIndex = lens.principals.findIndex((p) => lower(p) === me);
-  const lensAuthorIndex = lens.principals.findIndex((p) => lower(p) === seen.lensAuthor);
+  const authorIndex = authors.indexOf(me);
+  const lensAuthorIndex = authors.indexOf(seen.lensAuthor);
   const ownHead = seen.lensAuthor === me;
   const review: EditReview = {
     kind: "efs.editReview",

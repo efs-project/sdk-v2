@@ -19,7 +19,7 @@
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { CallRequest } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
@@ -29,7 +29,6 @@ import {
   lower,
   type PrincipalId,
   type RecordId,
-  uniquePrincipals,
 } from "../core/hex.js";
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
@@ -124,7 +123,8 @@ export async function folderNames(
     if (!/^0x[0-9a-fA-F]{64}$/.test(f.folder ?? ""))
       throw misuse("a folder is its 32-byte directory record id");
   const scan = scanOf(o.scan);
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
+  // Names are never read through everyone (PM 2026-12-11): a stranger never names a folder for you.
+  const principals = refuseEveryone(lensArg(efs, o.lens), "folderNames");
   checkLensSize(efs, principals.length);
   const d = efs.deployment;
   const family = d.index.backlinkFamily;

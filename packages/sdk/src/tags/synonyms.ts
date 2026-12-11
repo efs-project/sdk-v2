@@ -10,9 +10,9 @@
 // position: the first Lens author with a stance there decides (BOUND: the same, MASKED: not), whoever filed the entry.
 // By default 4 hops, cycle-safe, 16 topics, the 16 newest entries per list, each raisable; a view that hit a bound says so.
 import { type Basis, limitsRefused, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, hexToBytes, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, hexToBytes, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import {
   bitmapStoreAbi,
@@ -381,9 +381,22 @@ export async function topicSynonyms(
 ): Promise<SynonymsResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  // The chain keeps no all-authors list of SAME or BROADER statements: nothing could honour the token, ever.
+  if (split.everyone)
+    return {
+      kind: "efs.synonyms",
+      status: "UNKNOWN",
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "topicSynonyms: the chain keeps no all-authors list of synonyms (SAME, BROADER), so everyone can't be read: pass a Lens of authors",
+      ),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const principals = split.authors;
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, principals.length);
   const maxHops = atLeast("maxHops", o.maxHops ?? HOPS_DEFAULT, 1);
   const maxTopics = atLeast("maxTopics", o.maxTopics ?? TOPICS_DEFAULT, 2);
   const scan = scanOf(o.scan);
@@ -619,9 +632,22 @@ export async function topicBroader(
 ): Promise<BroaderResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals);
+  const split = splitLens(lensArg(efs, o.lens));
+  checkLensSize(efs, split.authors.length);
+  // The chain keeps no all-authors list of SAME or BROADER statements: nothing could honour the token, ever.
+  if (split.everyone)
+    return {
+      kind: "efs.broader",
+      status: "UNKNOWN",
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "topicBroader: the chain keeps no all-authors list of synonyms (SAME, BROADER), so everyone can't be read: pass a Lens of authors",
+      ),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const principals = split.authors;
   if (principals.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, principals.length);
   const scan = scanOf(o.scan);
   const named = await wordsOf(efs, topic, o);
   if (!named.ok) return { kind: "efs.broader", ...named.failed };

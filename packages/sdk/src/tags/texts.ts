@@ -15,10 +15,10 @@ import type { SequencePartInput } from "../actions/sequence.js";
 import type { CallRequest } from "../chain/basis.js";
 import type { Basis, Session, Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import { type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
@@ -333,6 +333,11 @@ export type UnreadableText =
   | { code: "NOT_A_TEXT"; chainCode: number };
 
 export interface TextRow {
+  /**
+   * The row came from everyone, not a Lens author: today, in the Everyone view, an author outside the Lens (or, with no
+   * author read, a text no Lens author decided); from S2, every row that came through the EVERYONE token.
+   */
+  fromEveryone?: true;
   /** The text/1 record id. */
   id: Hex;
   /**
@@ -429,8 +434,9 @@ export async function textsAt(efs: Efs, place: TopicPlace, o: TextsOpts): Promis
   const lookup = d.readers.topicLookup;
   if (!lookup)
     throw misuse("this deployment names no topic lookup reader (it predates the tag release)");
-  // The listing resolves the same Lens (and refuses a bad one as MISUSE before any read).
-  const lens = uniquePrincipals(lensArg(efs, o.lens).principals);
+  // The listing resolves the same Lens (and refuses a bad one as MISUSE before any read). Its token is the listing's
+  // (not yet: S2); the tail reads the authors.
+  const lens = splitLens(lensArg(efs, o.lens)).authors;
   // Set by the tail on each attempt (a failed-over attempt's values never survive: the tail runs once per attempt).
   let state = { other: 0, partial: false };
   const page = await listing<TextRow>(
@@ -830,6 +836,10 @@ export function textRows(
     if (who.length === 0) who.push(undefined);
     for (const author of who)
       rows.push({
+        ...(view === "everyone" &&
+        (author === undefined ? r.decider.kind === "public" : !lens.includes(lower(author)))
+          ? { fromEveryone: true as const }
+          : {}),
         id: r.thing,
         author,
         entry: r.entry,

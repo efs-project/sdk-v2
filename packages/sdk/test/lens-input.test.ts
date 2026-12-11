@@ -75,7 +75,8 @@ describe("resolveLens", () => {
     const mixed = [addr(1), pid(2).toUpperCase().replace("0X", "0x"), pid(2), addr(1)];
     expect(resolveLens(mixed, def)).toEqual(efs.lens.from(mixed as never));
     expect(resolveLens(mixed, def).principals).toEqual([efs.lens.principalOf(addr(1)), pid(2)]);
-    expect(resolveLens([], def)).toEqual({ principals: [] });
+    // A literal [] is everyone (James 2026-12-03; test/everyone-lens.test.ts).
+    expect(resolveLens([], def)).toEqual({ principals: ["everyone"] });
   });
 
   it("a Lens of principal ids is returned as it is", () => {

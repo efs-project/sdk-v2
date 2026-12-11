@@ -214,6 +214,17 @@ export type ReasonCode =
    * it ("the node asked 250 gwei; offered the 100 gwei ceiling"); the figures are in `tip`.
    */
   | "TIP_OVER_CEILING"
+  /**
+   * UNKNOWN, retry "never" in this SDK: the Lens names everyone (EVERYONE) and this read does not honour it yet. `detail`
+   * names the slice that brings it (S2 tags and texts, S3a files in a folder, S3b sub-folders, S4 a file at a path).
+   * Nothing was read: never a Lens-only answer passed off as everyone's. Read with the Lens's authors alone meanwhile.
+   */
+  | "EVERYONE_NOT_YET"
+  /**
+   * UNKNOWN, retry "transient": a read of an all-authors list stopped before the list's end, at the caller's budget.
+   * The reason carries `next` (EveryoneUnfinished): read on from it. Never "nothing more".
+   */
+  | "UNFINISHED"
   | (string & Record<never, never>);
 
 export function reason(code: ReasonCode, retry: Reason["retry"], detail?: string): Reason {

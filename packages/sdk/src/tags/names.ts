@@ -9,9 +9,9 @@
 // tried, since the order is the reader's own preference. A failed read is UNKNOWN, never "no name".
 
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
@@ -103,8 +103,9 @@ export type TopicNameResult =
       evidence: Evidence;
     };
 
-const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
-  const ps = uniquePrincipals(lensArg(efs, lens).principals);
+const lensOf = (efs: Efs, lens: LensInput | undefined, what: string): PrincipalId[] => {
+  // Names and labels are never read through everyone (James 2026-12-03): a stranger never names a thing for you.
+  const ps = refuseEveryone(lensArg(efs, lens), what);
   if (ps.length === 0) throw misuse("a Lens names at least one principal");
   checkLensSize(efs, ps.length);
   return ps;
@@ -165,7 +166,7 @@ export async function labelsAt(
 
 /** What a topic or home is called under a Lens: its label in the reader's first language that has one. */
 export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promise<LabelResult> {
-  const principals = lensOf(efs, o.lens);
+  const principals = lensOf(efs, o.lens, "labelOf");
   const langs = langsOf(o.langs);
   const { id } = placeId(efs, subject, o.fold);
   const pin = await efs.at("latest", o);
@@ -212,7 +213,7 @@ export async function topicName(
   o: NameOpts,
 ): Promise<TopicNameResult> {
   const t = topicTypesOf(efs.deployment);
-  const principals = lensOf(efs, o.lens);
+  const principals = lensOf(efs, o.lens, "topicName");
   const langs = langsOf(o.langs);
   let words: string[];
   const extra: Evidence = { attempts: [], requests: 0 };

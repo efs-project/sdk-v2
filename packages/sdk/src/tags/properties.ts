@@ -21,17 +21,10 @@
 // bytes (hashed as given) and an exact role id (used as given); every function here takes all three, so a binding
 // written under any spelling can be read, released, replaced and checked.
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
+import { checkLensSize, type Efs, type LensInput, lensArg, refuseEveryone } from "../client.js";
 import { readRecords } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import {
-  type Address,
-  bytesToHex,
-  type Hex,
-  lower,
-  type PrincipalId,
-  uniquePrincipals,
-} from "../core/hex.js";
+import { type Address, bytesToHex, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import { selectionAgrees } from "../files/folders.js";
@@ -127,7 +120,8 @@ export function subjectIdOf(efs: Efs, s: PropertySubject, fold?: FoldStep): Hex 
 }
 
 const lensOf = (efs: Efs, lens: LensInput | undefined, what: string): PrincipalId[] => {
-  const ps = uniquePrincipals(lensArg(efs, lens).principals).map((p) => lower(p) as PrincipalId);
+  // Properties are never read through everyone (PM 2026-12-11): the chain keeps no all-authors list of them either.
+  const ps = refuseEveryone(lensArg(efs, lens), what);
   if (ps.length === 0) throw misuse(`${what}: a Lens names at least one principal`);
   checkLensSize(efs, ps.length, what);
   return ps;

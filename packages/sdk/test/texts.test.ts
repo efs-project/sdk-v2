@@ -289,8 +289,9 @@ describe("textRows: a page's rows", () => {
       ok: true,
       value: {
         rows: [
-          { id: t1, author: B, entry: 9n, text: "one" },
-          { id: t1, author: S, entry: 9n, text: "one" },
+          // Neither is a Lens author: both came from everyone.
+          { id: t1, author: B, entry: 9n, text: "one", fromEveryone: true },
+          { id: t1, author: S, entry: 9n, text: "one", fromEveryone: true },
         ],
         other: 2,
         partial: false,
@@ -349,6 +350,8 @@ describe("textRows: a page's rows", () => {
     );
     expect(r.ok && r.value.rows).toEqual([
       {
+        // No Lens author decided the row (the public tier): from everyone.
+        fromEveryone: true,
         id: t1,
         author: undefined,
         entry: 9n,
@@ -485,7 +488,8 @@ describe("the tail on a stub endpoint", () => {
     expect(r).toEqual({
       ok: true,
       value: {
-        rows: [{ id: thing, author: S, entry: 9n, text: "hello" }],
+        // S is not in the Lens: from everyone.
+        rows: [{ id: thing, author: S, entry: 9n, text: "hello", fromEveryone: true }],
         other: 0,
         partial: false, // page 2 ended the list: every author was read
       },
@@ -501,6 +505,7 @@ describe("the tail on a stub endpoint", () => {
     const r = await textRowsAt(session, BASIS, ctxOf(), T, LOOKUP, [row(thing)], "everyone", [A]);
     expect(r.ok && r.value.rows).toEqual([
       {
+        fromEveryone: true,
         id: thing,
         author: S,
         entry: 9n,
@@ -524,6 +529,7 @@ describe("the tail on a stub endpoint", () => {
       value: {
         rows: [
           {
+            fromEveryone: true, // the public tier decided the row
             id: thing,
             author: undefined,
             entry: 9n,

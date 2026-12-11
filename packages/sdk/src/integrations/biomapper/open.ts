@@ -7,7 +7,7 @@
 import { keccak256 } from "viem";
 import type { Basis } from "../../chain/pool.js";
 import { onEndpoint, type Step } from "../../chain/pool.js";
-import type { Efs } from "../../client.js";
+import { type Efs, lensArg, refuseEveryone } from "../../client.js";
 import type { Reason } from "../../core/errors.js";
 import { misuse, reason } from "../../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../../core/hex.js";
@@ -131,6 +131,8 @@ export async function openPoll(
 ): Promise<PollOpenResult> {
   const kind = "biomapper.poll" as const;
   const { counts, ...read } = o;
+  // A poll has effects (a vote, a front page): never opened through everyone (PM 2026-12-11).
+  if (read.lens !== undefined) refuseEveryone(lensArg(efs, read.lens), "openPoll");
   const readers = countReaders(efs, counts);
   const opened = await openFile(efs, target, read);
   let evidence = opened.evidence;

@@ -16,7 +16,15 @@
 // and COMPLETE is unknown, never zero. `empty` says whether that author has data inside (tags count; one switch).
 import { bytesToHex, keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { type Efs, type LensInput, lensArg } from "../client.js";
+import {
+  type Efs,
+  everyoneNotYet,
+  type LensInput,
+  lensArg,
+  lensKey,
+  refuseEveryone,
+  splitLens,
+} from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import {
   type Address,
@@ -25,7 +33,6 @@ import {
   isAddress,
   lower,
   type PrincipalId,
-  uniquePrincipals,
 } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
@@ -75,6 +82,8 @@ export type SubfolderGroup = "marked" | "hidden" | "unmarked";
 const GROUPS: readonly SubfolderGroup[] = ["marked", "hidden", "unmarked"];
 
 export interface SubfolderRow {
+  /** The child came through the EVERYONE token, from no Lens author (set from S3b; never set today). */
+  fromEveryone?: true;
   group: SubfolderGroup;
   /** The child place, checked as the parent's child by id. */
   place: TopicId;
@@ -267,11 +276,11 @@ function parentOf(efs: Efs, p: SubfolderParent, fold?: FoldStep): { id: Hex; roo
   return { id: lower(id), root: false };
 }
 
-/** @internal The listing's identity: its chain and Realm, parent, Lens and groups. */
+/** @internal The listing's identity: its chain and Realm, parent, Lens (lensKey: with its token) and groups. */
 export const subfoldersQuery = (
   efs: Efs,
   parent: Hex,
-  principals: readonly Hex[],
+  principals: readonly string[],
   groups: readonly SubfolderGroup[],
 ): Hex =>
   keccak256(
@@ -604,8 +613,20 @@ export async function subFolders(
   const counts = o.counts ?? true;
   if (o.me !== undefined && !isAddress(o.me)) throw misuse("me is an address");
   const me = o.me === undefined ? null : lower(efs.lens.principalOf(o.me as Address));
-  const principals = uniquePrincipals(lensArg(efs, o.lens).principals).map(lower);
-  const query = subfoldersQuery(efs, id, principals, groups);
+  const lens = lensArg(efs, o.lens);
+  // Hides are only ever a Lens author's: the hidden group never reads through everyone (PM 2026-12-11).
+  if (groups.includes("hidden")) refuseEveryone(lens, "subFolders (the hidden group)");
+  const split = splitLens(lens);
+  if (split.everyone)
+    return {
+      kind: "efs.subfoldersPage",
+      status: "UNKNOWN",
+      parent: id,
+      reason: everyoneNotYet("subFolders", "S3b: sub-folders"),
+      evidence: { attempts: [], requests: 0 },
+    };
+  const principals: Hex[] = split.authors;
+  const query = subfoldersQuery(efs, id, lensKey(split), groups);
   const c = o.cursor;
   if (c && (c.v !== 1 || c.query !== query))
     throw misuse("this cursor belongs to another listing (chain, parent, Lens or groups)");

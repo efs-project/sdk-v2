@@ -23,7 +23,7 @@ import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak25
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import { type Efs, type Lens, lensArg } from "../client.js";
+import { type Efs, type Lens, lensArg, splitLens } from "../client.js";
 import { carrierFor } from "../content/carriers.js";
 import { CARRIER, decodeContent, decodeExternal } from "../content/codec.js";
 import { canonicalOf, checkLocator } from "../content/locator.js";
@@ -290,7 +290,9 @@ async function readDigestList(
   const own = new Set(file.locations.flatMap((l) => (l.descriptor ? [lower(l.descriptor)] : [])));
   const ownUris = new Set(file.locations.flatMap((l) => (l.uri ? [l.uri] : [])));
   const author = file.author ? lower(file.author) : null;
-  const lens = lensOf.principals.map((p) => lower(p));
+  // The Lens orders the authors it names; everyone else is listed after them whether or not it names EVERYONE (the
+  // digest list is everyone's), so the token changes nothing here.
+  const lens = splitLens(lensOf).authors;
   const contentType = d.typeIds["files-content/1"];
   const externalType = d.typeIds["files-external/1"];
 
@@ -566,6 +568,8 @@ export interface OtherLocation {
    * bzz://) is listed, and a read follows no redirect off its gateway.
    */
   stranger?: true;
+  /** From everyone: set with `stranger` (the digest list is everyone's, listed after the Lens with or without EVERYONE). */
+  fromEveryone?: true;
   /**
    * Every publication of this location's record was withdrawn. It is still listed, last, only because a whole-file
    * read may still try it (the bytes are checked before anything is returned).
@@ -650,7 +654,7 @@ export async function otherLocations(
       location: x.loc,
       publisher: x.loc.other?.publisher as PrincipalId,
       ...(x.ledger ? { onLedger: x.ledger } : {}),
-      ...(x.stranger ? { stranger: true as const } : {}),
+      ...(x.stranger ? { stranger: true as const, fromEveryone: true as const } : {}),
       ...(x.withdrawn ? { withdrawn: true as const } : {}),
     })),
     coverage: siblingCoverage(r.coverage, r.count, siblingScanOf(o.scan)),

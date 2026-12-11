@@ -16,14 +16,18 @@ export type {
   Capabilities,
   Efs,
   EfsConfig,
+  Everyone,
+  EveryonePageOpts,
+  EveryoneUnfinished,
   GatewayConfig,
   Lens,
+  LensEntry,
   LensInput,
   LensTools,
   ViewLens,
   ViewSource,
 } from "./client.js";
-export { createEfs } from "./client.js";
+export { createEfs, EVERYONE } from "./client.js";
 export type { LocatorRule } from "./content/carriers.js";
 export type { LocatorCheck } from "./content/locator.js";
 export {

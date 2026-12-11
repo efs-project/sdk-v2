@@ -21,10 +21,14 @@ import {
   checkLensSize,
   checkViewLensAt,
   type Efs,
+  everyoneNotYet,
   type Lens,
   type LensInput,
+  type LensSplit,
   lensArg,
+  lensKey,
   refuseViewLens,
+  splitLens,
 } from "../client.js";
 import { decodeRecord, recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -38,7 +42,6 @@ import {
   type RecordId,
   type SubjectId,
   type TypeId,
-  uniquePrincipals,
 } from "../core/hex.js";
 import { checkKinds, type ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
@@ -134,6 +137,8 @@ export type EntryTarget = FileRef | FolderRef;
 export type EntryKind = "folder" | "file" | "other" | "invalid";
 
 export interface FolderRow {
+  /** The entry came through the EVERYONE token, from no Lens author (set from S3a; never set today). */
+  fromEveryone?: true;
   name: string;
   /** The entry's FOLDER position: (FOLDER, folder, keccak(name)). */
   position: Hex;
@@ -274,6 +279,8 @@ export type EntryLookup =
   | {
       kind: "efs.entry";
       status: "PRESENT";
+      /** The selected entry came through the EVERYONE token, from no Lens author (set from S4; never set today). */
+      fromEveryone?: true;
       entry: EntryRef;
       /** The Lens's choice: the first author in Lens order with a bound entry, with its revision and Lens index. */
       selected: SelectedEntry;
@@ -463,18 +470,19 @@ export const checkParent = (p: ParentRef): ParentRef => {
 /** @internal Where a read at a parent is, for a ViewLens's place check: a created folder can't be checked cheaply. */
 const parentAt = (p: ParentRef) =>
   p.kind === "path" ? { words: p.words } : p.kind === "home" ? { address: p.address } : undefined;
-const lensOf = (
-  efs: Efs,
-  lens: LensInput | undefined,
-  at: ParentRef,
-  what: string,
-): PrincipalId[] => {
+/**
+ * @internal A read's Lens, split (splitLens): MISUSE for a wrong shape, a Lens of no authors and no token, or one past
+ * the Lens size (authors only). The caller answers the token (`everyone`) before it reads.
+ */
+const lensOf = (efs: Efs, lens: LensInput | undefined, at: ParentRef, what: string): LensSplit => {
   checkViewLensAt(lens, parentAt(at), what);
-  const ps = uniquePrincipals(lensArg(efs, lens).principals);
-  if (ps.length === 0) throw misuse("a Lens names at least one principal");
-  checkLensSize(efs, ps.length);
-  return ps;
+  const split = splitLens(lensArg(efs, lens));
+  if (!split.everyone && split.authors.length === 0)
+    throw misuse("a Lens names at least one principal");
+  checkLensSize(efs, split.authors.length);
+  return split;
 };
+const NONE: Evidence = { attempts: [], requests: 0 };
 const failed = (out: { ok: false; reason: Reason } | undefined): Step<never> => ({
   ok: false,
   retryElsewhere: true,
@@ -670,7 +678,8 @@ const toRow = (r: RawRow, author: PrincipalId): FolderRow | null => {
 const queryOf = (
   efs: Efs,
   folder: ParentRef,
-  principals: readonly Hex[],
+  /** lensKey: the Lens with its token, so [A] and [A, everyone] never share a cursor. */
+  principals: readonly string[],
   kinds: readonly string[],
 ): Hex =>
   keccak256(
@@ -858,12 +867,21 @@ const rereadable = new WeakSet<Reason>();
 async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): Promise<FolderPage> {
   const dir = checkParent(folder);
   const subject = parentSubject(efs, dir);
-  const principals = lensOf(efs, o.lens, dir, "listFolder");
+  const split = lensOf(efs, o.lens, dir, "listFolder");
   const kinds: ViewKind[] = o.kinds === undefined ? [] : checkKinds(o.kinds);
   const limit = o.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
     throw misuse(`limit is a whole number from 1 to ${MAX_LIST_LIMIT}`);
-  const query = queryOf(efs, dir, principals, kinds);
+  if (split.everyone)
+    return {
+      kind: "efs.folderPage",
+      status: "UNKNOWN",
+      folder: dir,
+      reason: everyoneNotYet("listFolder", "S3a: files in a folder"),
+      evidence: NONE,
+    };
+  const principals = split.authors;
+  const query = queryOf(efs, dir, lensKey(split), kinds);
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor continues another listing (another folder, Lens or kinds)");
   const pin = await efs.at("latest", o);
@@ -1541,8 +1559,17 @@ export async function lookupEntry(
 ): Promise<EntryLookup> {
   const parent = checkParent(entry?.folder);
   const bytes = validName(entry.name);
-  const principals = lensOf(efs, o.lens, parent, "lookupEntry");
+  const split = lensOf(efs, o.lens, parent, "lookupEntry");
   const e: EntryRef = { folder: parent, name: entry.name };
+  if (split.everyone)
+    return {
+      kind: "efs.entry",
+      status: "UNKNOWN",
+      entry: e,
+      reason: everyoneNotYet("lookupEntry", "S4: a file at a path"),
+      evidence: NONE,
+    };
+  const principals = split.authors;
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED")
@@ -1611,10 +1638,18 @@ export async function resolvePath(
   o: ResolvePathOpts = {},
 ): Promise<PathResolution> {
   const from = checkParent(path.from);
-  const principals = lensOf(efs, o.lens, from, "resolvePath");
+  const split = lensOf(efs, o.lens, from, "resolvePath");
   const segments = path.segments;
   const none: Evidence = { attempts: [], requests: 0 };
   if (segments.length === 0) throw misuse("a path has at least one segment");
+  if (split.everyone)
+    return {
+      kind: "efs.path",
+      status: "UNKNOWN",
+      reason: everyoneNotYet("resolvePath", "S4: a file at a path"),
+      evidence: none,
+    };
+  const principals = split.authors;
   if (o.maxSegments !== undefined && segments.length > o.maxSegments)
     return {
       kind: "efs.path",
@@ -1862,8 +1897,17 @@ export async function openObject(efs: Efs, id: Hex, o: ReadOpts = {}): Promise<O
       evidence: none,
     };
   const target = lower(id);
-  if (o.lens !== undefined)
-    checkLensSize(efs, uniquePrincipals(lensArg(efs, o.lens).principals).length);
+  if (o.lens !== undefined) {
+    const split = splitLens(lensArg(efs, o.lens));
+    checkLensSize(efs, split.authors.length);
+    if (split.everyone)
+      return {
+        kind: "efs.object",
+        status: "UNKNOWN",
+        reason: everyoneNotYet("openObject", "S4: a file at a path"),
+        evidence: none,
+      };
+  }
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (pin.status !== "VERIFIED")
@@ -2116,6 +2160,15 @@ export async function openPath(
   refuseViewLens(baseInput, "openPath base");
   const given = lensInput === undefined ? undefined : lensArg(efs, lensInput, "lens");
   const base = baseInput === undefined ? undefined : lensArg(efs, baseInput, "base");
+  // The names are resolved under a Lens with the token (the caller's, or one built on a base that names it): not yet.
+  const chosen = given ?? base;
+  if (chosen && splitLens(chosen).everyone)
+    return {
+      kind: "efs.path",
+      status: "UNKNOWN",
+      reason: everyoneNotYet("openPath", "S4: a file at a path"),
+      evidence: NONE,
+    };
   if (link.kind === "home" && given) {
     // The caller's Lens: no owner to read. resolvePath checks the home itself at its first name.
     const lens = given;

@@ -31,12 +31,16 @@ import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.j
 import {
   checkLensSize,
   type Efs,
+  EVERYONE,
   isViewLens,
   type Lens,
+  type LensEntry,
   type LensInput,
   lensArg,
+  refuseEveryone,
   refuseViewLens,
   resolveLens,
+  splitLens,
   type ViewLens,
   type ViewSource,
 } from "../client.js";
@@ -603,11 +607,12 @@ export interface ViewOpts extends CallOpts {
   lens: LensInput;
 }
 
-/** @internal A Lens as walk authors: 1 to 64 principals, each once. */
+/**
+ * @internal A Lens as walk authors: 1 to 64 principals, each once. Never everyone (a view is config-like: a stranger's
+ * view never applies), so a [] that would mean everyone is refused too, never read as anyone.
+ */
 function lensAuthors(efs: Efs, lens: LensInput, what: string): Authors {
-  const principals = [
-    ...new Set(lensArg(efs, lens).principals.map((p) => lower(p))),
-  ] as PrincipalId[];
+  const principals = refuseEveryone(lensArg(efs, lens), what);
   if (principals.length === 0) throw misuse(`${what}: a Lens names at least one principal`);
   checkLensSize(efs, principals.length, what);
   return { kind: "lens", principals };
@@ -657,9 +662,10 @@ const copyPlace = (p: PlaceRef): PlaceRef =>
  * view is the object loadView returned (PRESENT): who added the sources and where come from it, not from the caller.
  * The sources are what the client read in the view (the client owns the view format until one is designed): addresses
  * or principal ids. MISUSE unless the view's author is in the explicit Lens; a ViewLens is not an explicit Lens (a
- * source never adds sources). The sources go after every explicit author, each once, none already explicit; those the
- * Lens has no room for (the deployment's maxLensPrincipals) are named in `notAdded`. The ViewLens reads only at the
- * view's place and below; Plain view uses `explicit`. Nothing here is stored.
+ * source never adds sources). The sources go after every explicit author, each once, none already explicit, and
+ * before the explicit Lens's EVERYONE token when it names one (a view names authors, never everyone: a source that is
+ * the token is MISUSE); those the Lens has no room for (the deployment's maxLensPrincipals, authors only) are named in
+ * `notAdded`. The ViewLens reads only at the view's place and below; Plain view uses `explicit`. Nothing here is stored.
  */
 export function applyViewSources(
   efs: Efs,
@@ -685,21 +691,27 @@ export function applyViewSources(
     );
   if (read === null)
     throw misuse("applyViewSources: sources come from a view loadView found (status PRESENT)");
-  const explicit = [
-    ...new Set(lensArg(efs, lens).principals.map((p) => lower(p))),
-  ] as PrincipalId[];
-  if (!explicit.includes(read.author))
+  const given = splitLens(lensArg(efs, lens));
+  const explicit: LensEntry[] = given.everyone ? [...given.authors, EVERYONE] : given.authors;
+  if (!given.authors.includes(read.author))
     throw misuse(
       "applyViewSources: the view's author is not in the explicit Lens; only an explicit author's view names sources",
     );
   if (!Array.isArray(sources))
     throw misuse("applyViewSources: sources is a list of addresses or principal ids");
+  if (sources.includes(EVERYONE as never))
+    throw misuse(
+      "applyViewSources: a view's sources name authors, never everyone (the token is the reader's own choice, last in the explicit Lens)",
+    );
   const max = efs.deployment.limits.maxLensPrincipals;
-  const principals = [...explicit];
+  const principals: PrincipalId[] = [...given.authors];
   const added: ViewSource[] = [];
   const notAdded: PrincipalId[] = [];
-  for (const p of resolveLens(sources, { principals: [] }, "sources").principals) {
-    const q = lower(p) as PrincipalId;
+  // No sources is no sources: resolveLens would read a literal [] as everyone.
+  for (const p of sources.length
+    ? resolveLens(sources, { principals: [] }, "sources").principals
+    : []) {
+    const q = lower(p as PrincipalId) as PrincipalId;
     if (principals.includes(q)) continue;
     if (principals.length >= max) {
       notAdded.push(q);
@@ -710,7 +722,8 @@ export function applyViewSources(
   }
   return {
     kind: "efs.viewLens",
-    principals,
+    // The sources before the token: everyone stays the last entry.
+    principals: given.everyone ? [...principals, EVERYONE] : principals,
     explicit,
     added,
     ...(notAdded.length ? { notAdded } : {}),
@@ -721,7 +734,11 @@ export function applyViewSources(
 export interface LensAtOpts extends CallOpts {
   /** Who is reading: first in the Lens. Leave it out for a reader with no account. */
   reader?: Address | PrincipalId;
-  /** What follows the reader and the place's own entry (default: the client's default Lens). */
+  /**
+   * What follows the reader and the place's own entry (default: the client's default Lens). It may end with EVERYONE
+   * ("ours first, then everyone"), kept last. An empty array is MISUSE here, never everyone: a base is usually a saved
+   * lens list, and one that came back empty must not switch the reader into strangers' data.
+   */
   base?: LensInput;
   /** Whose efs/community setting counts (config: a fixed authority list, never a Lens). */
   authorities: ConfigAuthorities;
@@ -777,7 +794,12 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
   const acceptPublished = checkAccept(o, "lensAt");
   refuseViewLens(o.base, "lensAt base");
   const reader = o.reader === undefined ? undefined : whoOf(o.reader, "reader");
-  const base = lensArg(efs, o.base ?? "default").principals.map((p) => lower(p) as PrincipalId);
+  if (Array.isArray(o.base) && o.base.length === 0)
+    throw misuse(
+      "lensAt: an empty base is refused, never read as everyone: name EVERYONE explicitly, last, for ours first then everyone",
+    );
+  const baseSplit = splitLens(lensArg(efs, o.base ?? "default"));
+  const base = baseSplit.authors;
   if (base.length + (reader ? 1 : 0) + 1 > 64)
     throw misuse(
       "lensAt: the base leaves no room for the reader and the place's entry within 64 principals",
@@ -833,9 +855,10 @@ export async function lensAt(efs: Efs, place: PlaceRef, o: LensAtOpts): Promise<
         };
       }
     }
-    const principals = [
+    const authors = [
       ...new Set([...rd.value, ...(spliced ? [spliced.principal] : []), ...base]),
     ] as PrincipalId[];
+    const principals: LensEntry[] = baseSplit.everyone ? [...authors, EVERYONE] : authors;
     return {
       ok: true as const,
       value: { lens: { principals }, spliced, ignored, blocked, offered },
