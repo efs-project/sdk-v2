@@ -188,6 +188,12 @@ describe("the walk in planCreateFile (fixture)", () => {
     );
     expect(p.review).toMatchObject({ walk: "WALKED", marks: [], hiddenAbove: [] });
     expect(marksIn(p)).toEqual([]);
+    // A one-part save that carries decision heads is still its finish (stage, effect and progress text).
+    expect(p.review.stages).toEqual(["finish"]);
+    expect(p.parts[0]?.effects.map((e) => [e.code, e.args["stage"]])).toEqual([
+      ["files.create", "finish"],
+    ]);
+    expect(p.parts[0]?.effects[0]?.text).toMatch(/^Create b\.txt/);
     // The levels relied on are guarded (each a decision head on the entry's bind), or listed unguarded.
     const levels = [["wsone"], ["wsone", "wstwo"], ["wsone", "wstwo", "wsthree"]];
     const at = (w: readonly string[]) =>

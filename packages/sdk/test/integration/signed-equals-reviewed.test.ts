@@ -1016,6 +1016,24 @@ describe("folders and files: every planner, signed as reviewed", () => {
     folder = { kind: "folder", directory: r.review.created.directory };
   });
 
+  it("planCreateFile at a shared path, again: the save that relies on the levels above is signed as reviewed", async () => {
+    const words = [`${tag}-sp`, "inner"];
+    const at = { kind: "path" as const, words };
+    for (const name of ["one.txt", "two.txt"]) {
+      const r = planned(
+        await planCreateFile(
+          efs,
+          { principal: ME },
+          { folder: at, name: named(name), content: utf8Encode(name) },
+        ),
+      );
+      const { progress, asked } = await run(r.parts);
+      signedIsReviewed(r.parts, asked, known({ words: [words] }));
+      expect(progress.state).toBe("COMPLETE");
+      expect(r.review.stages[r.review.stages.length - 1]).toBe("finish");
+    }
+  });
+
   it("planCreateFile, inline (one part)", async () => {
     const content = utf8Encode("hello, reviewed\n");
     const r = planned(

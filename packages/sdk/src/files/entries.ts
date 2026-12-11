@@ -894,7 +894,14 @@ async function toParts<R extends FolderReviewBase>(
   if (!first.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: first.reason };
   // The levels the walk relied on without a statement: each part that places data carries those its own entries rely
   // on, on its first entry bind, so every part lands only while its levels still show it.
-  const split = withOwnDecisions(first.parts, walk, owner, splitOpts);
+  // The carrier is swapped for a new object in its unit too, so "the unit's last action" (its finish) still finds it.
+  const swap = (old: PlannedAction, next: PlannedAction) => {
+    const u = owner.get(old) as number;
+    owner.set(next, u);
+    const unit = all[u] as Unit;
+    all[u] = { ...unit, actions: unit.actions.map((a) => (a === old ? next : a)) };
+  };
+  const split = withOwnDecisions(first.parts, walk, swap, splitOpts);
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -976,7 +983,7 @@ const isEntryBind = (a: PlannedAction): boolean =>
 function withOwnDecisions(
   parts: readonly SplitPart[],
   walk: Walk,
-  owner: Map<PlannedAction, number>,
+  swap: (old: PlannedAction, next: PlannedAction) => void,
   o: SplitOptions,
 ): { ok: true; parts: SplitPart[] } | { ok: false; reason: Reason } {
   if (walk.decisions.length === 0) return { ok: true, parts: [...parts] };
@@ -1008,7 +1015,7 @@ function withOwnDecisions(
     for (const k of need.keys()) carried.add(k);
     const carrier = list[at] as PlannedAction;
     const next: PlannedAction = { ...carrier, guard: [...(carrier.guard ?? []), ...need.values()] };
-    owner.set(next, owner.get(carrier) as number);
+    swap(carrier, next);
     return list.map((a, i) => (i === at ? next : a));
   };
   const out: SplitPart[] = [];
