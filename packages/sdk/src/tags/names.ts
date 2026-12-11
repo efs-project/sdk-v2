@@ -13,7 +13,7 @@ import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
-import { foldReady, foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { type PropertyValueRead, type Stated, valuesAt } from "./properties.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
@@ -168,7 +168,14 @@ export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promi
   const principals = lensOf(efs, o.lens);
   {
     const ready = foldReady(o.fold, subject);
-    if (ready) await ready;
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why)
+      return {
+        kind: "efs.label",
+        status: "UNKNOWN",
+        reason: why,
+        evidence: { attempts: [], requests: 0 },
+      };
   }
   const langs = langsOf(o.langs);
   const { id } = placeId(efs, subject, o.fold);
@@ -221,7 +228,14 @@ export async function topicName(
   let words: string[];
   {
     const ready = foldReady(o.fold, topic);
-    if (ready) await ready;
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why)
+      return {
+        kind: "efs.topicName",
+        status: "UNKNOWN",
+        reason: why,
+        evidence: { attempts: [], requests: 0 },
+      };
   }
   const extra: Evidence = { attempts: [], requests: 0 };
   if (Array.isArray(topic)) {

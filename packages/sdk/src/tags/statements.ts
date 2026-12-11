@@ -43,7 +43,7 @@ import {
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { foldReady, foldWord } from "../names/fold.js";
+import { foldLoaded, foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep, PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
@@ -64,6 +64,8 @@ import {
   badReply,
   callOf,
   decoded,
+  foldedBy,
+  placeFold,
   placeOf,
   READ_IDS,
   type TagPlace,
@@ -279,7 +281,8 @@ export async function planProperty(
     throw misuse("planProperty takes { subject, key, value } or { subject, key, remove: true }");
   {
     const ready = foldReady(undefined, input?.key);
-    if (ready) await ready;
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
   }
   const key = checkPlannedKey(input.key);
   const keyId = key.id;
@@ -484,7 +487,8 @@ export async function planSetting(
     place.kind === "address" ? { kind: "home", address: place.address } : place.words;
   {
     const ready = foldReady(undefined, topic);
-    if (ready) await ready;
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why) return { kind: "efs.settingPlan", status: "UNKNOWN", reason: why };
   }
   const verb = verbs[0] ? "state" : verbs[1] ? "remove" : "block";
   let value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
@@ -664,11 +668,19 @@ async function plan(
   verb: Verb,
   o: TagPlanOpts,
 ): Promise<CoreResult> {
-  {
-    const ready = foldReady(o.fold, spec.topic, (spec as { other?: unknown }).other);
-    if (ready) await ready;
-  }
   const remove = verb === "remove";
+  {
+    const other = (spec as { other?: unknown }).other;
+    const ready = foldReady(
+      placeFold(o.fold, !remove),
+      spec.topic,
+      other,
+      foldedBy(o.fold, !remove, spec.topic),
+      foldedBy(o.fold, !remove, other),
+    );
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why) return { status: "UNKNOWN", reason: why };
+  }
   const d = efs.deployment;
   const t = topicTypesOf(d);
   const me = lower(writer.principal) as PrincipalId;

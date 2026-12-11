@@ -365,6 +365,7 @@ export type ReasonCode =
   | "NOT_VERIFIED_DEPLOYMENT" | "UNSUPPORTED_PROFILE" | "GATEWAY_UNAVAILABLE" | "DIGEST_MISMATCH"
   | "POLICY_BLOCKED" | "INVALID_RESUME_TOKEN" | "TOO_LARGE" | "CHAIN_MISMATCH"
   | "JOURNAL_UNAVAILABLE" | "OVER_TX_GAS_CAP" | "STALE" | "WALLET_MISMATCH" | "USER_REJECTED" | "BUSY"
+  | "FOLD_UNAVAILABLE"          // the word fold's data (its own chunk) could not be loaded: transient, ask again
   | "NOT_YET_DECIDABLE" | "REORGED_DROPPED" | "EXPIRED"
   | "WALLET_UNAUTHORIZED" | "WALLET_UNSUPPORTED" | "WALLET_INVALID_PARAMS"        // NOT_SENT
   | "WALLET_DISCONNECTED" | "WALLET_CHAIN_DISCONNECTED" | "INSUFFICIENT_FUNDS"   // AMBIGUOUS
@@ -2348,6 +2349,7 @@ references' Types. The SDK's pre-checks only repeat the kernel's own (`LedgerIng
 export interface EfsFault extends Error {
   name: "EfsFault";
   code: "MISUSE" | "ABORTED" | "LIMIT" | "INVARIANT" | "JOURNAL_UNAVAILABLE" | "RECORD_DAMAGED" | "STREAM_FAILED"
+    | "FOLD_UNAVAILABLE"          // the word fold's data could not be loaded (cause: the loader's error): see tags-0.1 §2
     | (string & Record<never, never>);
   details?: Readonly<Record<string, unknown>>;
   // Set on every fault out of runSequence / resume (see "A throw is never 'nothing was saved'"), else undefined:

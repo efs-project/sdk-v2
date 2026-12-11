@@ -11,6 +11,7 @@ import {
   checkStableWord,
   createFoldSwitch,
   FOLD_RULE,
+  foldLoaded,
   foldReady,
   foldWord,
   loadWordFold,
@@ -106,22 +107,44 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
     expect(source.calls).toBe(1);
   });
 
-  it("a failed load rejects and can be retried; a fold of another rule is INVARIANT", async () => {
-    let fail = true;
+  it("a failed load is EfsFault FOLD_UNAVAILABLE (transient, the loader's error as cause), and is retried", async () => {
+    let fails = 1;
+    const chunkError = new TypeError("Failed to fetch dynamically imported module");
     const sw = createFoldSwitch(async () => {
-      if (fail) throw new Error("chunk did not arrive");
+      if (fails-- > 0) throw chunkError;
       return createWordFold(loadFoldData(foldData()));
     });
-    await expect(sw.load()).rejects.toThrow(/chunk did not arrive/);
-    fail = false;
-    await sw.load();
+    const first = await sw.load().then(
+      () => "loaded",
+      (e: unknown) => e,
+    );
+    expect(first).toBeInstanceOf(EfsFault);
+    expect(first).toMatchObject({ code: "FOLD_UNAVAILABLE", details: { retry: "transient" } });
+    expect((first as Error).cause).toBe(chunkError);
+    expect(sw.loaded()).toBe(false);
+    // What a read returns instead of throwing: the transient reason, then nothing once a retry loads.
+    const ready = sw.ready(undefined, "École") as Promise<void>;
+    expect(await foldLoaded(ready)).toBeNull();
     expect(sw.foldWord("École")).toEqual({ ok: true, word: "école" });
+  });
 
+  it("foldLoaded: the transient reason for FOLD_UNAVAILABLE; any other fault is thrown", async () => {
+    const sw = createFoldSwitch(async () => {
+      throw new Error("no chunk");
+    });
+    expect(await foldLoaded(sw.load())).toMatchObject({
+      code: "FOLD_UNAVAILABLE",
+      retry: "transient",
+    });
     const wrong = createFoldSwitch(async () => ({
       ...createWordFold(loadFoldData(foldData())),
       rule: "efs/fold/2" as never,
     }));
     await expect(wrong.load()).rejects.toMatchObject({ code: "INVARIANT" });
+    await expect(foldLoaded(wrong.load())).rejects.toMatchObject({ code: "INVARIANT" });
+    // Bad data is the data's fault, never "unavailable".
+    const bad = createFoldSwitch(async () => createWordFold(loadFoldData({ unicode: "17.0.0" })));
+    await expect(bad.load()).rejects.toMatchObject({ code: "INVARIANT" });
   });
 
   it.each([

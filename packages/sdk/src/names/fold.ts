@@ -27,7 +27,7 @@
 // is loaded, a word with any other character is MISUSE `FOLD_NOT_LOADED` (never the interim fold once the rule is
 // efs/fold/1). The SDK's async reads and planners load it themselves when they meet such a word (foldReady); a sync
 // caller (parseLink, placeId, namedKeyForm, …) awaits loadWordFold() first.
-import { EfsFault, misuse } from "../core/errors.js";
+import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 // A namespace, read through a plain object (vendoredSource): WORD_FOLD_DATA exists only when the fold data is
 // vendored, so a named import would not compile (or would bundle with a missing-export warning) today.
 import * as generatedInputs from "../generated/inputs.js";
@@ -181,7 +181,13 @@ export function createFoldSwitch(source: WordFoldSource | null): FoldSwitch {
       },
       (e: unknown) => {
         loading = null; // a failed load (a chunk that didn't arrive) can be retried
-        throw e;
+        // A fault of the data itself (INVARIANT) as it is; anything else (the import's own error) as the SDK's fault.
+        if (e instanceof EfsFault) throw e;
+        throw new EfsFault(
+          "FOLD_UNAVAILABLE",
+          "the word fold's data could not be loaded (a chunk that didn't arrive?): try again",
+          { cause: e, details: { retry: "transient" } },
+        );
       },
     );
     return loading;
@@ -258,6 +264,21 @@ export function loadWordFold(): Promise<void> {
 /** @internal Whether foldWord can fold a word with a non-ASCII character now (always, under the interim fold). */
 export function wordFoldLoaded(): boolean {
   return ACTIVE.loaded();
+}
+
+/**
+ * @internal Await a load foldReady asked for: null once loaded, or, when the data could not be loaded
+ * (FOLD_UNAVAILABLE), the transient reason a read or planner returns as UNKNOWN. Any other fault is thrown.
+ */
+export async function foldLoaded(ready: Promise<void>): Promise<Reason | null> {
+  try {
+    await ready;
+    return null;
+  } catch (e) {
+    if (e instanceof EfsFault && e.code === "FOLD_UNAVAILABLE")
+      return reason("FOLD_UNAVAILABLE", "transient", e.message);
+    throw e;
+  }
 }
 
 /** @internal What an SDK entry point awaits before it folds `texts` with `fold` (default foldWord): FoldSwitch.ready. */

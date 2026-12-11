@@ -43,7 +43,7 @@ import {
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { FILES, PURPOSES } from "../generated/constants.js";
-import { foldReady } from "../names/fold.js";
+import { foldLoaded, foldReady } from "../names/fold.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -52,7 +52,16 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
-import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
+import {
+  badReply,
+  callOf,
+  decoded,
+  foldedBy,
+  placeFold,
+  placeOf,
+  READ_IDS,
+  type TagPlanOpts,
+} from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
   pathRecordAction,
@@ -239,8 +248,9 @@ async function plan(
   const me = lower(writer.principal) as PrincipalId;
   const adds = act === "newFolder" || act === "notThis";
   {
-    const ready = foldReady(o.fold, path);
-    if (ready) await ready;
+    const ready = foldReady(placeFold(o.fold, adds), path, foldedBy(o.fold, adds, path));
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: why };
   }
   const { words, ids } = placeOf(t, path, o.fold, adds);
   // Level k: the folder of the first k + 1 words in its parent (the root for k = 0).

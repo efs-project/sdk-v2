@@ -9,7 +9,7 @@ import type { Ctx, Evidence } from "../files/bytes.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { foldReady } from "../names/fold.js";
+import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
@@ -101,7 +101,14 @@ export async function tagAt(
     );
   {
     const ready = foldReady(o.fold, place);
-    if (ready) await ready;
+    const why = ready ? await foldLoaded(ready) : null;
+    if (why)
+      return {
+        kind: "efs.tagAt",
+        status: "UNKNOWN",
+        reason: why,
+        evidence: { attempts: [], requests: 0 },
+      };
   }
   const { id, at } = placeId(efs, place, o.fold);
   checkViewLensAt(o.lens, at, "tagAt");
