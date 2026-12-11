@@ -24,6 +24,7 @@ import {
   planDeny,
   planTag,
   planTextTag,
+  type TextRow,
   type TextsPage,
   type TopicCursor,
   textAuthorsAt,
@@ -53,6 +54,8 @@ let B: PrincipalId;
 let S: PrincipalId;
 
 const RUN = Math.random().toString(36).slice(2, 10);
+/** The block the first post was mined in (set by the first test). */
+let firstBlock: bigint;
 // Every word carries the run's suffix: the shared chain may hold "talk" or "poll" already (real poll threads do).
 const THREAD = [`texts${RUN}`, `talk${RUN}`, `poll${RUN}`];
 const FIRST = `First post (${RUN}): the paper theme reads best on a phone.`;
@@ -67,10 +70,14 @@ const rpc = async (method: string, params: unknown[]) => {
   });
   return ((await r.json()) as { result: unknown }).result;
 };
-/** Gas the account's transactions used in the blocks after `from`, and their calldata's zero and non-zero bytes. */
+/**
+ * Gas the account's transactions used in the blocks after `from`, their calldata's zero and non-zero bytes, and the
+ * blocks they were mined in.
+ */
 const gasSince = async (from: number, who: string) => {
   const to = Number(await rpc("eth_blockNumber", []));
   let gas = 0n;
+  const blocks: bigint[] = [];
   let zero = 0;
   let nonzero = 0;
   for (let n = from + 1; n <= to; n++) {
@@ -79,14 +86,18 @@ const gasSince = async (from: number, who: string) => {
     };
     for (const tx of b.transactions)
       if (tx.from.toLowerCase() === who.toLowerCase()) {
-        const r = (await rpc("eth_getTransactionReceipt", [tx.hash])) as { gasUsed: string };
+        const r = (await rpc("eth_getTransactionReceipt", [tx.hash])) as {
+          gasUsed: string;
+          blockNumber: string;
+        };
         gas += BigInt(r.gasUsed);
+        blocks.push(BigInt(r.blockNumber));
         for (let i = 2; i < tx.input.length; i += 2)
           if (tx.input.slice(i, i + 2) === "00") zero++;
           else nonzero++;
       }
   }
-  return { gas, zero, nonzero };
+  return { gas, zero, nonzero, blocks };
 };
 /**
  * Plan against receipt, execution only: the plan's figure less 21,000 and its calldata at 16 a byte (how it prices
@@ -173,7 +184,17 @@ describe("texts at a topic (fixture)", () => {
     const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
     expect(page).toMatchObject({ coverage: "COMPLETE", other: 0 });
     expect(page.next).toBeUndefined();
-    expect(page.rows).toEqual([{ id: first(), author: A, entry: expect.any(BigInt), text: FIRST }]);
+    expect(page.rows).toEqual([
+      {
+        id: first(),
+        author: A,
+        entry: expect.any(BigInt),
+        text: FIRST,
+        admission: expect.any(BigInt),
+        firstAdmission: expect.any(BigInt),
+      },
+    ]);
+    firstBlock = used.blocks.at(-1) as bigint;
   });
 
   it("a later post at the same thread registers nothing; the page is newest first", async () => {
@@ -185,6 +206,29 @@ describe("texts at a topic (fixture)", () => {
     expect((page.rows[0] as { entry: bigint }).entry).toBeGreaterThan(
       (page.rows[1] as { entry: bigint }).entry,
     );
+    // Each row's admission: global and increasing, so the later post's is the greater.
+    const [later, earlier] = page.rows as [TextRow, TextRow];
+    expect(later.admission).toBeGreaterThan(earlier.admission as bigint);
+    expect("block" in later || "timestamp" in later).toBe(false); // by default: no read for them
+    // withBlock: the block of each post's receipt; withTime: that block's header timestamp. Same admissions.
+    const blocked = present(
+      await textsAt(efs, THREAD, { lens: { principals: [A] }, withBlock: true }),
+    );
+    expect(blocked.rows.map((r) => [r.admission, r.block, "timestamp" in r])).toEqual([
+      [later.admission, used.blocks.at(-1), false],
+      [earlier.admission, firstBlock, false],
+    ]);
+    const timed = present(
+      await textsAt(efs, THREAD, { lens: { principals: [A] }, withTime: true }),
+    );
+    for (const r of timed.rows) {
+      const header = (await rpc("eth_getBlockByNumber", [
+        `0x${(r.block as bigint).toString(16)}`,
+        false,
+      ])) as { timestamp: string };
+      expect(r.timestamp).toBe(Number(BigInt(header.timestamp)));
+    }
+    expect(timed.rows.map((r) => r.block)).toEqual([used.blocks.at(-1), firstBlock]);
     // The topic given by its id plans the same tag (its words are read back: nothing to register).
     const byId = await planTextTag(efs, wa, {
       topic: { kind: "topic", id: topic() },
@@ -244,7 +288,14 @@ describe("texts at a topic (fixture)", () => {
     await post(ws, sam, STRANGER);
     const id = textRecordId(T, STRANGER);
     const everyone = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));
-    expect(everyone.rows[0]).toEqual({ id, author: S, entry: expect.any(BigInt), text: STRANGER });
+    expect(everyone.rows[0]).toEqual({
+      id,
+      author: S,
+      entry: expect.any(BigInt),
+      text: STRANGER,
+      admission: expect.any(BigInt),
+      firstAdmission: expect.any(BigInt),
+    });
     const items = await topicItems(efs, THREAD, { lens: { principals: [A] } });
     expect(items.status === "PRESENT" && items.rows.find((r) => r.thing === id)?.decider).toEqual({
       kind: "public",
@@ -283,7 +334,16 @@ describe("texts at a topic (fixture)", () => {
       "rows",
       page.rows.length,
     );
-    expect(n.requests - before).toBe(3);
+    expect(n.requests - before).toBe(3); // the row's admission costs no request
+    // withBlock: three more rounds (admissions, evidence, publication views); withTime: one more (block headers)
+    for (const [opts, more] of [
+      [{ withBlock: true }, 3],
+      [{ withTime: true }, 4],
+    ] as const) {
+      const at = n.requests;
+      present(await textsAt(counted, THREAD, { lens: { principals: [A] }, ...opts }));
+      expect(n.requests - at, JSON.stringify(opts)).toBe(3 + more);
+    }
     // Paged one thing at a time, the rows come back whole and in order (a page that met only repeats is empty, with
     // a cursor).
     const rows: string[] = [];
@@ -366,6 +426,9 @@ describe("texts at a topic (fixture)", () => {
     const THIRD = `Third post (${RUN}), taken back and said again.`;
     await post(wb, ben, THIRD);
     const id = textRecordId(T, THIRD);
+    const posted = present(await textsAt(efs, THREAD, { lens: { principals: [B] } })).rows.find(
+      (r) => r.id === id,
+    ) as TextRow;
     const d = await planDeny(efs, wb, { topic: THREAD, targets: [{ kind: "record", id }] });
     if (d.status !== "PLANNED") throw new Error(d.status);
     expect((await wb.runSequence(d.parts)).state).toBe("COMPLETE");
@@ -374,9 +437,18 @@ describe("texts at a topic (fixture)", () => {
     const again = await planTextTag(efs, wb, { topic: THREAD, text: THIRD });
     expect(again).toMatchObject({ status: "PLANNED", review: { publishes: false, records: 0 } });
     if (again.status !== "PLANNED") throw new Error(again.status);
+    const start = Number(await rpc("eth_blockNumber", []));
     expect((await wb.runSequence(again.parts)).state).toBe("COMPLETE");
-    const back = present(await textsAt(efs, THREAD, { lens: { principals: [B] } }));
+    const reposted = (await gasSince(start, ben.address)).blocks.at(-1);
+    const back = present(
+      await textsAt(efs, THREAD, { lens: { principals: [B] }, withBlock: true }),
+    );
     expect(back.rows.filter((r) => r.id === id).map((r) => r.author)).toEqual([B]);
+    // The row's admission is the repost's (after the deny's), in the repost's block; the first statement is the post's.
+    const row = back.rows.find((r) => r.id === id) as TextRow;
+    expect(row.admission).toBeGreaterThan(posted.admission as bigint);
+    expect(row.block).toBe(reposted);
+    expect(row.firstAdmission).toBe(posted.firstAdmission);
   });
 
   it("a row whose authors weren't all read carries where they stopped: textAuthorsAt reads on from it to the yes", async () => {

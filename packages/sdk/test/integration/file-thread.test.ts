@@ -216,7 +216,14 @@ describe("a file's comment thread (fixture)", () => {
     const page = present(await textsAt(efs, fileThread(subject), { lens: { principals: [C] } }));
     expect(page).toMatchObject({ coverage: "COMPLETE", other: 0 });
     expect(page.rows).toEqual([
-      { id: textRecordId(T, FIRST), author: C, entry: expect.any(BigInt), text: FIRST },
+      {
+        id: textRecordId(T, FIRST),
+        author: C,
+        entry: expect.any(BigInt),
+        text: FIRST,
+        admission: expect.any(BigInt),
+        firstAdmission: expect.any(BigInt),
+      },
     ]);
   });
 
