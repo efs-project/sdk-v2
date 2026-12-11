@@ -40,7 +40,8 @@ depend on anything in this repository yet.
   lazy chunk (about 41 KB gzipped, plus the 2.5 KB engine): an app that folds a word with a non-ASCII character
   synchronously must `await loadWordFold()` first (else MISUSE `FOLD_NOT_LOADED`). The joiner, variation-selector and
   tag-character cases follow the contracts' data, which is under review (emoji sequences, Persian and Indic joiners).
-  The write guard's refusal keeps the interim's rule name, `unstable-until-ruled`.
+  The write guard's refusal is now `not-own-fold` (code `NOT_OWN_FOLD`; it was `unstable-until-ruled` / `UNSTABLE`);
+  with the ruled fold no typed word reaches it.
 - **Plan-time reuse.** A part whose records all exist, or are being published by an attempt in flight, is still sent.
   An identical publish-only part (the same bytes saved again) is held back while its first attempt may still go out
   (ALREADY_ATTEMPTED). A content part (only files-bytes/1 and files-span/1 PUBLISHes) goes once that attempt is

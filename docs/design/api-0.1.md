@@ -893,7 +893,12 @@ string that an app places in its route, for example after `#/files/`:
   themselves, and a failed load is `FOLD_UNAVAILABLE` (transient; UNKNOWN where the result can say so).
   `checkStableWord(word)` is the write guard: a word is stable when it is its own fold (check `not-folded`
   otherwise; only a caller's own fold can make one). A write that adds a statement refuses an unstable word as MISUSE
-  with `details: { rule: "unstable-until-ruled", check }` (the rule's name is from the interim fold). It is the
+  with `details: { rule: "not-own-fold", code: "NOT_OWN_FOLD", check, folded }` (named `unstable-until-ruled`,
+  code `UNSTABLE`, until 2026-12-11). With the ruled fold no word reaches it: the chain refuses every character the
+  fold changes (code 7), so a word it admits is its own fold. Planners and reads fold what was typed and say so
+  (`review.place.typed` beside `review.place.words`, and each typed form kept as the word page's `und` label:
+  docs/design/tags-0.1.md section 4, "Typed words"); text that cannot be a word is MISUSE with `TypedWordRefusal`
+  details (`index`, `rule`, `code`, `typed`, `word`, and `char: { in, index, codePoint }`). It is the
   default fold of the tag planners, the topic reads and `parseLink`, so a typed `Cars/Tesla` opens `cars/tesla` and
   its `canonical` is the folded link. Pass your own `fold` to override it, or `fold: null` to `parseLink` for the
   grammar alone.

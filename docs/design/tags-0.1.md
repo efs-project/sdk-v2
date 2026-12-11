@@ -55,13 +55,13 @@
 >   `same` `bindSameFreshWord` (the dearer of the two first-same rows), a first `broader` `bindBroaderFresh`, a later
 >   bind `restoreSame` / `restoreBroader`, and a removal `release*`, as the reference planner prices them; the label
 >   language is lowercased (ASCII A–Z) exactly as EfsTopics.labelKey folds it;
-> - names (section 5.5): `labelOf(subject, { lens, langs })`, and `topicName(topic, { lens, langs })` for every
->   segment: a path-level label from the Lens, else the word's label, else the word (`source`). In each language,
->   in the reader's order, the first Lens author with a label decides, and an earlier one's "no label" (MASKED) stops
->   that language. A label is used only when its target really is an admitted text/1 record (its id recomputed from
->   the body read back); a winning yes that is not one is "no usable label here" for that language (reported in the
->   `unusable` list, with its author), never a later author's label, and the next language is tried (section 5.10).
->   A failed read is UNKNOWN, never "no name";
+> - names (section 5.5): `displayName(subject, { lens, langs, maxBytes })`, the twin of `EfsProperties.displayName`
+>   (a label in the reader's languages, else the typed form, the `und` label, else the word; `source` label, typed or
+>   word with the chain's code 1, 2 or 3, the author and the language index); `topicName(topic, { lens, langs })`, the
+>   same for every segment; and `labelOf(subject, { lens, langs })`, the twin of `label` (the first Lens author who
+>   has spoken decides; a winning "not this" hides the language, `hidden`). A label is used only when its target
+>   really is an admitted text/1 record (its id recomputed from the body read back). A failed read is UNKNOWN, never
+>   "no name";
 > - properties (section 5.10): `planProperty` sets or takes back any key on any node (a place, a home, a file, a folder
 >   or a record) to a text, a record, a file or an address; `propertyOf` reads one key and `propertiesAt` a subject's
 >   keys under a Lens (the first author who has spoken decides); a label is the property `label:<lang>`, and
@@ -230,8 +230,9 @@
     Writes then apply the guard below.
   - **The write guard** (`checkStableWord`, tag PM 2026-11-26). A write that adds a statement (planTag, planDeny,
     planLabel, planSame, planBroader) refuses a word with any non-ASCII character unless both candidate rules leave
-    it unchanged. MISUSE carries `details: { rule: "unstable-until-ruled", check }`, and the message says "can't be
-    used until the tag text rule is chosen". The word must pass all of these:
+    it unchanged. MISUSE carries `details: { rule: "unstable-until-ruled", check }` (since 2026-12-11 the rule is
+    `not-own-fold`, code `NOT_OWN_FOLD`: section 4, "Typed words"), and the message says "can't be used until the
+    tag text rule is chosen". The word must pass all of these:
     - `nfc`: it is NFC already;
     - `lowercase`: lowercasing leaves it unchanged (rule A's fixed point, the final sigma included);
     - `nfkc-casefold`: no character changes under NFKC_Casefold (rule B's fixed point: ß, ς, both Cherokee cases,
@@ -373,6 +374,43 @@ type TagTarget =
   registers the topic first, so a plan never meets that error.
 - **Effects.** One `tags.tag` effect per (topic, target), with the number and its stage. `SequenceRecord.effect`
   names the topic and the targets, so a client can hold new saves per tag.
+- **Typed words** (PM rulings A, B and C, 2026-12-11; contracts `docs/design/display-name.md`, "The typed form").
+  - Every planner that takes words (planTag, planDeny, planUntag, planTextTag, planLabel, planProperty, planSame,
+    planBroader, planSetting, planNewFolder, planFolderMark) folds what was typed with the active fold
+    (`foldTyped`) and says so: the review's place keeps the words stored and, when any word differs, what was typed,
+    one per word (`place.typed` on TagReview, TopicStatementReview's `subject` and `other`, PropertyReview's
+    `subject`, SettingReview's `place`, FolderReview's `folder`). Absent when every word was typed as stored.
+    planSetting folded nothing before (it refused a word that was not its own fold); it folds now.
+  - Text is refused only when it cannot be a word: the fold refuses it (a bidi control, an invisible or a tag
+    character) or what it folds to breaks the chain's word grammar. MISUSE, before any request, with
+    `TypedWordRefusal` details: `index` (the word's place in the path), `rule`, `code` (the grammar's 1–14), `typed`,
+    `word` (what the fold made), and `char: { in: "typed" | "word", index, codePoint }` (the character the rule is
+    about, among the code points of the typed text for a fold refusal and of the folded word for a grammar one;
+    absent for a rule about the whole word: length, NFC). Reads take the same path (`placeId`, `wordPage`, the
+    synonym reads, `PlaceRef` places), so a read given such text answers that reason, never an empty page for an id
+    no write can make. A caller's own fold that makes a word the active fold changes is refused on writes as
+    `not-own-fold` (code `NOT_OWN_FOLD`, with `check` and `folded`; formerly `unstable-until-ruled` / `UNSTABLE`).
+    With the ruled fold no input reaches it: the chain refuses every character the fold changes (code 7).
+  - **The typed form is kept.** A word typed other than it is stored gets the writer's `und` label on the WORD's own
+    page, in the same save, through the label path: a text/1 record (published when the chain lacks it and the save
+    publishes it nowhere else) and the PROPERTY bind at (word page, `labelKey("und")`), priced by its row from the
+    head (`bindPropertyFresh`, `bindPropertyRebind`, `bindPropertyAfterNo`, `restoreProperty`), guarded when the
+    writer's plans are. Never on the paths that use the word: displayName reads a path's last word's page. The form
+    kept is what was typed with its ends trimmed of White_Space (the fold trims them too: "  Todo " keeps "Todo"). It
+    is written only when it differs from the word, only when it is a text/1 the chain admits (else skipped), and
+    only when the writer's own `und` label there (read at the plan's block) is not that text already: no needless
+    rewrite, and a different form is rewritten. A path that holds one word twice keeps its last form. A statement the
+    save makes at the same position (planLabel with `lang: "und"` on a word page) is the caller's own text: no typed
+    form over it. Only writes that add a statement keep it (not planUntag, a removal, unhide or unmark). Each is
+    listed in the review's `typedLabels` (`word`, `typed`, `page`, `record`, `write`: false when yours is that text
+    already), and each part shows it as a `tags.typed` effect (`subject` the page, `word`, `record`), which rides with
+    the save's statements and never sets the save's kind (`sequenceEffect` leaves it out, as it does a registration).
+  - What it costs, measured on the fixture chain (`prague`, receipts; `test/integration/typed-names.test.ts`, logged,
+    not asserted): a first typed form (a new text/1 record and a fresh `und` bind) adds 553,193 gas to its save; a
+    rewrite (a new text and a re-bind) adds 458,194. Beside it, the chain's read of it (display-name.md, one cold
+    call): "the typed form of a path's last word, one language", 362,663.
+  - A save refused UNCHANGED (the statement is already so) keeps no typed form: re-saying it in another typing writes
+    nothing. To change only the typed form, set the word's `und` label (planLabel, `lang: "und"`).
 
 ## 5. Reads
 
@@ -608,8 +646,25 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
 
 ### 5.5 Names
 
-- **A topic segment's display name:** a path-level label from the Lens, else the word-level label in the reader's
-  language, else the word.
+- **`displayName(efs, subject, { lens, langs, maxBytes, fold })`** is the twin of `EfsProperties.displayName`
+  (contracts 06c8d97, `docs/design/display-name.md`; its 81-row vector table is `test/display-name.test.ts`): (1) a
+  label of the subject in each of `langs`, in order (`source: "label"`, code 1, `language` = the index, `lang`); (2)
+  the subject's `und` label (`typed`, code 2, `language` = `langs.length`), not read again when `und` is listed;
+  (3) for a path, the `und` label of its LAST word's page (`typed`); (4) the word: the subject's word, or a path's last
+  word (`word`, code 3, 0, 0); (5) else ABSENT_PROVEN (`none`, 0: a file, a home, an id with no record). Within one
+  key every Lens author is tried in order; "not this", a value that is no text, or a statement taken back is passed
+  over (`passedOver`, with `why`: NOT_THIS or NOT_TEXT) and never stops the read. A name longer than `maxBytes` is
+  TOO_LONG (the chain's E_EFS_TOO_LONG), never passed over. Names are never read from everyone: the Lens's authors
+  only (the everyone token alone: no label is read, `NO_LISTED_AUTHORS`). Words given as typed are folded, and a
+  word nobody registered has no name (ABSENT_PROVEN).
+- **`topicName(efs, topic, { lens, langs, maxBytes })`** names every segment as displayName names the path of the
+  segment's prefix: a label of that prefix, else the typed form of its last word, else the word (`segments[i]`:
+  `word`, `id`, `name`, `source`, `code`, `language`, `lang`, `author`, `passedOver`). `langs` may be empty. A
+  segment too long is TOO_LONG with `segment`. Unlike displayName it does not check that the words are registered.
+- **`labelOf(efs, subject, { lens, langs })`** is the twin of `label`: in each language the first Lens author who has
+  spoken decides; their "not this" hides that language (`hidden: [{ lang, author }]`, the chain's
+  E_EFS_PROPERTY_HIDDEN) and a winning value that is not a text is unusable (`unusable`), the next language tried.
+  Use displayName to show a name; labelOf when an author must be able to hide a later author's label.
 - **A file shown in a topic** (a tag has no name), in order:
   1. the name its tagger gave it in their own home or folders;
   2. the name its creator gave it;
@@ -805,12 +860,13 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   reordered; `folderRefusal(x)` names it from a send result or a Reason (`{ code: "CHILD_NOT_REGISTERED", child,
   leaf }`, else null). A first "not this" has no target, so its "registered before" refusal is the places release's
   law 18, mapped when that is vendored.
-- **Words** are checked as every tag planner checks them, before any read: `foldWord`, `checkWord` and
-  `checkStableWord` are pure and synchronous for a dialog's as-you-type line, and the planner throws MISUSE with the
-  same `{ index, code, rule }`. A word the chain admits but that is not its own fold (`checkStableWord`, check
-  `not-folded`: only a caller's own fold can make one) is MISUSE `{ index, code: "UNSTABLE", rule:
-  "unstable-until-ruled", check }` (the rule's name is from the interim fold, kept for now). A missing input
-  is MISUSE too, never a TypeError.
+- **Words** are folded and checked as every tag planner does, before any read (section 4, "Typed words"):
+  `foldWord`, `checkWord` and `checkStableWord` are pure and synchronous for a dialog's as-you-type line, and the
+  planner throws MISUSE with `TypedWordRefusal` details (`index`, `rule`, `code`, `char`). A word the chain admits
+  but that is not its own fold (`checkStableWord`, check `not-folded`: only a caller's own fold can make one) is
+  MISUSE `{ index, code: "NOT_OWN_FOLD", rule: "not-own-fold", check, folded }` (formerly `UNSTABLE` /
+  `unstable-until-ruled`). New folder and "not this" keep each typed word's form (`typedLabels`; FolderReview's
+  `folder.typed`). A missing input is MISUSE too, never a TypeError.
 - **On chain or TypeScript only.** Registration: a contract can do it (`EfsTopics.registerPath`, `registerChild`, same
   vectors). Marks: the raw statements through `EfsNative` today; `EfsTopics.mark`, `denyMark` and `releaseMark` come
   with the places release. The walk rule, Unpin's data rule and the reader's child check are TypeScript only today;
@@ -893,10 +949,9 @@ address. A label is the property `label:<lang>` to a text/1 record; a setting is
   language only: the next language in the reader's order is tried (the order is the reader's own preference), as
   after a MASKED "no label". Every unusable winner met is reported, in order, as `unusable: [{ lang, author, reason:
   "NOT_TEXT", value }]`, on PRESENT (the languages before the label's) as on ABSENT_PROVEN (every language). In
-  `topicName` a segment reports the place's own unusable labels, then its word's, in `unusable`: a place's unusable
-  label does not hide the word's label (a statement at another subject), and with neither the plain word is shown
-  (`source: "none"`). One bad label never makes the read UNKNOWN: an address or a file is never asked for as a
-  record. (Before properties such a label made every label read of that subject UNKNOWN; for a while it was skipped
+  `topicName` and `displayName` the rule is displayName's instead: an author whose value is no text, or who said
+  "not this", is passed over (`passedOver`) and the next author is asked, as the chain's displayName does (section
+  5.5). One bad label never makes the read UNKNOWN: an address or a file is never asked for as a record. (Before properties such a label made every label read of that subject UNKNOWN; for a while it was skipped
   for the next author, which a contract cannot do; then it ended every language.)
   A headsAt reply whose own status or selected index is not what the law gives for its heads is UNKNOWN
   (`selectionAgrees`, as the tag and folder readers check), never a value or a proven absence.
@@ -930,7 +985,10 @@ What a contract can do (James's north star: vital things work on chain):
 | the role-id lane, and "reserved" (a settings role) | contract-capable: the id is the role; a contract compares it with `EfsTopics.propertyKey` of the settings bytes | |
 | `labelKey` (the label helper) | contract-capable: `EfsTopics.labelKey(lang)` (the same ASCII A–Z fold) | contracts `topics.json` `labelKeys` vectors |
 | naming a listed role (`key`, `keyBytes`, `unknown`) | TypeScript only: the chain keeps the role id, never the bytes | |
-| `labelOf`'s "no usable label" and the next language | the winner per language is on chain (`LensReader.resolve`); judging its value as a text/1 record is `LensReader.resolveRecord` plus a Type check, and trying the next language is the caller's loop | |
+| `labelOf`'s "no usable label" and the next language | contract-capable: `EfsProperties.label(t, subject, languages, authors, maxBytes)` (the Lens law, "not this" hides: E_EFS_PROPERTY_HIDDEN; non-text: E_EFS_NOT_TEXT) | contracts `test/consumer/DisplayName.t.sol` |
+| `displayName`, `topicName`'s every segment | contract-capable: `EfsProperties.displayName(t, subject, languages, authors, maxBytes)` gives the text, source, language and author; topicName is one call per prefix | the 81 rows of display-name.md, asserted by `test/display-name.test.ts` (the SDK) and `DisplayName.t.sol` (the chain) |
+| the typed form's write | contract-capable: a text/1 PUBLISH and `EfsTopics.property(wordPage, labelKey("und"), text, expected)`, the label path | `test/integration/typed-names.test.ts` writes it through the SDK |
+| folding what was typed, and when to keep the typed form (different, a text, trimmed, not yours already) | TypeScript only, and it decides meaning: which word a typing names is the fold's (the chain admits only folded words and never folds), and whether a typed form is kept is the planner's. A contract writer passes the folded word and, if it wants, the typed text | `foldTyped`, `typedLabelsOf`; `test/typed-words.test.ts` |
 
 No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
 property today; the Foundry test contract above is the chain test.
