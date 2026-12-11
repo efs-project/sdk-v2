@@ -40,7 +40,7 @@ import {
 } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
-import { foldWord } from "../names/fold.js";
+import { foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
@@ -501,6 +501,10 @@ export async function listing<R>(
   o: Omit<TopicItemsOpts, "kinds" | "kindsExact">,
   tail: ListingTail<R>,
 ): Promise<ListingPage<R>> {
+  {
+    const ready = foldReady(o.fold, place);
+    if (ready) await ready;
+  }
   const view = o.view ?? "everyone";
   const { id, topic, at } = placeId(efs, place, o.fold);
   checkViewLensAt(o.lens, at, "topicItems");
@@ -1540,6 +1544,8 @@ export function topicChildren(
   place: TopicPlace,
   o: PlacesOpts = {},
 ): Promise<LookupPage<PlaceCountRow>> {
+  const ready = foldReady(o.fold, place);
+  if (ready) return ready.then(() => topicChildren(efs, place, o));
   const { id, topic } = placeId(efs, place, o.fold);
   if (!topic) throw misuse("a home has no child topics");
   const t = topicTypesOf(efs.deployment);
@@ -1607,6 +1613,8 @@ export function wordPage(
   word: string,
   o: PlacesOpts = {},
 ): Promise<LookupPage<PlaceCountRow>> {
+  const ready = foldReady(o.fold, word);
+  if (ready) return ready.then(() => wordPage(efs, word, o));
   const f = (o.fold ?? foldWord)(word);
   if (!f.ok) throw misuse(`the word does not fold (${f.rule})`);
   const w = f.word;
@@ -1892,6 +1900,8 @@ export function placeCount(
   place: TopicPlace,
   o: CallOpts & { below?: boolean; fold?: FoldStep } = {},
 ): Promise<CountResult<{ positionsEver: bigint; filings: bigint }>> {
+  const ready = foldReady(o.fold, place);
+  if (ready) return ready.then(() => placeCount(efs, place, o));
   const { id, topic } = placeId(efs, place, o.fold);
   if (o.below && !topic) throw misuse("a home has nothing below it");
   return counted(
@@ -1913,6 +1923,8 @@ export function authorCount(
   thing: Hex,
   o: CallOpts & { fold?: FoldStep } = {},
 ): Promise<CountResult<{ statements: bigint; yes: bigint }>> {
+  const ready = foldReady(o.fold, place);
+  if (ready) return ready.then(() => authorCount(efs, place, thing, o));
   if (!/^0x[0-9a-fA-F]{64}$/.test(thing ?? ""))
     throw misuse("a thing is 32 bytes of hex (an id, or a padded address)");
   const { id } = placeId(efs, place, o.fold);

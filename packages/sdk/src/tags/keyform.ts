@@ -15,6 +15,8 @@
 // refuse a folded segment holding ':' (a full-width colon must not become structure); join with ':'. Until the pinned
 // fold tables are vendored (the word fold's own switch: FOLD_RULE becomes "efs/fold/1", names/fold.ts), the named lane
 // takes ASCII only, where folding A–Z is exact, and refuses any other byte (INTERNATIONAL_PROFILE_NOT_IN_RELEASE).
+// Once they are, a key with a non-ASCII byte needs the fold's data loaded (loadWordFold; the SDK's readers and planners
+// load it themselves): before that it is refused FOLD_NOT_LOADED, never folded by anything else.
 // Nothing here asks the runtime's Unicode (no string normalization, no Unicode property escapes): identity is never the JS engine's to decide.
 //
 // Kept byte for byte: the four settings keys (efs/view, efs/lenslist, efs/community, efs/osmaintainer), verbatim in
@@ -25,7 +27,7 @@ import { encodeAbiParameters, keccak256 } from "viem";
 import { misuse } from "../core/errors.js";
 import { bytesToHex, type Hex, isHex, isWord, lower } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
-import { FOLD_RULE, foldWord } from "../names/fold.js";
+import { FOLD_RULE, foldWord, wordFoldLoaded } from "../names/fold.js";
 import { checkWord } from "../names/word.js";
 
 // ---- the settings keys (config.ts re-exports them)
@@ -92,7 +94,8 @@ export type NamedKeyRefusal =
   | "EMPTY_SEGMENT"
   | "NOT_A_WORD"
   | "SEPARATOR_IN_SEGMENT"
-  | "INTERNATIONAL_PROFILE_NOT_IN_RELEASE";
+  | "INTERNATIONAL_PROFILE_NOT_IN_RELEASE"
+  | "FOLD_NOT_LOADED";
 export type NamedKeyForm =
   | { ok: true; name: string; bytes: Hex; id: Hex; reserved: boolean }
   /** `segment`: counted from 0; `chainCode`: the word grammar's own refusal code (TopicProfile). */
@@ -118,6 +121,12 @@ export function namedKeyForm(name: string): NamedKeyForm {
       ok: false,
       code: "INTERNATIONAL_PROFILE_NOT_IN_RELEASE",
       rule: "a named key outside ASCII needs the pinned fold tables, which are not in this release: pass its exact bytes ({ bytes }) on purpose",
+    };
+  if (PINNED_FOLD && !asciiOnly(name) && !wordFoldLoaded())
+    return {
+      ok: false,
+      code: "FOLD_NOT_LOADED",
+      rule: "a named key outside ASCII needs the word fold's data: await loadWordFold() first",
     };
   const words: string[] = [];
   for (const [segment, typed] of name.split(":").entries()) {

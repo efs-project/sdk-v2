@@ -23,6 +23,7 @@ import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { ledgerReadsAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { ACTION, PURPOSES, TOPICS } from "../generated/constants.js";
+import { foldReady } from "../names/fold.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
@@ -678,6 +679,8 @@ export function textAuthorsAt(
   id: Hex,
   o: TextAuthorsOpts = {},
 ): Promise<LookupPage<PrincipalId>> {
+  const ready = foldReady(undefined, place);
+  if (ready) return ready.then(() => textAuthorsAt(efs, place, id, o));
   if (!/^0x[0-9a-fA-F]{64}$/.test(id)) throw misuse("a text id is 32 bytes of hex");
   const position = lower(positionKey(PURPOSES.tag, placeId(efs, place).id, lower(id)));
   return paged<PrincipalId, RawAuthor>(

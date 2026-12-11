@@ -22,7 +22,7 @@ import {
   ledgerViewsAbi,
 } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { foldWord } from "../names/fold.js";
+import { foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, scopeKey } from "../protocol/keys.js";
@@ -543,6 +543,10 @@ async function wordsOf(
       };
     }
 > {
+  {
+    const ready = foldReady(o.fold, topic);
+    if (ready) await ready;
+  }
   const extra: Evidence = { attempts: [], requests: 0 };
   if (Array.isArray(topic)) {
     if (topic.length === 0) throw misuse("a topic is at least one word");

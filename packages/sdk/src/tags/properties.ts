@@ -37,6 +37,7 @@ import type { Ctx, Evidence } from "../files/bytes.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { FILES, PURPOSES } from "../generated/constants.js";
+import { foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey } from "../protocol/keys.js";
@@ -333,6 +334,14 @@ export async function propertyOf(
   key: PropertyKeyInput,
   o: PropertyOpts = {},
 ): Promise<PropertyResult> {
+  {
+    const ready = foldReady(undefined, key);
+    if (ready) await ready;
+  }
+  {
+    const ready = foldReady(o.fold, subject);
+    if (ready) await ready;
+  }
   const form = resolvePropertyKey(key, "propertyOf: the key");
   const keyId = form.id;
   const principals = lensOf(efs, o.lens, "propertyOf");
@@ -463,6 +472,14 @@ export async function propertiesAt(
   subject: PropertySubject,
   o: PropertiesAtOpts = {},
 ): Promise<PropertiesPage> {
+  {
+    const ready = foldReady(o.fold, subject);
+    if (ready) await ready;
+  }
+  {
+    const ready = foldReady(undefined, o.keys);
+    if (ready) await ready;
+  }
   const id = subjectIdOf(efs, subject, o.fold);
   const principals = lensOf(efs, o.lens, "propertiesAt");
   // What the SDK can name: a canonical name and its bytes, or exact bytes alone. A role id names nothing.
@@ -638,6 +655,14 @@ export async function propertyAuthors(
   key: PropertyKeyInput,
   o: Pick<PropertyOpts, "fold"> = {},
 ): Promise<PropertyAuthorsResult> {
+  {
+    const ready = foldReady(undefined, key);
+    if (ready) await ready;
+  }
+  {
+    const ready = foldReady(o.fold, subject);
+    if (ready) await ready;
+  }
   resolvePropertyKey(key, "propertyAuthors: the key");
   subjectIdOf(efs, subject, o.fold);
   return {

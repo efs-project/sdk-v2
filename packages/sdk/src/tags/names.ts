@@ -13,7 +13,7 @@ import { checkLensSize, type Efs, type LensInput, lensArg } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, uniquePrincipals } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
-import { foldWord } from "../names/fold.js";
+import { foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { type PropertyValueRead, type Stated, valuesAt } from "./properties.js";
 import { placeId, type TopicPlace, topicPath } from "./read.js";
@@ -166,6 +166,10 @@ export async function labelsAt(
 /** What a topic or home is called under a Lens: its label in the reader's first language that has one. */
 export async function labelOf(efs: Efs, subject: TopicPlace, o: NameOpts): Promise<LabelResult> {
   const principals = lensOf(efs, o.lens);
+  {
+    const ready = foldReady(o.fold, subject);
+    if (ready) await ready;
+  }
   const langs = langsOf(o.langs);
   const { id } = placeId(efs, subject, o.fold);
   const pin = await efs.at("latest", o);
@@ -215,6 +219,10 @@ export async function topicName(
   const principals = lensOf(efs, o.lens);
   const langs = langsOf(o.langs);
   let words: string[];
+  {
+    const ready = foldReady(o.fold, topic);
+    if (ready) await ready;
+  }
   const extra: Evidence = { attempts: [], requests: 0 };
   if (Array.isArray(topic)) {
     if (topic.length === 0) throw misuse("a topic is at least one word");

@@ -36,6 +36,7 @@ import {
   topicLookupReaderAbi,
 } from "../generated/abis.js";
 import { FILES, PURPOSES } from "../generated/constants.js";
+import { foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
@@ -590,6 +591,10 @@ export async function subFolders(
   parent: SubfolderParent,
   o: SubfoldersOpts = {},
 ): Promise<SubfoldersPage> {
+  {
+    const ready = foldReady(o.fold, parent);
+    if (ready) await ready;
+  }
   const { id, root } = parentOf(efs, parent, o.fold);
   const groups = o.groups ?? GROUPS;
   if (

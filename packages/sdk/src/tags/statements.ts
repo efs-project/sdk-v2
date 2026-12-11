@@ -43,7 +43,7 @@ import {
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { foldWord } from "../names/fold.js";
+import { foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep, PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
@@ -277,6 +277,10 @@ export async function planProperty(
   const i = input as unknown as Record<string, unknown> | null;
   if (i === null || typeof i !== "object")
     throw misuse("planProperty takes { subject, key, value } or { subject, key, remove: true }");
+  {
+    const ready = foldReady(undefined, input?.key);
+    if (ready) await ready;
+  }
   const key = checkPlannedKey(input.key);
   const keyId = key.id;
   const remove = i["remove"] !== undefined;
@@ -478,6 +482,10 @@ export async function planSetting(
   const place = input.place;
   const topic: TagPlace =
     place.kind === "address" ? { kind: "home", address: place.address } : place.words;
+  {
+    const ready = foldReady(undefined, topic);
+    if (ready) await ready;
+  }
   const verb = verbs[0] ? "state" : verbs[1] ? "remove" : "block";
   let value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
   if (place.kind === "address" && input.key === COMMUNITY_KEY)
@@ -656,6 +664,10 @@ async function plan(
   verb: Verb,
   o: TagPlanOpts,
 ): Promise<CoreResult> {
+  {
+    const ready = foldReady(o.fold, spec.topic, (spec as { other?: unknown }).other);
+    if (ready) await ready;
+  }
   const remove = verb === "remove";
   const d = efs.deployment;
   const t = topicTypesOf(d);

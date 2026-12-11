@@ -36,6 +36,7 @@ import {
   topicMineReaderAbi,
 } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
+import { foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
@@ -224,6 +225,10 @@ export async function topicItemsMerged(
   place: TopicPlace,
   o: MergedItemsOpts = {},
 ): Promise<MergedPage> {
+  {
+    const ready = foldReady(o.fold, place);
+    if (ready) await ready;
+  }
   const view = o.view ?? "everyone";
   if (view !== "mine" && view !== "everyone")
     throw misuse("the merged view needs a Lens: Mine or Everyone (Raw has no synonyms)");

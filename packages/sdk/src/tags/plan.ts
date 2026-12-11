@@ -44,7 +44,7 @@ import {
 import { checkedGasSetup, type GasOpts } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
-import { checkStableWord, foldWord } from "../names/fold.js";
+import { checkStableWord, foldReady, foldWord } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import {
@@ -353,6 +353,10 @@ async function plan(
       throw misuse("planTag's number is 0 or more: use planDeny for a negative one");
     if (mode === "deny" && !s.unbind)
       throw misuse("planDeny's number is below 0: use planTag for 0 or more");
+  }
+  {
+    const ready = foldReady(o.fold, input.topic);
+    if (ready) await ready;
   }
   const { place, words, ids } = placeOf(t, input.topic, o.fold, mode !== "untag");
   const placeId = place.id;

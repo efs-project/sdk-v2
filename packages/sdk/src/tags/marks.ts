@@ -43,6 +43,7 @@ import {
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { FILES, PURPOSES } from "../generated/constants.js";
+import { foldReady } from "../names/fold.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -237,6 +238,10 @@ async function plan(
   if (!Array.isArray(path)) throw misuse("a folder's path is a list of words");
   const me = lower(writer.principal) as PrincipalId;
   const adds = act === "newFolder" || act === "notThis";
+  {
+    const ready = foldReady(o.fold, path);
+    if (ready) await ready;
+  }
   const { words, ids } = placeOf(t, path, o.fold, adds);
   // Level k: the folder of the first k + 1 words in its parent (the root for k = 0).
   const levels = ids.map((id, k) => ({
