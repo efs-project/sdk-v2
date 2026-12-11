@@ -19,7 +19,6 @@
  *   Biomapper gate's current generation; the test gate's default; a custom gate needs the caller's), and
  *   `checkPollContracts(efs, count)` reads the codes at the gate and counter and the label the poll would get, at one
  *   block, before it is published. `localTestPoll()` names where a local rehearsal chain's test gate and counter sit.
- *   `MAX_QUESTION` and `MAX_LABEL` are the file's text limits.
  */
 
 export { eligibilityAbi, gatedPollAbi } from "./abi.js";
@@ -41,9 +40,7 @@ export {
   encodePoll,
   generationOfScope,
   MAX_CHOICES,
-  MAX_LABEL,
   MAX_POLL_BYTES,
-  MAX_QUESTION,
   POLL_DOMAIN,
   POLL_FORMAT,
   parsePoll,

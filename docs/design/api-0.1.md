@@ -2296,9 +2296,7 @@ Biomapper (`test/integrations-boundary.test.ts`).
   endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
   wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
   flight.
-- **Writing a poll** (PM 2026-12-11). Three helpers for a page that writes a poll, and the file's text limits.
-  `MAX_QUESTION` (1,024) and `MAX_LABEL` (256) are the most UTF-8 bytes a question and a choice label take, as
-  `encodePoll` and `parsePoll` check them.
+- **Writing a poll** (PM 2026-12-11). Three helpers for a page that writes a poll.
   - **`pollScopeFor(efs, gate, { scope?, basis?, count? })`** gives the scope a new poll behind `gate` takes. It
     reads the gate's code hash at one block and recognises it as the label does (`KNOWN_GATES`, by chain, address
     and code hash where an entry names them). A Biomapper gate (a BiomapperLog, Humanode's mock included, or a
@@ -3229,9 +3227,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `KNOWN_GATES` | const | The gates this SDK vouches for (VERIFIED_HUMANS) or marks as tests (TEST); see gateLabel. |
 | `localTestPoll` | function | Where a local rehearsal chain's TestGate and GatedPoll sit, and their code hashes. |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
-| `MAX_LABEL` | const | The longest choice label a poll file takes, in UTF-8 bytes. |
 | `MAX_POLL_BYTES` | const | The largest poll file read: a poll is a question and a list of ids. |
-| `MAX_QUESTION` | const | The longest question a poll file takes, in UTF-8 bytes. |
 | `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
 | `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why it is not a poll. |
 | `planRetract` | function | Plan taking back the account's vote in a counter poll. |

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Helpers for a page that writes a poll (PM 2026-12-11): the poll file's text limits, the scope a gate takes, the
-// codes at the addresses a poll would name (before it is published), and where a local chain's test poll contracts
-// sit. No chain here: a fake endpoint answers by method and selector. The same helpers run on the fixture chain in
+// Helpers for a page that writes a poll (PM 2026-12-11): the scope a gate takes, the codes at the addresses a poll
+// would name (before it is published), and where a local chain's test poll contracts sit. No chain here: a fake endpoint answers by method and selector. The same helpers run on the fixture chain in
 // test/integration/biomapper-pollkit.test.ts.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,8 +15,6 @@ import {
   KNOWN_COUNTERS,
   KNOWN_GATES,
   localTestPoll,
-  MAX_LABEL,
-  MAX_QUESTION,
   type PollCount,
   pollScopeFor,
   scopeOfGeneration,
@@ -120,13 +117,6 @@ function endpoint(o: { chainId?: number; fault?: Fault; head?: bigint } = {}) {
     basis: basisOn(chainId),
   };
 }
-
-describe("the poll file's text limits are exported", () => {
-  it("MAX_QUESTION and MAX_LABEL, in UTF-8 bytes, as encodePoll and parsePoll check them", () => {
-    expect(MAX_QUESTION).toBe(1024);
-    expect(MAX_LABEL).toBe(256);
-  });
-});
 
 describe("localTestPoll: where a local chain's test gate and counter sit (no reads)", () => {
   it("the vendored artifact's TestGate and GatedPoll addresses and code hashes", () => {
