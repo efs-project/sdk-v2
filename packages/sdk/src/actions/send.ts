@@ -922,7 +922,8 @@ export async function nonceInFlight(
  * was asked and never answered). A receipt of either status ends its hold: "success" moved the nonce (the plan is
  * then the ledger's to refuse), "reverted" left it unspent, and that transaction is dead short of a reorg. An
  * unanswered holder is passed only when `passHold` names it (`passed`); nothing else is ever passed. A pending holder
- * is named before an unchecked one. No head read: no deadline is applied (fail closed).
+ * is named before an unchecked one. No head read: no deadline is applied (fail closed). A zero deadline never expires:
+ * the ledger's direct path reads 0 as no deadline.
  */
 export function nonceHoldOf(
   read: readonly {
@@ -935,6 +936,7 @@ export function nonceHoldOf(
     (x) =>
       at.headTimestamp === undefined ||
       typeof x.candidate.record.plan.deadline !== "bigint" ||
+      x.candidate.record.plan.deadline === 0n || // the ledger reads 0 as no deadline (LedgerIngress)
       x.candidate.record.plan.deadline >= at.headTimestamp,
   );
   const pending = live.find((x) => "status" in x.seen && x.seen.status === "none");

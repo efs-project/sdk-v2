@@ -280,6 +280,16 @@ describe("nonceHoldOf: a candidate past its deadline on the chain's clock", () =
         ).hold?.why,
       ).toBe("pending");
   });
+  it("a zero deadline never expires (the ledger's direct path reads 0 as no deadline)", () => {
+    const open = {
+      record: attempt(planOf("4", "a fourth save", 7n, { deadline: 0n }), "SUBMITTED"),
+    };
+    expect(
+      nonceHoldOf([{ candidate: open, seen: { status: "none", readAt: 1 } }], {
+        headTimestamp: 101n,
+      }).hold?.why,
+    ).toBe("pending");
+  });
 });
 
 describe("receiptOf and noteReceipt (current.receipt's report)", () => {
