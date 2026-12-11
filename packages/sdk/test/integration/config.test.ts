@@ -13,7 +13,7 @@ import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult } from "
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { ACTION, type ActionData, createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
 import { type Address, type Hex, lower, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import { listFolder, openHome, openPath } from "../../src/files/folders.ts";
@@ -1101,6 +1101,45 @@ describe("D2 (PM 2026-12-08): view sources are applied by an explicit call, neve
     expect(vl.principals).toHaveLength(max);
     expect(vl.added).toHaveLength(max - 2);
     expect(vl.notAdded).toEqual(many.slice(max - 2).map((a) => keyPrincipal(a)));
+  });
+
+  it("everyone (S1): sources go before the token; a source is never the token; a view is never read through it", async () => {
+    const v = await viewAt();
+    const vl = applyViewSources(efs, { principals: [E, F, EVERYONE] }, v, [G, hal.address]);
+    expect(vl.principals).toEqual([E, F, G, H, EVERYONE]);
+    expect(vl.explicit).toEqual([E, F, EVERYONE]);
+    expect(vl.added.map((a) => a.principal)).toEqual([G, H]);
+    // The size counts authors: a full set of sources still leaves the token last.
+    const max = efs.deployment.limits.maxLensPrincipals;
+    const many = Array.from(
+      { length: max },
+      (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}` as Address,
+    );
+    const full = applyViewSources(efs, [E, F, EVERYONE], v, many);
+    expect(full.principals).toHaveLength(max + 1);
+    expect(full.principals.at(-1)).toBe(EVERYONE);
+    expect(() => applyViewSources(efs, lens(E, F), v, [G, EVERYONE as never])).toThrow(
+      /never everyone/,
+    );
+    // No sources is no sources, never everyone.
+    expect(applyViewSources(efs, lens(E, F), v, []).principals).toEqual([E, F]);
+    // A view is config-like: never read through everyone, and a [] that would mean everyone is refused too.
+    for (const l of [[E, EVERYONE], [EVERYONE], []] as const)
+      await expect(loadView(efs, BAR, { lens: l as never })).rejects.toThrow(
+        /never reads through everyone/,
+      );
+  });
+
+  it("everyone (S1): lensAt keeps a base's token last; an empty base is refused, never everyone", async () => {
+    const r = await lensAt(efs, BAR, { reader: F, base: [E, EVERYONE], authorities: auth(E) });
+    expect(r.status).toBe("PRESENT");
+    const ps = r.status === "PRESENT" ? r.lens.principals : [];
+    expect(ps[0]).toBe(F);
+    expect(ps.at(-1)).toBe(EVERYONE);
+    expect(ps.indexOf(E)).toBe(ps.length - 2);
+    await expect(lensAt(efs, BAR, { reader: F, base: [], authorities: auth(E) })).rejects.toThrow(
+      /an empty base/,
+    );
   });
 
   it("a ViewLens is refused by loadView, loadConfig and lensAt: a source's own view is never read", async () => {

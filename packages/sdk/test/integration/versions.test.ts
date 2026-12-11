@@ -118,6 +118,8 @@ const present = (who: typeof C, creator = false) => ({
   revisionPublisher: p(who),
   creator,
 });
+/** A public-tier row: from everyone, not a Lens author or the creator (S1, fromEveryone). */
+const pub = (who: typeof C) => ({ ...present(who), fromEveryone: true });
 
 beforeAll(async () => {
   const wc = await writerOf(C);
@@ -148,7 +150,7 @@ describe("fileVersions (fixture)", () => {
     expect(v.creator).toBeUndefined(); // in the Lens
     expect(v.public).toEqual({
       status: "PRESENT",
-      rows: [present(B), present(A)], // D (a lone no), E (released) and F (hidden) are no versions
+      rows: [pub(B), pub(A)], // D (a lone no), E (released) and F (hidden) are no versions
       total: 2,
       live: 3,
       count: 6,
@@ -165,10 +167,10 @@ describe("fileVersions (fixture)", () => {
     );
     if (v.status !== "PRESENT" || v.public.status !== "PRESENT") throw new Error(v.status);
     expect(v.public.rows).toEqual([
-      { author: p(F), state: "MASKED", creator: false },
-      { author: p(E), state: "RELEASED", creator: false },
-      present(B),
-      present(A),
+      { fromEveryone: true, author: p(F), state: "MASKED", creator: false },
+      { fromEveryone: true, author: p(E), state: "RELEASED", creator: false },
+      pub(B),
+      pub(A),
     ]);
     expect(v.public.total).toBe(2);
   });
@@ -179,7 +181,7 @@ describe("fileVersions (fixture)", () => {
     expect(v.decision).toEqual({ kind: "version", author: p(A), revision: rev(A), lensIndex: 0 });
     expect(v.lens).toEqual([{ ...present(A), lensIndex: 0 }]);
     expect(v.creator).toEqual(present(C, true));
-    expect(v.public.rows).toEqual([present(B)]);
+    expect(v.public.rows).toEqual([pub(B)]);
     expect(v.public.total).toBe(1); // 3 standing, less A (the Lens) and C (shown apart)
   });
 
@@ -188,7 +190,7 @@ describe("fileVersions (fixture)", () => {
     if (v.status !== "PRESENT" || v.public.status !== "PRESENT") throw new Error(v.status);
     expect(v.decision).toEqual({ kind: "hidden", author: p(D), lensIndex: 0 });
     expect(v.lens).toEqual([{ ...present(C, true), lensIndex: 1 }]);
-    expect(v.public.rows).toEqual([present(B), present(A)]);
+    expect(v.public.rows).toEqual([pub(B), pub(A)]);
     // a Lens author who took their version back falls through: E, then C decides
     const e = await fileVersions(efs, { kind: "file", subject: file }, { lens: lensOf(E, C) });
     expect(e.status === "PRESENT" && e.decision).toEqual({
@@ -236,7 +238,7 @@ describe("fileVersions (fixture)", () => {
     );
     if (first.status !== "PRESENT" || first.public.status !== "PRESENT")
       throw new Error(first.status);
-    expect(first.public.rows).toEqual([present(B)]); // entries 5..2
+    expect(first.public.rows).toEqual([pub(B)]); // entries 5..2
     const cursor = first.public.next as FileVersionsCursor;
     expect(cursor).toBeDefined();
     await saveVersion(G, "G's version\n"); // entry 6: live 4, count 7
@@ -248,13 +250,13 @@ describe("fileVersions (fixture)", () => {
     if (later.status !== "PRESENT" || later.public.status !== "PRESENT")
       throw new Error(later.status);
     expect(later.public).toMatchObject({ changed: true, live: 4, count: 7, total: 3 });
-    expect(later.public.rows).toEqual([present(A)]); // the page carries on from entry 1; G is newer than the cursor
+    expect(later.public.rows).toEqual([pub(A)]); // the page carries on from entry 1; G is newer than the cursor
     expect(later.public.next).toBeUndefined(); // the list's start
     // a fresh read sees G first
     const fresh = await fileVersions(efs, { kind: "file", subject: file }, { lens: lensOf(C) });
     expect(
       fresh.status === "PRESENT" && fresh.public.status === "PRESENT" && fresh.public.rows,
-    ).toEqual([present(G), present(B), present(A)]);
+    ).toEqual([pub(G), pub(B), pub(A)]);
   });
 
   it("the early stop trusts a cursor's count only while the list is unmoved", async () => {
