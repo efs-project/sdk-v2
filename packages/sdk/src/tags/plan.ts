@@ -15,13 +15,8 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
-import {
-  atomicApprovals,
-  batchGasOf,
-  type PlannedAction,
-  priceAsNew,
-  splitPublications,
-} from "../actions/split.js";
+import { atomicApprovals, batchGasOf, type PlannedAction, priceAsNew } from "../actions/split.js";
+import { type PartStage, partStage } from "../actions/stage.js";
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -54,6 +49,7 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
+import { TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
   checkWord,
   denyAction,
@@ -70,6 +66,20 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
+import {
+  carryDecisions,
+  isWalkMark,
+  NO_WALK,
+  splitWalkFirst,
+  type Walk,
+  type WalkReview,
+  type WalkState,
+  walkAt,
+  walkMarkEffect,
+  walkRegisterEffect,
+  walkReview,
+  wordsByChild,
+} from "./walk.js";
 
 /** Where a statement is made: a topic by its words (registered as needed), or a home (an address; no record). */
 export type TagPlace = readonly string[] | { kind: "home"; address: Address };
@@ -95,6 +105,12 @@ export interface TagPlanOpts extends CallOpts, GasOpts {
   maxParts?: number;
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;
+  /**
+   * The walk on save (folder-marks.md §7.2; default true): a yes at a shared path also marks every level of the
+   * path's chain the author does not show yet, in the same save. false: no level is read or marked (a bulk seeder
+   * that marks its folders itself); the review says `walk: "OFF"`. planNewFolder walks the levels above the folder.
+   */
+  walk?: boolean;
 }
 
 export interface TagRefusal {
@@ -121,7 +137,7 @@ export interface TagStatementReview {
   first: boolean;
 }
 
-export interface TagReview {
+export interface TagReview extends WalkReview {
   kind: "efs.tagReview";
   author: PrincipalId;
   /** The place: a topic (its words and id) or a home (its address and id). */
@@ -134,6 +150,8 @@ export interface TagReview {
   records: number;
   statements: readonly TagStatementReview[];
   parts: number;
+  /** What each part does, for its progress line (partStage): the walk's own parts first ("folders"). */
+  stages: readonly (PartStage | null)[];
   prompts: { sequential: number; atomicBatch: number };
   gas: { perPart: readonly number[]; schedule: string };
 }
@@ -339,6 +357,13 @@ async function plan(
   if (new Set(things.map((x) => x.thing)).size !== things.length)
     throw misuse("the same target is listed twice");
   const positions = things.map((x) => lower(positionKey(PURPOSES.tag, placeId, x.thing)));
+  // A yes at a shared path is data in it (a tag counts: TAGS_ARE_DATA_INSIDE), so the save walks the path's chain.
+  const walkState: WalkState =
+    mode !== "tag" || place.kind !== "topic" || !TAGS_ARE_DATA_INSIDE
+      ? "NONE"
+      : o.walk === false
+        ? "OFF"
+        : "WALKED";
 
   const guard = guardingOf(efs, writer);
   if (!guard.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: guard.reason };
@@ -360,6 +385,7 @@ async function plan(
     statements: bigint[];
     mineBelow: bigint[];
     sharedBelow: bigint[];
+    walk: Walk;
   };
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
@@ -514,9 +540,17 @@ async function plan(
         if (!c.ok || chainStatus(c.value[0].status) !== "PRESENT") return 0n;
         return fn === "placeCount" ? BigInt(c.value[3]) : BigInt(c.value[2]);
       };
+      // The walk (§7.2): the author's raw heads at every level of the place's chain, the root's included.
+      let walk = NO_WALK;
+      if (walkState === "WALKED") {
+        const w = await walkAt(efs, s, basis, me, t, [words], { guard: guard.on, ctx });
+        if (!w.ok) return w;
+        walk = w.value;
+      }
       return {
         ok: true,
         value: {
+          walk,
           present,
           created,
           heads,
@@ -653,20 +687,28 @@ async function plan(
   }
   if (refused.length) return { kind: "efs.tagPlan", status: "REFUSED", refused, basis };
 
-  // ---- parts
+  // ---- parts: registration, then the walk's marks top down, then the statements (§7.7); the marks first in their own
+  // parts when the save does not fit one publication (§7.2 step 6). The levels the walk relied on ride on the first
+  // statement.
+  const walk = seen.walk;
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const all = [...registration, ...statements];
-  const split = splitPublications(all, {
-    model: gas.model,
-    limits: d.limits,
-    txGasCap: gas.txGasCap,
-    headroom: gas.headroom,
-    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-    typeNames: gas.typeNames,
-    firstWrite: true,
-  });
+  const data = carryDecisions(statements, 0, walk);
+  const walking = walk.actions.length > 0;
+  const split = splitWalkFirst(
+    walking ? [...registration, ...walk.actions] : [],
+    walking ? data : [...registration, ...data],
+    {
+      model: gas.model,
+      limits: d.limits,
+      txGasCap: gas.txGasCap,
+      headroom: gas.headroom,
+      ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+      typeNames: gas.typeNames,
+      firstWrite: true,
+    },
+  );
   if (!split.ok) return { kind: "efs.tagPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -685,43 +727,39 @@ async function plan(
   const regSet = new Set(registration);
   const code = mode === "tag" ? "tags.tag" : mode === "deny" ? "tags.deny" : "tags.untag";
   const total = split.parts.length;
+  const childWords = wordsByChild(walk);
   const parts = split.parts.map((part, k): SequencePartInput => {
-    const stmts = part.actions.filter((a) => !regSet.has(a));
-    const effects: EffectView[] = stmts.length
-      ? stmts.map((a) => ({
-          code,
-          args: {
-            topic: placeId,
-            thing: a.action.role,
-            ...(n !== null ? { number: String(n) } : {}),
-            part: String(k + 1),
-            parts: String(total),
-            stage: "finish",
-          },
-          text: `${mode === "untag" ? "Untag" : mode === "deny" ? "Not this" : "Tag"} in ${place.kind === "topic" ? `/${words.join("/")}` : place.address}`,
-        }))
-      : [
-          {
-            code: "tags.register",
-            args: { topic: placeId, part: String(k + 1), parts: String(total), stage: "register" },
-            text: `Register /${words.join("/")}`,
-          },
-        ];
-    // Units: the registration this part carries is one run, and each statement is one. A re-split never cuts a
-    // statement from the registration before it, and keeps the order.
-    const units: PartUnit[] = [];
-    const regCount = part.actions.filter((a) => regSet.has(a)).length;
-    if (regCount)
-      units.push({
-        actions: regCount,
-        effect: {
+    const marks = part.actions.filter(isWalkMark);
+    const stmts = part.actions.filter((a) => !regSet.has(a) && !isWalkMark(a));
+    const markEffects = marks.map((a) => walkMarkEffect(a, childWords, k + 1, total));
+    const stmtEffects: EffectView[] = stmts.map((a) => ({
+      code,
+      args: {
+        topic: placeId,
+        thing: a.action.role,
+        ...(n !== null ? { number: String(n) } : {}),
+        part: String(k + 1),
+        parts: String(total),
+        stage: "finish",
+      },
+      text: `${mode === "untag" ? "Untag" : mode === "deny" ? "Not this" : "Tag"} in ${place.kind === "topic" ? `/${words.join("/")}` : place.address}`,
+    }));
+    // A registration-only part: the walk's own (stage "folders") when the save walks, else the tag's.
+    const regEffect: EffectView = walking
+      ? walkRegisterEffect(placeId, words, k + 1, total)
+      : {
           code: "tags.register",
           args: { topic: placeId, part: String(k + 1), parts: String(total), stage: "register" },
           text: `Register /${words.join("/")}`,
-        },
-      });
-    for (let j = 0; j < stmts.length; j++)
-      units.push({ actions: 1, effect: effects[j] as EffectView });
+        };
+    const effects: EffectView[] =
+      markEffects.length + stmtEffects.length ? [...markEffects, ...stmtEffects] : [regEffect];
+    // Units: the registration this part carries is one run, and each mark and each statement is one. A re-split never
+    // cuts a statement from the registration before it, and keeps the order.
+    const units: PartUnit[] = [];
+    const regCount = part.actions.filter((a) => regSet.has(a)).length;
+    if (regCount) units.push({ actions: regCount, effect: regEffect });
+    for (const e of [...markEffects, ...stmtEffects]) units.push({ actions: 1, effect: e });
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
@@ -744,7 +782,9 @@ async function plan(
     newTopics,
     records: registration.length,
     statements: reviews,
+    ...walkReview(walkState, walk),
     parts: total,
+    stages: parts.map(partStage),
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };

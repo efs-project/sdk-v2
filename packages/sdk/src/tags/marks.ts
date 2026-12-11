@@ -61,6 +61,7 @@ import {
   wordPageAction,
   wordPageId,
 } from "./topics.js";
+import { NO_WALK, planWalk, type Walk, type WalkLevel, type WalkState } from "./walk.js";
 
 const word32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const mark = (
@@ -129,6 +130,11 @@ export interface FolderReview {
    * then rides the save's read-set guard, and a change refuses the publication.
    */
   unguarded: readonly { words: readonly string[]; id: TopicId }[];
+  /**
+   * The walk above the folder (newFolder, walk.ts): WALKED, or OFF with `walk: false`; NONE for the other acts and for
+   * a top-level folder (no level above it).
+   */
+  walk: WalkState;
   /**
    * unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). A
    * RELEASE also says `cascade: "not run"`: the walk's marks of the levels above, now perhaps empty, stay.
@@ -247,6 +253,8 @@ async function plan(
   const X = levels.length - 1;
   // The levels whose heads this plan reads: the folder's own, and for a new folder every level above.
   const read = act === "newFolder" ? levels.map((_, k) => k) : [X];
+  const walkState: WalkState =
+    act !== "newFolder" || X === 0 ? "NONE" : o.walk === false ? "OFF" : "WALKED";
   const positions = levels.map((l) => lower(positionKey(SUBFOLDER, l.parent, l.child)));
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
 
@@ -428,24 +436,42 @@ async function plan(
   const statements: { k: number; action: ActionData; after: number | null }[] = [];
   // Levels the plan decides on without writing: each is guarded (a read term), or named in `unguarded`.
   const relied: number[] = [];
+  let walk: Walk = NO_WALK;
   const h = seen.heads.get(X) as Head;
   const st = headState(h.state);
   let dataInside: boolean | null | undefined;
   if (act === "newFolder") {
     // The walk above the folder (§7.2), top down: never set, released, or a yes that is not a mark of this child → a
     // mark of 0; a mark → nothing; the author's own "not this" → nothing, reported. Both are relied on.
-    for (let k = 0; k < X; k++) {
-      const a = seen.heads.get(k) as Head;
-      if (headState(a.state) === "MASKED") {
-        hiddenAbove.push({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId });
-        relied.push(k);
-      } else if (marks(k)) relied.push(k);
-      else
-        statements.push({
-          k,
-          action: markAction(levels[k]?.parent as Hex, levels[k]?.child as Hex, a.revision, 0),
-          after: 0,
-        });
+    // The walk is walk.ts's (planWalk), over the heads read above at the plan's block; it guards what it relied on.
+    if (walkState === "WALKED") {
+      const above: WalkLevel[] = levels.slice(0, X).map((l, k) => ({
+        parent: l.parent as Hex,
+        child: l.child,
+        words: l.words,
+        position: positions[k] as Hex,
+      }));
+      const headOf = (k: number) => seen.heads.get(k) as Head;
+      const snaps = guard.on
+        ? new Map(
+            above.map((l, k) => {
+              const snap = seen.snapshots.get(k);
+              if (!snap)
+                throw new EfsFault(
+                  "INVARIANT",
+                  "a head this plan relies on was not read for its guard",
+                );
+              return [l.position, { ...snap, head: headOf(k) }] as const;
+            }),
+          )
+        : null;
+      walk = planWalk(
+        me,
+        above,
+        above.map((_, k) => headOf(k)),
+        snaps,
+      );
+      hiddenAbove.push(...walk.hiddenAbove);
     }
     // The folder's own mark with bit 0 set; a yes's other bits are carried over (§3), a yes that is not a mark too.
     const strength = st === "BOUND" ? h.strength | PINNED_BIT : PINNED_BIT;
@@ -495,7 +521,7 @@ async function plan(
       after: null,
     });
   }
-  if (statements.length === 0) return refused("UNCHANGED");
+  if (statements.length + walk.actions.length === 0) return refused("UNCHANGED");
 
   // ---- registration (a new folder, or a "not this" of a path not yet registered): pages, then path records
   const registration: PlannedAction[] = [];
@@ -546,14 +572,23 @@ async function plan(
         return guardHead(me, positions[k] as Hex, snap, readTerm(seen.heads.get(k) as Head));
       })
     : [];
-  const planned: PlannedAction[] = plannedStatements.map((p, i) =>
-    i === plannedStatements.length - 1 && reliedGuard.length
-      ? { ...p, guard: [...(p.guard ?? []), ...reliedGuard] }
+  // The walk's marks first, top down; the levels it relied on join the folder's on the last statement.
+  const all: PlannedAction[] = [...walk.actions, ...plannedStatements];
+  const lastGuard = [...walk.decisions, ...reliedGuard];
+  const planned: PlannedAction[] = all.map((p, i) =>
+    i === all.length - 1 && lastGuard.length
+      ? { ...p, guard: [...(p.guard ?? []), ...lastGuard] }
       : p,
   );
   const unguarded = guard.on
     ? []
-    : relied.map((k) => ({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId }));
+    : [
+        ...walk.unguarded,
+        ...relied.map((k) => ({
+          words: levels[k]?.words as string[],
+          id: levels[k]?.child as TopicId,
+        })),
+      ];
 
   // ---- parts: registration first, then the marks top down (the folder's own last)
   const g = await checkedGasSetup(efs, o);
@@ -654,15 +689,19 @@ async function plan(
     parent: { words: parentWords, id: folder.parent },
     newTopics,
     records: registration.length,
-    marks: statements.map((x) => ({
-      parent: { words: words.slice(0, x.k), id: levels[x.k]?.parent as Hex },
-      child: { words: levels[x.k]?.words as string[], id: levels[x.k]?.child as TopicId },
-      before: before(x.k),
-      after: x.after,
-      first: markRow(x.action.kind, seen.heads.get(x.k) as Head).first,
-    })),
+    marks: [
+      ...walk.marks,
+      ...statements.map((x) => ({
+        parent: { words: words.slice(0, x.k), id: levels[x.k]?.parent as Hex },
+        child: { words: levels[x.k]?.words as string[], id: levels[x.k]?.child as TopicId },
+        before: before(x.k),
+        after: x.after,
+        first: markRow(x.action.kind, seen.heads.get(x.k) as Head).first,
+      })),
+    ],
     hiddenAbove,
     unguarded,
+    walk: walkState,
     ...(dataInside !== undefined ? { dataInside } : {}),
     ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
     ...(outcome ? { outcome } : {}),

@@ -20,13 +20,8 @@ import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
-import {
-  atomicApprovals,
-  type BindRow,
-  batchGasOf,
-  type PlannedAction,
-  splitPublications,
-} from "../actions/split.js";
+import { atomicApprovals, type BindRow, batchGasOf, type PlannedAction } from "../actions/split.js";
+import { type PartStage, partStage } from "../actions/stage.js";
 import type { EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -56,6 +51,19 @@ import {
   wordPageAction,
   wordPageId,
 } from "../tags/topics.js";
+import {
+  carryDecisions,
+  NO_WALK,
+  splitWalkFirst,
+  type Walk,
+  type WalkReview,
+  type WalkState,
+  walkAt,
+  walkMarkEffect,
+  walkRegisterEffect,
+  walkReview,
+  wordsByChild,
+} from "../tags/walk.js";
 import { type Ctx, decodeHead, type FileRef, headCall } from "./bytes.js";
 import {
   checkParent,
@@ -200,6 +208,13 @@ export interface FolderPlanOpts extends CallOpts, GasOpts {
   maxParts?: number;
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;
+  /**
+   * The walk on save (contracts folder-marks.md §7.2; default true): a planner that puts your entry in a shared path
+   * also marks, in the same save, every level of the path's chain you do not show yet (the root's level included), so
+   * the folder shows for you. false: no level is read or marked (a bulk seeder that marks its folders itself); the
+   * review says `walk: "OFF"`. A folder or a home parent has no marks: `walk: "NONE"`.
+   */
+  walk?: boolean;
 }
 
 /** What every folder review carries (prompts, gas and records as in EditReview). */
@@ -218,6 +233,11 @@ export interface FolderReviewBase {
   gas: { perPart: readonly number[]; schedule: string };
   /** Records published (chunks, spans, descriptor, revision, folder, names). */
   records: number;
+  /**
+   * What each part does, for its progress line (partStage): "folders" for the walk's own parts (they come first),
+   * "content" for a file's content, "finish" for the part that places the entry.
+   */
+  stages: readonly (PartStage | null)[];
 }
 
 // ---- reading at one basis
@@ -639,6 +659,8 @@ const parentExists = (p: Place, folders: ReadonlyMap<Hex, boolean>): boolean =>
 const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
   const done = new Set<Hex>();
   const topics: Hex[] = [];
+  /** Every registration action taken, so a walk can carry them ahead of its marks (§7.7). */
+  const made = new Set<PlannedAction>();
   const take = (p: Place): PlannedAction[] => {
     if (p.parent.kind !== "path") return [];
     const { t, pages, ids } = pathTopics(efs, p.parent);
@@ -669,9 +691,10 @@ const registrations = (efs: Efs, records: ReadonlyMap<Hex, RecordInfo>) => {
         shape: "topic/1",
       });
     });
+    for (const a of out) made.add(a);
     return out;
   };
-  return { take, topics };
+  return { take, topics, made };
 };
 const nameRecord = (types: Types, p: Place): Hex => lower(recordFromHash(types.name, p.role));
 const TARGET_RECORD = FILES.targetKind.RECORD;
@@ -745,42 +768,121 @@ interface Unit {
   finishes: boolean;
 }
 
+/** The walk on save a plan carries (walkPlaces), and the registration actions its marks need first. */
+interface Walked {
+  state: WalkState;
+  walk: Walk;
+  /** The plan's registration actions (registrations().made): with marks, they move ahead of them, in their unit. */
+  registration: ReadonlySet<PlannedAction>;
+}
+
+/**
+ * The walk on save (tags/walk.ts) for the places a plan puts your entries in: the chain of each shared-path parent,
+ * the root's level included, read raw at the basis. NONE when no place is in a shared path (a folder or a home has no
+ * marks), OFF with `walk: false`.
+ */
+async function walkPlaces(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  me: PrincipalId,
+  places: readonly Place[],
+  o: FolderPlanOpts,
+  guard: boolean,
+): Promise<Step<{ state: WalkState; walk: Walk }>> {
+  const paths = places.flatMap((p) => (p.parent.kind === "path" ? [p.parent.words] : []));
+  if (paths.length === 0) return { ok: true, value: { state: "NONE", walk: NO_WALK } };
+  if (o.walk === false) return { ok: true, value: { state: "OFF", walk: NO_WALK } };
+  const w = await walkAt(ctx.efs, s, basis, me, topicTypesOf(ctx.efs.deployment), paths, {
+    guard,
+    ctx,
+  });
+  if (!w.ok) return w;
+  return { ok: true, value: { state: "WALKED", walk: w.value } };
+}
+
 async function toParts<R extends FolderReviewBase>(
   efs: Efs,
   o: FolderPlanOpts,
   units: readonly Unit[],
-  review: (base: FolderReviewBase) => R,
+  review: (base: FolderReviewBase, walk: WalkReview) => R,
   me: PrincipalId,
   basis: Basis,
   recordsCount: number,
   guarded: ReadonlyMap<Hex, GuardedHead> | null = null,
+  walked: Walked | null = null,
 ): Promise<FolderPlanResult<R>> {
   const d = efs.deployment;
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
+  const walk = walked?.walk ?? NO_WALK;
+  // The walk's units (§7.2 step 5, §7.7): the path's registration, moved out of the entries' units, then each mark,
+  // top level down, all ahead of the data. Without marks the registration stays where the entry put it.
+  const walkUnits: Unit[] = [];
+  if (walk.actions.length > 0) {
+    const reg = walked?.registration ?? new Set<PlannedAction>();
+    const regActions = units.flatMap((u) => u.actions.filter((a) => reg.has(a)));
+    units = units.map((u) => ({ ...u, actions: u.actions.filter((a) => !reg.has(a)) }));
+    const words = wordsByChild(walk);
+    const deepest = walk.levels[walk.levels.length - 1];
+    if (regActions.length)
+      walkUnits.push({
+        effect: (_stage, part, parts) =>
+          walkRegisterEffect(deepest?.child ?? ZERO_WORD, deepest?.words ?? [], part, parts),
+        actions: regActions,
+        finishes: false,
+      });
+    for (const a of walk.actions)
+      walkUnits.push({
+        effect: (_stage, part, parts) => walkMarkEffect(a, words, part, parts),
+        actions: [a],
+        finishes: false,
+      });
+  }
   // A guarded plan guards every head it writes: each BIND, UNBIND and RELEASE carries its head's expected snapshot,
-  // as readSeen computed it. A written head that was not read for its guard is the planner's error, never sent bare.
-  if (guarded)
-    units = units.map((u) => ({ ...u, actions: u.actions.map((a) => withGuard(a, me, guarded)) }));
+  // as readSeen (and the walk) computed it. A written head that was not read for its guard is the planner's error
+  // (INVARIANT), never sent bare.
+  if (guarded) {
+    const heads = new Map<Hex, GuardedHead>(guarded);
+    for (const [k, v] of walk.guarded) heads.set(k, v as unknown as GuardedHead);
+    const guard = (u: Unit): Unit => ({
+      ...u,
+      actions: u.actions.map((a) => withGuard(a, me, heads)),
+    });
+    units = units.map(guard);
+    walkUnits.splice(0, walkUnits.length, ...walkUnits.map(guard));
+  }
+  // The levels the walk relied on without a statement ride on the first entry bind: the data lands only while they
+  // still show it.
+  if (walk.decisions.length > 0) {
+    const at = units.findIndex((u) => u.actions.some(isEntryBind));
+    const u = units[at];
+    if (!u) throw new EfsFault("INVARIANT", "a walk's decision heads with no entry to ride on");
+    const k = u.actions.findIndex(isEntryBind);
+    units = units.map((x, i) =>
+      i === at ? { ...x, actions: carryDecisions(x.actions, k, walk) } : x,
+    );
+  }
   // Tag each action with its unit so the parts' effects can say what each part carries.
+  const all = [...walkUnits, ...units];
   const owner = new Map<PlannedAction, number>();
-  const all: PlannedAction[] = [];
-  units.forEach((u, i) => {
-    for (const a of u.actions) {
-      owner.set(a, i);
-      all.push(a);
-    }
+  all.forEach((u, i) => {
+    for (const a of u.actions) owner.set(a, i);
   });
-  const split = splitPublications(all, {
-    model: gas.model,
-    limits: d.limits,
-    txGasCap: gas.txGasCap,
-    headroom: gas.headroom,
-    ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
-    typeNames: gas.typeNames,
-    firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
-  });
+  const split = splitWalkFirst(
+    walkUnits.flatMap((u) => u.actions),
+    units.flatMap((u) => u.actions),
+    {
+      model: gas.model,
+      limits: d.limits,
+      txGasCap: gas.txGasCap,
+      headroom: gas.headroom,
+      ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
+      typeNames: gas.typeNames,
+      firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
+    },
+  );
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
@@ -801,12 +903,12 @@ async function toParts<R extends FolderReviewBase>(
     const touched = new Map<number, boolean>();
     for (const a of part.actions) {
       const u = owner.get(a) as number;
-      const unit = units[u] as Unit;
+      const unit = all[u] as Unit;
       const last = unit.actions[unit.actions.length - 1];
       touched.set(u, (touched.get(u) ?? false) || (unit.finishes && a === last));
     }
     const effectOf = (u: number) =>
-      (units[u] as Unit).effect(touched.get(u) ? "finish" : "content", i + 1, n);
+      (all[u] as Unit).effect(touched.get(u) ? "finish" : "content", i + 1, n);
     // Each entry's actions in this part are one run: a re-split cuts only between entries (never inside a move).
     const runs: PartUnit[] = [];
     let at = -1;
@@ -818,10 +920,13 @@ async function toParts<R extends FolderReviewBase>(
       at = u;
     }
     const heads = partGuardOf(part.actions);
+    // The walk's registration says itself only in a part that carries nothing else.
+    const effects = [...touched].map(([u]) => effectOf(u));
+    const said = effects.filter((e) => e.code !== "folders.register");
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
-      effects: [...touched].map(([u]) => effectOf(u)),
+      effects: said.length ? said : effects,
       units: runs,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
@@ -832,16 +937,24 @@ async function toParts<R extends FolderReviewBase>(
     kind: "efs.folderPlan",
     status: "PLANNED",
     parts,
-    review: review({
-      author: me,
-      parts: n,
-      prompts: { sequential: n, atomicBatch: atomicApprovals(d, parts, gas) },
-      gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
-      records: recordsCount,
-    }),
+    review: review(
+      {
+        author: me,
+        parts: n,
+        stages: parts.map(partStage),
+        prompts: { sequential: n, atomicBatch: atomicApprovals(d, parts, gas) },
+        gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
+        records: recordsCount,
+      },
+      walkReview(walked?.state ?? "NONE", walk),
+    ),
     basis,
   };
 }
+
+/** A BIND of a named entry (the action that places the data). */
+const isEntryBind = (a: PlannedAction): boolean =>
+  a.action.kind === ACTION.BIND && lower(a.action.purpose) === lower(PURPOSES.folder);
 
 /** Pin, read and plan on one endpoint, at one basis. */
 async function atOneBasis<R>(
@@ -894,7 +1007,7 @@ export interface CreateFileInput {
   salt?: Hex;
 }
 
-export interface CreateFileReview extends FolderReviewBase, LensView {
+export interface CreateFileReview extends FolderReviewBase, LensView, WalkReview {
   kind: "efs.createFileReview";
   folder: ParentRef;
   name: string;
@@ -1046,6 +1159,8 @@ export async function planCreateFile(
     ];
     const published =
       built.records.length + finish.filter((a) => a.action.kind === ACTION.PUBLISH).length;
+    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -1053,9 +1168,10 @@ export async function planCreateFile(
           efs,
           o,
           units,
-          (base) => ({
+          (base, walk) => ({
             kind: "efs.createFileReview",
             ...base,
+            ...walk,
             folder: entryOf(place).folder,
             name: place.name,
             file: { kind: "file", subject: file },
@@ -1073,6 +1189,7 @@ export async function planCreateFile(
           basis,
           published,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: reg.made },
         ),
     };
   });
@@ -1088,7 +1205,7 @@ export interface CreateFolderInput {
   /** The folder record's salt (default: 32 random bytes, never zero); its id is recordId(files-directory/1, (writer, salt)). */
   salt?: Hex;
 }
-export interface CreateFolderReview extends FolderReviewBase, LensView {
+export interface CreateFolderReview extends FolderReviewBase, LensView, WalkReview {
   kind: "efs.createFolderReview";
   /** The parent. */
   folder: ParentRef;
@@ -1139,7 +1256,8 @@ export async function planCreateFolder(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
-    const reg = registrations(efs, seen.records).take(place);
+    const regs = registrations(efs, seen.records);
+    const reg = regs.take(place);
     const actions: PlannedAction[] = [
       ...reg,
       publish(types.directory, dirBody, "files-directory/1", 1),
@@ -1172,6 +1290,8 @@ export async function planCreateFolder(
         finishes: true,
       },
     ];
+    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -1179,9 +1299,10 @@ export async function planCreateFolder(
           efs,
           o,
           units,
-          (base) => ({
+          (base, walk) => ({
             kind: "efs.createFolderReview",
             ...base,
+            ...walk,
             folder: entryOf(place).folder,
             name: place.name,
             created: { kind: "folder", directory, owner: me },
@@ -1191,6 +1312,7 @@ export async function planCreateFolder(
           basis,
           (nameExists ? 1 : 2) + reg.length,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: regs.made },
         ),
     };
   });
@@ -1314,7 +1436,8 @@ export interface MoveReviewItem extends LensView {
   /** What this Lens shows at the old place afterwards: the next author's entry there, or nothing (null). */
   shownAfter: { author: PrincipalId } | null;
 }
-export interface MoveReview extends FolderReviewBase {
+/** A move's review: the walk is the destinations' (the source side's cascade is not this review's). */
+export interface MoveReview extends FolderReviewBase, WalkReview {
   kind: "efs.moveReview";
   moves: readonly MoveReviewItem[];
 }
@@ -1468,6 +1591,17 @@ export async function planMoveEntries(
     // a would leave both reachable only by link): refuseCycles follows each destination through the others.
     refuseCycles(folderMoves);
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // The walk for each destination (the data placed); the sources are the cascade's.
+    const w = await walkPlaces(
+      ctx,
+      s,
+      basis,
+      me,
+      moves.map((m) => m.to),
+      o,
+      guard.on,
+    );
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -1475,11 +1609,12 @@ export async function planMoveEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.moveReview", ...base, moves: items }),
+          (base, walk) => ({ kind: "efs.moveReview", ...base, ...walk, moves: items }),
           me,
           basis,
           records,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: reg.made },
         ),
     };
   });
@@ -1921,7 +2056,7 @@ export interface OtherEntryInput {
   salt?: Hex;
   lens?: LensInput;
 }
-export interface OtherEntryReview extends FolderReviewBase {
+export interface OtherEntryReview extends FolderReviewBase, WalkReview {
   kind: "efs.otherEntryReview";
   entry: EntryRef;
   /** The new subject: created, and never given a file version (no HEAD), so a listing shows it as kind "other". */
@@ -1973,7 +2108,8 @@ export async function planOtherEntry(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, false);
-    const reg = registrations(efs, seen.records).take(p);
+    const regs = registrations(efs, seen.records);
+    const reg = regs.take(p);
     const actions: PlannedAction[] = [
       ...reg,
       plain({ kind: ACTION.CREATE, saltOrStrength: salt }, { group: 1 }),
@@ -2006,6 +2142,8 @@ export async function planOtherEntry(
         finishes: true,
       },
     ];
+    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2013,11 +2151,18 @@ export async function planOtherEntry(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.otherEntryReview", ...base, entry: entryOf(p), subject }),
+          (base, walk) => ({
+            kind: "efs.otherEntryReview",
+            ...base,
+            ...walk,
+            entry: entryOf(p),
+            subject,
+          }),
           me,
           basis,
           (needName ? 1 : 0) + reg.length,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: regs.made },
         ),
     };
   });
@@ -2033,7 +2178,7 @@ export interface FolderEntryInput {
   target: FolderRef;
   lens?: LensInput;
 }
-export interface FolderEntryReview extends FolderReviewBase, LensView {
+export interface FolderEntryReview extends FolderReviewBase, LensView, WalkReview {
   kind: "efs.folderEntryReview";
   entry: EntryRef;
   target: FolderRef;
@@ -2096,7 +2241,8 @@ export async function planFolderEntry(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
-    const reg = registrations(efs, seen.records).take(p);
+    const regs = registrations(efs, seen.records);
+    const reg = regs.take(p);
     const actions: PlannedAction[] = [
       ...reg,
       ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, 1)] : []),
@@ -2124,6 +2270,8 @@ export async function planFolderEntry(
         finishes: true,
       },
     ];
+    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2131,9 +2279,10 @@ export async function planFolderEntry(
           efs,
           o,
           units,
-          (base) => ({
+          (base, walk) => ({
             kind: "efs.folderEntryReview",
             ...base,
+            ...walk,
             entry: entryOf(p),
             target: { kind: "folder", directory: target },
             ...viewAfterBind(principals, st, me),
@@ -2142,6 +2291,7 @@ export async function planFolderEntry(
           basis,
           (needName ? 1 : 0) + reg.length,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: regs.made },
         ),
     };
   });
@@ -2430,7 +2580,7 @@ export interface RestoreReviewItem extends LensView {
    */
   alsoPlaced: number | null;
 }
-export interface RestoreReview extends FolderReviewBase {
+export interface RestoreReview extends FolderReviewBase, WalkReview {
   kind: "efs.restoreReview";
   entries: readonly RestoreReviewItem[];
 }
@@ -2588,6 +2738,17 @@ export async function planRestoreEntries(
     items.forEach((x, i) => {
       x.alsoPlaced = counted.value[i] ?? null;
     });
+    // A restored entry is data in its place again: the walk for each restored place.
+    const w = await walkPlaces(
+      ctx,
+      s,
+      basis,
+      me,
+      places, // every place is restored: a refusal returned above
+      o,
+      guard.on,
+    );
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2595,11 +2756,12 @@ export async function planRestoreEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.restoreReview", ...base, entries: items }),
+          (base, walk) => ({ kind: "efs.restoreReview", ...base, ...walk, entries: items }),
           me,
           basis,
           0,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: new Set() },
         ),
     };
   });
@@ -2625,7 +2787,7 @@ export interface LinkReviewItem extends LensView {
    */
   alsoPlaced: number | null;
 }
-export interface LinkReview extends FolderReviewBase {
+export interface LinkReview extends FolderReviewBase, WalkReview {
   kind: "efs.linkReview";
   entries: readonly LinkReviewItem[];
 }
@@ -2794,6 +2956,16 @@ export async function planLinkEntries(
     items.forEach((x, i) => {
       x.alsoPlaced = counted.value[i] ?? null;
     });
+    const w = await walkPlaces(
+      ctx,
+      s,
+      basis,
+      me,
+      links.map((l) => l.place),
+      o,
+      guard.on,
+    );
+    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2801,11 +2973,12 @@ export async function planLinkEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.linkReview", ...base, entries: items }),
+          (base, walk) => ({ kind: "efs.linkReview", ...base, ...walk, entries: items }),
           me,
           basis,
           records,
           guard.on ? seen.snapshots : null,
+          { ...w.value, registration: reg.made },
         ),
     };
   });
