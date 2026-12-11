@@ -2998,6 +2998,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `textRecordAction` | function | The PUBLISH of a text/1 record (a label's display string). |
 | `textRecordId` | function | A text/1 record (a label's display string). |
 | `textsAt` | function | A page of texts tagged at a place, newest first, under a Lens. |
+| `textsOf` | function | Read texts by their record ids, not filtered by any Lens: a caller can show an author's text that the reader's view would not have listed (a stranger's comment, one a Lens author said "not this" to), so a UI that reads ids from somewhere other than a Lens-filtered listing decides itself whether to show them. |
 | `topicBroader` | function | "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics narrower than it. |
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
@@ -3110,9 +3111,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagStatementReview` | interface |  |
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
 | `TextAuthorsOpts` | interface |  |
+| `TextGrammarRefusal` | interface | Why text/1 bytes are not a text: the chain's text grammar (TopicProfile.textRefusal, codes 20 to 23) refuses them. |
+| `TextOf` | type | One id as textsOf read it, at the read's block. |
 | `TextRefusal` | interface | A refusal, with the text's size and the limit. |
 | `TextRefusalCode` | type | Why a text can't be posted. |
 | `TextRow` | interface |  |
+| `TextsOfResult` | type | What textsOf read: one answer per id at one block, or UNKNOWN when nothing was decided. |
 | `TextsOpts` | interface |  |
 | `TextsPage` | type |  |
 | `TextTagInput` | interface |  |
