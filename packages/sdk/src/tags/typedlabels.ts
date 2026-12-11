@@ -85,8 +85,9 @@ const SELECTORS = /[\uFE0E\uFE0F]/g;
 /**
  * Whether a typed form says nothing its word doesn't: equal after its variation selectors U+FE0F and U+FE0E are
  * removed and NFC is taken. Most emoji keyboards send U+FE0F and the word never holds it (contracts
- * docs/design/emoji-ids.md 2.4, at the word-rule release), so keeping it would add about 553k gas to nearly every
- * emoji tag for a selector a reader can put back by rule. A form kept for another reason keeps its selectors.
+ * docs/design/emoji-ids.md 2.4, at the word-rule release), so keeping it would add about 607k gas (display-name.md
+ * row a2) to nearly every emoji tag for a selector a reader can put back by rule. A form kept for another reason keeps
+ * its selectors.
  */
 const sameText = (form: string, word: string): boolean =>
   toNfc(form.replace(SELECTORS, "")) === word;
