@@ -2904,7 +2904,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
-| `checkPropertyKey` | function | A property key, checked by the rule every planner and reader shares: a string of 1–255 bytes in the chain's text grammar (text/1), in Unicode NFC, taken as its bytes (no case fold: `Color` and `color` are two keys). |
+| `checkPropertyKey` | function | A property key's id in the form it is written (propertyKeyForm, keyform.ts: the shipped mode is free text: 1–255 bytes of the text grammar, NFC, no case fold, a `label:` key's language folded A–Z). |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
@@ -2946,9 +2946,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
 | `propertiesAt` | function | A page of a subject's properties under a Lens: every key a Lens author states a value for, once, under the author who decides it (an earlier author's "no value here" hides it), with the value read back. |
+| `PROPERTY_KEY_MODE` | const | The mode this SDK writes and reads keys in (pending the PM's ruling on the key grammar). |
 | `propertyAction` | function | A property of `subject`: (PROPERTY, subject, key) → value. |
 | `propertyAuthors` | function | Everyone who set one key on a subject (every author, not a Lens): UNSUPPORTED on every deployment of this release. |
 | `propertyKey` | function | A property's key: keccak256(abi.encode(keccak256("efs/property-key/1"), keccak256(key))). |
+| `propertyKeyForm` | function | A key's written form and id in `mode` (default: the shipped mode), or why it has none. |
 | `propertyOf` | function | One property of a subject under a Lens: the first Lens author who has spoken at (subject, key) decides; a yes is the value, a "no value here" (MASKED) is ABSENT_PROVEN with `blockedBy`. |
 | `registerPathActions` | function | Registering a path, in the order the chain needs (registerPath / registerChild): the word pages first, then the path records from two words on, parent first. |
 | `releaseAction` | function | Back to "said nothing" for any statement of yours: a RELEASE at (purpose, subject, role). |
@@ -3030,6 +3032,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PropertyAuthorsResult` | type |  |
 | `PropertyFound` | interface | A property the Lens decided: the key, who stated it, the stated word and the value it reads as. |
 | `PropertyInput` | type | What planProperty states: a value for `key` on `subject`, or with `remove` takes yours back. |
+| `PropertyKeyForm` | type |  |
+| `PropertyKeyMode` | type |  |
+| `PropertyKeyRefusal` | type | Why a key has no written form: not a string, a refused text or word (with the chain's own code), not NFC. |
 | `PropertyOpts` | interface |  |
 | `PropertyPlanResult` | type |  |
 | `PropertyResult` | type |  |
@@ -3083,6 +3088,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicStatementReview` | interface |  |
 | `TopicTypes` | interface | The Topics Type ids of a deployment (provisional until the Unicode generator gate; see the release notes). |
 | `TopicView` | type |  |
+| `UnusableLabel` | interface | "No usable label here": the Lens's winner for `lang` (the first author whose label is a yes) states a value that is not an admitted text/1 record. |
 | `ViewOpts` | interface | loadView's options: the Lens to read the view through (normally lensAt's). |
 | `WordSynonyms` | interface |  |
 

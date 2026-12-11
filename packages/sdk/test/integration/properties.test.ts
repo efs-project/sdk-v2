@@ -4,7 +4,7 @@
 // a text, a record, a file and an address value on a place, a file subject and a home; two authors under a Lens (the
 // first who has spoken decides, and a "no value here" blocks); a key nobody set; a subject or a value the chain does
 // not have; and endpoints that lie (every ABI output kept, so each fails on the state, never on decoding). A label is
-// the property label:<lang>: what planLabel writes, propertyOf reads, and a label bound to a non-text is skipped by
+// the property label:<lang>: what planLabel writes, propertyOf reads, and a winning label bound to a non-text is no usable label for
 // labelOf, never an UNKNOWN for everyone.
 // Accounts 780 and 781 of anvil's public development mnemonic sign (funded here); used by no other test file.
 import { readFileSync } from "node:fs";
@@ -267,11 +267,13 @@ describe("planProperty: set any key on any node, read back", () => {
       coverage: { state: "COMPLETE" },
     });
     if (page.status !== "PRESENT") throw new Error(page.status);
-    expect(page.rows.map((r) => [r.key, r.keyId, r.author, r.lensIndex, r.value.kind])).toEqual([
-      ["display name", propertyKey("display name"), A, 0, "text"],
-      ["readme", propertyKey("readme"), A, 0, "record"],
-      // a key the caller did not name: its hash only
-      [undefined, propertyKey("moved-to"), A, 0, "address"],
+    expect(
+      page.rows.map((r) => [r.key, r.keyId, r.raw, r.author, r.lensIndex, r.value.kind]),
+    ).toEqual([
+      ["display name", propertyKey("display name"), undefined, A, 0, "text"],
+      ["readme", propertyKey("readme"), undefined, A, 0, "record"],
+      // a key the caller did not name: reported raw, by its hash only, never dropped
+      [undefined, propertyKey("moved-to"), true, A, 0, "address"],
     ]);
     // Each row agrees with propertyOf.
     for (const r of page.rows) {
@@ -443,10 +445,14 @@ describe("under a Lens: the first author who has spoken decides", () => {
 });
 
 describe("labels are properties", () => {
-  it("planLabel writes label:<lang>; propertyOf and propertiesAt read it; a label bound to an address is skipped by labelOf", async () => {
+  it("planLabel writes label:<lang>; propertyOf and propertiesAt read it; a winning label bound to an address is no usable label", async () => {
     await send(wa, planLabel(efs, wa, { topic: PLACE, lang: "en", text: "Cars (en)" }) as never);
     expect(await readProp(PLACE, "label:en", A)).toMatchObject({
       property: { keyId: labelKey("en"), value: { kind: "text", text: "Cars (en)" } },
+    });
+    // The key a reader asks for is put in the written form first: label:EN is planLabel's label:en.
+    expect(await readProp(PLACE, "label:EN", A)).toMatchObject({
+      property: { key: "label:en", keyId: labelKey("en"), value: { text: "Cars (en)" } },
     });
     const page = await propertiesAt(efs, PLACE, { lens: lens(A), langs: ["EN"] });
     expect(page.status === "PRESENT" && page.rows.find((r) => r.lang === "en")).toMatchObject({
@@ -454,15 +460,29 @@ describe("labels are properties", () => {
       value: { text: "Cars (en)" },
     });
     // Ben binds his English label of the place to an address (the chain allows it). Before properties, the label read
-    // asked for an address as a record and failed over for everyone: now it is skipped, as any non-text label is.
+    // asked for an address as a record and failed over for everyone. Now the read stands: under a Lens with Ben first
+    // his yes is the winner (propertyOf and LensReader.resolve agree), and it is no usable label, never Amy's.
     await raw(wb, propertyAction(pathId(T, PLACE), labelKey("en"), homeId(OTHER), 0n));
     expect(await readProp(PLACE, "label:en", B)).toMatchObject({
       property: { value: { kind: "address", address: OTHER } },
     });
-    expect(await labelOf(efs, PLACE, { lens: lens(B, A), langs: ["en"] })).toMatchObject({
+    expect(await readProp(PLACE, "label:en", B, A)).toMatchObject({
+      property: { author: B, value: { kind: "address", address: OTHER } },
+    });
+    const benFirst = await labelOf(efs, PLACE, { lens: lens(B, A), langs: ["en"] });
+    expect(benFirst).toMatchObject({
+      status: "ABSENT_PROVEN",
+      unusable: {
+        lang: "en",
+        author: B,
+        reason: "NOT_TEXT",
+        value: { kind: "address", address: OTHER },
+      },
+    });
+    expect(benFirst).not.toHaveProperty("label");
+    expect(await labelOf(efs, PLACE, { lens: lens(A, B), langs: ["en"] })).toMatchObject({
       status: "PRESENT",
       label: { text: "Cars (en)", author: A },
-      skipped: 1,
     });
   });
 });

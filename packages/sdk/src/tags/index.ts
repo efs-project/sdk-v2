@@ -46,6 +46,8 @@ export type {
   FileNamesResult,
 } from "./filenames.js";
 export { fileNames } from "./filenames.js";
+export type { PropertyKeyForm, PropertyKeyMode, PropertyKeyRefusal } from "./keyform.js";
+export { PROPERTY_KEY_MODE, propertyKeyForm } from "./keyform.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
 export type {
@@ -74,7 +76,14 @@ export type {
   MissingList,
 } from "./merged.js";
 export { topicItemsMerged } from "./merged.js";
-export type { Label, LabelResult, NameOpts, SegmentName, TopicNameResult } from "./names.js";
+export type {
+  Label,
+  LabelResult,
+  NameOpts,
+  SegmentName,
+  TopicNameResult,
+  UnusableLabel,
+} from "./names.js";
 export { labelOf, topicName } from "./names.js";
 export type {
   TagInput,

@@ -54,6 +54,7 @@ import {
   neverBoundHead,
 } from "../protocol/status.js";
 import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, placesUp, VIEW_KEY } from "./config.js";
+import { writtenKey } from "./keyform.js";
 import {
   badReply,
   callOf,
@@ -77,10 +78,8 @@ import {
   blockAction,
   broaderAction,
   checkText,
-  labelKey,
   pathRecordAction,
   propertyAction,
-  propertyKey,
   releaseAction,
   sameAction,
   type TopicId,
@@ -176,15 +175,17 @@ export async function planLabel(
     const c = checkText(input.text ?? "");
     if (!c.ok) throw misuse(`not a text the chain admits (code ${c.code}: ${c.rule})`);
   }
-  // A label is the property label:<lang> (EfsTopics.labelKey's fold) to a text: planProperty's core, shaped as a label.
+  // A label is the property label:<lang> (EfsTopics.labelKey's fold, which the key form applies) to a text:
+  // planProperty's core, shaped as a label.
+  const form = writtenKey(`label:${lang}`, "planLabel: the label key");
   return statementPlan(
     efs,
     writer,
     {
       purpose: "property",
       topic: input.topic,
-      key: `label:${lang}`,
-      keyId: labelKey(lang),
+      key: form.key,
+      keyId: form.id,
       lang,
       text: input.text,
       value: undefined,
@@ -265,7 +266,7 @@ export async function planProperty(
   const i = input as unknown as Record<string, unknown> | null;
   if (i === null || typeof i !== "object")
     throw misuse("planProperty takes { subject, key, value } or { subject, key, remove: true }");
-  const keyId = checkPlannedKey(input.key);
+  const { key, id: keyId } = checkPlannedKey(input.key);
   const remove = i["remove"] !== undefined;
   if (remove && i["remove"] !== true) throw misuse("planProperty: remove is true");
   if (remove === (i["value"] !== undefined))
@@ -291,7 +292,7 @@ export async function planProperty(
   const r = await plan(
     efs,
     writer,
-    { purpose: "property", topic: subject, key: input.key, keyId, text, value },
+    { purpose: "property", topic: subject, key, keyId, text, value },
     remove ? "remove" : "state",
     o,
   );
@@ -306,7 +307,7 @@ export async function planProperty(
       kind: "efs.propertyReview",
       author: c.author,
       subject: c.subject,
-      key: input.key,
+      key: key,
       keyId,
       remove,
       ...(remove ? {} : { value: input.value as PropertyValue, target: c.target as Hex }),
@@ -459,7 +460,8 @@ export async function planSetting(
     throw misuse("planSetting: a key is a non-empty string");
   if (input.key.startsWith("label:"))
     throw misuse("planSetting: a label: key is a topic's label; write it with planLabel");
-  const keyId = propertyKey(input.key);
+  const form = writtenKey(input.key, "planSetting: the key");
+  const keyId = form.id;
   placesUp(input.place); // the place's own checks: a path's words, or an address with no words below it
   const place = input.place;
   const topic: TagPlace =
@@ -486,7 +488,7 @@ export async function planSetting(
   const r = await plan(
     efs,
     writer,
-    { purpose: "setting", topic, key: input.key, keyId, value },
+    { purpose: "setting", topic, key: form.key, keyId, value },
     verb,
     { ...o, fold: asFolded },
   );
@@ -512,7 +514,7 @@ export async function planSetting(
       notice: SETTING_NOTICE,
       place,
       placeId: c.subject.id,
-      key: input.key,
+      key: form.key,
       keyId,
       ...(verb === "state"
         ? { value: input.value as TagTarget, target: (value as { thing: Hex }).thing }

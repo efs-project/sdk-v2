@@ -34,12 +34,12 @@ import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
-import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY } from "./config.js";
 import { callsIn } from "./filenames.js";
+import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, VIEW_KEY, writtenKey } from "./keyform.js";
 import { badReply, callOf, decoded, type TagPlace, type TagTarget, thingOf } from "./plan.js";
 import { type PositionsCoverage, type PositionsCursor, positionsAt } from "./positions.js";
 import { placeId } from "./read.js";
-import { checkText, labelKey, propertyKey, topicTypesOf } from "./topics.js";
+import { checkText, topicTypesOf } from "./topics.js";
 
 /**
  * What a property is about: a topic by its words (registered as needed by a write) or a home, or any existing record
@@ -58,50 +58,24 @@ export type PropertyValueRead =
   | { kind: "file"; subject: Hex }
   | { kind: "address"; address: Address };
 
-/** The settings keys: written by planSetting (which checks the value's kind and can block), never by planProperty. */
-const SETTING_KEYS: ReadonlySet<string> = new Set([
-  VIEW_KEY,
-  LENS_LIST_KEY,
-  COMMUNITY_KEY,
-  MAINTAINER_KEY,
-]);
-
 /**
- * A property key, checked by the rule every planner and reader shares: a string of 1–255 bytes in the chain's text
- * grammar (text/1), in Unicode NFC, taken as its bytes (no case fold: `Color` and `color` are two keys). Returns its
- * id, propertyKey(key). MISUSE otherwise.
+ * A property key's id in the form it is written (propertyKeyForm, keyform.ts: the shipped mode is free text: 1–255
+ * bytes of the text grammar, NFC, no case fold, a `label:` key's language folded A–Z). MISUSE when it has none.
  */
 export function checkPropertyKey(key: string, what = "a property key"): Hex {
-  if (typeof key !== "string") throw misuse(`${what} is a string`);
-  const c = checkText(key);
-  if (!c.ok) throw misuse(`${what} is not a text the chain admits (code ${c.code}: ${c.rule})`);
-  if (key.normalize("NFC") !== key)
-    throw misuse(`${what} is not in Unicode NFC: pass key.normalize("NFC")`);
-  return propertyKey(key);
+  return writtenKey(key, what).id;
 }
 
 /**
- * @internal The readers' key rule on top of checkPropertyKey: a `label:` key with an ASCII capital names no key a
- * label writer writes (planLabel and EfsTopics.labelKey fold A–Z), so reading it would quietly answer nothing.
+ * @internal planProperty's own key rule on the written form: labels and settings have their own planners. Returns
+ * the form (the text the review and the effect name) and its id.
  */
-export function checkReadKey(key: string, what: string, via: string): Hex {
-  const id = checkPropertyKey(key, what);
-  if (key.startsWith("label:") && /[A-Z]/.test(key))
-    throw misuse(
-      `${what}: ${key} is a label key with capitals, which no label writer writes (labels fold A-Z: ` +
-        `label:${key.slice(6).replace(/[A-Z]/g, (c) => c.toLowerCase())}); read labels with ${via}`,
-    );
-  return id;
-}
-
-/** @internal planProperty's own key rule on top of checkPropertyKey: labels and settings have their own planners. */
-export function checkPlannedKey(key: string): Hex {
-  const id = checkPropertyKey(key, "planProperty: the key");
-  if (key.startsWith("label:"))
+export function checkPlannedKey(key: string): { key: string; id: Hex } {
+  const f = writtenKey(key, "planProperty: the key");
+  if (f.key.startsWith("label:"))
     throw misuse("planProperty: a label: key is a label; write it with planLabel");
-  if (SETTING_KEYS.has(key))
-    throw misuse(`planProperty: ${key} is a setting; write it with planSetting`);
-  return id;
+  if (f.reserved) throw misuse(`planProperty: ${f.key} is a setting; write it with planSetting`);
+  return { key: f.key, id: f.id };
 }
 
 /** @internal A subject that is not a place: a record or created subject, with what proves it exists. */
@@ -159,10 +133,10 @@ const addressWord = (w: Hex): Address | null =>
 
 /**
  * @internal Each cell's value under the Lens, on one endpoint at the basis: one headsAt per (subject, key), then the
- * candidates' records, round by round. A cell's candidates are its BOUND Lens authors up to the first MASKED one, in
- * Lens order; the first whose value `accept` takes is the answer (default: the first), each one passed over counts
- * in `skipped`. `blocked` names the MASKED author that ended a cell with no answer. A record value is read with its
- * Type and body checked against its id; a reply that contradicts the chain's law is the endpoint's fault.
+ * winners' records. A cell's winner is the chain's (LensReader.resolve's): its first Lens author whose head is a yes
+ * (BOUND), unless an earlier one's "no value here" (MASKED) comes first, which `blocked` names. The winner's value is
+ * whatever it is (a caller that wants a kind judges it, never skips to a later author). A record value is read with
+ * its Type and body checked against its id; a reply that contradicts the chain's law is the endpoint's fault.
  */
 export async function valuesAt(
   ctx: Ctx,
@@ -170,8 +144,7 @@ export async function valuesAt(
   basis: Basis,
   principals: readonly PrincipalId[],
   cells: readonly { subject: Hex; key: Hex }[],
-  accept: (v: PropertyValueRead) => boolean = () => true,
-): Promise<Step<{ found: (Stated | null)[]; blocked: (PrincipalId | null)[]; skipped: number }>> {
+): Promise<Step<{ found: (Stated | null)[]; blocked: (PrincipalId | null)[] }>> {
   const d = ctx.efs.deployment;
   const textType = lower(topicTypesOf(d).text);
   ctx.requests += cells.length;
@@ -187,7 +160,7 @@ export async function valuesAt(
     ),
   );
   type RawHead = { state: number; target: Hex; targetKind: number };
-  const candidates: Candidate[][] = [];
+  const winners: (Candidate | null)[] = [];
   const masker: (PrincipalId | null)[] = [];
   for (const out of outs) {
     const h = decoded<[number, unknown, number, readonly RawHead[]]>(
@@ -209,7 +182,7 @@ export async function valuesAt(
     const states = all.map((x) => headState(Number(x.state)));
     if (!selectionAgrees(st, Number(h.value[2]), states))
       return badReply("headsAt (its selection)");
-    const list: Candidate[] = [];
+    let winner: Candidate | null = null;
     let masked: PrincipalId | null = null;
     for (const [i, head] of all.entries()) {
       const hs = states[i];
@@ -230,82 +203,64 @@ export async function valuesAt(
         (kind === FILES.targetKind.ADDRESS && !addressWord(target))
       )
         return badReply("headsAt (a yes with no target the chain admits)");
-      list.push({ author: principals[i] as PrincipalId, target, kind });
+      // Every BOUND head is checked (a lie anywhere is refused); the first one is the winner.
+      winner ??= { author: principals[i] as PrincipalId, target, kind };
     }
-    candidates.push(list);
+    winners.push(winner);
     masker.push(masked);
   }
-  const at = cells.map(() => 0);
-  const found: (Stated | null)[] = cells.map(() => null);
-  const done = cells.map((_, i) => (candidates[i] as Candidate[]).length === 0);
-  let skipped = 0;
   const records = new Map<Hex, PropertyValueRead>(); // record id → its value, checked against the id
-  const readValue = (c: Candidate): PropertyValueRead | undefined =>
-    c.kind === FILES.targetKind.SUBJECT
-      ? { kind: "file", subject: c.target }
-      : c.kind === FILES.targetKind.ADDRESS
-        ? { kind: "address", address: addressWord(c.target) as Address }
-        : records.get(c.target);
-  for (let round = 0; done.some((x) => !x); round++) {
-    if (round > principals.length) return badReply("property candidates (rounds)");
-    const want = [
-      ...new Set(
-        cells
-          .map((_, i) => (done[i] ? null : (candidates[i] as Candidate[])[at[i] as number]))
-          .filter(
-            (c): c is Candidate =>
-              !!c && c.kind === FILES.targetKind.RECORD && !records.has(c.target),
-          )
-          .map((c) => c.target),
-      ),
-    ];
-    if (want.length) {
-      ctx.requests += want.length;
-      // Each record's Type and body, hash-checked against its id (readRecords fails over on a body that doesn't
-      // hash): only a verified record that isn't an admitted text reads as a record, never a forged one.
-      const got = await readRecords(s, d, basis.blockHash, want, ctx.efs._internal.cache.records);
-      if (!got.ok) return got;
-      for (const [k, id] of want.entries()) {
-        const rec = got.value[k];
-        // The kernel admits a BIND only to an existing record: anything but PRESENT is a reply to refuse.
-        if (rec?.status !== "PRESENT" || !rec.body)
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason("RPC_ERROR", "transient", "a property names no record"),
-          };
-        const text =
-          lower(rec.typeId) === textType && checkText(rec.body).ok
-            ? (decodeScalars(rec.body)?.text ?? null)
-            : null;
-        records.set(
-          id,
-          text !== null
-            ? { kind: "text", text, record: id }
-            : { kind: "record", record: id, typeId: lower(rec.typeId) },
-        );
-      }
-    }
-    for (const [i] of cells.entries()) {
-      if (done[i]) continue;
-      const c = (candidates[i] as Candidate[])[at[i] as number];
-      if (!c) {
-        done[i] = true;
-        continue;
-      }
-      const value = readValue(c);
-      if (!value) return badReply("property records (a value not read)");
-      if (accept(value)) {
-        found[i] = { author: c.author, target: c.target, value };
-        done[i] = true;
-      } else {
-        skipped++;
-        at[i] = (at[i] as number) + 1;
-      }
+  const want = [
+    ...new Set(
+      winners
+        .filter((c): c is Candidate => !!c && c.kind === FILES.targetKind.RECORD)
+        .map((c) => c.target),
+    ),
+  ];
+  if (want.length) {
+    ctx.requests += want.length;
+    // Each record's Type and body, hash-checked against its id (readRecords fails over on a body that doesn't hash):
+    // only a verified record that isn't an admitted text reads as a record, never a forged one.
+    const got = await readRecords(s, d, basis.blockHash, want, ctx.efs._internal.cache.records);
+    if (!got.ok) return got;
+    for (const [k, id] of want.entries()) {
+      const rec = got.value[k];
+      // The kernel admits a BIND only to an existing record: anything but PRESENT is a reply to refuse.
+      if (rec?.status !== "PRESENT" || !rec.body)
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason("RPC_ERROR", "transient", "a property names no record"),
+        };
+      const text =
+        lower(rec.typeId) === textType && checkText(rec.body).ok
+          ? (decodeScalars(rec.body)?.text ?? null)
+          : null;
+      records.set(
+        id,
+        text !== null
+          ? { kind: "text", text, record: id }
+          : { kind: "record", record: id, typeId: lower(rec.typeId) },
+      );
     }
   }
+  const found: (Stated | null)[] = [];
+  for (const c of winners) {
+    if (!c) {
+      found.push(null);
+      continue;
+    }
+    const value: PropertyValueRead | undefined =
+      c.kind === FILES.targetKind.SUBJECT
+        ? { kind: "file", subject: c.target }
+        : c.kind === FILES.targetKind.ADDRESS
+          ? { kind: "address", address: addressWord(c.target) as Address }
+          : records.get(c.target);
+    if (!value) return badReply("property records (a value not read)");
+    found.push({ author: c.author, target: c.target, value });
+  }
   const blocked = cells.map((_, i) => (found[i] ? null : (masker[i] ?? null)));
-  return { ok: true, value: { found, blocked, skipped } };
+  return { ok: true, value: { found, blocked } };
 }
 
 // ---- propertyOf
@@ -318,6 +273,7 @@ export interface PropertyOpts extends CallOpts {
 }
 /** A property the Lens decided: the key, who stated it, the stated word and the value it reads as. */
 export interface PropertyFound {
+  /** The key in its written form (propertyKeyForm): `label:EN` asked is `label:en` read. */
   key: string;
   keyId: Hex;
   author: PrincipalId;
@@ -366,7 +322,8 @@ export async function propertyOf(
   key: string,
   o: PropertyOpts = {},
 ): Promise<PropertyResult> {
-  const keyId = checkReadKey(key, "propertyOf: the key", "labelsAt or labelOf");
+  const form = writtenKey(key, "propertyOf: the key");
+  const keyId = form.id;
   const principals = lensOf(efs, o.lens, "propertyOf");
   const id = subjectIdOf(efs, subject, o.fold);
   const pin = await efs.at("latest", o);
@@ -404,7 +361,7 @@ export async function propertyOf(
       kind: "efs.property",
       status: "PRESENT",
       subject: id,
-      property: { key, keyId, author: f.author, target: f.target, value: f.value },
+      property: { key: form.key, keyId, author: f.author, target: f.target, value: f.value },
       basis,
       evidence,
     };
@@ -427,8 +384,9 @@ export interface PropertiesAtOpts extends CallOpts {
   lens?: LensInput;
   fold?: FoldStep;
   /**
-   * Key texts to name rows by. The chain stores a key's hash only: a row whose hash none of these (nor `langs`, nor
-   * the settings keys) gives has no `key`. Each is checked by the key rule (MISUSE otherwise).
+   * Key texts to name rows by, each put in its written form first (propertyKeyForm; MISUSE when it has none). The
+   * chain stores a key's hash only: a row whose hash none of these (nor `langs`, nor the settings keys) gives is
+   * reported raw (`keyId`, `raw: true`, no `key`).
    */
   keys?: readonly string[];
   /** Label languages to name rows by (each `label:<lang>`, lowercased as labelKey folds it). */
@@ -442,8 +400,13 @@ export interface PropertiesAtOpts extends CallOpts {
 /** One key of the subject and its value, decided by the Lens author `author`. */
 export interface PropertyRow {
   keyId: Hex;
-  /** The key's text, when `keys`, `langs` or the settings keys give its hash. */
+  /** The key's text in its written form, when `keys`, `langs` or the settings keys give its hash. */
   key?: string;
+  /**
+   * The chain holds a hash no named key gives: a key this SDK did not write in this form (another writer's bytes, a
+   * key the caller did not name). The row is kept, by `keyId` alone; never dropped.
+   */
+  raw?: true;
   /** For a label key named by `langs`: its language. */
   lang?: string;
   author: PrincipalId;
@@ -490,16 +453,19 @@ export async function propertiesAt(
   const id = subjectIdOf(efs, subject, o.fold);
   const principals = lensOf(efs, o.lens, "propertiesAt");
   const names = new Map<Hex, { key: string; lang?: string }>();
-  for (const k of SETTING_KEYS) names.set(lower(propertyKey(k)), { key: k });
+  for (const k of [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY])
+    names.set(lower(writtenKey(k).id), { key: k });
   if (o.keys !== undefined && !Array.isArray(o.keys))
     throw misuse("propertiesAt: keys is a list of key texts");
-  for (const k of o.keys ?? [])
-    names.set(lower(checkReadKey(k, "propertiesAt: a key", "langs")), { key: k });
+  for (const k of o.keys ?? []) {
+    const f = writtenKey(k, "propertiesAt: a key");
+    names.set(lower(f.id), { key: f.key });
+  }
   if (o.langs !== undefined && !Array.isArray(o.langs))
     throw misuse("propertiesAt: langs is a list of BCP 47 tags");
   for (const l of o.langs ?? []) {
-    const lang = String(l).replace(/[A-Z]/g, (c) => c.toLowerCase());
-    names.set(lower(labelKey(lang)), { key: `label:${lang}`, lang });
+    const f = writtenKey(`label:${String(l)}`, "propertiesAt: a language");
+    names.set(lower(f.id), { key: f.key, lang: f.key.slice("label:".length) });
   }
   const page = await positionsAt(
     efs,
@@ -604,7 +570,9 @@ export async function propertiesAt(
     const name = names.get(lower(row.role));
     rows.push({
       keyId: lower(row.role),
-      ...(name ? { key: name.key, ...(name.lang ? { lang: name.lang } : {}) } : {}),
+      ...(name
+        ? { key: name.key, ...(name.lang ? { lang: name.lang } : {}) }
+        : { raw: true as const }),
       author: row.author,
       lensIndex: row.lensIndex,
       target,
@@ -648,7 +616,7 @@ export async function propertyAuthors(
   key: string,
   o: Pick<PropertyOpts, "fold"> = {},
 ): Promise<PropertyAuthorsResult> {
-  checkReadKey(key, "propertyAuthors: the key", "labelsAt");
+  writtenKey(key, "propertyAuthors: the key");
   subjectIdOf(efs, subject, o.fold);
   return {
     kind: "efs.propertyAuthors",

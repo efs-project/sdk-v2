@@ -113,19 +113,12 @@ describe("the readers' input", () => {
       propertiesAt(efs, FILE, { lens: [ME.principal], keys: "k" as never }),
     ).rejects.toThrow(/keys is a list/);
   });
-  it("a label: key with an uppercase letter is refused: it names no key planLabel writes (it folds A-Z)", async () => {
-    await expect(propertyOf(efs, ["a"], "label:EN", { lens: [ME.principal] })).rejects.toThrow(
-      /label:en.*labelsAt/,
-    );
-    await expect(
-      propertiesAt(efs, FILE, { lens: [ME.principal], keys: ["label:pt-BR"] }),
-    ).rejects.toThrow(/label:pt-br.*langs/);
-    await expect(propertyAuthors(efs, FILE, "label:EN")).rejects.toThrow(/label:en/);
-    // Lowercase label keys, and uppercase anywhere else, are keys like any other.
-    expect(await propertyAuthors(efs, FILE, "label:pt-br")).toMatchObject({
-      status: "UNSUPPORTED",
-    });
-    expect(await propertyAuthors(efs, FILE, "Label:EN")).toMatchObject({ status: "UNSUPPORTED" });
+  it("a label: key is read in the form planLabel writes: its language folds A-Z (propertyKeyForm)", async () => {
+    expect(checkPropertyKey("label:EN")).toBe(labelKey("en"));
+    expect(checkPropertyKey("label:pt-BR")).toBe(labelKey("pt-br"));
+    // Only the exact prefix: "Label:EN" is a key like any other, taken as typed.
+    expect(checkPropertyKey("Label:EN")).toBe(propertyKey("Label:EN"));
+    expect(await propertyAuthors(efs, FILE, "label:EN")).toMatchObject({ status: "UNSUPPORTED" });
   });
   it("propertyAuthors is UNSUPPORTED on this release: no all-authors list for PROPERTY", async () => {
     expect(await propertyAuthors(efs, FILE, "definition")).toMatchObject({

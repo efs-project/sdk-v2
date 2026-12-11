@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Topic statements and names on a real chain: labels per language (planLabel), "same as" and "broader" (planSame,
 // planBroader), each registering the topics it needs in the same save; and the names a reader sees (labelOf,
-// topicName) under a Lens: a path label, else the word's label, else the word, in the reader's languages, with a
-// label that is not a text skipped and any failed read UNKNOWN, never "no name".
+// topicName) under a Lens: a path label, else the word's label, else the word, in the reader's languages. The first
+// Lens author with a yes decides (LensReader's winner): a winner whose value is not a text is "no usable label here",
+// reported with its author, and the word is shown, never a later author's label; any failed read is UNKNOWN.
 // Two accounts of anvil's public development mnemonic (indexes 20 and 21, used by no other test file), funded here.
 import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionResult, keccak256 } from "viem";
@@ -116,7 +117,6 @@ describe("labels: plan and read (fixture)", () => {
     const named = await topicName(efs, ["nmcars", "nmtesla"], { lens: lens(C), langs: ["en"] });
     expect(named).toMatchObject({
       status: "PRESENT",
-      skipped: 0,
       segments: [
         { word: "nmcars", name: "Cars", source: "word", label: { author: C, lang: "en" } },
         { word: "nmtesla", name: "Tesla, Inc.", source: "path" },
@@ -198,7 +198,7 @@ describe("labels: plan and read (fixture)", () => {
     );
   });
 
-  it("a label that is not a text is skipped for the next Lens author; a failed read is UNKNOWN, never no name", async () => {
+  it("a winning label that is not a text is no usable label, never the next author's; a failed read is UNKNOWN", async () => {
     // Dov binds his English label of nmcars to a record that is not a text/1 (the word's page): the chain allows it.
     const junk = await wd.planActions({
       actions: [
@@ -209,10 +209,29 @@ describe("labels: plan and read (fixture)", () => {
     });
     if (junk.status !== "PLANNED") throw new Error(junk.status);
     expect((await wd.run(junk.plan)).reconcile?.outcome).toBe("COMMITTED");
-    expect(await labelOf(efs, ["nmcars"], { lens: lens(D, C), langs: ["en"] })).toMatchObject({
+    // Dov is first in the Lens and said yes: his is the winner (as LensReader.resolve answers a contract), and it is
+    // not a text. No usable label, with why and whose; Cleo's "Cars" behind him is not shown in its place.
+    const dovFirst = await labelOf(efs, ["nmcars"], { lens: lens(D, C), langs: ["en", "de"] });
+    expect(dovFirst).toMatchObject({
+      status: "ABSENT_PROVEN",
+      unusable: {
+        lang: "en",
+        author: D,
+        reason: "NOT_TEXT",
+        value: { kind: "record", record: wordPageId(T, "nmcars") },
+      },
+    });
+    expect(dovFirst).not.toHaveProperty("label");
+    const shown = await topicName(efs, ["nmcars"], { lens: lens(D, C), langs: ["en"] });
+    expect(shown).toMatchObject({
+      status: "PRESENT",
+      segments: [{ word: "nmcars", name: "nmcars", source: "none", unusable: { author: D } }],
+    });
+    expect(shown.status === "PRESENT" && shown.segments[0]?.label).toBeUndefined();
+    // Cleo first: hers.
+    expect(await labelOf(efs, ["nmcars"], { lens: lens(C, D), langs: ["en"] })).toMatchObject({
       status: "PRESENT",
       label: { text: "Cars", author: C },
-      skipped: 1,
     });
     // Dov's "no label" (a MASKED statement) at nmtesla's English label stops English for a Lens that puts him first:
     // Cleo's "Tesla" behind it is not shown, and the next language is tried.
