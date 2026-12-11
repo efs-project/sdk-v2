@@ -632,8 +632,8 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   `walk: "OFF"`).
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
-  change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
-  `cascade: "not run"`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number.
+  change of number to s; else a RELEASE, and the cascade from the parent in the same publication (§5.11): the review's
+  `cascade`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number.
 - **notThis** (Hide, §7.6): UNBIND strength 0 (number −1), registering the path if needed; it may be said of a folder
   never marked. **unhide**: a RELEASE of your own "not this" (REFUSED `NOT_STATED` without one).
 - **Pricing**, from the head written (§8): a first statement of either sign `bindPropertyFresh` (first); a change of
@@ -743,6 +743,56 @@ a client never composes it:
   (folder-marks.md §5), so a contract that places data at a path writes no folder marks today. Its on-chain twin would
   be a library that, given (author, path ids), reads the same heads with `LedgerViews.heads` and returns the same
   BINDs; the rule that decides meaning here is "a tag is data inside", one switch, with James.
+
+### 5.11 The cascade, remove-mine and the repair's read
+
+```ts
+cascadeSteps(levels, { starts, removed?, placed? }, tagsAreData?)     // the pure step logic, for tests and twins
+planRemoveMine(efs, writer, { path }, opts)                            // "Remove what is mine in it" (§7.6)
+folderChain(efs, path, { me })                                         // the repair's read (§7.2)
+```
+
+The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
+
+- **The cascade** (§7.5) rides in the publication of every planner that makes one of the author's statements at a
+  shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of
+  `planMoveEntries`, `planUntag` and `planDeny` over a yes (a tag is data inside: `TAGS_ARE_DATA_INSIDE`), and Unpin
+  (`planFolderMark` "unmark" that releases, from the parent). From each such place X, up: stop at the root, or when
+  the author has data at X counting this publication's own actions (named entries, tags, marks; the
+  `TopicLookupReader.entryCount` `live` counts); release the author's mark (parent(X), X) when it is a yes of number
+  exactly 0 whose target is X; stop at anything else (`PINNED`, `OTHER_NUMBER`, `HIDDEN`, `RELEASED`,
+  `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`). A count that is not PRESENT and
+  COMPLETE, or below what the plan itself removes, stops it (`COUNT_UNKNOWN`): never release on unknown. A move's
+  destination, and every level above it, counts as data (`DATA_PLACED`), so a rename in place changes nothing.
+- **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
+  latest block immediately before the plan is built. Several places are one tree, decided bottom-up, so a shared
+  parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last
+  removal in one group, so they ride in that publication and a re-split never parts them; earlier removals land in
+  earlier publications of the same sequence or the same one.
+- **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
+  guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
+  counts are index reads, not heads: no guard covers them. With the guard off, the review's `cascade.unguarded` lists
+  the heads relied on.
+- **The race** (§7.5). Another client of the same author saving into a folder between this plan's reads and its
+  publication is not seen: the folder may stop showing for its author with data inside. Nothing on the chain can
+  refuse it today. `folderChain` finds it, and the walk repairs it.
+- **The review**: `cascade` on `RemoveReview`, `MoveReview`, `TagReview` and the folder review: `releases` (deepest
+  first, each `before: 0, after: null`), `stops` (every level reached and not released, with why) and `unguarded`.
+- **planRemoveMine** (§7.6) finds the author's own yes entries, tags and marks inside X through their own lists (the
+  author alone as the Lens: `positionsAt`, and `subFolders` for the marks, whose rows passed the child check), reads
+  every head and count again at one basis, and releases deepest first: inside each place, every child's subtree and
+  then its mark, then the place's entries and tags; X's own mark last whatever its number, then the cascade from
+  parent(X) in the same group. A place keeps its mark when its counts are unknown or above what the plan releases
+  (`kept`: `COUNT_UNKNOWN`, `NOT_ALL_FOUND`, `INSIDE_KEPT`), and so does every level up to X: the plan never leaves
+  data inside a folder that no longer shows. Another author's statements are never touched, and the author's own "not
+  this" statements inside are left (they are not data). Progress: post-order, so a run cut anywhere leaves every folder
+  that holds data shown; planning again goes on from what is left. More than `maxParts` publications: the first
+  `maxParts` are planned, `more: true`, and X's mark waits (`TRUNCATED`). REFUSED `NOT_STATED` with nothing of yours
+  inside and no yes mark of X. Parts carry `folders.removeMine` effects.
+- **folderChain** reads, raw at one basis, the author's mark at every level of a place's chain and their counts at the
+  place: `levels` (each `mine` as `subFolders` names it), `unmarked` (never set or released, the levels the walk
+  marks), `hidden`, `dataAt` (null when a count is unknown) and `repair` (data and an unmarked level). The write is the
+  walk for that place (the save planners' walk helper).
 
 ## 6. What this design guards against
 

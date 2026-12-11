@@ -2821,12 +2821,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AUTHORITY_ROLES` | const | Every AuthorityRole, in the order a config read checks them at one place (FOLDER_ORDER without the device). |
 | `blockAction` | function | A block of a setting: "none here, and don't use my parent's", a PROPERTY UNBIND at (subject, key) with no target (a lone negative, or an unbind of your own value). loadConfig, loadView and lensAt read it as `blocked`. |
 | `broaderAction` | const | "subject is narrower than broader": (BROADER, subject, broader) → broader. |
+| `cascadeSteps` | function | The cascade's decisions over the levels of every start's chain (pure; the root is not a level). |
 | `checkText` | function | The chain's text grammar (text/1, for labels; TopicProfile.textRefusal): 1–255 bytes of strict UTF-8; no C0, DEL or C1 control; no bidi control, invisible scalar or noncharacter. '/', spaces, uppercase and joiners are admitted. |
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; contracts 04526b1 item 53): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no refused scalar; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
+| `folderChain` | function | The author's marks along a place's chain and whether they have data there: the read behind the repair (§7.2). |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
@@ -2841,6 +2843,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
 | `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`). |
+| `markStop` | function | The stop a head gives when it is not a yes of number 0 for its own place, or null when it is one. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
@@ -2855,6 +2858,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planFolderMark` | const | Unmark (unpin), "not this" (hide) or unhide one folder in its parent. |
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
+| `planRemoveMine` | function | Plan releasing everything of yours inside a folder, the folder's own mark last, then the cascade (§7.6). |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
@@ -2893,6 +2897,12 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `AuthorityRole` | type | The roles a config read checks on chain. |
 | `BroaderInput` | interface |  |
 | `BroaderResult` | type |  |
+| `CascadeLevel` | interface | One level the cascade may visit: the place X, its parent, the author's counts at X, their head at (parent, X). |
+| `CascadeOwn` | interface | What this publication itself does, which the counts read before it do not yet show. |
+| `CascadeReview` | interface | What the cascade does in a publication (folder-marks.md §7.5), for the review. - `releases`: the author's walk marks taken back, deepest first, each `before: 0`, `after: null` (shown in the parent no more for this author, unless another Lens author marks it). - `stops`: every level the cascade reached and did not release, and why. |
+| `CascadeSteps` | interface | The pure result: the levels whose marks are released (deepest first) and every stop. |
+| `CascadeStop` | interface | A level where the cascade stopped, for the review. |
+| `CascadeStopWhy` | type | Why the cascade stopped at a level it reached and did not release. - ROOT: it reached the root (nothing above). - DATA: the author still has data at the place (named entries, tags or marks), counting this publication's own actions. - DATA_PLACED: this publication puts the author's data at the place or below it (a move's destination). - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or contradicted this plan's own removals): treated as data. - PINNED: the author's mark there has bit 0 set (made on purpose): only their own act removes it. - OTHER_NUMBER: a yes with a number other than 0 and bit 0 clear (a client that knows another bit). - HIDDEN: the author says "not this" there. |
 | `ConfigAuthorities` | interface | Whose settings a config read trusts, by role (James 2026-12-08): the user, the OS maintainer, EFS defaults, checked in that order whatever the object's key order. |
 | `ConfigBlock` | type | A block: an author's "none here, and don't use my parent's", a mask at the setting's position (a lone negative, or an unbind of their own value), that ended the read. |
 | `ConfigOpts` | interface |  |
@@ -2907,6 +2917,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FileNamesOpts` | interface |  |
 | `FileNamesResult` | type |  |
 | `FolderAct` | type |  |
+| `FolderChainLevel` | interface | The author's own mark of one level of the chain, as subFolders' `mine` names it. |
+| `FolderChainOpts` | interface |  |
+| `FolderChainResult` | type |  |
 | `FolderInput` | interface |  |
 | `FolderMarkReview` | interface |  |
 | `FolderPlanResult` | type |  |
@@ -2939,6 +2952,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PositionTargetKind` | type | What a row's target is (FILES.targetKind): a record id, a created subject, or a padded address. |
 | `ReadOrder` | type | Which comes first in a walk. |
 | `Related` | interface | One topic a Lens says the asked one is under (broader), or that is under it (narrower). |
+| `RemoveMineInput` | interface |  |
+| `RemoveMineKept` | type | Why a place keeps your mark (and so does every level up to the folder, whose own mark then stays too). |
+| `RemoveMinePlace` | interface | One place inside the folder (the folder itself included), with what this plan releases of yours there. |
+| `RemoveMinePlanResult` | type |  |
+| `RemoveMineReview` | interface |  |
 | `SameInput` | interface |  |
 | `ScanStatus` | type | Why a page stopped: the list ended (the only end), or a bound was reached (entries, gas, rows). |
 | `SegmentName` | interface |  |
