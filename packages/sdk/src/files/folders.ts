@@ -21,7 +21,6 @@ import {
   checkLensSize,
   checkViewLensAt,
   type Efs,
-  everyoneNotYet,
   type Lens,
   type LensInput,
   type LensSplit,
@@ -86,6 +85,7 @@ import {
   runPick,
   unfinished,
 } from "./everyone.js";
+import { type EveryoneListState, everyoneListPage, freshEveryoneList } from "./everyone-list.js";
 
 /**
  * A folder: its files-directory/1 record id, which is also its permanent link (`~efs/o/<directory>`) and the subject
@@ -236,6 +236,11 @@ export interface FolderCursor {
   v: 1;
   query: Hex;
   continuation: Hex;
+  /**
+   * Under a Lens ending with the everyone token, the listing's second tier: the names where the listed authors are
+   * silent, read on from here (files/everyone-list.ts). Absent while the listed authors' pages are still being read.
+   */
+  everyone?: EveryoneListState;
 }
 
 export interface ListFolderOpts extends CallOpts {
@@ -254,6 +259,11 @@ export interface ListFolderOpts extends CallOpts {
    */
   withSize?: boolean;
   cursor?: FolderCursor;
+  /**
+   * Under a Lens ending with the everyone token: the most list entries one page reads for the everyone tier (its
+   * place list and each name's pick), default DEFAULT_EVERYONE_BUDGET. Not a cap: read on from `next`.
+   */
+  budget?: number;
 }
 
 export type FolderPage =
@@ -442,6 +452,9 @@ export const entryPosition = (
 ): Hex => positionKey(PURPOSES.folder, parentSubject(efs, folder), keccak256(nameBytes));
 
 /** @internal A binding target as a typed ref. */
+/** @internal A record read for an id, by this client's deployment. */
+export const recordCallOf = (efs: Pick<Efs, "deployment">, id: Hex): CallRequest =>
+  recordCall(efs.deployment, lower(id));
 export const targetRef = (targetKind: number, target: Hex): EntryTarget | null =>
   targetKind === TARGET_RECORD
     ? { kind: "folder", directory: lower(target) as RecordId }
@@ -513,7 +526,6 @@ const lensOf = (efs: Efs, lens: LensInput | undefined, at: ParentRef, what: stri
   checkLensSize(efs, split.authors.length);
   return split;
 };
-const NONE: Evidence = { attempts: [], requests: 0 };
 const failed = (out: { ok: false; reason: Reason } | undefined): Step<never> => ({
   ok: false,
   retryElsewhere: true,
@@ -706,6 +718,13 @@ const toRow = (r: RawRow, author: PrincipalId): FolderRow | null => {
   };
 };
 
+/** @internal A listing's cursor query: the folder, the Lens with its token (lensKey) and the kinds. */
+export const listingQuery = (
+  efs: Efs,
+  folder: ParentRef,
+  principals: readonly string[],
+  kinds: readonly string[],
+): Hex => queryOf(efs, folder, principals, kinds);
 const queryOf = (
   efs: Efs,
   folder: ParentRef,
@@ -784,7 +803,7 @@ const wordAt = (b: Uint8Array, i: number): Hex | undefined =>
  * The details a page's rows carry beyond the reader's: each file's HEAD revision Type and, with `withSize`, each
  * file's size (folders' owners come with their records). Mutates `rows`.
  */
-async function pageDetails(
+export async function pageDetails(
   ctx: Ctx,
   s: Session,
   basis: Basis,
@@ -881,7 +900,7 @@ export async function listFolder(
   const attempts: Evidence["attempts"][number][] = [];
   let requests = 0;
   for (let attempt = 1; ; attempt++) {
-    const page = await listFolderOnce(efs, folder, o);
+    const page = await listFolderTiers(efs, folder, o);
     attempts.push(...page.evidence.attempts);
     requests += page.evidence.requests;
     const stale = page.status === "UNKNOWN" && page.reason.code === "BASIS_STALE";
@@ -890,6 +909,87 @@ export async function listFolder(
         ? page
         : { ...page, rereads: attempt - 1, evidence: { attempts, requests } };
   }
+}
+
+/**
+ * listFolder's tiers. A Lens without the token: listFolderOnce. With it (S3a): the listed authors' pages first (as a
+ * Lens of them alone lists them), then the everyone tier (files/everyone-list.ts): the names where they are silent,
+ * each picked as lookupEntry picks it. One cursor carries both, keyed on the Lens with its token.
+ */
+async function listFolderTiers(
+  efs: Efs,
+  folder: ParentRef,
+  o: ListFolderOpts,
+): Promise<FolderPage> {
+  const dir = checkParent(folder);
+  const split = lensOf(efs, o.lens, dir, "listFolder");
+  if (!split.everyone) {
+    if (o.budget !== undefined)
+      throw misuse("listFolder: budget reads the everyone tier (a Lens ending with everyone)");
+    return listFolderOnce(efs, dir, o);
+  }
+  const kinds: ViewKind[] = o.kinds === undefined ? [] : checkKinds(o.kinds);
+  const limit = o.limit ?? 50;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
+    throw misuse(`limit is a whole number from 1 to ${MAX_LIST_LIMIT}`);
+  const budget = everyoneBudget(o.budget, "listFolder");
+  const query = queryOf(efs, dir, lensKey(split), kinds);
+  const c = o.cursor;
+  if (c && (c.v !== 1 || c.query !== query))
+    throw misuse("this cursor continues another listing (another folder, Lens or kinds)");
+  const listed: LensSplit = { authors: split.authors, everyone: false };
+  const cursorOf = (rest: Omit<FolderCursor, "v" | "query">): FolderCursor => ({
+    v: 1,
+    query,
+    ...rest,
+  });
+  if (split.authors.length > 0 && !c?.everyone) {
+    // Tier 1: the listed authors' entries, under their own query.
+    const inner = queryOf(efs, dir, lensKey(listed), kinds);
+    const { budget: _b, cursor: _c, ...rest } = o;
+    const page = await listFolderOnce(efs, dir, {
+      ...rest,
+      lens: { principals: split.authors },
+      ...(c ? { cursor: { v: 1, query: inner, continuation: c.continuation } } : {}),
+    });
+    if (page.status !== "PRESENT") return page;
+    const next = page.next
+      ? cursorOf({ continuation: page.next.continuation })
+      : cursorOf({ continuation: "0x", everyone: freshEveryoneList() });
+    // The everyone tier follows: never COMPLETE here.
+    const coverage: FolderCoverage =
+      page.coverage.state === "UNKNOWN" ? page.coverage : { state: "PARTIAL", why: "MORE_PAGES" };
+    return { ...page, coverage, next };
+  }
+  // Tier 2: everyone's names where the listed authors are silent.
+  const from = c?.everyone ?? freshEveryoneList();
+  const page = await everyoneListPage(
+    efs,
+    dir,
+    split,
+    {
+      ...(o.signal ? { signal: o.signal } : {}),
+      kinds,
+      limit,
+      budget,
+      withSize: o.withSize === true,
+    },
+    from,
+    (st) => ({
+      ...reason(
+        "UNFINISHED",
+        "transient",
+        "a name's pick was not read to its end within the budget: read on from next",
+      ),
+      code: "UNFINISHED",
+      retry: "transient",
+      next: cursorOf({ continuation: "0x", everyone: st }),
+    }),
+  );
+  if (page.status !== "PRESENT") return page;
+  const st = page.next as unknown as EveryoneListState | undefined;
+  const { next: _n, ...rest } = page;
+  return st ? { ...rest, next: cursorOf({ continuation: "0x", everyone: st }) } : rest;
 }
 
 /** BASIS_STALE reasons raised after a page was served (the page can simply be read again). */
@@ -903,14 +1003,6 @@ async function listFolderOnce(efs: Efs, folder: ParentRef, o: ListFolderOpts): P
   const limit = o.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
     throw misuse(`limit is a whole number from 1 to ${MAX_LIST_LIMIT}`);
-  if (split.everyone)
-    return {
-      kind: "efs.folderPage",
-      status: "UNKNOWN",
-      folder: dir,
-      reason: everyoneNotYet("listFolder", "S3a: files in a folder"),
-      evidence: NONE,
-    };
   const principals = split.authors;
   const query = queryOf(efs, dir, lensKey(split), kinds);
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
@@ -1706,11 +1798,11 @@ export async function stepAt(
  * A file entry's version as a pick chose it, on its row: kind "file" with its HEAD when the revision is a Files
  * revision (its record's Type, read at the basis), else "invalid" (a HEAD naming a record of another Type). Mutates.
  */
-async function versionRow(
+export async function versionRow(
   ctx: Ctx,
   s: Session,
   basis: Basis,
-  row: SelectedEntry,
+  row: FolderRow,
   v: PickHead,
   fromEveryone: boolean,
 ): Promise<Step<null>> {

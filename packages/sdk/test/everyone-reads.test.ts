@@ -2,8 +2,8 @@
 // What each Lens-taking call does with the everyone token in S1 (PM working rulings 2026-12-11), before any request:
 //   - NEVER through everyone (rule 4): settings and config, names and labels, properties, hides, anything with an
 //     effect (planners, a poll, a link's suggested view). MISUSE.
-//   - NOT YET: the reads a later slice makes honour the token (S2 tags and texts, S3a files in a folder, S3b sub-folders,
-//     S4 a file at a path, served since: test/everyone-s4.test.ts). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this
+//   - NOT YET: the reads a later slice makes honour the token (S2 tags and texts, S3b sub-folders; S3a files in a folder
+//     and S4 a file at a path are served since: test/everyone-s4.test.ts). UNKNOWN, reason EVERYONE_NOT_YET ("never" in this
 //     SDK), naming the slice: never a Lens-only answer passed off as everyone's.
 //   - NO LIST: the chain keeps no all-authors list the read could use (synonyms, LensReader.list). UNKNOWN,
 //     UNSUPPORTED_PROFILE "never".
@@ -19,7 +19,6 @@ import { planAdoptRevision } from "../src/files/adopt.ts";
 import { planEditFile } from "../src/files/edit.ts";
 import { planCreateFile, planHideEntries } from "../src/files/entries.ts";
 import { folderNames } from "../src/files/foldernames.ts";
-import { listFolder } from "../src/files/folders.ts";
 import { planReadme } from "../src/files/readme.ts";
 import { openPoll } from "../src/integrations/biomapper/open.ts";
 import { suggestLens } from "../src/names/links.ts";
@@ -172,7 +171,6 @@ const notYet: Record<string, [string, (lens: unknown) => Promise<unknown>]> = {
   topicItemsMerged: ["S2", (lens) => topicItemsMerged(efs, ["a"], { lens } as never)],
   tagAt: ["S2", (lens) => tagAt(efs, ["a"], W, { lens } as never)],
   lensTagsOf: ["S2", (lens) => lensTagsOf(efs, W, { lens } as never)],
-  listFolder: ["S3a", (lens) => listFolder(efs, folder, { lens } as never)],
   "subFolders (marked, unmarked)": [
     "S3b",
     (lens) => subFolders(efs, ["a"], { lens, groups: ["marked", "unmarked"] } as never),

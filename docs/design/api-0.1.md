@@ -356,7 +356,7 @@ first data found wins; for a file at a path, the newest FILE from anyone wins.
 | Read | With the token |
 | --- | --- |
 | `topicItems` (every view, Raw included), `textsAt`, `topicItemsMerged`, `tagAt`, `lensTagsOf` | UNKNOWN `EVERYONE_NOT_YET`: S2, tags and texts |
-| `listFolder` | UNKNOWN `EVERYONE_NOT_YET`: S3a, files in a folder |
+| `listFolder` | reads (S3a): "Files in a folder through everyone" below |
 | `subFolders` (`marked`, `unmarked`) | UNKNOWN `EVERYONE_NOT_YET`: S3b, sub-folders (the `hidden` group: MISUSE) |
 | `openFile`, `openObject`, `lookupEntry`, `resolvePath`, `readPath`, `openPath`, `fileVersions`, `openPlaceLink` | reads (S4): "A file at a path through everyone" below |
 | `topicSynonyms`, `topicBroader` | UNKNOWN `UNSUPPORTED_PROFILE` "never": the chain keeps no all-authors list of SAME or BROADER |
@@ -421,6 +421,28 @@ James 2026-12-03 plus the PM's working rulings (2026-12-11, agreed with the cont
   rule; the Lens part is the existing Lens readers. No deployed reader picks the winner: the pick, the folder-step
   restriction and `openPlaceLink`'s order are TypeScript only until a "winner at a position" reader replaces `pickAt`
   with no change in answers. A vendored `byName` at a HEAD position is not relied on (the raw index reads are).
+
+#### Files in a folder through everyone (S3a)
+
+`listFolder` under a Lens ending with the token lists in two tiers, one cursor (`FolderCursor`, keyed on `lensKey`):
+
+- **Tier 1, the listed authors' entries**: their own pages, exactly as a Lens of them alone lists them (a listed
+  MASK hides the name; none under a token-only Lens). Its last page's `next` starts tier 2, so a page is never
+  COMPLETE under the token.
+- **Tier 2, the names where they are silent**: the folder's place list (`TopicEveryoneReader.everyone`, purpose
+  FOLDER, exact, with the listed authors as its lens) gives each name with someone's yes and who decides it. A name a
+  listed author decides was in tier 1; one they hid is left out by the reader; each public name (`decider` 255) is
+  answered by the S4 picker at that name (case 8 per name, rows `fromEveryone` and `by`), its name read back with
+  `FilesPageReader.lookupName` under the chosen author and checked against the position. The list files a position
+  once per author's first yes, so the cursor carries the positions taken.
+- **Paging.** `budget` (default `DEFAULT_EVERYONE_BUDGET`) counts the place list's entries and the picks' list entries
+  in one call; `limit` the rows. A name is listed only once its pick is final: past the budget the rows so far come
+  back with `next`, or UNKNOWN `UNFINISHED` with `next` when no row was final. Tier 2 reads at one block, carried in
+  its cursor. A `budget` without the token is MISUSE.
+- **The README** is a row like any other, so `findReadme` finds a stranger's `README.md` where the listed authors
+  have none.
+- **On chain today vs TypeScript only.** The place list, the name lists and `lookupName` are contract reads; the
+  tiers' order and each name's pick are TypeScript only (as S4's picker).
 
 ```ts
 

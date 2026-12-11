@@ -17,7 +17,14 @@ import {
   newPickState,
   pickStateToWire,
 } from "../src/files/everyone.ts";
-import { lookupEntry, openObject, openPath, resolvePath } from "../src/files/folders.ts";
+import {
+  listFolder,
+  listingQuery,
+  lookupEntry,
+  openObject,
+  openPath,
+  resolvePath,
+} from "../src/files/folders.ts";
 import { readPath } from "../src/files/read.ts";
 import { fileVersions } from "../src/files/versions.ts";
 
@@ -174,4 +181,44 @@ describe("[A] and [A, everyone] never share a read key or a cursor", () => {
       expect(r instanceof EfsFault, `${name}: ${String(r)}`).toBe(false);
       expect(r.status).toBe("UNKNOWN"); // read on (the network is down), not refused
     });
+});
+
+describe("S3a: listFolder serves the token", () => {
+  it("reads the chain under [A, everyone] and [everyone], never EVERYONE_NOT_YET", async () => {
+    for (const lens of [[A, EVERYONE], [EVERYONE]]) {
+      requests = 0;
+      const r = (await listFolder(efs, folder, { lens })) as {
+        status: string;
+        reason?: { code: string };
+      };
+      expect(r.status).toBe("UNKNOWN");
+      expect(r.reason?.code).not.toBe("EVERYONE_NOT_YET");
+      expect(requests).toBeGreaterThan(0);
+    }
+  });
+
+  it("a budget is the everyone tier's: a whole number of at least 1, and MISUSE without the token", async () => {
+    for (const budget of [0, 1.5]) {
+      const e = await outcome(() => listFolder(efs, folder, { lens: [A, EVERYONE], budget }));
+      expect(isMisuse(e, /budget/), String(e)).toBe(true);
+    }
+    const e = await outcome(() => listFolder(efs, folder, { lens: [A], budget: 5 }));
+    expect(isMisuse(e, /budget/), String(e)).toBe(true);
+  });
+
+  it("[A] and [A, everyone] never share a listing cursor", async () => {
+    // A cursor from a listing under [A] alone, taken to [A, everyone]: another listing.
+    const page = { v: 1 as const, continuation: "0x" as Hex };
+    const authorsOnly = { ...page, query: listingQuery(efs, folder, [A], []) };
+    const withToken = { ...page, query: listingQuery(efs, folder, [A, EVERYONE], []) };
+    expect(authorsOnly.query).not.toBe(withToken.query);
+    const e = await outcome(() =>
+      listFolder(efs, folder, { lens: [A, EVERYONE], cursor: authorsOnly }),
+    );
+    expect(isMisuse(e, /another listing/), String(e)).toBe(true);
+    const ok = await outcome(() =>
+      listFolder(efs, folder, { lens: [A, EVERYONE], cursor: withToken }),
+    );
+    expect(ok instanceof EfsFault, String(ok)).toBe(false);
+  });
 });
