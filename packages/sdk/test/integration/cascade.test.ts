@@ -14,6 +14,7 @@ import { toJson } from "../../src/core/json.ts";
 import { planCreateFile, planMoveEntries, planRemoveEntries } from "../../src/files/entries.ts";
 import { listFolder, type PathRef } from "../../src/files/folders.ts";
 import { topicLookupReaderAbi } from "../../src/generated/abis.ts";
+import { PURPOSES } from "../../src/generated/constants.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
 import { markAction, planFolderMark, planNewFolder, unmarkAction } from "../../src/tags/marks.ts";
 import { planTag, planUntag } from "../../src/tags/plan.ts";
@@ -477,6 +478,40 @@ describe("remove what is mine in a folder (fixture)", () => {
     });
   });
 
+  it("a count below what the listing found is a contradiction: the folder's mark stays (COUNT_UNKNOWN), never released over data", async () => {
+    const Z = ["rmlie"];
+    await run(wa, planNewFolder(efs, wa, { path: Z }));
+    await file(wa, Z, "n1.txt");
+    await file(wa, Z, "n2.txt");
+    // The index says one live entry of ann's at rmn; the listing finds two.
+    const e = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      topicLookupReaderAbi,
+      "entryCount",
+      (out) => {
+        const o = [...out];
+        o[3] = 1n;
+        return o;
+      },
+      (data) =>
+        data.toLowerCase().includes(id(Z).slice(2)) &&
+        data.toLowerCase().includes(PURPOSES.folder.slice(2).toLowerCase()),
+    );
+    const w = await createWriter(e, {
+      authorizer: { kind: "local", profile: "direct", account: ann },
+      journal: memoryJournal(),
+    });
+    const p = planned(await planRemoveMine(e, w, { path: Z }));
+    expect(p.review).toMatchObject({
+      ownMark: null,
+      cascade: null,
+      kept: [{ words: Z, why: "COUNT_UNKNOWN" }],
+      totals: { entries: 2, tags: 0, marks: 0 },
+    });
+    expect(actionsOf(p as never).some((a) => a.purpose === SUBFOLDER)).toBe(false);
+  });
+
   it("an unknown count inside keeps that folder's mark, and every level up to the folder (INSIDE_KEPT)", async () => {
     const W = ["rmw"];
     const inner = ["rmw", "rmx"];
@@ -555,5 +590,19 @@ describe("folderChain: the repair's read (fixture)", () => {
       dataAt: false,
       repair: false,
     });
+  });
+
+  it("a level whose yes points at another target is unmarked (the walk binds it again): data inside, repair", async () => {
+    const P = ["fo1", "fo2"];
+    await file(wa, P, "o.txt");
+    // ann's (fo1, fo1/fo2) head: an old yes naming fo1 as its target, no mark of fo2; fo1 itself walk-marked.
+    await state(wa, [
+      markAction(ROOT_PLACE, id(["fo1"]), 0n, 0),
+      { ...markAction(id(["fo1"]), id(P), 0n, 0), target: id(["fo1"]) },
+    ]);
+    const c = await folderChain(efs, P, { me: ann.address });
+    if (c.status !== "PRESENT") throw new Error(toJson(c));
+    expect(c.levels.map((x) => x.mine)).toEqual(["walk", "other"]);
+    expect(c).toMatchObject({ dataAt: true, repair: true, unmarked: [{ words: P }], hidden: [] });
   });
 });

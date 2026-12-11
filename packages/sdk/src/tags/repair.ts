@@ -52,7 +52,10 @@ export type FolderChainResult =
       dataAt: boolean | null;
       /** Every level, the top-level place first and the place itself last. */
       levels: readonly FolderChainLevel[];
-      /** The levels the author does not mark (none or released), top first: what the walk would mark. */
+      /**
+       * The levels the author does not mark (none, released, or a yes naming another target: "other"), top first:
+       * what the walk would mark, by the same rule (isMarkOf).
+       */
       unmarked: readonly { words: readonly string[]; id: TopicId }[];
       /** The levels the author hides ("not this"): the walk leaves them, and only the author may unhide. */
       hidden: readonly { words: readonly string[]; id: TopicId }[];
@@ -125,7 +128,15 @@ export async function folderChain(
       : live.entries + live.marks + (TAGS_ARE_DATA_INSIDE ? live.tags : 0n) > 0n;
   const pick = (states: readonly FolderChainLevel["mine"][]) =>
     levels.filter((l) => states.includes(l.mine)).map((l) => ({ words: l.words, id: l.id }));
-  const unmarked = pick(["none", "released"]);
+  // What the walk marks (marks.ts): every level that is not a mark of its own place (isMarkOf) and not hidden by the
+  // author; a head state this SDK does not know stops the walk, so it is not listed.
+  const unmarked = levels
+    .filter((_, k) => {
+      const l = byId.get(lower(ids[k] as Hex)) as (typeof r.value.levels)[number];
+      const st = headState(l.head.state);
+      return st !== "MASKED" && st !== "UNRECOGNIZED" && !isMarkOf(l.head, l.id);
+    })
+    .map((l) => ({ words: l.words, id: l.id }));
   return {
     kind: "efs.folderChain",
     status: "PRESENT",

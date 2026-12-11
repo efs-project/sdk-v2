@@ -85,7 +85,7 @@ export interface RemoveMinePlace {
 }
 /**
  * Why a place keeps your mark (and so does every level up to the folder, whose own mark then stays too).
- * COUNT_UNKNOWN: a count was not PRESENT and COMPLETE. NOT_ALL_FOUND: your counts there are above what the listings
+ * COUNT_UNKNOWN: a count was not PRESENT and COMPLETE, or below what the listings found there (a contradiction). NOT_ALL_FOUND: your counts there are above what the listings
  * found (a mark naming no child of it, or something added since the listing): plan again, or remove it by hand.
  * INSIDE_KEPT: a folder inside it keeps its mark. TRUNCATED: the plan stops before this place's mark (review.more).
  */
@@ -438,10 +438,19 @@ export async function planRemoveMine(
       kept.push({ words: p.words, id: p.id as TopicId, why: "COUNT_UNKNOWN" });
       return;
     }
-    const left =
-      l.entries - BigInt(entries.length) > 0n ||
-      l.marks - BigInt(marks) > 0n ||
-      (TAGS_ARE_DATA_INSIDE && l.tags - BigInt(tags.length) > 0n);
+    const d = [
+      l.entries - BigInt(entries.length),
+      l.marks - BigInt(marks),
+      ...(TAGS_ARE_DATA_INSIDE ? [l.tags - BigInt(tags.length)] : []),
+    ];
+    // A count below what this plan releases there contradicts the listing: unknown, as cascadeSteps reads it. Never
+    // release on unknown.
+    if (d.some((x) => x < 0n)) {
+      emptied.set(p.id, false);
+      kept.push({ words: p.words, id: p.id as TopicId, why: "COUNT_UNKNOWN" });
+      return;
+    }
+    const left = d.some((x) => x > 0n);
     emptied.set(p.id, !left);
     if (left)
       kept.push({

@@ -793,16 +793,16 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
   author alone as the Lens: `positionsAt`, and `subFolders` for the marks, whose rows passed the child check), reads
   every head and count again at one basis, and releases deepest first: inside each place, every child's subtree and
   then its mark, then the place's entries and tags; X's own mark last whatever its number, then the cascade from
-  parent(X) in the same group. A place keeps its mark when its counts are unknown or above what the plan releases
-  (`kept`: `COUNT_UNKNOWN`, `NOT_ALL_FOUND`, `INSIDE_KEPT`), and so does every level up to X: the plan never leaves
+  parent(X) in the same group. A place keeps its mark when its counts are unknown, below what the plan releases there
+  (a contradiction, as the cascade reads it), or above it (`kept`: `COUNT_UNKNOWN`, `NOT_ALL_FOUND`, `INSIDE_KEPT`), and so does every level up to X: the plan never leaves
   data inside a folder that no longer shows. Another author's statements are never touched, and the author's own "not
   this" statements inside are left (they are not data). Progress: post-order, so a run cut anywhere leaves every folder
   that holds data shown; planning again goes on from what is left. More than `maxParts` publications: the first
   `maxParts` are planned, `more: true`, and X's mark waits (`TRUNCATED`). REFUSED `NOT_STATED` with nothing of yours
   inside and no yes mark of X. Parts carry `folders.removeMine` effects.
 - **folderChain** reads, raw at one basis, the author's mark at every level of a place's chain and their counts at the
-  place: `levels` (each `mine` as `subFolders` names it), `unmarked` (never set or released, the levels the walk
-  marks), `hidden`, `dataAt` (null when a count is unknown) and `repair` (data and an unmarked level). The write is the
+  place: `levels` (each `mine` as `subFolders` names it), `unmarked` (never set, released, or a yes naming another
+  target: the levels the walk marks, by the walk's own rule), `hidden`, `dataAt` (null when a count is unknown) and `repair` (data and an unmarked level). The write is the
   walk for that place (the save planners' walk helper).
 
 ## 6. What this design guards against
