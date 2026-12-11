@@ -1694,6 +1694,12 @@ describe("the cascade on removal (fixture)", () => {
     expect(readsOf(p.parts[0]).length).toBeGreaterThan(0);
     const one = await (await annWriter(wallet, j, small)).planActions(p.parts[0] as never);
     if (one.status !== "PLANNED") throw new Error(toJson(one));
+    // reads of the wrong shape are refused where the plan is made, not first at the send
+    const bad = await (await annWriter(wallet, j, small)).planActions({
+      ...(p.parts[0] as never as object),
+      reads: [{ ...(one.plan.reads?.[0] as GuardHead), expected: "0x01" as Hex }],
+    } as never);
+    expect(bad).toMatchObject({ status: "REFUSED", reason: { code: "INVALID" } });
     const failing = createEfs({
       rpcs: [fixture.rpcUrl],
       deployment: doc,
