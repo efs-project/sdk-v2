@@ -84,6 +84,7 @@ import {
   broaderAction,
   checkText,
   labelKey,
+  labelLang,
   pathRecordAction,
   propertyAction,
   releaseAction,
@@ -96,12 +97,16 @@ import {
   wordPageId,
 } from "./topics.js";
 
-/** A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). */
+/**
+ * A BCP 47 language tag, lowercased (the tag is case-insensitive; EfsTopics' own example is `pt-br`). The tag as typed
+ * is checked first (ASCII letters, digits and `-` only), then only A-Z is lowered (labelLang, EfsTopics.labelKey's
+ * fold): never the engine's lowercase, which maps U+212A (KELVIN SIGN) to "k" and would decide the key itself.
+ */
 export function langTag(lang: string): string {
-  const l = String(lang ?? "").toLowerCase();
-  if (!/^[a-z]{2,8}(-[a-z0-9]{1,8})*$/.test(l))
+  const raw = String(lang ?? "");
+  if (!/^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(raw))
     throw misuse(`not a BCP 47 language tag: ${JSON.stringify(lang)}`);
-  return l;
+  return labelLang(raw);
 }
 
 export interface LabelInput {
