@@ -116,7 +116,93 @@
         "status": "INVALID",
         "rule": "bad-name",
         "segment": 1,
-        "detail": "trailing-dot"
+        "detail": "dot-segment"
+      }
+    },
+    {
+      "label": "client case: \"trailing.\" in folder \"links\" (%2E)",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/links/trailing.",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": { "kind": "home", "address": "0xabcdef0123456789abcdef0123456789abcdef01", "names": ["links", "trailing."] },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/links/trailing%2E"
+      }
+    },
+    {
+      "label": "client case: a name with U+202E in folder \"links\" (%E2%80%AE)",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/links/a%E2%80%AEb",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": { "kind": "home", "address": "0xabcdef0123456789abcdef0123456789abcdef01", "names": ["links", "a\u202eb"] },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/links/a%E2%80%AEb"
+      }
+    },
+    {
+      "label": "client case: a final space in folder \"links\" (%20)",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/links/trail%20",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": { "kind": "home", "address": "0xabcdef0123456789abcdef0123456789abcdef01", "names": ["links", "trail "] },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/links/trail%20"
+      }
+    },
+    {
+      "label": "home name with a final dot: %2E in the canonical link",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/notes.",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["notes."]
+        },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/notes%2E"
+      }
+    },
+    {
+      "label": "home name with a final dot, escaped",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/notes%2e",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["notes."]
+        },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/notes%2E"
+      }
+    },
+    {
+      "label": "home names with a leading and a trailing space",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/%20a/b%20",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": [" a", "b "]
+        },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/%20a/b%20"
+      }
+    },
+    {
+      "label": "home name with a direction control, escaped",
+      "input": "0xabcdef0123456789abcdef0123456789abcdef01/a%E2%80%AEb",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "home",
+          "address": "0xabcdef0123456789abcdef0123456789abcdef01",
+          "names": ["a\u202eb"]
+        },
+        "canonical": "0xabcdef0123456789abcdef0123456789abcdef01/a%E2%80%AEb"
       }
     },
     {
@@ -504,7 +590,7 @@
         "rule": "bad-word",
         "segment": 0,
         "detail": "refused-character",
-        "word": "a‮b",
+        "word": "a\u202eb",
         "code": 7
       }
     },
@@ -517,7 +603,7 @@
         "rule": "bad-word",
         "segment": 1,
         "detail": "refused-character",
-        "word": "a‍b",
+        "word": "a\u200db",
         "code": 7
       }
     },
@@ -620,7 +706,7 @@
         "status": "OK",
         "target": {
           "kind": "topic",
-          "segments": ["a‮b"]
+          "segments": ["a\u202eb"]
         },
         "canonical": "a%E2%80%AEb"
       }
@@ -826,7 +912,21 @@
         "status": "INVALID",
         "rule": "bad-name",
         "segment": 4,
-        "detail": "trailing-dot"
+        "detail": "dot-segment"
+      }
+    },
+    {
+      "label": "a path link's name with a final dot",
+      "input": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos/trip.",
+      "fold": "none",
+      "expect": {
+        "status": "OK",
+        "target": {
+          "kind": "path",
+          "folder": "0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd",
+          "names": ["photos", "trip."]
+        },
+        "canonical": "~efs/o/0xfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfdfd/photos/trip%2E"
       }
     },
     {

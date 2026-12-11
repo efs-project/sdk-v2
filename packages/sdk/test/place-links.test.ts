@@ -58,11 +58,20 @@ describe("shared-path links (paths: true)", () => {
     expect(r.status === "OK" && parseLink(r.canonical, P)).toEqual(r);
   });
 
-  it("a last segment that can only be a word has no name reading (a leading space folds away, no name may start with one)", () => {
+  it("a name may start or end with a space (contracts 06c8d97): the segment reads as that name first, then as the folded word", () => {
     expect(parseLink("humanode/%20todo", P)).toEqual({
       status: "OK",
-      target: { kind: "place", place: { kind: "path", words: ["humanode", "todo"] } },
-      canonical: "humanode/todo/",
+      target: {
+        kind: "place",
+        name: { parent: { kind: "path", words: ["humanode"] }, name: " todo" },
+        place: { kind: "path", words: ["humanode", "todo"] },
+      },
+      canonical: "humanode/%20todo",
+    });
+    expect(parseLink("humanode/a%20", P)).toMatchObject({
+      status: "OK",
+      target: { name: { name: "a " }, place: { words: ["humanode", "a"] } },
+      canonical: "humanode/a%20",
     });
   });
 
@@ -113,12 +122,22 @@ describe("shared-path links (paths: true)", () => {
       rule: "bad-word",
       segment: 1,
     });
-    // A trailing dot breaks both the name rules and the word rules: the name's refusal is reported (names go first).
-    expect(parseLink("humanode/notes.", P)).toEqual({
+    // A final dot breaks the word rules but not the name rules (contracts 06c8d97): a name reading only, and the
+    // canonical link writes the dot %2E, so a chat app that trims a full stop after a link changes nothing.
+    for (const input of ["humanode/notes.", "humanode/notes%2E", "humanode/notes%2e"])
+      expect(parseLink(input, P)).toEqual({
+        status: "OK",
+        target: {
+          kind: "place",
+          name: { parent: { kind: "path", words: ["humanode"] }, name: "notes." },
+        },
+        canonical: "humanode/notes%2E",
+      });
+    expect(parseLink("humanode/..", P)).toEqual({
       status: "INVALID",
       rule: "bad-name",
       segment: 1,
-      detail: "trailing-dot",
+      detail: "dot-segment",
     });
     expect(parseLink("humanode//x", P)).toEqual({ status: "INVALID", rule: "empty-segment" });
   });

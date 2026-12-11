@@ -199,7 +199,7 @@ describe("folder reads (fixture)", () => {
     expect(await resolvePath(efs, { from: root, segments: ["readme.txt", ".."] })).toMatchObject({
       status: "INVALID",
       segment: 1,
-      rule: "trailing-dot",
+      rule: "dot-segment",
     });
     expect(
       await resolvePath(
