@@ -72,6 +72,7 @@ import {
   NO_WALK,
   splitWalkFirst,
   type Walk,
+  type WalkLevelRef,
   type WalkReview,
   type WalkState,
   walkAt,
@@ -164,7 +165,17 @@ export type TagPlanResult =
       review: TagReview;
       basis: Basis;
     }
-  | { kind: "efs.tagPlan"; status: "REFUSED"; refused: readonly TagRefusal[]; basis: Basis }
+  | {
+      kind: "efs.tagPlan";
+      status: "REFUSED";
+      refused: readonly TagRefusal[];
+      /**
+       * A tag that walks (tags-0.1 §5.10): the levels above the topic the author hides ("not this"), so the caller can
+       * say why the topic doesn't show for them. Absent when the save does not walk.
+       */
+      hiddenAbove?: readonly WalkLevelRef[];
+      basis: Basis;
+    }
   | { kind: "efs.tagPlan"; status: "TOO_LARGE"; reason: Reason }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.tagPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
@@ -685,7 +696,15 @@ async function plan(
       first,
     });
   }
-  if (refused.length) return { kind: "efs.tagPlan", status: "REFUSED", refused, basis };
+  // The walk was read before any refusal: a refused tag still says which levels above the author hides.
+  if (refused.length)
+    return {
+      kind: "efs.tagPlan",
+      status: "REFUSED",
+      refused,
+      ...(walkState === "WALKED" ? { hiddenAbove: seen.walk.hiddenAbove } : {}),
+      basis,
+    };
 
   // ---- parts: registration, then the walk's marks top down, then the statements (§7.7); the marks first in their own
   // parts when the save does not fit one publication (§7.2 step 6). The levels the walk relied on ride on the first

@@ -56,6 +56,7 @@ import {
   NO_WALK,
   splitWalkFirst,
   type Walk,
+  type WalkLevelRef,
   type WalkReview,
   type WalkState,
   walkAt,
@@ -178,7 +179,17 @@ export type FolderPlanResult<R> =
       review: R;
       basis: Basis;
     }
-  | { kind: "efs.folderPlan"; status: "REFUSED"; refused: readonly EntryRefusal[]; basis: Basis }
+  | {
+      kind: "efs.folderPlan";
+      status: "REFUSED";
+      refused: readonly EntryRefusal[];
+      /**
+       * A save that walks (tags-0.1 §5.10): the levels above its place the author hides ("not this"), read before the
+       * refusal, so the caller can say why the place doesn't show for them. Absent when the save does not walk.
+       */
+      hiddenAbove?: readonly WalkLevelRef[];
+      basis: Basis;
+    }
   | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
   /** The chain could not be read (or answered something this SDK does not accept): nothing was decided. */
   | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
@@ -975,10 +986,19 @@ async function atOneBasis<R>(
   if (!r.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: r.reason, basis };
   return r.value();
 }
-const refusedResult = <R>(refused: EntryRefusal[], basis: Basis): FolderPlanResult<R> => ({
+/**
+ * A refused plan. With the walk (read before refusing, rule 3 of the PM's review of slice b), it says which levels above
+ * the author hides, so the caller can say why the place doesn't show for them.
+ */
+const refusedResult = <R>(
+  refused: EntryRefusal[],
+  basis: Basis,
+  walked?: { state: WalkState; walk: Walk },
+): FolderPlanResult<R> => ({
   kind: "efs.folderPlan",
   status: "REFUSED",
   refused,
+  ...(walked?.state === "WALKED" ? { hiddenAbove: walked.walk.hiddenAbove } : {}),
   basis,
 });
 const effectArgs = (p: Place, extra: Record<string, string>): Record<string, string> => ({
@@ -1095,7 +1115,10 @@ export async function planCreateFile(
     if (!parentExists(place, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(place) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, place, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const FINISH = 1;
     const reg = registrations(efs, seen.records);
@@ -1159,8 +1182,6 @@ export async function planCreateFile(
     ];
     const published =
       built.records.length + finish.filter((a) => a.action.kind === ACTION.PUBLISH).length;
-    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
-    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -1253,7 +1274,10 @@ export async function planCreateFolder(
     if (!parentExists(place, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(place) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, place, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
     const regs = registrations(efs, seen.records);
@@ -1290,8 +1314,6 @@ export async function planCreateFolder(
         finishes: true,
       },
     ];
-    const w = await walkPlaces(ctx, s, basis, me, [place], o, guard.on);
-    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -1590,7 +1612,6 @@ export async function planMoveEntries(
     // Within one batch, a folder's new place can sit below another folder the same batch moves (a into b and b into
     // a would leave both reachable only by link): refuseCycles follows each destination through the others.
     refuseCycles(folderMoves);
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     // The walk for each destination (the data placed); the sources are the cascade's.
     const w = await walkPlaces(
       ctx,
@@ -1602,6 +1623,8 @@ export async function planMoveEntries(
       guard.on,
     );
     if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     return {
       ok: true,
       value: () =>
@@ -2105,7 +2128,10 @@ export async function planOtherEntry(
     if (!parentExists(p, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(p) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, p, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, false);
     const regs = registrations(efs, seen.records);
@@ -2142,8 +2168,6 @@ export async function planOtherEntry(
         finishes: true,
       },
     ];
-    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
-    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2238,7 +2262,10 @@ export async function planFolderEntry(
     if (!parentExists(p, seen.folders))
       refused.push({ index: 0, code: "FOLDER_ABSENT", entry: entryOf(p) });
     if (headState(st.mine.state) === "BOUND") refused.push(takenMine(0, p, st.mine));
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     const needName = !(seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
     const regs = registrations(efs, seen.records);
@@ -2270,8 +2297,6 @@ export async function planFolderEntry(
         finishes: true,
       },
     ];
-    const w = await walkPlaces(ctx, s, basis, me, [p], o, guard.on);
-    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2726,7 +2751,11 @@ export async function planRestoreEntries(
       });
     }
     refuseCycles(restoredFolders);
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    // A restored entry is data in its place again: the walk for each restored place.
+    const w = await walkPlaces(ctx, s, basis, me, places, o, guard.on);
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     // Where else each target is placed now: the backlink list's live count, from the live index generation.
     const counted = await placements(
       ctx,
@@ -2738,17 +2767,6 @@ export async function planRestoreEntries(
     items.forEach((x, i) => {
       x.alsoPlaced = counted.value[i] ?? null;
     });
-    // A restored entry is data in its place again: the walk for each restored place.
-    const w = await walkPlaces(
-      ctx,
-      s,
-      basis,
-      me,
-      places, // every place is restored: a refusal returned above
-      o,
-      guard.on,
-    );
-    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
@@ -2944,7 +2962,18 @@ export async function planLinkEntries(
         ...viewAfterBind(principals, st, me),
       });
     }
-    if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
+    const w = await walkPlaces(
+      ctx,
+      s,
+      basis,
+      me,
+      links.map((l) => l.place),
+      o,
+      guard.on,
+    );
+    if (!w.ok) return w;
+    if (refused.length)
+      return { ok: true, value: async () => refusedResult(refused, basis, w.value) };
     // Where else each file is placed now: the backlink list's live count, from the live index generation.
     const counted = await placements(
       ctx,
@@ -2956,16 +2985,6 @@ export async function planLinkEntries(
     items.forEach((x, i) => {
       x.alsoPlaced = counted.value[i] ?? null;
     });
-    const w = await walkPlaces(
-      ctx,
-      s,
-      basis,
-      me,
-      links.map((l) => l.place),
-      o,
-      guard.on,
-    );
-    if (!w.ok) return w;
     return {
       ok: true,
       value: () =>
