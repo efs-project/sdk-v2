@@ -145,7 +145,7 @@ async function guarded(
   s: Session,
   pin: { blockHash: Hex; blockNumber?: bigint },
   piece: readonly RpcRequest[],
-): Promise<{ outs: RpcOutcome[] } | { refused: RpcOutcome }> {
+): Promise<{ outs: RpcOutcome[]; block: unknown } | { refused: RpcOutcome }> {
   const entry: Guarded = {
     method: "eth_getBlockByHash",
     params: [pin.blockHash, false],
@@ -154,7 +154,7 @@ async function guarded(
   for (let sent = 0; ; sent++) {
     const [g, ...outs] = await s.send([entry, ...piece]);
     const v = verdict(g, pin);
-    if (v === null) return { outs };
+    if (v === null) return { outs, block: g?.ok ? g.result : undefined };
     const wait = PIN_WAITS_MS[sent];
     if (!v.absent || wait === undefined)
       return {
@@ -185,19 +185,34 @@ export async function sendAt(
   pin: PinRef,
   requests: readonly RpcRequest[],
 ): Promise<RpcOutcome[]> {
-  if (requests.length === 0) return [];
+  return (await sendAndBlockAt(s, pin, requests)).outs;
+}
+
+/**
+ * sendAt, and the pin's block as the guard's own entry answered it (the first batch's eth_getBlockByHash, which named
+ * the pin), for a caller that needs a field of the block (planPublication signs its timestamp): undefined when the
+ * batch was refused or `requests` is empty.
+ */
+export async function sendAndBlockAt(
+  s: Session,
+  pin: PinRef,
+  requests: readonly RpcRequest[],
+): Promise<{ outs: RpcOutcome[]; block: unknown }> {
+  if (requests.length === 0) return { outs: [], block: undefined };
   const p =
     typeof pin === "string"
       ? { blockHash: lower(pin) }
       : { blockHash: lower(pin.blockHash), blockNumber: pin.blockNumber };
   const size = Math.max(1, (s.port.maxBatch ?? requests.length + 1) - 1);
   const out: RpcOutcome[] = [];
+  let first: unknown;
   for (let i = 0; i < requests.length; i += size) {
     const r = await guarded(s, p, requests.slice(i, i + size));
-    if ("refused" in r) return requests.map(() => r.refused);
+    if ("refused" in r) return { outs: requests.map(() => r.refused), block: undefined };
+    if (i === 0) first = r.block;
     out.push(...r.outs);
   }
-  return out;
+  return { outs: out, block: first };
 }
 
 /**
@@ -207,24 +222,34 @@ export async function sendAt(
 export const callsPerBatch = (s: Session): number =>
   s.port.maxBatch === undefined ? DEFAULT_MAX_BATCH : Math.max(1, s.port.maxBatch - 1);
 
+/** The eth_call requests for `calls` at block `pin`. */
+const callRequests = (pin: PinRef, calls: readonly CallRequest[]): RpcRequest[] => {
+  const blockHash = typeof pin === "string" ? pin : pin.blockHash;
+  return calls.map((c) => ({
+    method: "eth_call",
+    params: [
+      { ...(c.to ? { to: c.to } : {}), data: c.data, ...(c.from ? { from: c.from } : {}) },
+      { blockHash, requireCanonical: true },
+    ],
+  }));
+};
+
 /** eth_call several requests at one block, guarded (sendAt), as one batch where the transport allows it. */
 export async function callsAt(
   s: Session,
   pin: PinRef,
   calls: readonly CallRequest[],
 ): Promise<RpcOutcome[]> {
-  const blockHash = typeof pin === "string" ? pin : pin.blockHash;
-  return sendAt(
-    s,
-    pin,
-    calls.map((c) => ({
-      method: "eth_call",
-      params: [
-        { ...(c.to ? { to: c.to } : {}), data: c.data, ...(c.from ? { from: c.from } : {}) },
-        { blockHash, requireCanonical: true },
-      ],
-    })),
-  );
+  return sendAt(s, pin, callRequests(pin, calls));
+}
+
+/** callsAt, and the pin's block as the guard's entry answered it (sendAndBlockAt). */
+export function callsAndBlockAt(
+  s: Session,
+  pin: PinRef,
+  calls: readonly CallRequest[],
+): Promise<{ outs: RpcOutcome[]; block: unknown }> {
+  return sendAndBlockAt(s, pin, callRequests(pin, calls));
 }
 
 /** Is `hash` still the canonical block at `number`? */

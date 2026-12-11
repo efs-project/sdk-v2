@@ -513,6 +513,45 @@ export function rpcGasCapOf(message: string | undefined): bigint | undefined {
  */
 export const ESTIMATE_TIMEOUT_MS = 30_000;
 
+/**
+ * @internal The estimate gate (PM 2026-12-11): why an estimate must not be used, from the head its endpoint read in the
+ * same batch (eth_getBlockByNumber("latest") sent before eth_estimateGas, which judges at that endpoint's head). A
+ * backend behind the plan simulates it on older state and can pass a plan the chain's head refuses, and the send then
+ * burns gas (an early revert, up to about 250 eHMND on Humanode). Refused, never used: a head read that failed or is
+ * no block; a head below the read floor (chain/floor.ts) or below the plan's basis block; a head at the basis height
+ * that is another block (a fork). Null when the head is at or above the basis and the floor.
+ */
+export function estimateHeadRefusal(
+  efs: Efs,
+  plan: Plan,
+  head: RpcOutcome | undefined,
+): Reason | null {
+  if (!head?.ok)
+    return head?.reason ?? reason("RPC_UNAVAILABLE", "transient", "no head read with the estimate");
+  const h = head.result as { number?: unknown; hash?: unknown } | null;
+  const n = quantityOf(h?.number);
+  if (n === undefined || !isWord(h?.hash))
+    return reason("RPC_ERROR", "transient", "the head read with the estimate is no block");
+  const floor = efs._internal.pool.floor.need("latest");
+  const need =
+    floor && floor.blockNumber > plan.basis.blockNumber
+      ? floor.blockNumber
+      : plan.basis.blockNumber;
+  if (n < need)
+    return reason(
+      "RPC_ERROR",
+      "transient",
+      `this endpoint's head is behind the plan: block ${n}, below ${need === plan.basis.blockNumber ? "the plan's basis" : "the read floor"} ${need}; its estimate would judge older state`,
+    );
+  if (n === plan.basis.blockNumber && lower(h?.hash as Hex) !== lower(plan.basis.blockHash))
+    return reason(
+      "RPC_ERROR",
+      "transient",
+      `this endpoint's head at the plan's basis height ${n} is ${lower(h?.hash as Hex)}, not the basis ${lower(plan.basis.blockHash)}: another fork`,
+    );
+  return null;
+}
+
 export async function estimate(
   efs: Efs,
   plan: Plan,
@@ -523,11 +562,26 @@ export async function estimate(
   const r = await onEndpoint<Estimate>(
     efs._internal.pool,
     async (s) => {
-      const out = await s.request(
-        "eth_estimateGas",
-        [{ from: plan.account, to: plan.ledger, data: plan.calldata }],
+      // The estimate gate: the endpoint's head, read in the same batch before the estimate (one backend behind a
+      // balancer answers both), must be at the plan's basis or later; else this estimate is not used (the next
+      // endpoint, or no estimate and nothing sent). No block tag on the estimate: it judges at that head.
+      const [head, est] = await s.send(
+        [
+          { method: "eth_getBlockByNumber", params: ["latest", false] },
+          {
+            method: "eth_estimateGas",
+            params: [{ from: plan.account, to: plan.ledger, data: plan.calldata }],
+          },
+        ],
         { timeoutMs: Math.max(efs._internal.pool.timeoutMs, ESTIMATE_TIMEOUT_MS) },
       );
+      const behind = estimateHeadRefusal(efs, plan, head);
+      if (behind) return { ok: false, retryElsewhere: true, reason: behind };
+      const out: RpcOutcome = est ?? {
+        ok: false,
+        kind: "transport",
+        reason: reason("RPC_UNAVAILABLE", "transient", "no answer to eth_estimateGas"),
+      };
       if (out.ok) {
         // Only a quantity: "" is not 0 gas, and "0x" never throws out of the pool. Else the next endpoint.
         const gas = quantityOf(out.result);

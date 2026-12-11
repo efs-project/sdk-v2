@@ -7,22 +7,30 @@
 //       never NOT_VERIFIED_DEPLOYMENT;
 //   (c) every pruned-state wording, injected at the transport for calls at a cursor's block: BASIS_STALE, "read again
 //       from the start"; a call at a fresh read's block keeps the node's error (RPC_ERROR);
-//   (d) a cursor whose block the endpoint no longer holds at all (getBlockByHash null): BASIS_STALE.
+//   (d) a cursor whose block the endpoint no longer holds at all (getBlockByHash null): BASIS_STALE;
+//   (e) planPublication's basis block is the guard's own entry, in the batch it vouches for (nonceOf, executionSet,
+//       acceptanceProfileOf): a balancer whose batch backend does not hold the basis is refused, never signed from;
+//   (f) the estimate gate: a backend whose head (read in the estimate's own batch) is behind the plan passes the
+//       estimate, which is not used: nothing is sent. The same save through an honest endpoint is sent.
 // The node's answers are rewritten at the transport, as the other paging tests do. Accounts 930 and 931 of anvil's
 // public development mnemonic (used by no other test file); every name is run-unique.
 import { readFileSync } from "node:fs";
-import { toFunctionSelector } from "viem";
+import { encodeFunctionResult, toFunctionSelector } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { planPublication } from "../../src/actions/plan.ts";
+import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
 import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { EveryoneCursor } from "../../src/files/everyone.ts";
 import type { FolderRef } from "../../src/files/folders.ts";
 import { readText } from "../../src/files/read.ts";
+import { ledgerAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { recordsOfType } from "../../src/records/lists.ts";
+import { planTag } from "../../src/tags/index.ts";
 import { topicTypesOf } from "../../src/tags/topics.ts";
 import { rewrittenReplies } from "./tamper.ts";
 
@@ -111,6 +119,114 @@ describe("(b) the cold pin at a head the node has not mapped yet", () => {
     const sent = methods.filter((m) => m.includes("eth_getStorageAt"));
     expect(sent).toHaveLength(2); // the unmapped try, then the same pin again
     expect(methods.flat().filter((m) => m === "eth_getBlockByNumber")).toHaveLength(2); // pin + head check
+  });
+});
+
+describe("(e) planPublication: the basis block rides in the batch it vouches for", () => {
+  it("a balancer whose batch backend does not hold the basis (a lone getBlockByHash would): refused, never signed", async () => {
+    const account = accounts[1] as (typeof accounts)[number];
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account },
+      journal: memoryJournal(),
+    });
+    const t = await planTag(efs, w, {
+      topic: [`${RUN}-pub`],
+      targets: [{ kind: "address", address: `0x${"d9".repeat(20)}` as Address }],
+    });
+    if (t.status !== "PLANNED") throw new Error(t.status);
+    const input = { ...(t.parts[0] as (typeof t.parts)[number]), account: account.address };
+    const nonceOf = toFunctionSelector("nonceOf(bytes32)");
+    const singles: string[] = [];
+    // A load balancer: a lone request reaches a current backend; the batch carrying nonceOf reaches one that does not
+    // hold the basis (Frontier: getBlockByHash null; its calls answered from other state, here nonce 999, no error).
+    const balancer: FetchLike = async (url, init) => {
+      const body = JSON.parse(init.body ?? "null");
+      const res = await fetch(url, init as RequestInit);
+      if (!Array.isArray(body)) {
+        singles.push(body.method);
+        return res as never;
+      }
+      const reqs = body as { id: number; method: string; params: unknown[] }[];
+      const behind = reqs.some(
+        (r) =>
+          r.method === "eth_call" &&
+          String((r.params[0] as { data?: string }).data).startsWith(nonceOf),
+      );
+      const json = (await res.json()) as { id: number; result?: unknown }[];
+      if (behind)
+        for (const o of json) {
+          const r = reqs.find((x) => x.id === o.id);
+          if (r?.method === "eth_getBlockByHash") o.result = null;
+          if (
+            r?.method === "eth_call" &&
+            String((r.params[0] as { data?: string }).data).startsWith(nonceOf)
+          )
+            o.result = encodeFunctionResult({
+              abi: ledgerAbi,
+              functionName: "nonceOf",
+              result: [999n, 0n],
+            });
+        }
+      return new Response(JSON.stringify(json), { status: 200 }) as never;
+    };
+    const client = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: balancer });
+    const r = await planPublication(client, input);
+    expect(
+      r.status,
+      JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? `${v}` : v)),
+    ).toBe("UNKNOWN");
+    expect((r as { reason?: { code?: string } }).reason?.code).toBe("PIN_NOT_HELD");
+    expect(singles).not.toContain("eth_getBlockByHash");
+  });
+});
+
+describe("(f) the estimate gate: a backend behind the plan is never estimated from", () => {
+  it("the estimate's batch sees a head below the plan's basis: no estimate, nothing sent; honest, it is sent", async () => {
+    const account = accounts[1] as (typeof accounts)[number];
+    await rpc("anvil_setBalance", [account.address, "0x56bc75e2d63100000"]);
+    const sent: string[][] = [];
+    // A balancer: every lone request and every batch reaches a current backend, except the estimate's batch, which
+    // reaches one at block 1 (its eth_estimateGas answers, on that older state, as the current one does here).
+    const behind: FetchLike = async (url, init) => {
+      const body = JSON.parse(init.body ?? "null");
+      const reqs = (Array.isArray(body) ? body : [body]) as { id: number; method: string }[];
+      sent.push(reqs.map((r) => r.method));
+      const res = await fetch(url, init as RequestInit);
+      if (!reqs.some((r) => r.method === "eth_estimateGas")) return res as never;
+      const json = (await res.json()) as { id: number; result?: { number?: string } }[];
+      for (const o of json)
+        if (reqs.find((r) => r.id === o.id)?.method === "eth_getBlockByNumber" && o.result)
+          o.result = { ...o.result, number: "0x1" };
+      return new Response(JSON.stringify(json), { status: 200 }) as never;
+    };
+    const client = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: behind });
+    const w = await createWriter(client, {
+      authorizer: { kind: "local", profile: "direct", account },
+      journal: memoryJournal(),
+    });
+    const t = await planTag(client, w, {
+      topic: [`${RUN}-gate`],
+      targets: [{ kind: "address", address: `0x${"da".repeat(20)}` as Address }],
+    });
+    if (t.status !== "PLANNED") throw new Error(t.status);
+    const r = await w.runSequence(t.parts as never);
+    const text = JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? `${v}` : v));
+    expect(r.state, text).not.toBe("COMPLETE");
+    expect(text).toMatch(/head is behind the plan/);
+    const batch = sent.find((m) => m.includes("eth_estimateGas"));
+    expect(batch).toEqual(["eth_getBlockByNumber", "eth_estimateGas"]);
+    expect(sent.flat()).not.toContain("eth_sendRawTransaction");
+    // The same save through an honest endpoint: estimated and sent.
+    const honest = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account },
+      journal: memoryJournal(),
+    });
+    const again = await planTag(efs, honest, {
+      topic: [`${RUN}-gate`],
+      targets: [{ kind: "address", address: `0x${"da".repeat(20)}` as Address }],
+    });
+    if (again.status !== "PLANNED") throw new Error(again.status);
+    expect((await honest.runSequence(again.parts as never)).state).toBe("COMPLETE");
   });
 });
 

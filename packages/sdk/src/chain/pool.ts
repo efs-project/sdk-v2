@@ -91,7 +91,8 @@ export interface Session {
   readonly chainId: number;
   /** The read's own signal: a wait inside the read (the pin step, chain/basis.ts) ends as soon as it fires. */
   readonly signal?: AbortSignalLike;
-  send(requests: readonly RpcRequest[]): Promise<RpcOutcome[]>;
+  /** `o.timeoutMs` replaces the pool's timeout for this one batch (an estimate's batch waits longer than a read). */
+  send(requests: readonly RpcRequest[], o?: { timeoutMs: number }): Promise<RpcOutcome[]>;
   /** `o.timeoutMs` replaces the pool's timeout for this one request (eth_estimateGas waits longer than a read). */
   request(
     method: string,
@@ -178,7 +179,7 @@ export async function onEndpoint<T>(
       port,
       chainId: pool.chainId,
       ...(o.signal ? { signal: o.signal } : {}),
-      send: (requests) => port.send(requests, call),
+      send: (requests, t) => port.send(requests, t ? { ...call, timeoutMs: t.timeoutMs } : call),
       request: async (method, params, t) =>
         (
           await port.send([{ method, params }], t ? { ...call, timeoutMs: t.timeoutMs } : call)

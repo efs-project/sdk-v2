@@ -3,7 +3,7 @@
 // expectations (execution set and acceptance profile), and compute the native intent digest. The digest is what
 // the ledger uses to recognize an exact retry (AlreadyAdmitted), so a plan is safe to re-send only unchanged.
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
-import { callsAt } from "../chain/basis.js";
+import { callsAndBlockAt } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, reason } from "../core/errors.js";
@@ -242,17 +242,9 @@ export async function planPublication(
   const r = await onEndpoint(
     efs._internal.pool,
     async (s) => {
-      const block = await s.request("eth_getBlockByHash", [basis.blockHash, false]);
-      if (!block.ok) return { ok: false, retryElsewhere: true, reason: block.reason };
-      // The deadline is signed from it: only a quantity ("" is never 1970). Else the next endpoint.
-      const timestamp = quantityOf((block.result as { timestamp?: unknown } | null)?.timestamp);
-      if (timestamp === undefined)
-        return {
-          ok: false,
-          retryElsewhere: true,
-          reason: reason("RPC_ERROR", "transient", "the basis block carries no timestamp"),
-        };
-      const outs = await callsAt(s, basis, [
+      // One guarded batch (chain/basis.ts): the pin guard's eth_getBlockByHash(basis) vouches for the three reads it
+      // rides with, and its block's timestamp is the one the deadline is signed from.
+      const { outs, block } = await callsAndBlockAt(s, basis, [
         {
           to: d.ledger,
           data: encodeFunctionData({ abi: ledgerAbi, functionName: "nonceOf", args: [principal] }),
@@ -273,6 +265,17 @@ export async function planPublication(
       const bad = outs.find((x) => !x.ok);
       if (bad && !bad.ok)
         return { ok: false, retryElsewhere: bad.kind === "transport", reason: bad.reason };
+      // The deadline is signed from the basis block's timestamp: only a quantity ("" is never 1970). Else the next
+      // endpoint.
+      const timestamp = quantityOf(
+        (block as { timestamp?: unknown } | null | undefined)?.timestamp,
+      );
+      if (timestamp === undefined)
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason("RPC_ERROR", "transient", "the basis block carries no timestamp"),
+        };
       let nonce: bigint;
       let profile: Hex;
       let live: Hex;

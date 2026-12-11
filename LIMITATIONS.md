@@ -214,6 +214,21 @@ depend on anything in this repository yet.
     reconcile and a paged read's cursor use, and a cursor's probe. They check a block before a read, on that endpoint's
     word; none makes a batch's calls atomic with the check. (`stillCanonical` in chain/basis.ts is the same check by
     number; no read calls it today.)
+- **The estimate gate: a send is estimated only by an endpoint whose head has reached the plan** (PM 2026-12-11, the
+  seed's lying-node audit row 12). eth_estimateGas judges at its endpoint's head; a backend behind the plan (a lagging
+  node behind a balancer) simulates it on older state, can pass a plan the head refuses, and the send then burns gas
+  (an early revert, up to about 250 eHMND on Humanode). So `estimate` (actions/send.ts) sends
+  eth_getBlockByNumber("latest") and eth_estimateGas in one batch, the head first, and `estimateHeadRefusal` refuses
+  the estimate (RPC_ERROR, transient: the next endpoint; with none, no estimate and nothing sent) when that head is
+  below the plan's basis block or the read floor, is another block at the basis height, or is no block. What it leaves
+  open:
+  - **A head above the basis on another fork is not caught.** Only a head AT the basis height is compared with the
+    basis; checking a higher head's ancestry would need one more entry (eth_getBlockByNumber at the basis height). The
+    ledger's own checks (the plan's CAS, the read-set guard, the nonce) still refuse such a plan on chain.
+  - **The head and the estimate are separate lookups,** as with the pin guard: not atomic, and a transport that cannot
+    batch (an EIP-1193 provider, `maxBatch: 1`) sends them as separate requests, which a balancer may route apart.
+  - **A backend that is current but wrong is not caught.** The gate checks lag, not lies: an endpoint is trusted for
+    chain state (the read floor's rule).
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 

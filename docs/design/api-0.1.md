@@ -694,6 +694,13 @@ endpoint (`PIN_NOT_HELD` when none holds it; a node whose newest head is the pin
 3 sends over 1.5 s). It is not a read of EFS: it never counts against a read's `budget` or its evidence's `requests`.
 Recorded RPC transcripts carry it. See LIMITATIONS.md, "The pin guard".
 
+**The estimate gate.** A send's gas estimate is one batch: eth_getBlockByNumber("latest") first, then eth_estimateGas
+(no block tag: it judges at that endpoint's head). The estimate is used only when that head is at or above the plan's
+basis and the read floor, and is the basis itself at the basis height; else the endpoint is passed over (RPC_ERROR,
+transient, "this endpoint's head is behind the plan"), and with none left there is no estimate and nothing is sent.
+The head read is not counted anywhere and is in every send's recorded transcript. See LIMITATIONS.md, "The estimate
+gate".
+
 `retry` says what can move a stopped operation forward. **transient:** try the same thing again (for a save,
 Continue). **after-reconcile:** settle from the ledger first, then try again. **after-replan:** this plan cannot go
 as it stands; plan again from fresh state, and for a save abandon the old sequence. Continue never helps here, even
