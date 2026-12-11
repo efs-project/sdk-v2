@@ -158,6 +158,17 @@ describe("inFlightTwin: content parts", () => {
     it(`a content-only part with a ${stage} twin is held (the two share the ledger nonce)`, async () => {
       expect(await held(chunks, stage)).toBe(`0x${"1".repeat(64)}`);
     });
+  it("with one twin COMMITTED and another SUBMITTED, the SUBMITTED one holds it and is the one named", async () => {
+    const j = memoryJournal();
+    const committed = partOf("1", chunks);
+    const onItsWay = partOf("3", chunks);
+    await j.put(attempt(committed, "COMMITTED", false));
+    await j.put(attempt(onItsWay, "SUBMITTED"));
+    const again = partOf("2", chunks);
+    const twin = await inFlightTwin(j, lockKey(again), again, content);
+    expect(twin?.record.planId).toBe(onItsWay.id);
+    expect(twinReason(twin as never).twin).toMatchObject({ planId: onItsWay.id, stage: "SUBMITTED" });
+  });
   it("a span-only part, and spans with chunks, are content too", async () => {
     expect(await held(span, "COMMITTED")).toBeUndefined();
     expect(await held([...chunks, ...span], "COMMITTED")).toBeUndefined();
