@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: MIT
+// The cascade (contracts docs/design/folder-marks.md §7.5, cb35766): when a publication makes one of the author's
+// statements at a place stop standing (a named entry or tag removed, hidden or moved away, a mark released), the same
+// publication takes back the author's walk marks that now show empty folders, level by level:
+//   1. X = the place.
+//   2. X is the root, or the author has data at X (§7.1, counting this publication's own actions): stop.
+//   3. The author's mark (parent(X), X) is a yes of number exactly 0 for X itself: RELEASE it (expecting its revision),
+//      X = parent(X), go to 2.
+//   4. Anything else (another number, pinned, hidden, released, never set, a yes whose target is not X, a state this
+//      SDK does not know): stop.
+// "Data at X" is one count a list (TopicLookupReader.entryCount(author, purpose, X, false), `live`): named entries,
+// tags (TAGS_ARE_DATA_INSIDE) and marks. A count that is not PRESENT and COMPLETE is unknown, and unknown stops the
+// cascade: it never releases on unknown. Counts and heads are read at the plan's own basis, the latest block pinned
+// immediately before the plan is built, and the releases ride in the same publication as the removal: a cascade is
+// never sent on its own later.
+// Several places at once (a batch of removals, remove-mine): their chains are one tree, decided bottom-up, deepest
+// level first, so every level is decided once with every release below it already counted, whatever the input order.
+// The guard (PM 2026-12-10): every head the cascade writes is guarded with the head it read, and so is every head it
+// decided on without writing (a stop at a pin, another number, a hide, a release, a never-set head, a yes for another
+// target). The counts are index reads, not heads: no guard covers them (the race in §7.5; the review says so).
+import type { GuardHead } from "../actions/guard.js";
+import type { PlannedAction } from "../actions/split.js";
+import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import type { Efs } from "../client.js";
+import type { CallOpts, Reason } from "../core/errors.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
+import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
+import {
+  consistentSnapshot,
+  decodeHeadSnapshots,
+  type GuardedHeadOf,
+  guardHead,
+  headSnapshotsCall,
+  readTerm,
+  snapshotChunk,
+  writtenTerm,
+} from "../files/guardheads.js";
+import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
+import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
+import { positionKey } from "../protocol/keys.js";
+import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
+import type { FolderMarkReview } from "./marks.js";
+import { badReply, callOf, decoded } from "./plan.js";
+import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
+import { pathIds, releaseAction, type TopicId, topicTypesOf } from "./topics.js";
+
+/**
+ * Why the cascade stopped at a level it reached and did not release.
+ * - ROOT: it reached the root (nothing above).
+ * - DATA: the author still has data at the place (named entries, tags or marks), counting this publication's own
+ *   actions.
+ * - DATA_PLACED: this publication puts the author's data at the place or below it (a move's destination).
+ * - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or contradicted this plan's own removals): treated as data.
+ * - PINNED: the author's mark there has bit 0 set (made on purpose): only their own act removes it.
+ * - OTHER_NUMBER: a yes with a number other than 0 and bit 0 clear (a client that knows another bit).
+ * - HIDDEN: the author says "not this" there. RELEASED / NEVER_MARKED: the author has no mark there to release.
+ * - NOT_A_MARK: a yes there whose target is not the place itself: no mark of this folder (readers ignore it).
+ * - UNKNOWN_STATE: a head state this SDK does not know.
+ */
+export type CascadeStopWhy =
+  | "ROOT"
+  | "DATA"
+  | "DATA_PLACED"
+  | "COUNT_UNKNOWN"
+  | "PINNED"
+  | "OTHER_NUMBER"
+  | "HIDDEN"
+  | "RELEASED"
+  | "NEVER_MARKED"
+  | "NOT_A_MARK"
+  | "UNKNOWN_STATE";
+
+/** One level the cascade may visit: the place X, its parent, the author's counts at X, their head at (parent, X). */
+export interface CascadeLevel {
+  id: Hex;
+  parent: Hex;
+  words: readonly string[];
+  /** The author's live entries at X before this publication (null: unknown). */
+  live: { entries: bigint | null; tags: bigint | null; marks: bigint | null };
+  /** The author's raw head at the mark position (parent(X), X). */
+  head: { state: number; strength: number; target: Hex; targetKind: number };
+}
+/** What this publication itself does, which the counts read before it do not yet show. */
+export interface CascadeOwn {
+  /** The places whose chains the cascade starts from (a removal's place, or the parent of a released mark). */
+  starts: readonly Hex[];
+  /** Live statements this publication stops standing, by place: named entries, tags, marks. */
+  removed?: ReadonlyMap<Hex, { entries?: number; tags?: number; marks?: number }>;
+  /** Places at or below which this publication puts the author's data (each listed with all its ancestors). */
+  placed?: ReadonlySet<Hex>;
+}
+/** The pure result: the levels whose marks are released (deepest first) and every stop. */
+export interface CascadeSteps {
+  releases: readonly Hex[];
+  stops: readonly { id: Hex; why: CascadeStopWhy }[];
+}
+
+/** The stop a head gives when it is not a yes of number 0 for its own place, or null when it is one. */
+export function markStop(level: Pick<CascadeLevel, "id" | "head">): CascadeStopWhy | null {
+  const h = level.head;
+  const st = headState(h.state);
+  if (st === "UNSET") return "NEVER_MARKED";
+  if (st === "RELEASED") return "RELEASED";
+  if (st === "MASKED") return "HIDDEN";
+  if (st !== "BOUND") return "UNKNOWN_STATE";
+  if (Number(h.targetKind) !== FILES.targetKind.RECORD || lower(h.target) !== lower(level.id))
+    return "NOT_A_MARK";
+  if (h.strength === 0) return null;
+  return (h.strength & PINNED_BIT) === PINNED_BIT ? "PINNED" : "OTHER_NUMBER";
+}
+
+/**
+ * The cascade's decisions over the levels of every start's chain (pure; the root is not a level). A level is visited
+ * when it is a start or a level below it was released; it is decided once, after every level below it, so the
+ * releases of sibling chains are all counted at a shared parent.
+ */
+export function cascadeSteps(
+  levels: readonly CascadeLevel[],
+  own: CascadeOwn,
+  tagsAreData: boolean = TAGS_ARE_DATA_INSIDE,
+): CascadeSteps {
+  const root = lower(ROOT_PLACE);
+  const byId = new Map<string, CascadeLevel>();
+  for (const l of levels) byId.set(lower(l.id), l);
+  const starts = new Set(own.starts.map((x) => lower(x)));
+  const placed = new Set([...(own.placed ?? [])].map((x) => lower(x)));
+  const removed = new Map([...(own.removed ?? new Map())].map(([k, v]) => [lower(k), v]));
+  for (const s of starts)
+    if (s !== root && !byId.has(s)) throw new Error(`cascade: no level for start ${s}`);
+  const releasedBelow = new Map<string, number>();
+  const releases: Hex[] = [];
+  const stops: { id: Hex; why: CascadeStopWhy }[] = [];
+  if (starts.has(root)) stops.push({ id: ROOT_PLACE, why: "ROOT" });
+  // Deepest first; within a depth, the input order (stable sort).
+  const order = [...byId.values()].sort((a, b) => b.words.length - a.words.length);
+  let rootReached = false;
+  for (const l of order) {
+    const id = lower(l.id);
+    const below = releasedBelow.get(id) ?? 0;
+    if (!starts.has(id) && below === 0) continue;
+    const stop = (why: CascadeStopWhy) => stops.push({ id: l.id, why });
+    if (placed.has(id)) {
+      stop("DATA_PLACED");
+      continue;
+    }
+    const { entries, tags, marks } = l.live;
+    if (entries === null || tags === null || marks === null) {
+      stop("COUNT_UNKNOWN");
+      continue;
+    }
+    const r = removed.get(id) ?? {};
+    const e = entries - BigInt(r.entries ?? 0);
+    const t = tags - BigInt(r.tags ?? 0);
+    const m = marks - BigInt(r.marks ?? 0) - BigInt(below);
+    // Fewer live entries than this plan removes contradicts the heads it read: never release on it.
+    if (e < 0n || t < 0n || m < 0n) {
+      stop("COUNT_UNKNOWN");
+      continue;
+    }
+    if (e > 0n || m > 0n || (tagsAreData && t > 0n)) {
+      stop("DATA");
+      continue;
+    }
+    const why = markStop(l);
+    if (why) {
+      stop(why);
+      continue;
+    }
+    releases.push(l.id);
+    const p = lower(l.parent);
+    if (p === root) rootReached = true;
+    else releasedBelow.set(p, (releasedBelow.get(p) ?? 0) + 1);
+  }
+  if (rootReached && !starts.has(root)) stops.push({ id: ROOT_PLACE, why: "ROOT" });
+  return { releases, stops };
+}
+
+// ---- reading at one basis
+
+/** The author's head at a mark position as read raw (LedgerViews.headsAt), every field a guard and a row need. */
+export interface CascadeHead {
+  state: number;
+  revision: bigint;
+  admission: bigint;
+  strength: number;
+  target: Hex;
+  targetKind: number;
+  prevAdmission: bigint;
+  bindingOrdinal: bigint;
+}
+/** @internal What readCascade read: every level of every start's chain, and the guard's snapshots by position. */
+export interface CascadeRead {
+  levels: readonly (CascadeLevel & { position: Hex; head: CascadeHead })[];
+  /** With the guard on: each level's head with its expected snapshot, by mark position. */
+  snapshots: ReadonlyMap<Hex, GuardedHeadOf<CascadeHead>>;
+  guarded: boolean;
+}
+
+/** Every level of these paths' chains (each prefix, root first), once. */
+export function chainLevels(
+  efs: Pick<Efs, "deployment">,
+  paths: readonly (readonly string[])[],
+): { id: Hex; parent: Hex; words: readonly string[]; position: Hex }[] {
+  const t = topicTypesOf(efs.deployment);
+  const out = new Map<string, { id: Hex; parent: Hex; words: readonly string[]; position: Hex }>();
+  for (const words of paths) {
+    if (words.length === 0) continue;
+    const ids = pathIds(t, words);
+    ids.forEach((raw, k) => {
+      const id = lower(raw);
+      if (out.has(id)) return;
+      const parent = k === 0 ? lower(ROOT_PLACE) : lower(ids[k - 1] as Hex);
+      out.set(id, {
+        id,
+        parent,
+        words: words.slice(0, k + 1),
+        position: lower(positionKey(SUBFOLDER, parent, id)),
+      });
+    });
+  }
+  return [...out.values()];
+}
+
+/**
+ * @internal The cascade's reads, on one endpoint at the plan's basis: for every level of these paths' chains, the
+ * author's raw head at its mark position (never through a Lens), the three counts at the place, and with the guard on
+ * the endpoint's own snapshots (checked against the heads, never taken from them). A head state above 3 is kept and
+ * stops the cascade there (UNKNOWN_STATE): it never makes the removal itself unplannable.
+ */
+export async function readCascade(
+  ctx: Ctx,
+  s: Session,
+  basis: Basis,
+  me: PrincipalId,
+  guardOn: boolean,
+  paths: readonly (readonly string[])[],
+): Promise<Step<CascadeRead>> {
+  const d = ctx.efs.deployment;
+  const lookup = d.readers.topicLookup;
+  const levels = chainLevels(ctx.efs, paths);
+  if (levels.length === 0)
+    return { ok: true, value: { levels: [], snapshots: new Map(), guarded: guardOn } };
+  const calls: CallRequest[] = [];
+  const headIdx = levels.map(
+    (l) =>
+      calls.push(
+        callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [d.ledger, [me], l.position]),
+      ) - 1,
+  );
+  const purposes = [PURPOSES.folder, PURPOSES.tag, SUBFOLDER] as const;
+  const countIdx = lookup
+    ? levels.map((l) =>
+        purposes.map(
+          (p) =>
+            calls.push(
+              callOf(lookup, topicLookupReaderAbi, "entryCount", [me, p, l.id, false, EMPTY_BASIS]),
+            ) - 1,
+        ),
+      )
+    : null;
+  const snapIdx: { at: number; from: number; count: number }[] = [];
+  if (guardOn)
+    for (let k = 0, n = snapshotChunk(d, 1); k < levels.length; k += n) {
+      const chunk = levels.slice(k, k + n);
+      snapIdx.push({
+        at: calls.push(headSnapshotsCall(d, [me], chunk.map((l) => l.position))) - 1,
+        from: k,
+        count: chunk.length,
+      });
+    }
+  ctx.requests += calls.length;
+  const outs = await callsAt(s, basis.blockHash, calls);
+  const heads: CascadeHead[] = [];
+  for (const k of headIdx) {
+    const h = decoded<[number, unknown, number, readonly CascadeHead[]]>(
+      ledgerViewsAbi,
+      "headsAt",
+      outs[k],
+    );
+    if (!h.ok) return h;
+    if (!headsAtServed(h.value[0])) return badReply(`headsAt (status ${h.value[0]})`);
+    const mine = h.value[3][0];
+    if (!mine || h.value[3].length !== 1) return badReply("headsAt (your head)");
+    if (!headConsistent(mine.state, mine.revision))
+      return badReply("headsAt (a state its revision contradicts)");
+    heads.push({
+      state: Number(mine.state),
+      revision: BigInt(mine.revision),
+      admission: BigInt(mine.admission),
+      strength: Number(mine.strength),
+      target: lower(mine.target),
+      targetKind: Number(mine.targetKind),
+      prevAdmission: BigInt(mine.prevAdmission),
+      bindingOrdinal: BigInt(mine.bindingOrdinal),
+    });
+  }
+  // A count that is not PRESENT and COMPLETE is unknown (null), never zero.
+  const count = (k: number): Step<bigint | null> => {
+    const c = decoded<[{ status: number }, number, bigint, bigint]>(
+      topicLookupReaderAbi,
+      "entryCount",
+      outs[k],
+    );
+    if (!c.ok) return c;
+    const [q, cov, all, live] = c.value;
+    const st = chainStatus(Number(q.status));
+    if (st === "PRESENT" && BigInt(live) > BigInt(all))
+      return badReply("entryCount (more live entries than entries)");
+    return { ok: true, value: st === "PRESENT" && Number(cov) === 3 ? BigInt(live) : null };
+  };
+  const out: (CascadeLevel & { position: Hex; head: CascadeHead })[] = [];
+  for (const [i, l] of levels.entries()) {
+    const live: CascadeLevel["live"] = { entries: null, tags: null, marks: null };
+    if (countIdx) {
+      const [a, b, c] = (countIdx[i] as number[]).map(count);
+      if (!a?.ok) return a as Step<never>;
+      if (!b?.ok) return b as Step<never>;
+      if (!c?.ok) return c as Step<never>;
+      live.entries = a.value;
+      live.tags = b.value;
+      live.marks = c.value;
+    }
+    out.push({ ...l, live, head: heads[i] as CascadeHead });
+  }
+  const snapshots = new Map<Hex, GuardedHeadOf<CascadeHead>>();
+  for (const c of snapIdx) {
+    const sn = decodeHeadSnapshots(outs[c.at], c.count);
+    if (!sn.ok) return sn;
+    for (let j = 0; j < c.count; j++) {
+      const l = out[c.from + j] as (typeof out)[number];
+      // A head this SDK does not know can't be hashed for a guard: the cascade stops there and writes nothing on it,
+      // so it is left out (the publication's other heads are still guarded).
+      if (headState(l.head.state) === "UNRECOGNIZED") continue;
+      const v = consistentSnapshot(
+        l.head,
+        SUBFOLDER,
+        l.id,
+        sn.value.snapshots[j] as Hex,
+        sn.value.targets[j] as Hex,
+      );
+      if (!v.ok) return v;
+      snapshots.set(l.position, { ...v.value, head: l.head });
+    }
+  }
+  return { ok: true, value: { levels: out, snapshots, guarded: guardOn } };
+}
+
+// ---- what the cascade adds to a publication
+
+/** A level where the cascade stopped, for the review. `number`: the author's number there when it is a yes. */
+export interface CascadeStop {
+  words: readonly string[];
+  id: Hex;
+  why: CascadeStopWhy;
+}
+/**
+ * What the cascade does in a publication (folder-marks.md §7.5), for the review.
+ * - `releases`: the author's walk marks taken back, deepest first, each `before: 0`, `after: null` (shown in the
+ *   parent no more for this author, unless another Lens author marks it).
+ * - `stops`: every level the cascade reached and did not release, and why. An empty `releases` with a stop at the
+ *   start is the common case: the folder still holds data, or is pinned.
+ * - `unguarded`: heads the cascade decided on without writing, when the plan is not guarded (with the guard on, each
+ *   rides in the publication as a read head, and this is empty). The counts are never guarded: they are index reads,
+ *   not heads. A save into one of these folders by another client between this plan's reads and its publication is
+ *   not seen (§7.5's race): the folder may then stop showing for its author with data inside, until a save there or
+ *   a repair (folderChain) marks it again.
+ */
+export interface CascadeReview {
+  releases: readonly FolderMarkReview[];
+  stops: readonly CascadeStop[];
+  unguarded: readonly { words: readonly string[]; id: Hex; position: Hex }[];
+}
+
+/** @internal The cascade as actions: releases (guarded), the read heads it decided on, and its review. */
+export interface CascadePlan {
+  /** RELEASEs, deepest first, priced releaseProperty, each guarded with its own head when the plan is guarded. */
+  actions: PlannedAction[];
+  /** With the guard on: the heads the cascade stopped on (decision heads); the caller attaches them to the last action of the publication's cascade group. */
+  decisions: GuardHead[];
+  review: CascadeReview;
+  /** The written heads' snapshots, by position (a planner whose own guard pass recomputes every written head). */
+  snapshots: ReadonlyMap<Hex, GuardedHeadOf<CascadeHead>>;
+}
+
+const HEAD_STOPS: ReadonlySet<CascadeStopWhy> = new Set([
+  "PINNED",
+  "OTHER_NUMBER",
+  "HIDDEN",
+  "RELEASED",
+  "NEVER_MARKED",
+  "NOT_A_MARK",
+]);
+
+/** @internal The cascade's actions and review from what readCascade read and what the publication does. */
+export function cascadePlan(
+  read: CascadeRead,
+  own: CascadeOwn,
+  me: PrincipalId,
+  tagsAreData: boolean = TAGS_ARE_DATA_INSIDE,
+): CascadePlan {
+  const steps = cascadeSteps(read.levels, own, tagsAreData);
+  const byId = new Map(read.levels.map((l) => [lower(l.id), l]));
+  const wordsOf = (id: Hex): readonly string[] =>
+    lower(id) === lower(ROOT_PLACE) ? [] : (byId.get(lower(id))?.words ?? []);
+  const actions: PlannedAction[] = [];
+  const written = new Map<Hex, GuardedHeadOf<CascadeHead>>();
+  const releases: FolderMarkReview[] = [];
+  for (const id of steps.releases) {
+    const l = byId.get(lower(id)) as (typeof read.levels)[number];
+    const snap = read.snapshots.get(l.position);
+    if (read.guarded && !snap)
+      throw new Error("cascade: a head this plan writes was not read for its guard");
+    actions.push({
+      action: releaseAction(SUBFOLDER, l.parent, l.id, l.head.revision),
+      body: "0x",
+      bindRow: "releaseProperty",
+      firstStatement: false,
+      ...(snap
+        ? { guard: [guardHead(me, l.position, snap, writtenTerm(ACTION.RELEASE, l.head))] }
+        : {}),
+    });
+    if (snap) written.set(l.position, snap);
+    releases.push({
+      parent: { words: l.words.slice(0, -1), id: l.parent },
+      child: { words: l.words, id: l.id as TopicId },
+      before: 0,
+      after: null,
+      first: false,
+    });
+  }
+  const decisions: GuardHead[] = [];
+  const unguarded: CascadeReview["unguarded"][number][] = [];
+  const stops: CascadeStop[] = steps.stops.map((s) => ({
+    words: wordsOf(s.id),
+    id: s.id,
+    why: s.why,
+  }));
+  for (const s of steps.stops) {
+    if (!HEAD_STOPS.has(s.why)) continue;
+    const l = byId.get(lower(s.id)) as (typeof read.levels)[number];
+    const snap = read.snapshots.get(l.position);
+    if (read.guarded && snap) decisions.push(guardHead(me, l.position, snap, readTerm(l.head)));
+    else unguarded.push({ words: l.words, id: l.id, position: l.position });
+  }
+  return { actions, decisions, review: { releases, stops, unguarded }, snapshots: written };
+}
+
+/**
+ * @internal The cascade read and planned on its own endpoint call at `basis` (the plan's own basis: the same block, so
+ * the same state as the plan's other reads), for a planner whose reads are already done.
+ */
+export async function cascadeAt(
+  efs: Efs,
+  basis: Basis,
+  me: PrincipalId,
+  guardOn: boolean,
+  paths: readonly (readonly string[])[],
+  own: Omit<CascadeOwn, "starts"> & { starts: readonly Hex[] },
+  o: CallOpts = {},
+): Promise<{ ok: true; value: CascadePlan } | { ok: false; reason: Reason }> {
+  const ctx: Ctx = { efs, requests: 0 };
+  const r = await onEndpoint(
+    efs._internal.pool,
+    (s) => readCascade(ctx, s, basis, me, guardOn, paths),
+    o,
+  );
+  if (!r.ok) return { ok: false, reason: r.reason };
+  return { ok: true, value: cascadePlan(r.value, own, me) };
+}
+
+/** @internal Every prefix's id of each path (a destination and all its ancestors: the cascade stops there). */
+export function placesAtOrAbove(
+  efs: Pick<Efs, "deployment">,
+  paths: readonly (readonly string[])[],
+): Set<Hex> {
+  return new Set(chainLevels(efs, paths).map((l) => l.id));
+}
+
+/**
+ * @internal Attach the cascade to a publication's last unit: the releases follow `last` in the same group (never split
+ * from it), and the decision heads ride on the group's final action. Returns the new action list for that unit.
+ */
+export function withCascade(
+  last: readonly PlannedAction[],
+  c: CascadePlan,
+  group: number,
+): PlannedAction[] {
+  const out: PlannedAction[] = [...last, ...c.actions].map((a) => ({ ...a, group }));
+  if (c.decisions.length) {
+    const end = out[out.length - 1] as PlannedAction;
+    out[out.length - 1] = { ...end, guard: [...(end.guard ?? []), ...c.decisions] };
+  }
+  return out;
+}

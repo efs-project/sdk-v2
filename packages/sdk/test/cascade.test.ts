@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+// The cascade's step logic (folder-marks.md §7.5), pure: which walk marks a publication takes back, and where it stops.
+import { describe, expect, it } from "vitest";
+import type { Hex } from "../src/core/hex.ts";
+import { type CascadeLevel, cascadeSteps, markStop } from "../src/tags/cascade.ts";
+import { ROOT_PLACE } from "../src/tags/subfolders.ts";
+
+const id = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
+const A = id(1);
+const B = id(2);
+const C = id(3);
+const D = id(4);
+type L = Partial<CascadeLevel> & { id: Hex; parent: Hex; words: string[] };
+const yes0 = (child: Hex) => ({ state: 1, strength: 0, target: child, targetKind: 1 });
+const level = (x: L): CascadeLevel => ({
+  live: { entries: 0n, tags: 0n, marks: 0n },
+  head: yes0(x.id),
+  ...x,
+});
+// /a/b/c, every level a walk mark (0); /a/b also holds /a/b/d's mark.
+const a = level({ id: A, parent: ROOT_PLACE, words: ["a"], live: { entries: 0n, tags: 0n, marks: 1n } });
+const b = level({ id: B, parent: A, words: ["a", "b"], live: { entries: 0n, tags: 0n, marks: 1n } });
+const c = level({ id: C, parent: B, words: ["a", "b", "c"], live: { entries: 1n, tags: 0n, marks: 0n } });
+
+describe("cascadeSteps", () => {
+  it("removing the last entry releases every empty walk-marked level up to the root", () => {
+    const r = cascadeSteps([a, b, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) });
+    expect(r.releases).toEqual([C, B, A]);
+    expect(r.stops).toEqual([{ id: ROOT_PLACE, why: "ROOT" }]);
+  });
+
+  it("stops at the first level with data, counting this publication's own removals", () => {
+    const b2 = { ...b, live: { entries: 1n, tags: 0n, marks: 1n } };
+    expect(cascadeSteps([a, b2, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) })).toEqual({
+      releases: [C],
+      stops: [{ id: B, why: "DATA" }],
+    });
+    // The same entry at /a/b removed too: /a/b is empty after the publication.
+    expect(
+      cascadeSteps([a, b2, c], {
+        starts: [C, B],
+        removed: new Map([
+          [C, { entries: 1 }],
+          [B, { entries: 1 }],
+        ]),
+      }).releases,
+    ).toEqual([C, B, A]);
+  });
+
+  it("nothing removed at a place with data: no release", () => {
+    expect(cascadeSteps([a, b, c], { starts: [C] })).toEqual({
+      releases: [],
+      stops: [{ id: C, why: "DATA" }],
+    });
+  });
+
+  it("a tag is data (the switch); off, it is not", () => {
+    const t = { ...c, live: { entries: 0n, tags: 1n, marks: 0n } };
+    expect(cascadeSteps([a, b, t], { starts: [C] }).stops).toEqual([{ id: C, why: "DATA" }]);
+    expect(cascadeSteps([a, b, t], { starts: [C] }, false).releases).toEqual([C, B, A]);
+  });
+
+  it("an unknown count stops it: never release on unknown", () => {
+    const u = { ...b, live: { entries: 0n, tags: null, marks: 1n } };
+    expect(
+      cascadeSteps([a, u, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
+    ).toEqual({ releases: [C], stops: [{ id: B, why: "COUNT_UNKNOWN" }] });
+    // Fewer live entries than this plan removes contradicts its own reads: treated as unknown.
+    const lie = { ...c, live: { entries: 0n, tags: 0n, marks: 0n } };
+    expect(
+      cascadeSteps([a, b, lie], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }).stops,
+    ).toEqual([{ id: C, why: "COUNT_UNKNOWN" }]);
+  });
+
+  it("stops at a pin, another number, a hide, a release, a never-set head, a yes for another target", () => {
+    const at = (head: CascadeLevel["head"]) =>
+      cascadeSteps([a, { ...b, head }, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) });
+    expect(at({ ...yes0(B), strength: 1 }).stops).toEqual([{ id: B, why: "PINNED" }]);
+    expect(at({ ...yes0(B), strength: 3 }).stops).toEqual([{ id: B, why: "PINNED" }]);
+    expect(at({ ...yes0(B), strength: 2 }).stops).toEqual([{ id: B, why: "OTHER_NUMBER" }]);
+    expect(at({ ...yes0(B), state: 2 }).stops).toEqual([{ id: B, why: "HIDDEN" }]);
+    expect(at({ ...yes0(B), state: 3 }).stops).toEqual([{ id: B, why: "RELEASED" }]);
+    expect(at({ ...yes0(B), state: 0 }).stops).toEqual([{ id: B, why: "NEVER_MARKED" }]);
+    expect(at({ ...yes0(B), state: 4 }).stops).toEqual([{ id: B, why: "UNKNOWN_STATE" }]);
+    expect(at(yes0(D)).stops).toEqual([{ id: B, why: "NOT_A_MARK" }]);
+    expect(at({ ...yes0(B), targetKind: 2 }).stops).toEqual([{ id: B, why: "NOT_A_MARK" }]);
+    // Each released the level below it first.
+    expect(at({ ...yes0(B), strength: 1 }).releases).toEqual([C]);
+  });
+
+  it("a place this publication puts data at (or below) stops it", () => {
+    expect(
+      cascadeSteps([a, b, c], {
+        starts: [C],
+        removed: new Map([[C, { entries: 1 }]]),
+        placed: new Set([A]),
+      }),
+    ).toEqual({ releases: [C, B], stops: [{ id: A, why: "DATA_PLACED" }] });
+  });
+
+  it("sibling chains are decided once at a shared parent, whatever the input order", () => {
+    // /a/b/c and /a/b/d both emptied: /a/b holds both marks.
+    const b2 = { ...b, live: { entries: 0n, tags: 0n, marks: 2n } };
+    const d = level({ id: D, parent: B, words: ["a", "b", "d"], live: { entries: 1n, tags: 0n, marks: 0n } });
+    const own = {
+      starts: [C, D],
+      removed: new Map([
+        [C, { entries: 1 }],
+        [D, { entries: 1 }],
+      ]),
+    };
+    expect(cascadeSteps([a, b2, c, d], own).releases).toEqual([C, D, B, A]);
+    expect(cascadeSteps([d, c, b2, a], { ...own, starts: [D, C] }).releases).toEqual([D, C, B, A]);
+    // Only one emptied: /a/b keeps the other mark.
+    expect(
+      cascadeSteps([a, b2, c, d], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
+    ).toEqual({ releases: [C], stops: [{ id: B, why: "DATA" }] });
+  });
+
+  it("a level not reached is not decided (a stale mark above an untouched place stays)", () => {
+    // Start at /a/b/c with data left: nothing above is visited, even an empty walk-marked /a.
+    const a0 = { ...a, live: { entries: 0n, tags: 0n, marks: 0n } };
+    expect(cascadeSteps([a0, b, c], { starts: [C] }).stops).toEqual([{ id: C, why: "DATA" }]);
+  });
+
+  it("a start at the root, or a removed mark at the root's own level, stops at the root", () => {
+    expect(cascadeSteps([], { starts: [ROOT_PLACE] })).toEqual({
+      releases: [],
+      stops: [{ id: ROOT_PLACE, why: "ROOT" }],
+    });
+    // Unpin of /a/b with /a otherwise empty: the start is /a, the removed mark is /a/b's.
+    expect(
+      cascadeSteps([a], { starts: [A], removed: new Map([[A, { marks: 1 }]]) }).releases,
+    ).toEqual([A]);
+  });
+
+  it("markStop: only a yes of number 0 for the place itself is the walk's to release", () => {
+    expect(markStop({ id: C, head: yes0(C) })).toBeNull();
+    expect(markStop({ id: C, head: { ...yes0(C), target: C.toUpperCase().replace("0X", "0x") as Hex } })).toBeNull();
+  });
+});
