@@ -2,7 +2,8 @@
 // tools/conformance.mjs against a transport double (no network): a Geth-like endpoint with everything the checks need
 // passes them all (exit 0); a check it cannot make is NOT CHECKED, never PASS (exit 3, the last line saying how to make
 // it); any FAIL is exit 1. The probes are the SDK's own build: those tests need packages/sdk/dist
-// (pnpm --filter @efs/sdk build) and are skipped without it; the usage and field checks are not.
+// (pnpm --filter @efs/sdk build) and are skipped without it outside CI; the usage and field checks are not. CI runs
+// this file in the integration job (.github/workflows/ci.yml).
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -10,7 +11,8 @@ import { test } from "node:test";
 import { DEFAULT_DIST, loadSdk, main, receiptProblems, verdict } from "./conformance.mjs";
 
 const built = existsSync(resolve(DEFAULT_DIST, "deployment/pin.js"));
-const needsDist = { skip: !built && "no packages/sdk/dist" };
+// In CI (the integration job, after the SDK build) a missing build is a failure, never a skip.
+const needsDist = { skip: !built && !process.env.CI && "no packages/sdk/dist" };
 const word = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
 const hashOf = (n) => `0x${BigInt(n).toString(16).padStart(64, "a")}`;
 const HEAD = 100;
