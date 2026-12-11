@@ -18,7 +18,7 @@ import { type Address, type Hex, lower, type PrincipalId } from "../../src/core/
 import { planCreateFile } from "../../src/files/entries.ts";
 import { ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
-import { labelOf } from "../../src/tags/names.ts";
+import { labelOf, topicName } from "../../src/tags/names.ts";
 import { propertiesAt, propertyOf } from "../../src/tags/properties.ts";
 import { planLabel, planProperty } from "../../src/tags/statements.ts";
 import {
@@ -483,6 +483,24 @@ describe("labels are properties", () => {
     expect(await labelOf(efs, PLACE, { lens: lens(A, B), langs: ["en"] })).toMatchObject({
       status: "PRESENT",
       label: { text: "Cars (en)", author: A },
+    });
+    // In a topic's name the place's own label comes before its word's: an unusable one shows the word, never the
+    // word's label behind it (Amy labels the word itself here).
+    await send(
+      wa,
+      planLabel(efs, wa, { topic: [W2], lang: "en", text: "Cars, the word" }) as never,
+    );
+    const named = await topicName(efs, PLACE, { lens: lens(B, A), langs: ["en"] });
+    expect(named).toMatchObject({
+      status: "PRESENT",
+      segments: [
+        { word: ROOT, source: "none" },
+        { word: W2, name: W2, source: "none", unusable: { lang: "en", author: B } },
+      ],
+    });
+    expect(named.status === "PRESENT" && named.segments[1]?.label).toBeUndefined();
+    expect(await topicName(efs, [W2], { lens: lens(B, A), langs: ["en"] })).toMatchObject({
+      segments: [{ word: W2, name: "Cars, the word", source: "word", label: { author: A } }],
     });
   });
 });
