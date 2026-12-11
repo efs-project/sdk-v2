@@ -60,6 +60,7 @@ import {
   readCascade,
   withCascade,
 } from "../tags/cascade.js";
+import { SUBFOLDER } from "../tags/subfolders.js";
 import {
   pathIds,
   pathRecordAction,
@@ -69,6 +70,7 @@ import {
 } from "../tags/topics.js";
 import {
   capDecisions,
+  isWalkMark,
   NO_WALK,
   readSetRoom,
   splitWalkFirst,
@@ -790,6 +792,29 @@ const notMine = (
 
 // ---- splitting into parts
 
+/**
+ * A `folders.mark` effect for each folder mark among `actions` that no walk unit names (the cascade's releases): what
+ * sequenceEffect lists in `marks`.
+ */
+const markEffects = (
+  actions: readonly PlannedAction[],
+  part: number,
+  parts: number,
+): EffectView[] =>
+  actions
+    .filter((a) => lower(a.action.purpose) === lower(SUBFOLDER) && !isWalkMark(a))
+    .map((a) => ({
+      code: "folders.mark",
+      args: {
+        parent: lower(a.action.subject),
+        child: lower(a.action.role),
+        kind: String(a.action.kind),
+        part: String(part),
+        parts: String(parts),
+      },
+      text: a.action.kind === ACTION.RELEASE ? "Stop showing an empty folder" : "Show a folder",
+    }));
+
 interface Unit {
   /** The entry the actions serve, for the part's effects. */
   effect: (stage: "content" | "finish", part: number, parts: number) => EffectView;
@@ -957,7 +982,9 @@ async function toParts<R extends FolderReviewBase>(
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
-      effects: said.length ? said : effects,
+      // ...and each folder mark of the cascade the part carries (the walk's say themselves in their own units), so the
+      // save's effect names every mark it writes (holds).
+      effects: [...(said.length ? said : effects), ...markEffects(part.actions, i + 1, n)],
       units: runs,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),

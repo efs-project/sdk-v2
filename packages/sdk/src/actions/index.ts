@@ -11,6 +11,7 @@ export type {
   AttemptRecord,
   AttemptStage,
   BlockRef,
+  FolderMarkTouch,
   Journal,
   PartUnit,
   SequenceEffect,

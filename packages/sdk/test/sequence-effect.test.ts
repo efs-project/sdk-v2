@@ -282,6 +282,118 @@ describe("sequenceEffect for tag saves", () => {
   });
 });
 
+describe("sequenceEffect for folder-mark saves", () => {
+  const ROOT = `0x${"00".repeat(32)}`;
+  const P1 = `0x${"61".repeat(32)}`;
+  const P2 = `0x${"62".repeat(32)}`;
+  const T = `0x${"71".repeat(32)}`;
+  const A = `0x${"a1".repeat(32)}`;
+  const N = `0x${"4e".repeat(32)}`;
+  const fx = (code: string, args: Record<string, string>): EffectView => ({ code, args });
+  const mark = (parent: string, child: string, kind = "1") =>
+    fx("folders.mark", { parent, child, kind, part: "2", parts: "2" });
+
+  it("a New folder, an unpin or a hide names every mark it writes (the walk's levels, the cascade's), once each; registration folds in", () => {
+    const reg = fx("folders.register", { folder: P2, part: "1", parts: "2" });
+    expect(
+      sequenceEffect([part(reg), part(mark(ROOT, P1), mark(P1, P2)), part(mark(P1, P2))]),
+    ).toEqual({
+      kind: "folders.mark",
+      marks: [
+        { place: ROOT, child: P1 },
+        { place: P1, child: P2 },
+      ],
+    });
+    // Registration only (its statements never came): the topics it registers, as a tag save's.
+    expect(sequenceEffect([part(reg)])).toEqual({ kind: "tags.register", topics: [P2] });
+  });
+
+  it("a cascade riding a removal, a move, an untag or a denial: that save's kind, with the marks it releases", () => {
+    const rm = fx("files.remove", {
+      folder: P2,
+      name: "a.txt",
+      target: A,
+      hide: "false",
+      stage: "finish",
+    });
+    expect(sequenceEffect([part(rm, mark(P1, P2, "3"), mark(ROOT, P1, "3"))])).toEqual({
+      kind: "files.remove",
+      hide: false,
+      entries: [{ folder: P2, name: "a.txt", target: A }],
+      marks: [
+        { place: P1, child: P2 },
+        { place: ROOT, child: P1 },
+      ],
+    });
+    const untag = fx("tags.untag", { topic: T, thing: A, stage: "finish" });
+    expect(sequenceEffect([part(untag, mark(ROOT, T, "3"))])).toEqual({
+      kind: "tags.untag",
+      topic: T,
+      targets: [A],
+      marks: [{ place: ROOT, child: T }],
+    });
+    // No mark: no `marks` (the shape every client already reads).
+    expect(sequenceEffect([part(untag)])).toEqual({ kind: "tags.untag", topic: T, targets: [A] });
+  });
+
+  it("remove-mine names every statement it releases: entries, tags and marks, each by its place", () => {
+    const rm = (what: string, place: string, role: string) =>
+      fx("folders.removeMine", { folder: P1, what, place, role, part: "1", parts: "1" });
+    expect(
+      sequenceEffect([
+        part(rm("mark", P2, A), rm("entry", P2, N), rm("tag", P1, A), rm("mark", ROOT, P1)),
+      ]),
+    ).toEqual({
+      kind: "folders.removeMine",
+      folder: P1,
+      entries: [{ place: P2, role: N }],
+      tags: [{ topic: P1, thing: A }],
+      marks: [
+        { place: P2, child: A },
+        { place: ROOT, child: P1 },
+      ],
+    });
+  });
+
+  it("is undefined for a malformed mark (alone or beside another kind) or a malformed remove-mine statement", () => {
+    expect(sequenceEffect([part(mark(ROOT, "cat"))])).toBeUndefined();
+    expect(sequenceEffect([part(fx("folders.mark", { child: P1 }))])).toBeUndefined();
+    const untag = fx("tags.untag", { topic: T, thing: A, stage: "finish" });
+    expect(sequenceEffect([part(untag, mark(ROOT, "cat"))])).toBeUndefined();
+    expect(
+      sequenceEffect([
+        part(fx("folders.removeMine", { folder: P1, what: "file", place: P1, role: A })),
+      ]),
+    ).toBeUndefined();
+    expect(
+      sequenceEffect([
+        part(
+          fx("folders.removeMine", { folder: P1, what: "entry", place: P1, role: A }),
+          fx("folders.removeMine", { folder: P2, what: "entry", place: P1, role: N }),
+        ),
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("a folder-mark effect survives the journal codec", () => {
+    const effect = { kind: "folders.mark", marks: [{ place: ROOT, child: P1 }] } as const;
+    const stored = {
+      schema: "efs-sdk-sequence/1",
+      sequenceId: `0x${"9".repeat(64)}`,
+      lock: "l",
+      chainId: 1,
+      realmId: ROOT,
+      ledger: "0x2a871d0798f97d79848a013d4936a73bf4cc922c",
+      account: "0x2a871d0798f97d79848a013d4936a73bf4cc922c",
+      effect,
+      parts: [part(mark(ROOT, P1))],
+      state: "NOT_STARTED",
+      history: [],
+    } as unknown as SequenceRecord;
+    expect(decodeSequenceRecord(encodeSequenceRecord(stored)).effect).toEqual(effect);
+  });
+});
+
 describe("SequenceProgress.effect", () => {
   const account = "0x2a871d0798f97d79848a013d4936a73bf4cc922c" as Hex;
   const d = efs.deployment;

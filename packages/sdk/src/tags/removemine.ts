@@ -520,24 +520,43 @@ export async function planRemoveMine(
   const total = used.length;
   const tailSet = new Set(tail);
   const parts = used.map((part, k): SequencePartInput => {
-    const effect: EffectView = {
-      code: "folders.removeMine",
-      args: { folder: xId, part: String(k + 1), parts: String(total) },
-      text: `Remove what is yours in /${words.join("/")}`,
+    // One effect per statement released, naming it by its place (what a save hold keys on).
+    const effectOf = (a: PlannedAction): EffectView => {
+      const purpose = lower(a.action.purpose);
+      return {
+        code: "folders.removeMine",
+        args: {
+          folder: xId,
+          what:
+            purpose === lower(PURPOSES.folder)
+              ? "entry"
+              : purpose === lower(PURPOSES.tag)
+                ? "tag"
+                : "mark",
+          place: lower(a.action.subject),
+          role: lower(a.action.role),
+          part: String(k + 1),
+          parts: String(total),
+        },
+        text: `Remove what is yours in /${words.join("/")}`,
+      };
     };
+    const effects = part.actions.map(effectOf);
     // Each release is a unit; the folder's own mark and the cascade are one (a re-split never parts them).
     const units: PartUnit[] = [];
-    let inTail = 0;
-    for (const a of part.actions) {
-      if (tailSet.has(a)) inTail++;
-      else units.push({ actions: 1, effect });
+    let tailAt = -1;
+    for (const [i, a] of part.actions.entries()) {
+      if (!tailSet.has(a)) units.push({ actions: 1, effect: effects[i] as EffectView });
+      else if (tailAt < 0) {
+        tailAt = units.length;
+        units.push({ actions: 1, effect: effects[i] as EffectView });
+      } else (units[tailAt] as PartUnit).actions++;
     }
-    if (inTail) units.push({ actions: inTail, effect });
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
-      effects: [effect],
+      effects,
       units,
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),

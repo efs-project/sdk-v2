@@ -30,6 +30,7 @@ import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "
 import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
   type AttemptStage,
+  type FolderMarkTouch,
   type Journal,
   journalScope,
   lockKey,
@@ -282,18 +283,48 @@ const WORD = /^0x[0-9a-fA-F]{64}$/;
  * What a save is for, from its parts' effects: one file edit or adopt (every `files.edit` or `files.adopt` effect names the same file and
  * revision), one created file or folder, or the entries a move, remove, restore, hide or unhide touches (each listed
  * once). Else undefined: no Files effect, a malformed one, or effects of different kinds (nothing single to name).
+ *
+ * Folder marks: every `folders.mark` effect (a mark the save writes) is listed once in `marks`, beside the save's own
+ * kind, or as kind `folders.mark` when the save writes nothing else. A malformed one makes the whole effect undefined.
  */
 export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEffect | undefined {
   const all = parts
     .flatMap((p) => p.effects)
     .filter(
       (e) =>
-        e.code.startsWith("files.") || e.code.startsWith("tags.") || e.code.startsWith("settings."),
+        e.code.startsWith("files.") ||
+        e.code.startsWith("tags.") ||
+        e.code.startsWith("settings.") ||
+        e.code.startsWith("folders."),
     );
-  // A tag or setting save's registration-only parts (tags.register) fold into its statements' kind.
-  const statements = all.filter((e) => e.code !== "tags.register");
-  const effects = statements.length ? statements : all;
+  // The marks a save writes, whatever its kind: each (place, child) once, in order.
+  const marks: FolderMarkTouch[] = [];
+  for (const e of all) {
+    if (e.code !== "folders.mark") continue;
+    const place = e.args["parent"];
+    const child = e.args["child"];
+    if (place === undefined || child === undefined || !WORD.test(place) || !WORD.test(child))
+      return undefined;
+    const m = { place: place.toLowerCase() as Hex, child: child.toLowerCase() as Hex };
+    if (!marks.some((x) => x.place === m.place && x.child === m.child)) marks.push(m);
+  }
+  const registers = (e: EffectView) => e.code === "tags.register" || e.code === "folders.register";
+  // A save's registration-only parts (tags.register, folders.register) fold into its statements' kind.
+  const statements = all.filter((e) => !registers(e) && e.code !== "folders.mark");
+  if (statements.length === 0 && marks.length) return { kind: "folders.mark", marks };
+  const effects = statements.length
+    ? statements
+    : all.map((e) =>
+        e.code === "folders.register"
+          ? { ...e, code: "tags.register", args: { topic: e.args["folder"] ?? "" } }
+          : e,
+      );
   if (effects.length === 0) return undefined;
+  const named = sequenceEffectOf(effects);
+  return named && marks.length ? { ...named, marks } : named;
+}
+
+function sequenceEffectOf(effects: readonly EffectView[]): SequenceEffect | undefined {
   const code = (effects[0] as EffectView).code;
   if (effects.some((e) => e.code !== code)) return undefined;
   const word = (e: EffectView, k: string): Hex | undefined => {
@@ -513,6 +544,28 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
         return subject && other && remove !== undefined ? { subject, other, remove } : undefined;
       });
       return v ? { kind: code, ...v } : undefined;
+    }
+    case "folders.removeMine": {
+      const folder = same((e) => word(e, "folder"));
+      if (!folder) return undefined;
+      const entries: { place: Hex; role: Hex }[] = [];
+      const tags: { topic: Hex; thing: Hex }[] = [];
+      const marks: FolderMarkTouch[] = [];
+      const key = new Set<string>();
+      for (const e of effects) {
+        const what = e.args["what"];
+        const place = word(e, "place");
+        const role = word(e, "role");
+        if (!place || !role || (what !== "entry" && what !== "tag" && what !== "mark"))
+          return undefined;
+        const k = `${what}/${place}/${role}`;
+        if (key.has(k)) continue;
+        key.add(k);
+        if (what === "entry") entries.push({ place, role });
+        else if (what === "tag") tags.push({ topic: place, thing: role });
+        else marks.push({ place, child: role });
+      }
+      return { kind: "folders.removeMine", folder, entries, tags, marks };
     }
     default:
       return undefined;

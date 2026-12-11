@@ -610,6 +610,14 @@ The rules are contracts `docs/design/folder-marks.md` §7 (cb35766); the stateme
 against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the builders `markAction`, `notThisAction`,
 `unmarkAction` and `markRow`.
 
+- **The result's kind** is `"efs.folderMarkPlan"` in every status (PLANNED, REFUSED, TOO_LARGE, UNKNOWN): the files
+  folder plans keep `"efs.folderPlan"`, so the two are told apart by kind (renamed 2026-12-10, before the client
+  consumed it).
+- **The save's effect** (SequenceEffect, what a client's save hold keys on) is `{ kind: "folders.mark", marks }`: each
+  mark the save writes as (place, child), the walk's levels, the folder's own and the cascade's releases, once each;
+  a registration-only save folds into `tags.register`. A cascade riding another save adds `marks` to that save's own
+  effect; planRemoveMine's is `folders.removeMine` (§5.10).
+
 - **Raw heads only.** Every head a writer writes is the author's own, read with `LedgerViews.headsAt` at the latest
   block, with its revision. A Lens reader gives no revision for a released head, and a BIND written from it fails the
   whole publication (E_CAS); re-marking a released level is tested. A head state above 3 stops the plan (UNKNOWN).

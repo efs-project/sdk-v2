@@ -8,6 +8,7 @@ import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { headSnapshotHash } from "../../src/actions/guard.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
@@ -102,7 +103,25 @@ beforeAll(async () => {
 describe("planNewFolder (fixture)", () => {
   it("registers the path, walks the levels above top down with 0, and pins the folder last", async () => {
     const path = ["mkone", "mktwo", "mkthree"];
+    // Too many publications for the caller's limit: TOO_LARGE, of the folder-mark plan's own kind.
+    expect(await planNewFolder(efs, wk, { path }, { maxParts: 0 })).toMatchObject({
+      kind: "efs.folderMarkPlan",
+      status: "TOO_LARGE",
+    });
     const p = planned(await planNewFolder(efs, wk, { path }));
+    expect(p.kind).toBe("efs.folderMarkPlan");
+    // The save's effect (what a save hold keys on) names each mark it writes: the walk's two and the pin.
+    expect(sequenceEffect(p.parts)).toEqual({
+      kind: "folders.mark",
+      marks: [
+        [[], ["mkone"]],
+        [["mkone"], ["mkone", "mktwo"]],
+        [["mkone", "mktwo"], path],
+      ].map(([a, b]) => ({
+        place: id(a as string[]).toLowerCase(),
+        child: id(b as string[]).toLowerCase(),
+      })),
+    });
     expect(p.review).toMatchObject({
       act: "newFolder",
       folder: { words: path, id: id(path) },
@@ -141,6 +160,7 @@ describe("planNewFolder (fixture)", () => {
     });
     // Nothing left to write.
     expect(await planNewFolder(efs, wk, { path })).toMatchObject({
+      kind: "efs.folderMarkPlan",
       status: "REFUSED",
       code: "UNCHANGED",
     });
@@ -353,6 +373,7 @@ describe("folder-mark writers: an endpoint that lies (fixture)", () => {
       journal: memoryJournal(),
     });
     expect(await planNewFolder(e, w, { path: ["mkone"] })).toMatchObject({
+      kind: "efs.folderMarkPlan",
       status: "UNKNOWN",
       reason: { detail: "a mark head in a state this SDK does not know (4)" },
     });

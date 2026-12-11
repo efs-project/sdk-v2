@@ -1757,6 +1757,16 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   `pendingSequences` names the file after a reload ("readme.txt: Partially saved") and a client can hold new saves
   per file. Display and blocking data only: it never changes what resume sends. Saves started before it have none
   (hold account-wide for those).
+- **Folder marks in the effect:** any kind may carry `marks: { place, child }[]` (`FolderMarkTouch`): each folder mark
+  the save also writes, once (a cascade's releases riding a removal, a move, an untag or a "not this"; later the
+  walk's marks riding a save). A save that writes only marks (planNewFolder, planFolderMark) is `{ kind:
+  "folders.mark", marks }`; planRemoveMine's is `{ kind: "folders.removeMine", folder, entries: { place, role }[],
+  tags: { topic, thing }[], marks }`. A malformed mark makes the whole effect undefined (hold account-wide). A hold
+  keys a mark on (place, child): the head the statement writes.
+- **Two folder plan kinds:** the files folder plans (planCreateFolder, planMoveEntries, planRemoveEntries and the rest
+  in `@efs/sdk/files`) answer `kind: "efs.folderPlan"`; the folder-mark plans (planNewFolder, planFolderMark in
+  `@efs/sdk/tags`) answer `kind: "efs.folderMarkPlan"` in every status (PLANNED, REFUSED, TOO_LARGE, UNKNOWN), so the
+  two are told apart by kind, never by code.
 - **The other calls:** `pendingSequences()` lists open saves (the "2 of 5 saved — Continue" state).
   `reconcileSequence(id)` settles from the ledger and never prompts, so it is safe on every app start.
   `resume(id)` continues, and is the only sequence call that may prompt. `abandon(id)` stops offering to continue:
@@ -2769,6 +2779,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `EffectView` | interface | Stable codes for the client's message catalog. |
 | `EfsWriter` | interface |  |
 | `FloorModel` | interface | The kernel's floor, per schedule (gas/model.json profiles.<schedule>.floor). |
+| `FolderMarkTouch` | interface | One folder mark a save writes: the statement at `place` (the parent's path id) about `child` (the folder's). |
 | `GasConstants` | interface | One fee schedule's fitted constants (release.json gasModel.schedules[name]; generated as GAS_SCHEDULES). |
 | `GasLimit` | type |  |
 | `GasLimitInput` | interface |  |

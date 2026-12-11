@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { sequenceEffect } from "../../src/actions/sequence.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
@@ -119,6 +120,14 @@ describe("the cascade on removal (fixture)", () => {
     expect(stops(c)).toEqual([["cz1", "DATA"]]);
     expect(c.releases.every((x) => x.before === 0 && x.after === null)).toBe(true);
     expect(c.unguarded).toEqual([]);
+    // The save's effect (what a save hold keys on): the removal, and each mark the cascade releases.
+    expect(sequenceEffect(p.parts)).toMatchObject({
+      kind: "files.remove",
+      marks: [
+        { place: id(["cz1", "cz2"]), child: id(deep) },
+        { place: id(["cz1"]), child: id(["cz1", "cz2"]) },
+      ],
+    });
     // One publication: the removal and the releases.
     expect(p.parts).toHaveLength(1);
     // Read back: gone for ann below cz1, cz1 still shown (it holds top.txt); ben's untouched.
@@ -262,6 +271,14 @@ describe("the cascade on a move and an untag (fixture)", () => {
       planUntag(efs, wa, { topic: words, targets: [{ kind: "address", address: ben.address }] }),
     );
     expect(released(p.review.cascade as never)).toEqual(["ct1/ct2", "ct1"]);
+    expect(sequenceEffect(p.parts)).toMatchObject({
+      kind: "tags.untag",
+      topic: id(words),
+      marks: [
+        { place: id(["ct1"]), child: id(words) },
+        { place: id([]), child: id(["ct1"]) },
+      ],
+    });
     expect((await shown(A, [])).has("ct1")).toBe(false);
   });
 });
@@ -273,6 +290,15 @@ describe("unpin's cascade (fixture)", () => {
     expect(p.review).toMatchObject({ unpin: "RELEASED", dataInside: false });
     expect(released(p.review.cascade as never)).toEqual(["cq1"]);
     expect(stops(p.review.cascade as never)).toEqual([["", "ROOT"]]);
+    expect(p.kind).toBe("efs.folderMarkPlan");
+    // The unpin's release and the cascade's, each named.
+    expect(sequenceEffect(p.parts)).toEqual({
+      kind: "folders.mark",
+      marks: [
+        { place: id(["cq1"]), child: id(["cq1", "cq2"]) },
+        { place: id([]), child: id(["cq1"]) },
+      ],
+    });
     expect(p.parts).toHaveLength(1);
     expect((await shown(A, [])).has("cq1")).toBe(false);
   });
@@ -359,6 +385,28 @@ describe("remove what is mine in a folder (fixture)", () => {
     expect(r.more).toBe(false);
     expect(released(r.cascade as never)).toEqual(["rmp"]);
     expect(stops(r.cascade as never)).toEqual([["", "ROOT"]]);
+    // The save's effect names every statement it releases, by its place.
+    const fx = sequenceEffect(p.parts);
+    if (fx?.kind !== "folders.removeMine") throw new Error(toJson(fx));
+    expect(fx.folder).toBe(id(X));
+    expect(fx.entries.map((e) => e.place)).toEqual([
+      id([...X, "rm2", "rm3"]),
+      id([...X, "rm2"]),
+      id(X),
+    ]);
+    expect(fx.tags).toEqual([{ topic: id([...X, "rm2", "rm3"]), thing: expect.any(String) }]);
+    // The marks in the plan's order: the children's (in listing order) before the folder's own, then the cascade.
+    expect(fx.marks.slice(0, 3)).toEqual(
+      expect.arrayContaining([
+        { place: id([...X, "rm2"]), child: id([...X, "rm2", "rm3"]) },
+        { place: id(X), child: id([...X, "rm2"]) },
+        { place: id(X), child: id([...X, "rm4"]) },
+      ]),
+    );
+    expect(fx.marks.slice(3)).toEqual([
+      { place: id(["rmp"]), child: id(X) },
+      { place: id([]), child: id(["rmp"]) },
+    ]);
     // Deepest first: rm3's entry and tag before rm2's mark of it; the folder's own mark, then the cascade, last.
     const acts = actionsOf(p as never);
     const markAt = (parent: string[], child: string[]) =>

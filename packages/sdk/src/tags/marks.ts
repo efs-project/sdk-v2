@@ -173,14 +173,14 @@ export interface FolderReview {
 }
 export type FolderPlanResult =
   | {
-      kind: "efs.folderPlan";
+      kind: "efs.folderMarkPlan";
       status: "PLANNED";
       parts: SequencePartInput[];
       review: FolderReview;
       basis: Basis;
     }
   | {
-      kind: "efs.folderPlan";
+      kind: "efs.folderMarkPlan";
       status: "REFUSED";
       /** UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours. */
       code: "UNCHANGED" | "NOT_STATED";
@@ -188,8 +188,8 @@ export type FolderPlanResult =
       hiddenAbove?: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
-  | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
-  | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
+  | { kind: "efs.folderMarkPlan"; status: "TOO_LARGE"; reason: Reason }
+  | { kind: "efs.folderMarkPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
 type Writer = { readonly principal: PrincipalId; readonly guard?: GuardMode };
 type Head = {
@@ -270,11 +270,11 @@ async function plan(
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
 
   const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
+  if (!guard.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: guard.reason };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
-      kind: "efs.folderPlan",
+      kind: "efs.folderMarkPlan",
       status: "UNKNOWN",
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
@@ -422,11 +422,11 @@ async function plan(
     },
     o,
   );
-  if (!r.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: r.reason, basis };
+  if (!r.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: r.reason, basis };
   const seen = r.value;
   const hiddenAbove: { words: readonly string[]; id: TopicId }[] = [];
   const refused = (code: "UNCHANGED" | "NOT_STATED"): FolderPlanResult => ({
-    kind: "efs.folderPlan",
+    kind: "efs.folderMarkPlan",
     status: "REFUSED",
     code,
     ...(act === "newFolder" ? { hiddenAbove } : {}),
@@ -617,14 +617,14 @@ async function plan(
       { starts: [up], removed: new Map([[up, { marks: 1 }]]) },
       o,
     );
-    if (!c.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: c.reason, basis };
+    if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };
     cascade = c.value.review;
     planned.splice(0, planned.length, ...withCascade(planned, c.value, 1));
   }
 
   // ---- parts: registration first, then the marks top down (the folder's own last)
   const g = await checkedGasSetup(efs, o);
-  if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
+  if (!g.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
   const split = splitPublications([...registration, ...planned], {
     model: gas.model,
@@ -635,11 +635,11 @@ async function plan(
     typeNames: gas.typeNames,
     firstWrite: true,
   });
-  if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
+  if (!split.ok) return { kind: "efs.folderMarkPlan", status: "TOO_LARGE", reason: split.reason };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
-      kind: "efs.folderPlan",
+      kind: "efs.folderMarkPlan",
       status: "TOO_LARGE",
       reason: {
         ...reason(
@@ -742,7 +742,7 @@ async function plan(
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
-  return { kind: "efs.folderPlan", status: "PLANNED", parts, review, basis };
+  return { kind: "efs.folderMarkPlan", status: "PLANNED", parts, review, basis };
 }
 
 /**

@@ -213,11 +213,37 @@ export interface SequencePart {
   notices?: readonly Reason[];
 }
 
+/** One folder mark a save writes: the statement at `place` (the parent's path id) about `child` (the folder's). */
+export interface FolderMarkTouch {
+  place: Hex;
+  child: Hex;
+}
+
 /**
  * What a save is for, so a UI can name it and hold new saves per file. Display and blocking data only: it never
  * changes what is planned or sent. Set when runSequence starts; records written before it have none.
+ *
+ * Any kind may carry `marks`: the folder marks the save also writes, each once (a cascade's releases riding a
+ * removal, a move, an untag or a "not this"; the walk's marks riding a save). Absent when it writes none.
  */
 export type SequenceEffect =
+  | (SequenceEffectOf & { marks?: readonly FolderMarkTouch[] })
+  /** Folder marks only (planNewFolder, planFolderMark): every mark written, the walk's and the cascade's included. */
+  | { kind: "folders.mark"; marks: readonly FolderMarkTouch[] }
+  /**
+   * Remove what is mine in `folder` (planRemoveMine): every statement it releases, by its place. Entries by their
+   * name's role (the chain's key for the name), tags by the thing, marks (the cascade's included) by the child.
+   */
+  | {
+      kind: "folders.removeMine";
+      folder: Hex;
+      entries: readonly { place: Hex; role: Hex }[];
+      tags: readonly { topic: Hex; thing: Hex }[];
+      marks: readonly FolderMarkTouch[];
+    };
+
+/** The kinds of SequenceEffect other than the folder-mark ones, before any `marks`. */
+type SequenceEffectOf =
   | {
       kind: "files.edit";
       /** The file (subject) being edited. */
