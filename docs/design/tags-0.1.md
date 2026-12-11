@@ -701,11 +701,20 @@ a client never composes it:
   writer, the walk and the cascade (`isMarkOf`, `src/tags/markOf.ts`). The author's own "not this": nothing, listed in
   `review.hiddenAbove` (only the person may unhide). The walk never stops at the first level already shown.
 - **Guards.** A guarded plan guards each head it writes (written term) and each level it relied on without writing
-  (a yes, a "not this") as a decision head (read term), so the data lands only while those levels still show it. A
-  tag carries them on its first statement; a folder save on each part that places data, on that part's first entry
-  bind: the levels above that part's own entries, so a later part of a multi-part move is guarded as the first is (a
-  part its new guard no longer fits is cut again). `planNewFolder` carries them with its own relied-on heads on its
-  last statement. An unguarded plan lists those levels in `review.unguarded`.
+  (a yes, a "not this") as a decision head (read term), so the data lands only while those levels still show it.
+  Where they ride:
+  - A folder save (file, folder, move, link, restore): on each part that places data, on that part's first entry
+    bind, the levels above that part's own entries. A later part of a multi-part move is guarded as the first is; a
+    part its new guard no longer fits is cut again at planning, each piece with its own.
+  - A tag: on its first statement only. A tag planned in several parts, and any part the save cuts again at send time
+    (sequence `resplit`), keeps them on the piece with that statement; later pieces carry none and rely on the earlier
+    piece having landed (the levels were shown when it did).
+  - `planNewFolder`: with its own relied-on heads, on its last statement.
+  - **Never a refusal for depth.** One publication's read set holds at most the deployment's `maxReadSetPositions`
+    (and `maxReadCount` for one principal; 128 in the vendored release). A carrier takes as many decision heads as fit
+    beside the heads its publication already guards, the levels nearest the data first; the rest are listed in
+    `review.unguarded`, as an unguarded plan lists all of them. A save 130 levels deep plans and lands, with its top
+    few levels unguarded.
 - **Order (§7.7, §7.2 steps 5 and 6).** The path's registration first, then the folder marks top level down, then the
   data, in one publication when it fits one. When it does not, the walk goes first in parts of its own (the
   registration moves with it) and the data last, so a save that stops halfway leaves shown folders with nothing in
