@@ -50,7 +50,14 @@ let B: PrincipalId;
 let fileA: Hex;
 let revA: Hex;
 const lens = (...ps: PrincipalId[]) => ({ principals: ps });
-const PLACE = ["nmprops", "cars"];
+// Words and texts unique to this run: the integration suite shares one chain across files, so a word page or a text
+// another file already published would change this file's counts of fresh registrations (main CI 48685524925).
+const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 36 ** 4).toString(36)}`;
+const ROOT = `nmprops-${RUN}`;
+const W2 = `cars-${RUN}`;
+const PLACE = [ROOT, W2];
+const CARS = `Cars ${RUN}`;
+const LICENSE = `CC-BY-4.0 ${RUN}`;
 const OTHER = `0x${"5e".repeat(20)}` as Address;
 
 type Planned = Awaited<ReturnType<typeof planProperty>>;
@@ -113,11 +120,11 @@ describe("planProperty: set any key on any node, read back", () => {
       planProperty(efs, wa, {
         subject: PLACE,
         key: "display name",
-        value: { kind: "text", text: "Cars" },
+        value: { kind: "text", text: CARS },
       }),
     );
     const placeId = pathId(T, PLACE);
-    const textId = textRecordId(T, "Cars");
+    const textId = textRecordId(T, CARS);
     expect(p.review).toMatchObject({
       kind: "efs.propertyReview",
       author: A,
@@ -125,10 +132,10 @@ describe("planProperty: set any key on any node, read back", () => {
       key: "display name",
       keyId: propertyKey("display name"),
       remove: false,
-      value: { kind: "text", text: "Cars" },
+      value: { kind: "text", text: CARS },
       target: textId,
       before: null,
-      newTopics: [{ words: ["nmprops"] }, { words: PLACE }],
+      newTopics: [{ words: [ROOT] }, { words: PLACE }],
       records: 4, // two word pages, the path record, the text
     });
     // The last action is the statement the review describes; the effect names it.
@@ -148,7 +155,9 @@ describe("planProperty: set any key on any node, read back", () => {
       remove: false,
       target: textId,
     });
-    expect(p.parts.at(-1)?.effects[0]?.text).toBe('Set display name on /nmprops/cars to "Cars"');
+    expect(p.parts.at(-1)?.effects[0]?.text).toBe(
+      `Set display name on /${ROOT}/${W2} to "${CARS}"`,
+    );
     expect(await readProp(PLACE, "display name", A)).toMatchObject({
       status: "PRESENT",
       subject: placeId,
@@ -156,13 +165,13 @@ describe("planProperty: set any key on any node, read back", () => {
         key: "display name",
         author: A,
         target: textId,
-        value: { kind: "text", text: "Cars", record: textId },
+        value: { kind: "text", text: CARS, record: textId },
       },
     });
     // The same place by id reads the same.
     expect(await readProp({ kind: "topic", id: placeId }, "display name", A)).toMatchObject({
       status: "PRESENT",
-      property: { value: { text: "Cars" } },
+      property: { value: { text: CARS } },
     });
   });
 
@@ -188,7 +197,7 @@ describe("planProperty: set any key on any node, read back", () => {
       planProperty(efs, wa, {
         subject: { kind: "file", subject: fileA },
         key: "license",
-        value: { kind: "text", text: "CC-BY-4.0" },
+        value: { kind: "text", text: LICENSE },
       }),
     );
     expect(onFile.review).toMatchObject({
@@ -233,7 +242,7 @@ describe("planProperty: set any key on any node, read back", () => {
     });
     expect(await readProp({ kind: "file", subject: fileA }, "license", A)).toMatchObject({
       subject: lower(fileA),
-      property: { value: { kind: "text", text: "CC-BY-4.0" } },
+      property: { value: { kind: "text", text: LICENSE } },
     });
     expect(await readProp({ kind: "file", subject: fileA }, "source", A)).toMatchObject({
       property: { value: { kind: "file", subject: lower(fileA) } },
@@ -278,7 +287,7 @@ describe("planProperty: set any key on any node, read back", () => {
       },
     );
     expect(fileProps.status === "PRESENT" && fileProps.rows.map((r) => [r.key, r.value])).toEqual([
-      ["license", { kind: "text", text: "CC-BY-4.0", record: textRecordId(T, "CC-BY-4.0") }],
+      ["license", { kind: "text", text: LICENSE, record: textRecordId(T, LICENSE) }],
       ["source", { kind: "file", subject: lower(fileA) }],
     ]);
   });
@@ -289,7 +298,7 @@ describe("planProperty: set any key on any node, read back", () => {
       await planProperty(efs, wa, {
         subject: S,
         key: "license",
-        value: { kind: "text", text: "CC-BY-4.0" },
+        value: { kind: "text", text: LICENSE },
       }),
     ).toMatchObject({ status: "REFUSED", code: "UNCHANGED" });
     const changed = await send(
@@ -297,7 +306,7 @@ describe("planProperty: set any key on any node, read back", () => {
       planProperty(efs, wa, { subject: S, key: "license", value: { kind: "text", text: "MIT" } }),
     );
     expect(changed.review).toMatchObject({
-      before: { state: "BOUND", target: textRecordId(T, "CC-BY-4.0") },
+      before: { state: "BOUND", target: textRecordId(T, LICENSE) },
       target: textRecordId(T, "MIT"),
     });
     expect(await readProp(S, "license", A)).toMatchObject({ property: { value: { text: "MIT" } } });
@@ -424,7 +433,7 @@ describe("under a Lens: the first author who has spoken decides", () => {
     });
     const r = await readProp(PLACE, "nobody-set-this", A, B);
     expect(r.status === "ABSENT_PROVEN" && r.blockedBy).toBeUndefined();
-    expect(await propertiesAt(efs, ["nmprops", "empty"], { lens: lens(A, B) })).toMatchObject({
+    expect(await propertiesAt(efs, [ROOT, "empty"], { lens: lens(A, B) })).toMatchObject({
       status: "PRESENT",
       rows: [],
       finished: true,
