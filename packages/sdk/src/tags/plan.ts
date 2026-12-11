@@ -242,7 +242,7 @@ export function placeOf(
       if (!st.ok)
         throw misuse(
           `word ${i} can't be used until the tag text rule is chosen (${st.check}): "${w}"`,
-          { index: i, rule: "unstable-until-ruled", check: st.check },
+          { index: i, code: "UNSTABLE", rule: "unstable-until-ruled", check: st.check },
         );
     }
     return w;

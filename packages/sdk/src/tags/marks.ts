@@ -36,12 +36,13 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  readTerm,
   type Snapshot,
   writtenTerm,
 } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { PURPOSES } from "../generated/constants.js";
+import { FILES, PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
@@ -122,6 +123,13 @@ export interface FolderReview {
   /** Levels above the folder the walk left alone because the author says "not this" there: only they may unhide. */
   hiddenAbove: readonly { words: readonly string[]; id: TopicId }[];
   /**
+   * Levels this plan read and relied on without writing them (a level above already marked, a level above the author
+   * hides, the folder already pinned), when the writer's plans are not guarded: the chain does not check them at
+   * admission, so a change there between the read and the send goes unnoticed. Empty when guarded: each such head
+   * then rides the save's read-set guard, and a change refuses the publication.
+   */
+  unguarded: readonly { words: readonly string[]; id: TopicId }[];
+  /**
    * unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). A
    * RELEASE also says `cascade: "not run"`: the walk's marks of the levels above, now perhaps empty, stay.
    */
@@ -159,6 +167,8 @@ export type FolderPlanResult =
       status: "REFUSED";
       /** UNCHANGED: nothing to write. NOT_STATED: unmark with no yes of yours, unhide with no "not this" of yours. */
       code: "UNCHANGED" | "NOT_STATED";
+      /** newFolder: the levels above the author hides (§7.2 rule 4), so the caller can say why the folder doesn't show. */
+      hiddenAbove?: readonly { words: readonly string[]; id: TopicId }[];
       basis: Basis;
     }
   | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
@@ -180,7 +190,7 @@ export const planNewFolder = (
   writer: Writer,
   input: FolderInput,
   o: TagPlanOpts = {},
-): Promise<FolderPlanResult> => plan(efs, writer, input.path, "newFolder", o);
+): Promise<FolderPlanResult> => plan(efs, writer, input?.path, "newFolder", o);
 /** Unmark (unpin), "not this" (hide) or unhide one folder in its parent. */
 export const planFolderMark = async (
   efs: Efs,
@@ -215,7 +225,7 @@ export function markRow(
 async function plan(
   efs: Efs,
   writer: Writer,
-  path: readonly string[],
+  path: readonly string[] | undefined,
   act: FolderReview["act"],
   o: TagPlanOpts,
 ): Promise<FolderPlanResult> {
@@ -395,44 +405,59 @@ async function plan(
   );
   if (!r.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: r.reason, basis };
   const seen = r.value;
+  const hiddenAbove: { words: readonly string[]; id: TopicId }[] = [];
   const refused = (code: "UNCHANGED" | "NOT_STATED"): FolderPlanResult => ({
     kind: "efs.folderPlan",
     status: "REFUSED",
     code,
+    ...(act === "newFolder" ? { hiddenAbove } : {}),
     basis,
   });
+  // A yes is the author's mark of this child only when it points at the child's record (§5.2: the reader hides any
+  // other yes). One that doesn't is not a mark: the writer binds it again, at its own revision (PM ruling, 2026-12-10).
+  const marks = (k: number): boolean => {
+    const a = seen.heads.get(k) as Head;
+    return (
+      headState(a.state) === "BOUND" &&
+      a.targetKind === FILES.targetKind.RECORD &&
+      a.target === (levels[k]?.child as string)
+    );
+  };
 
   // ---- the statements
   const statements: { k: number; action: ActionData; after: number | null }[] = [];
-  const hiddenAbove: { words: readonly string[]; id: TopicId }[] = [];
+  // Levels the plan decides on without writing: each is guarded (a read term), or named in `unguarded`.
+  const relied: number[] = [];
   const h = seen.heads.get(X) as Head;
   const st = headState(h.state);
   let dataInside: boolean | null | undefined;
   if (act === "newFolder") {
-    // The walk above the folder (§7.2), top down: never set or released → a mark of 0; a yes → nothing; the
-    // author's own "not this" → nothing, reported.
+    // The walk above the folder (§7.2), top down: never set, released, or a yes that is not a mark of this child → a
+    // mark of 0; a mark → nothing; the author's own "not this" → nothing, reported. Both are relied on.
     for (let k = 0; k < X; k++) {
       const a = seen.heads.get(k) as Head;
-      const s = headState(a.state);
-      if (s === "UNSET" || s === "RELEASED")
+      if (headState(a.state) === "MASKED") {
+        hiddenAbove.push({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId });
+        relied.push(k);
+      } else if (marks(k)) relied.push(k);
+      else
         statements.push({
           k,
           action: markAction(levels[k]?.parent as Hex, levels[k]?.child as Hex, a.revision, 0),
           after: 0,
         });
-      else if (s === "MASKED")
-        hiddenAbove.push({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId });
     }
-    // The folder's own mark with bit 0 set; a yes's other bits are carried over (§3).
+    // The folder's own mark with bit 0 set; a yes's other bits are carried over (§3), a yes that is not a mark too.
     const strength = st === "BOUND" ? h.strength | PINNED_BIT : PINNED_BIT;
-    if (!(st === "BOUND" && h.strength === strength))
+    if (marks(X) && h.strength === strength) relied.push(X);
+    else
       statements.push({
         k: X,
         action: markAction(levels[X]?.parent as Hex, levels[X]?.child as Hex, h.revision, strength),
         after: strength,
       });
   } else if (act === "unmark") {
-    if (st !== "BOUND") return refused("NOT_STATED");
+    if (!marks(X)) return refused("NOT_STATED");
     const [entries, tags, folders] = seen.live;
     dataInside =
       entries === null || tags === null || folders === null
@@ -493,7 +518,7 @@ async function plan(
       if (!seen.present.has(l.child)) newTopics.push({ words: l.words, id: l.child });
     }
   }
-  const planned: PlannedAction[] = statements.map((x) => {
+  const plannedStatements: PlannedAction[] = statements.map((x) => {
     const head = seen.heads.get(x.k) as Head;
     const { row, first } = markRow(x.action.kind, head);
     const snap = seen.snapshots.get(x.k);
@@ -511,6 +536,24 @@ async function plan(
         : {}),
     };
   });
+  // The heads relied on but not written ride the last statement's guard: the pin, or the walk's last mark when the
+  // folder is already pinned. A change at any of them between this read and the send refuses that publication.
+  const reliedGuard = guard.on
+    ? relied.map((k) => {
+        const snap = seen.snapshots.get(k);
+        if (!snap)
+          throw new EfsFault("INVARIANT", "a head this plan relies on was not read for its guard");
+        return guardHead(me, positions[k] as Hex, snap, readTerm(seen.heads.get(k) as Head));
+      })
+    : [];
+  const planned: PlannedAction[] = plannedStatements.map((p, i) =>
+    i === plannedStatements.length - 1 && reliedGuard.length
+      ? { ...p, guard: [...(p.guard ?? []), ...reliedGuard] }
+      : p,
+  );
+  const unguarded = guard.on
+    ? []
+    : relied.map((k) => ({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId }));
 
   // ---- parts: registration first, then the marks top down (the folder's own last)
   const g = await checkedGasSetup(efs, o);
@@ -541,6 +584,7 @@ async function plan(
       },
     };
   const regSet = new Set(registration);
+  const levelWords = new Map<string, readonly string[]>(levels.map((l) => [l.child, l.words]));
   const total = split.parts.length;
   const folder = levels[X] as (typeof levels)[number];
   const parentWords = words.slice(0, X);
@@ -556,7 +600,7 @@ async function plan(
             part: String(k + 1),
             parts: String(total),
           },
-          text: `${act === "notThis" ? "Hide" : act === "unhide" ? "Unhide" : act === "unmark" ? "Unmark" : "Show"} /${words.join("/")}`,
+          text: `${act === "notThis" ? "Hide" : act === "unhide" ? "Unhide" : act === "unmark" ? "Unmark" : "Show"} /${(levelWords.get(lower(a.action.role)) ?? words).join("/")}`,
         }))
       : [
           {
@@ -587,7 +631,7 @@ async function plan(
         ? "NEW_FOLDER"
         : st === "MASKED"
           ? "SHOWN_AGAIN"
-          : st === "BOUND"
+          : marks(X)
             ? (h.strength & PINNED_BIT) === PINNED_BIT
               ? "ALREADY_PINNED"
               : "WALK_MARK_PINNED"
@@ -618,6 +662,7 @@ async function plan(
       first: markRow(x.action.kind, seen.heads.get(x.k) as Head).first,
     })),
     hiddenAbove,
+    unguarded,
     ...(dataInside !== undefined ? { dataInside } : {}),
     ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
     ...(outcome ? { outcome } : {}),

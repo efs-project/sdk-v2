@@ -613,10 +613,21 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
 - **Raw heads only.** Every head a writer writes is the author's own, read with `LedgerViews.headsAt` at the latest
   block, with its revision. A Lens reader gives no revision for a released head, and a BIND written from it fails the
   whole publication (E_CAS); re-marking a released level is tested. A head state above 3 stops the plan (UNKNOWN).
+- **A yes is a mark only when it points at the child.** The reader (§5.8) shows a mark only when its target is a
+  record equal to its role; a yes of the author's that points elsewhere (history from before the places release's
+  laws) is not a mark, so the writers treat it as not marked and bind it again at the head's own revision: 0 in the
+  walk, the pin with its other bits at the folder (PM ruling, 2026-12-10). Unpin of such a head is `NOT_STATED`.
+- **Every head the plan decides on is guarded, written or not.** A level above read as already marked, a level the
+  author hides, and the folder read as already pinned are relied on without a statement; each rides the read-set
+  guard of the plan's last statement (a read term), so a change there between the read and the send (an endpoint
+  that lied in both `headsAt` and `headSnapshots`, or the author's other client releasing a level) refuses that
+  publication instead of pinning a folder whose parent does not show. Both cases are tested. With the guard off
+  (`guard: "never"`, or a Realm without it) the review lists those levels in `unguarded`; guarded, it is empty.
 - **planNewFolder** registers the path's missing word pages and path records first, then walks the levels above
   the folder top down (never set or released: a mark of number 0; a yes: nothing; the author's own "not this":
   nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits
-  over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write. The walk in the other write planners (files,
+  over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write; it still carries `hiddenAbove`, so the
+  caller can say why a folder that is already pinned does not show (§7.2 rule 4). The walk in the other write planners (files,
   tags) is the next slice.
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
@@ -640,11 +651,19 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
 - **A refused save.** The kernel refuses a yes whose child place has no record yet (`E_TARGET_MISSING`, with the
   action's `leaf` and the missing `target`), before any validator, today and after the places release's laws. The
   planners order registrations before marks, so this means a registration part did not land or the parts were
-  reordered; `folderRefusal(x)` names it from a send result or a Reason (`{ code: "CHILD_NOT_REGISTERED", child, leaf }`, else null). A first "not this"
-  has no target, so its "registered before" refusal is the places release's law 18, mapped when that is vendored.
+  reordered; `folderRefusal(x)` names it from a send result or a Reason (`{ code: "CHILD_NOT_REGISTERED", child,
+  leaf }`, else null). A first "not this" has no target, so its "registered before" refusal is the places release's
+  law 18, mapped when that is vendored.
 - **Words** are checked as every tag planner checks them, before any read: `foldWord`, `checkWord` and
   `checkStableWord` are pure and synchronous for a dialog's as-you-type line, and the planner throws MISUSE with the
-  same `{ index, code, rule }`.
+  same `{ index, code, rule }`. A word the chain admits but that is not stable until the fold is ruled
+  (`checkStableWord`) is MISUSE `{ index, code: "UNSTABLE", rule: "unstable-until-ruled", check }`. A missing input
+  is MISUSE too, never a TypeError.
+- **On chain or TypeScript only.** Registration: a contract can do it (`EfsTopics.registerPath`, `registerChild`, same
+  vectors). Marks: the raw statements through `EfsNative` today; `EfsTopics.mark`, `denyMark` and `releaseMark` come
+  with the places release. The walk rule, Unpin's data rule and the reader's child check are TypeScript only today;
+  their Solidity twins are asked of the contracts dev (a New folder that walks, a sub-folders read that filters).
+  The outcomes, `unpin`, `mine`, the tally and `folderRefusal` are presentation.
 
 ## 6. What this design guards against
 
