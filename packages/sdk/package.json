@@ -65,6 +65,10 @@
       "types": "./dist/integrations/biomapper/index.d.ts",
       "default": "./dist/integrations/biomapper/index.js"
     },
+    "./integrations/biomapper/testing": {
+      "types": "./dist/integrations/biomapper/testing/index.d.ts",
+      "default": "./dist/integrations/biomapper/testing/index.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "default": "./dist/testing/index.js"
