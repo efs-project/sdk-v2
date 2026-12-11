@@ -217,9 +217,18 @@ describe("labels: plan and read (fixture)", () => {
       reason: "NOT_TEXT",
       value: { kind: "record", record: wordPageId(T, "nmcars") },
     };
-    const dovFirst = await labelOf(efs, ["nmcars"], { lens: lens(D, C), langs: ["en", "de"] });
+    const dovFirst = await labelOf(efs, ["nmcars"], { lens: lens(D, C), langs: ["en"] });
     expect(dovFirst).toMatchObject({ status: "ABSENT_PROVEN", unusable: [dovEn] });
     expect(dovFirst).not.toHaveProperty("label");
+    // It ends English only: the next language in the reader's order is tried (his own German "Autos", from the
+    // test before), and his English one is reported.
+    expect(await labelOf(efs, ["nmcars"], { lens: lens(D, C), langs: ["en", "de"] })).toMatchObject(
+      {
+        status: "PRESENT",
+        label: { text: "Autos", lang: "de", author: D },
+        unusable: [dovEn],
+      },
+    );
     const shown = await topicName(efs, ["nmcars"], { lens: lens(D, C), langs: ["en"] });
     expect(shown).toMatchObject({
       status: "PRESENT",
