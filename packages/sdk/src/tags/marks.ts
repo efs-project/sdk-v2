@@ -618,8 +618,9 @@ async function plan(
       o,
     );
     if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };
-    cascade = c.value.review;
-    planned.splice(0, planned.length, ...withCascade(planned, c.value, 1));
+    const withC = withCascade(planned, c.value, 1, readSetRoom(d.limits));
+    cascade = withC.review;
+    planned.splice(0, planned.length, ...withC.actions);
   }
 
   // ---- parts: registration first, then the marks top down (the folder's own last)

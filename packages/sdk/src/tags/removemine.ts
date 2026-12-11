@@ -69,6 +69,7 @@ import {
   TAGS_ARE_DATA_INSIDE,
 } from "./subfolders.js";
 import { releaseAction, type TopicId, topicTypesOf } from "./topics.js";
+import { readSetRoom } from "./walk.js";
 
 export interface RemoveMineInput {
   /** The folder: a shared path, one word or more. */
@@ -438,19 +439,19 @@ export async function planRemoveMine(
       kept.push({ words: p.words, id: p.id as TopicId, why: "COUNT_UNKNOWN" });
       return;
     }
-    const d = [
+    const diff = [
       l.entries - BigInt(entries.length),
       l.marks - BigInt(marks),
       ...(TAGS_ARE_DATA_INSIDE ? [l.tags - BigInt(tags.length)] : []),
     ];
     // A count below what this plan releases there contradicts the listing: unknown, as cascadeSteps reads it. Never
     // release on unknown.
-    if (d.some((x) => x < 0n)) {
+    if (diff.some((x) => x < 0n)) {
       emptied.set(p.id, false);
       kept.push({ words: p.words, id: p.id as TopicId, why: "COUNT_UNKNOWN" });
       return;
     }
-    const left = d.some((x) => x > 0n);
+    const left = diff.some((x) => x > 0n);
     emptied.set(p.id, !left);
     if (left)
       kept.push({
@@ -496,8 +497,9 @@ export async function planRemoveMine(
       { starts: [xParent], removed: new Map([[xParent, { marks: 1 }]]) },
       me,
     );
-    cascadeReview = c.review;
-    tail = withCascade([ownRelease], c, 1);
+    const withC = withCascade([ownRelease], c, 1, readSetRoom(d.limits));
+    cascadeReview = withC.review;
+    tail = withC.actions;
   }
   if (inside === 0 && tail.length === 0)
     return { kind: "efs.removeMinePlan", status: "REFUSED", code: "NOT_STATED", basis };

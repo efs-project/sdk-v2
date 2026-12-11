@@ -616,7 +616,7 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
 - **The save's effect** (SequenceEffect, what a client's save hold keys on) is `{ kind: "folders.mark", marks }`: each
   mark the save writes as (place, child), the walk's levels, the folder's own and the cascade's releases, once each;
   a registration-only save folds into `tags.register`. A cascade riding another save adds `marks` to that save's own
-  effect; planRemoveMine's is `folders.removeMine` (§5.10).
+  effect; planRemoveMine's is `folders.removeMine` (§5.11).
 
 - **Raw heads only.** Every head a writer writes is the author's own, read with `LedgerViews.headsAt` at the latest
   block, with its revision. A Lens reader gives no revision for a released head, and a BIND written from it fails the
@@ -780,7 +780,9 @@ The rules are contracts `docs/design/folder-marks.md` §7.4 to §7.7 (cb35766).
 - **The guard.** Every released head carries its written guard. Every head the cascade stopped on carries a read
   guard on the group's last action: a pin added or changed between the plan and its publication refuses it. The
   counts are index reads, not heads: no guard covers them. These read guards join any the planner already carries
-  (Unpin's own relied-on heads, §5.9), never replace them. With the guard off, the review's `cascade.unguarded` lists
+  (Unpin's own relied-on heads, §5.9), never replace them, and share the publication's read-set room with the heads
+  the group writes, by the walk's rule (§5.10): never a refusal for depth; the deepest stops (nearest the data) are
+  kept, and any that do not fit are named in `cascade.unguarded`. With the guard off, the review's `cascade.unguarded` lists
   the heads the cascade relied on; the folder review's own `unguarded` lists only the planner's, so no head is named
   twice. The cascade's `NOT_A_MARK` and the folder planners' "a yes is a mark only when it points at the child" are one
   rule, one internal helper.

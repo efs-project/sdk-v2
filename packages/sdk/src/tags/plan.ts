@@ -747,11 +747,12 @@ async function plan(
     );
     if (cascade.actions.length || cascade.decisions.length) {
       const last = statements.pop() as PlannedAction;
-      statements.push(...withCascade([last], cascade, 1));
+      const c = withCascade([last], cascade, 1, readSetRoom(d.limits));
+      statements.push(...c.actions);
+      cascade = { ...cascade, review: c.review };
     }
   }
   const fromCascade = new Set(statements.filter((a) => a.action.purpose === SUBFOLDER));
-
 
   // ---- parts: registration, then the walk's marks top down, then the statements (§7.7); the marks first in their own
   // parts when the save does not fit one publication (§7.2 step 6). The levels the walk relied on ride on the first

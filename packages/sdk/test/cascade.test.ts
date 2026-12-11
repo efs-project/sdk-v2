@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 // The cascade's step logic (folder-marks.md §7.5), pure: which walk marks a publication takes back, and where it stops.
 import { describe, expect, it } from "vitest";
+import type { PlannedAction } from "../src/actions/split.ts";
 import type { Hex } from "../src/core/hex.ts";
-import { type CascadeLevel, cascadeSteps, markStop } from "../src/tags/cascade.ts";
+import { positionKey } from "../src/protocol/keys.ts";
+import {
+  type CascadeLevel,
+  type CascadePlan,
+  cascadeSteps,
+  markStop,
+  withCascade,
+} from "../src/tags/cascade.ts";
 import { ROOT_PLACE } from "../src/tags/subfolders.ts";
 
 const id = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
@@ -173,5 +181,56 @@ describe("cascadeSteps", () => {
     expect(
       markStop({ id: C, head: { ...yes0(C), target: C.toUpperCase().replace("0X", "0x") as Hex } }),
     ).toBeNull();
+  });
+});
+
+describe("withCascade: the decision heads share the publication's read-set room", () => {
+  const W = (b: string) => `0x${b.repeat(32)}` as Hex;
+  const head = (position: Hex) => ({
+    principal: W("01"),
+    position,
+    expected: W("02"),
+    term: "twoWords" as never,
+  });
+  // A release; `guarded`: it carries its own written head's guard already (else a planner adds it later).
+  const at = (role: Hex) => positionKey(W("aa"), W("bb"), role).toLowerCase() as Hex;
+  const act = (role: Hex, guarded = true): PlannedAction =>
+    ({
+      action: { kind: 3, purpose: W("aa"), subject: W("bb"), role, expectedRevision: 1n },
+      body: "0x",
+      ...(guarded ? { guard: [head(at(role))] } : {}),
+    }) as never;
+  // Two stops: a shallow one (1 word) and a deep one (3 words).
+  const plan: CascadePlan = {
+    actions: [act(W("c1"))],
+    decisions: [head(W("e1")), head(W("e3"))],
+    decided: [
+      { words: ["a"], id: W("f1"), position: W("e1") },
+      { words: ["a", "b", "c"], id: W("f3"), position: W("e3") },
+    ],
+    review: { releases: [], stops: [], unguarded: [] },
+    snapshots: new Map(),
+  };
+
+  it("all fit: every decision head rides on the group's final action, none unguarded", () => {
+    const r = withCascade([act(W("c0"))], plan, 1, 128);
+    expect(r.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([
+      at(W("c1")),
+      W("e1"),
+      W("e3"),
+    ]);
+    expect(r.review.unguarded).toEqual([]);
+  });
+
+  it("no room for both: the deepest (nearest the data) is kept, the other named unguarded; never a refusal", () => {
+    // room 3: the group writes two heads (c0's, c1's), so one decision head fits. A head written but not yet guarded
+    // (the planner guards it later) counts the same.
+    const r = withCascade([act(W("c0"), false)], plan, 1, 3);
+    expect(r.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([at(W("c1")), W("e3")]);
+    expect(r.review.unguarded).toEqual([{ words: ["a"], id: W("f1"), position: W("e1") }]);
+    // No room at all: both unguarded, the actions unchanged.
+    const none = withCascade([act(W("c0"))], plan, 1, 2);
+    expect(none.actions.at(-1)?.guard?.map((g) => g.position)).toEqual([at(W("c1"))]);
+    expect(none.review.unguarded.map((u) => u.position)).toEqual([W("e1"), W("e3")]);
   });
 });

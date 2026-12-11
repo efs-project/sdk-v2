@@ -385,6 +385,8 @@ export interface CascadePlan {
   actions: PlannedAction[];
   /** With the guard on: the heads the cascade stopped on (decision heads); the caller attaches them to the last action of the publication's cascade group. */
   decisions: GuardHead[];
+  /** Each decision head's level (same order): its words for the review, should it go unguarded for room. */
+  decided: readonly { words: readonly string[]; id: Hex; position: Hex }[];
   review: CascadeReview;
   /** The written heads' snapshots, by position (a planner whose own guard pass recomputes every written head). */
   snapshots: ReadonlyMap<Hex, GuardedHeadOf<CascadeHead>>;
@@ -437,6 +439,7 @@ export function cascadePlan(
     });
   }
   const decisions: GuardHead[] = [];
+  const decided: CascadePlan["decided"][number][] = [];
   const unguarded: CascadeReview["unguarded"][number][] = [];
   const stops: CascadeStop[] = steps.stops.map((s) => ({
     words: wordsOf(s.id),
@@ -447,10 +450,18 @@ export function cascadePlan(
     if (!HEAD_STOPS.has(s.why)) continue;
     const l = byId.get(lower(s.id)) as (typeof read.levels)[number];
     const snap = read.snapshots.get(l.position);
-    if (read.guarded && snap) decisions.push(guardHead(me, l.position, snap, readTerm(l.head)));
-    else unguarded.push({ words: l.words, id: l.id, position: l.position });
+    if (read.guarded && snap) {
+      decisions.push(guardHead(me, l.position, snap, readTerm(l.head)));
+      decided.push({ words: l.words, id: l.id, position: l.position });
+    } else unguarded.push({ words: l.words, id: l.id, position: l.position });
   }
-  return { actions, decisions, review: { releases, stops, unguarded }, snapshots: written };
+  return {
+    actions,
+    decisions,
+    decided,
+    review: { releases, stops, unguarded },
+    snapshots: written,
+  };
 }
 
 /**
@@ -484,15 +495,27 @@ export function placesAtOrAbove(
   return new Set(chainLevels(efs, paths).map((l) => l.id));
 }
 
+/** The action kinds that write the author's head at their position (each named in the publication's read set). */
+const WRITES_HEAD: ReadonlySet<number> = new Set([
+  ACTION.BIND,
+  ACTION.UNBIND,
+  ACTION.RELEASE,
+  ACTION.WITHDRAW,
+]);
+
 /**
  * @internal Attach the cascade to a publication's last unit: the releases follow `last` in the same group (never split
- * from it), and the decision heads ride on the group's final action. Returns the new action list for that unit.
+ * from it), and the decision heads ride on the group's final action, as many as the read set has room for beside the
+ * heads the group writes or already guards (`room`: readSetRoom of the deployment's limits, the walk's room too). Never
+ * a refusal for depth (no artificial limits): the deepest stops (nearest the data) are kept, the rest go unguarded and
+ * are named in the review's `unguarded`. Returns the unit's new action list and the review.
  */
 export function withCascade(
   last: readonly PlannedAction[],
   c: CascadePlan,
   group: number,
-): PlannedAction[] {
+  room: number,
+): { actions: PlannedAction[]; review: CascadeReview } {
   // The group starts at the unit's first action already in it (a move's registrations before it stay free to take
   // earlier parts), or covers the whole unit when none is.
   const from = Math.max(
@@ -503,9 +526,35 @@ export function withCascade(
     ...last.slice(0, from),
     ...[...last.slice(from), ...c.actions].map((a) => ({ ...a, group })),
   ];
-  if (c.decisions.length) {
-    const end = out[out.length - 1] as PlannedAction;
-    out[out.length - 1] = { ...end, guard: [...(end.guard ?? []), ...c.decisions] };
+  // The positions the group already names: each head it writes (guarded now or by the planner later), each guard.
+  const named = new Set<string>();
+  for (const a of out.slice(from)) {
+    if (WRITES_HEAD.has(a.action.kind))
+      named.add(lower(positionKey(a.action.purpose, a.action.subject, a.action.role)));
+    for (const g of a.guard ?? []) named.add(lower(g.position));
   }
-  return out;
+  const depth = new Map(c.decided.map((x) => [lower(x.position), x.words.length]));
+  // walk.ts capDecisions' rule (not imported: walk.ts reaches this file through marks.ts): the deepest kept.
+  const want = c.decisions.filter((g) => !named.has(lower(g.position)));
+  const keep = new Set(
+    [...want]
+      .sort((a, b) => (depth.get(lower(b.position)) ?? 0) - (depth.get(lower(a.position)) ?? 0))
+      .slice(0, Math.max(0, room - named.size)),
+  );
+  const capped = {
+    kept: want.filter((g) => keep.has(g)),
+    dropped: want.filter((g) => !keep.has(g)),
+  };
+  if (capped.kept.length) {
+    const end = out[out.length - 1] as PlannedAction;
+    out[out.length - 1] = { ...end, guard: [...(end.guard ?? []), ...capped.kept] };
+  }
+  const off = new Set(capped.dropped.map((g) => lower(g.position)));
+  return {
+    actions: out,
+    review: {
+      ...c.review,
+      unguarded: [...c.review.unguarded, ...c.decided.filter((x) => off.has(lower(x.position)))],
+    },
+  };
 }

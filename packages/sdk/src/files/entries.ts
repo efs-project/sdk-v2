@@ -1593,19 +1593,20 @@ async function cascadeOf(
     left.map((p) => (p.parent as PathRef).words),
   );
   if (!r.ok) return r;
-  const plan = cascadePlan(r.value, { starts: [...removed.keys()], removed, placed }, me);
+  let plan = cascadePlan(r.value, { starts: [...removed.keys()], removed, placed }, me);
   const out = [...units];
   if (plan.actions.length || plan.decisions.length) {
     const last = out[out.length - 1] as Unit;
-    out[out.length - 1] = {
-      ...last,
-      // The last unit's own group (a move's), else a new one (a removal's units carry none).
-      actions: withCascade(
-        last.actions,
-        plan,
-        last.actions[last.actions.length - 1]?.group ?? out.length + 1,
-      ),
-    };
+    // The last unit's own group (a move's), else a new one (a removal's units carry none). Its decision heads share
+    // the read set's room with the heads the group writes (the walk's rule: never a refusal for depth).
+    const c = withCascade(
+      last.actions,
+      plan,
+      last.actions[last.actions.length - 1]?.group ?? out.length + 1,
+      readSetRoom(ctx.efs.deployment.limits),
+    );
+    out[out.length - 1] = { ...last, actions: c.actions };
+    plan = { ...plan, review: c.review };
   }
   return { ok: true, value: { plan, units: out } };
 }
