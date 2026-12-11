@@ -37,7 +37,7 @@ import {
   writtenTerm,
 } from "../files/guardheads.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
+import { ACTION, PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import { isMarkOf } from "./markOf.js";

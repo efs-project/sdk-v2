@@ -11,7 +11,6 @@ import type { Efs } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, isAddress, lower, type PrincipalId } from "../core/hex.js";
 import type { Ctx } from "../files/bytes.js";
-import { FILES } from "../generated/constants.js";
 import type { FoldStep } from "../names/links.js";
 import { headState } from "../protocol/status.js";
 import { readCascade } from "./cascade.js";
