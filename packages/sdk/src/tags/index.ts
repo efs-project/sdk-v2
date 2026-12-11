@@ -22,8 +22,9 @@ export type {
   CascadeSteps,
   CascadeStop,
   CascadeStopWhy,
+  CountDelta,
 } from "./cascade.js";
-export { cascadeSteps, markStop } from "./cascade.js";
+export { cascadeSteps, markStop, publicationDelta } from "./cascade.js";
 export type {
   AuthorityRole,
   ConfigAuthorities,

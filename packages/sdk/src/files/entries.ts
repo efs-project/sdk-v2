@@ -57,9 +57,10 @@ import {
   type CascadeReview,
   cascadePlan,
   cascadeRoom,
-  placesAtOrAbove,
+  publicationDelta,
   readCascade,
   withCascade,
+  yesFrom,
 } from "../tags/cascade.js";
 import { SUBFOLDER } from "../tags/subfolders.js";
 import {
@@ -1582,20 +1583,26 @@ async function cascadeOf(
   guardOn: boolean,
   units: readonly Unit[],
   from: readonly Place[],
-  to: readonly Place[],
   o: GasOpts,
-  sent: { heads: ReadonlyMap<Hex, GuardedHead> | null; walk: Walk | null },
+  sent: {
+    heads: ReadonlyMap<Hex, GuardedHead> | null;
+    walk: Walk | null;
+    /** The author's raw head state at each entry position the units write, as read. */
+    states: Iterable<readonly [Hex, number]>;
+  },
 ): Promise<Step<{ plan: CascadePlan; units: Unit[]; bare: CascadeReview | null } | null>> {
   const left = from.filter((p) => p.parent.kind === "path");
   if (left.length === 0 || units.length === 0) return { ok: true, value: null };
-  const removed = new Map<Hex, { entries: number }>();
-  for (const p of left) {
-    const k = lower(p.folder);
-    removed.set(k, { entries: (removed.get(k)?.entries ?? 0) + 1 });
-  }
-  const placed = placesAtOrAbove(
-    ctx.efs,
-    to.flatMap((p) => (p.parent.kind === "path" ? [p.parent.words] : [])),
+  const starts = [...new Set(left.map((p) => lower(p.folder) as Hex))];
+  // What the publication adds and takes away at each place (the walk's marks and the units' entries, in the order
+  // they are sent: the walk first), counted as the contracts count it: a destination at or under a source is data.
+  const walk = sent.walk;
+  const delta = publicationDelta(
+    [...(walk?.actions ?? []), ...units.flatMap((u) => u.actions)].map((a) => a.action),
+    yesFrom([
+      ...sent.states,
+      ...(walk?.levels.map((l, i) => [l.position, walk.heads[i]?.state ?? 0] as const) ?? []),
+    ]),
   );
   const r = await readCascade(
     ctx,
@@ -1606,7 +1613,7 @@ async function cascadeOf(
     left.map((p) => (p.parent as PathRef).words),
   );
   if (!r.ok) return r;
-  let plan = cascadePlan(r.value, { starts: [...removed.keys()], removed, placed }, me);
+  let plan = cascadePlan(r.value, { starts, delta }, me);
   // The cascade with no release in this plan (all of it `continues`): what the review says when the plan needs more
   // than one publication (onePublicationOnly).
   const bare = plan.actions.length ? (plan.fewer?.(0).review ?? null) : null;
@@ -1893,9 +1900,16 @@ export async function planMoveEntries(
       guard.on,
       units,
       moves.map((m) => m.from),
-      moves.map((m) => m.to),
       o,
-      { heads: guard.on ? seen.snapshots : null, walk: w.value?.walk ?? null },
+      {
+        heads: guard.on ? seen.snapshots : null,
+        walk: w.value?.walk ?? null,
+        states: moves.flatMap((m) =>
+          [m.from, m.to].map(
+            (p) => [p.position, (seen.places.get(p.position) as PlaceState).mine.state] as const,
+          ),
+        ),
+      },
     );
     if (!c.ok) return c;
     const cascade = c.value;
@@ -2114,9 +2128,12 @@ export async function planRemoveEntries(
     }
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     // The cascade (§7.5) from each shared path an entry leaves, counting every removal of this plan, read at its basis.
-    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, [], o, {
+    const c = await cascadeOf(ctx, s, basis, me, guard.on, units, places, o, {
       heads: guard.on ? seen.snapshots : null,
       walk: null,
+      states: places.map(
+        (p) => [p.position, (seen.places.get(p.position) as PlaceState).mine.state] as const,
+      ),
     });
     if (!c.ok) return c;
     const cascade = c.value;

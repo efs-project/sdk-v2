@@ -61,8 +61,10 @@ import {
   type CascadeReview,
   cascadePlan,
   cascadeRoom,
+  publicationDelta,
   readCascade,
   withCascade,
+  yesFrom,
 } from "./cascade.js";
 import { SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
@@ -780,7 +782,19 @@ async function plan(
   if (seen.cascade && yesTaken > 0) {
     cascade = cascadePlan(
       seen.cascade,
-      { starts: [placeId], removed: new Map([[placeId, { tags: yesTaken }]]) },
+      {
+        starts: [placeId],
+        // What this publication adds and takes away (the contracts' count): its statements and the walk's marks.
+        delta: publicationDelta(
+          [...walk.actions, ...data].map((a) => a.action),
+          yesFrom([
+            ...things.map(
+              (_, i) => [positions[i] as Hex, (seen.heads[i] as RawHead).state] as const,
+            ),
+            ...walk.levels.map((l, i) => [l.position, walk.heads[i]?.state ?? 0] as const),
+          ]),
+        ),
+      },
       me,
     );
     if (cascade.actions.length) bare = cascade.fewer?.(0).review ?? null;

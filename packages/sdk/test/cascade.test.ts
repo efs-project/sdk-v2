@@ -3,15 +3,17 @@
 import { describe, expect, it } from "vitest";
 import type { PlannedAction } from "../src/actions/split.ts";
 import type { Hex } from "../src/core/hex.ts";
+import { ACTION, PURPOSES } from "../src/generated/constants.ts";
 import { positionKey } from "../src/protocol/keys.ts";
 import {
   type CascadeLevel,
   type CascadePlan,
   cascadeSteps,
   markStop,
+  publicationDelta,
   withCascade,
 } from "../src/tags/cascade.ts";
-import { ROOT_PLACE } from "../src/tags/subfolders.ts";
+import { ROOT_PLACE, SUBFOLDER } from "../src/tags/subfolders.ts";
 
 const id = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const A = id(1);
@@ -47,7 +49,7 @@ const c = level({
 
 describe("cascadeSteps", () => {
   it("removing the last entry releases every empty walk-marked level up to the root", () => {
-    const r = cascadeSteps([a, b, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) });
+    const r = cascadeSteps([a, b, c], { starts: [C], delta: new Map([[C, { entries: -1 }]]) });
     expect(r.releases).toEqual([C, B, A]);
     expect(r.stops).toEqual([{ id: ROOT_PLACE, why: "ROOT" }]);
   });
@@ -55,7 +57,7 @@ describe("cascadeSteps", () => {
   it("stops at the first level with data, counting this publication's own removals", () => {
     const b2 = { ...b, live: { entries: 1n, tags: 0n, marks: 1n } };
     expect(
-      cascadeSteps([a, b2, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
+      cascadeSteps([a, b2, c], { starts: [C], delta: new Map([[C, { entries: -1 }]]) }),
     ).toEqual({
       releases: [C],
       stops: [{ id: B, why: "DATA" }],
@@ -65,9 +67,9 @@ describe("cascadeSteps", () => {
     expect(
       cascadeSteps([a, b2, c], {
         starts: [C, B],
-        removed: new Map([
-          [C, { entries: 1 }],
-          [B, { entries: 1 }],
+        delta: new Map([
+          [C, { entries: -1 }],
+          [B, { entries: -1 }],
         ]),
       }).releases,
     ).toEqual([C, B, A]);
@@ -90,22 +92,22 @@ describe("cascadeSteps", () => {
   it("an unknown count stops it: never release on unknown", () => {
     const u = { ...b, live: { entries: 0n, tags: null, marks: 1n } };
     expect(
-      cascadeSteps([a, u, c], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
+      cascadeSteps([a, u, c], { starts: [C], delta: new Map([[C, { entries: -1 }]]) }),
     ).toEqual({ releases: [C], stops: [{ id: B, why: "COUNT_UNKNOWN" }], continues: [] });
     // Fewer live marks than this plan releases (an unpin under a count that says none): unknown, never released.
     const a0 = { ...a, live: { entries: 0n, tags: 0n, marks: 0n } };
-    expect(cascadeSteps([a0], { starts: [A], removed: new Map([[A, { marks: 1 }]]) })).toEqual({
+    expect(cascadeSteps([a0], { starts: [A], delta: new Map([[A, { marks: -1 }]]) })).toEqual({
       releases: [],
       stops: [{ id: A, why: "COUNT_UNKNOWN" }],
       continues: [],
     });
-    expect(cascadeSteps([a0], { starts: [A], removed: new Map([[A, { tags: 1 }]]) }).stops).toEqual(
-      [{ id: A, why: "COUNT_UNKNOWN" }],
-    );
+    expect(cascadeSteps([a0], { starts: [A], delta: new Map([[A, { tags: -1 }]]) }).stops).toEqual([
+      { id: A, why: "COUNT_UNKNOWN" },
+    ]);
     // Fewer live entries than this plan removes contradicts its own reads: treated as unknown.
     const lie = { ...c, live: { entries: 0n, tags: 0n, marks: 0n } };
     expect(
-      cascadeSteps([a, b, lie], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }).stops,
+      cascadeSteps([a, b, lie], { starts: [C], delta: new Map([[C, { entries: -1 }]]) }).stops,
     ).toEqual([{ id: C, why: "COUNT_UNKNOWN" }]);
   });
 
@@ -113,7 +115,7 @@ describe("cascadeSteps", () => {
     const at = (head: CascadeLevel["head"]) =>
       cascadeSteps([a, { ...b, head }, c], {
         starts: [C],
-        removed: new Map([[C, { entries: 1 }]]),
+        delta: new Map([[C, { entries: -1 }]]),
       });
     expect(at({ ...yes0(B), strength: 1 }).stops).toEqual([{ id: B, why: "PINNED" }]);
     expect(at({ ...yes0(B), strength: 3 }).stops).toEqual([{ id: B, why: "PINNED" }]);
@@ -128,14 +130,17 @@ describe("cascadeSteps", () => {
     expect(at({ ...yes0(B), strength: 1 }).releases).toEqual([C]);
   });
 
-  it("a place this publication puts data at (or below) stops it", () => {
+  it("what the publication adds counts as data: an entry placed at a level stops it there (DATA)", () => {
+    // The only file moves from /a/b/c to /a: -1 at c, +1 at a.
     expect(
       cascadeSteps([a, b, c], {
         starts: [C],
-        removed: new Map([[C, { entries: 1 }]]),
-        placed: new Set([A]),
+        delta: new Map([
+          [C, { entries: -1 }],
+          [A, { entries: 1 }],
+        ]),
       }),
-    ).toEqual({ releases: [C, B], stops: [{ id: A, why: "DATA_PLACED" }], continues: [] });
+    ).toEqual({ releases: [C, B], stops: [{ id: A, why: "DATA" }], continues: [] });
   });
 
   it("sibling chains are decided once at a shared parent, whatever the input order", () => {
@@ -149,16 +154,16 @@ describe("cascadeSteps", () => {
     });
     const own = {
       starts: [C, D],
-      removed: new Map([
-        [C, { entries: 1 }],
-        [D, { entries: 1 }],
+      delta: new Map([
+        [C, { entries: -1 }],
+        [D, { entries: -1 }],
       ]),
     };
     expect(cascadeSteps([a, b2, c, d], own).releases).toEqual([C, D, B, A]);
     expect(cascadeSteps([d, c, b2, a], { ...own, starts: [D, C] }).releases).toEqual([D, C, B, A]);
     // Only one emptied: /a/b keeps the other mark.
     expect(
-      cascadeSteps([a, b2, c, d], { starts: [C], removed: new Map([[C, { entries: 1 }]]) }),
+      cascadeSteps([a, b2, c, d], { starts: [C], delta: new Map([[C, { entries: -1 }]]) }),
     ).toEqual({ releases: [C], stops: [{ id: B, why: "DATA" }], continues: [] });
   });
 
@@ -176,7 +181,7 @@ describe("cascadeSteps", () => {
     });
     // Unpin of /a/b with /a otherwise empty: the start is /a, the removed mark is /a/b's.
     expect(
-      cascadeSteps([a], { starts: [A], removed: new Map([[A, { marks: 1 }]]) }).releases,
+      cascadeSteps([a], { starts: [A], delta: new Map([[A, { marks: -1 }]]) }).releases,
     ).toEqual([A]);
   });
 
@@ -258,7 +263,7 @@ describe("the cascade's releases in one publication: the deepest that fit in the
       live: { entries: 1n, tags: 0n, marks: 0n },
     }),
   ];
-  const own = { starts: [D], removed: new Map([[D, { entries: 1 }]]) };
+  const own = { starts: [D], delta: new Map([[D, { entries: -1 }]]) };
   const W = (b: string) => `0x${b.repeat(32)}` as Hex;
   const rel = (role: Hex): PlannedAction =>
     ({
@@ -355,5 +360,125 @@ describe("the cascade's releases in one publication: the deepest that fit in the
     expect(r.actions.map((a) => a.action.role)).toEqual([W("c0"), D, C, B]);
     expect(continuing(r)).toEqual([]);
     expect(r.review.unguarded.map((u) => u.id)).toEqual([A]);
+  });
+});
+
+describe("publicationDelta: what a publication adds and takes away, by place (the contracts' count)", () => {
+  const X = `0x${"aa".repeat(32)}` as Hex;
+  const Y = `0x${"bb".repeat(32)}` as Hex;
+  const r1 = `0x${"01".repeat(32)}` as Hex;
+  const r2 = `0x${"02".repeat(32)}` as Hex;
+  const act = (kind: number, purpose: Hex, subject: Hex, role: Hex) => ({
+    kind,
+    purpose,
+    subject,
+    role,
+  });
+  const yesAt = (...ps: Hex[]) => {
+    const yes = new Set(ps.map((p) => p.toLowerCase()));
+    return (p: Hex) => yes.has(p.toLowerCase());
+  };
+  const pos = (purpose: Hex, subject: Hex, role: Hex) => positionKey(purpose, subject, role);
+
+  it("+1 for a BIND where the head is not a yes, -1 for a RELEASE or UNBIND of a yes, 0 otherwise", () => {
+    const d = publicationDelta(
+      [
+        act(ACTION.BIND, PURPOSES.folder, X, r1), // a new entry: +1
+        act(ACTION.BIND, PURPOSES.folder, X, r2), // a re-bind of a yes (a new target or number): 0
+        act(ACTION.RELEASE, PURPOSES.tag, X, r1), // a tag taken back: -1
+        act(ACTION.UNBIND, PURPOSES.tag, X, r2), // a "not this" where there was no yes: 0
+        act(ACTION.BIND, SUBFOLDER, Y, X), // a walk mark of X in Y: +1 at Y
+        act(ACTION.BIND, `0x${"cc".repeat(32)}` as Hex, X, r1), // another purpose: not counted
+      ],
+      yesAt(pos(PURPOSES.folder, X, r2), pos(PURPOSES.tag, X, r1)),
+    );
+    expect(d.get(X.toLowerCase() as Hex)).toEqual({ entries: 1, tags: -1 });
+    expect(d.get(Y.toLowerCase() as Hex)).toEqual({ marks: 1 });
+  });
+
+  it("'before it' is what an earlier action of the same publication left at the position", () => {
+    // Released then bound again in one publication: -1 then +1. Bound twice: +1 then 0.
+    const d = publicationDelta(
+      [
+        act(ACTION.RELEASE, PURPOSES.folder, X, r1),
+        act(ACTION.BIND, PURPOSES.folder, X, r1),
+        act(ACTION.BIND, PURPOSES.folder, X, r2),
+        act(ACTION.BIND, PURPOSES.folder, X, r2),
+      ],
+      yesAt(pos(PURPOSES.folder, X, r1)),
+    );
+    expect(d.get(X.toLowerCase() as Hex)).toEqual({ entries: 1 });
+  });
+
+  it("the contracts' failing case: the only file moves /a/b to /a/x; /a stays (the new mark (a, x) counts)", () => {
+    const [a0, b0, x0] = [A, B, C];
+    const d = publicationDelta(
+      [
+        act(ACTION.BIND, SUBFOLDER, a0, x0), // the walk marks /a/x
+        act(ACTION.RELEASE, PURPOSES.folder, b0, r1),
+        act(ACTION.BIND, PURPOSES.folder, x0, r1),
+      ],
+      yesAt(pos(PURPOSES.folder, b0, r1)),
+    );
+    const la = level({
+      id: a0,
+      parent: ROOT_PLACE,
+      words: ["a"],
+      live: { entries: 0n, tags: 0n, marks: 1n },
+    });
+    const lb = level({
+      id: b0,
+      parent: a0,
+      words: ["a", "b"],
+      live: { entries: 1n, tags: 0n, marks: 0n },
+    });
+    expect(cascadeSteps([la, lb], { starts: [b0], delta: d })).toEqual({
+      releases: [b0],
+      stops: [{ id: a0, why: "DATA" }],
+      continues: [],
+    });
+  });
+
+  it("a tag at X in the same publication that removes X's last file: X stays (TAG +1)", () => {
+    const d = publicationDelta(
+      [act(ACTION.RELEASE, PURPOSES.folder, B, r1), act(ACTION.BIND, PURPOSES.tag, B, r2)],
+      yesAt(pos(PURPOSES.folder, B, r1)),
+    );
+    const la = level({
+      id: A,
+      parent: ROOT_PLACE,
+      words: ["a"],
+      live: { entries: 0n, tags: 0n, marks: 1n },
+    });
+    const lb = level({
+      id: B,
+      parent: A,
+      words: ["a", "b"],
+      live: { entries: 1n, tags: 0n, marks: 0n },
+    });
+    expect(cascadeSteps([la, lb], { starts: [B], delta: d })).toEqual({
+      releases: [],
+      stops: [{ id: B, why: "DATA" }],
+      continues: [],
+    });
+  });
+
+  it("past the bound, the next level reached is not examined: it is where the next step starts", () => {
+    // /a holds data, but the bound is reached at /a/b: /a is `continues`, not a stop.
+    const la = level({
+      id: A,
+      parent: ROOT_PLACE,
+      words: ["a"],
+      live: { entries: 1n, tags: 0n, marks: 1n },
+    });
+    const lb = level({
+      id: B,
+      parent: A,
+      words: ["a", "b"],
+      live: { entries: 1n, tags: 0n, marks: 0n },
+    });
+    expect(
+      cascadeSteps([la, lb], { starts: [B], delta: new Map([[B, { entries: -1 }]]) }, true, 1),
+    ).toEqual({ releases: [B], stops: [], continues: [A] });
   });
 });

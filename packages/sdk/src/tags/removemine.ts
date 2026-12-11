@@ -59,6 +59,7 @@ import {
   cascadePlan,
   cascadeRoom,
   namedPositions,
+  publicationDelta,
   readCascade,
   withCascade,
 } from "./cascade.js";
@@ -518,7 +519,14 @@ export async function planRemoveMine(
     };
     const c = cascadePlan(
       { ...chain, levels: chain.levels.filter((l) => lower(l.id) !== xId) },
-      { starts: [xParent], removed: new Map([[xParent, { marks: 1 }]]) },
+      {
+        starts: [xParent],
+        // What this publication adds and takes away (the contracts' count): every release here is of a yes.
+        delta: publicationDelta(
+          [...actions, ownRelease].map((a) => a.action),
+          () => true,
+        ),
+      },
       me,
     );
     // What has no room is the review's `continues` (planRepair finishes it from a fresh read). The tail rides only in

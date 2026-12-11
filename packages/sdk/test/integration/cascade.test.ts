@@ -145,10 +145,7 @@ async function finish(
     if (r.status !== "PLANNED") throw new Error(toJson(r));
     expect(r.parts).toHaveLength(1);
     const rc = r.review.cascade;
-    if (rc) {
-      if (rc.continues.length) expect(rc.remaining.releases).toBeGreaterThan(0);
-      else expect(rc.remaining).toEqual({ releases: 0, steps: 0 });
-    }
+    if (rc && rc.continues.length === 0) expect(rc.remaining).toEqual({ releases: 0, steps: 0 });
     expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
     sent++;
     for (const x of rc?.continues ?? []) todo.push({ words: [...x.words], after: r.review });
@@ -523,7 +520,8 @@ describe("the cascade on a move and an untag (fixture)", () => {
   }, 300_000);
 
   // The cascade counts what the publication adds, not only what it removes: a move's destination, and every level
-  // above it, is data (DATA_PLACED), though its new mark is not admitted when the counts are read.
+  // above it, is data (publicationDelta: +1 for the entry bound there, +1 for a mark the walk adds), though neither is admitted
+  // when the counts are read.
   const mineAt = async (words: readonly string[]) => {
     const c = await folderChain(efs, words, { me: ann.address });
     if (c.status !== "PRESENT") throw new Error(toJson(c));
@@ -550,7 +548,7 @@ describe("the cascade on a move and an untag (fixture)", () => {
     await file(wa, ["cms1a", "cms1b"], "f.txt");
     const p = await moveOne(["cms1a", "cms1b"], ["cms1a", "cms1x"]);
     expect(released(p.review.cascade as never)).toEqual(["cms1a/cms1b"]);
-    expect(stops(p.review.cascade as never)).toEqual([["cms1a", "DATA_PLACED"]]);
+    expect(stops(p.review.cascade as never)).toEqual([["cms1a", "DATA"]]);
     expect(await mineAt(["cms1a", "cms1x"])).toEqual(["walk", "walk"]);
     expect(await mineAt(["cms1a", "cms1b"])).toEqual(["walk", "released"]);
     expect((await shown(A, [])).has("cms1a")).toBe(true);
@@ -562,7 +560,7 @@ describe("the cascade on a move and an untag (fixture)", () => {
     await file(wa, ["cms2a", "cms2b"], "f.txt");
     const p = await moveOne(["cms2a", "cms2b"], ["cms2a", "cms2b", "cms2c"]);
     expect(released(p.review.cascade as never)).toEqual([]);
-    expect(stops(p.review.cascade as never)).toEqual([["cms2a/cms2b", "DATA_PLACED"]]);
+    expect(stops(p.review.cascade as never)).toEqual([["cms2a/cms2b", "DATA"]]);
     expect(await mineAt(["cms2a", "cms2b", "cms2c"])).toEqual(["walk", "walk", "walk"]);
     expect(await pathShows(["cms2a", "cms2b", "cms2c"])).toBe(true);
   });
@@ -571,7 +569,7 @@ describe("the cascade on a move and an untag (fixture)", () => {
     await file(wa, ["cms3a", "cms3b"], "f.txt");
     const p = await moveOne(["cms3a", "cms3b"], ["cms3a"]);
     expect(released(p.review.cascade as never)).toEqual(["cms3a/cms3b"]);
-    expect(stops(p.review.cascade as never)).toEqual([["cms3a", "DATA_PLACED"]]);
+    expect(stops(p.review.cascade as never)).toEqual([["cms3a", "DATA"]]);
     expect(await mineAt(["cms3a", "cms3b"])).toEqual(["walk", "released"]);
     expect((await shown(A, [])).has("cms3a")).toBe(true);
     expect((await shown(A, ["cms3a"])).has("cms3b")).toBe(false);
@@ -589,7 +587,7 @@ describe("the cascade on a move and an untag (fixture)", () => {
     );
     const c = p.review.cascade as NonNullable<typeof p.review.cascade>;
     expect(released(c)).toEqual(["cm1/cm2"]);
-    expect(stops(c)).toEqual([["cm1", "DATA_PLACED"]]);
+    expect(stops(c)).toEqual([["cm1", "DATA"]]);
     expect((await shown(A, ["cm1"])).has("cm2")).toBe(false);
     expect((await shown(A, [])).get("cm1")).toBe(0);
   });
@@ -603,7 +601,7 @@ describe("the cascade on a move and an untag (fixture)", () => {
       }),
     );
     expect(p.review.cascade).toMatchObject({ releases: [] });
-    expect(stops(p.review.cascade as never)).toEqual([["cn2", "DATA_PLACED"]]);
+    expect(stops(p.review.cascade as never)).toEqual([["cn2", "DATA"]]);
     expect((await shown(A, [])).get("cn2")).toBe(0);
   });
 
@@ -1086,6 +1084,29 @@ describe("folderChain: the repair's read (fixture)", () => {
     expect(await pathShows(["frpb1"])).toBe(true);
     expect((await shown(A, ["frpb1"])).has("frpb2")).toBe(false);
   });
+
+  it("planRepair with more to release than one publication holds: one part, the deepest; the rest continues", async () => {
+    // 72 empty walk marks (a file saved with no walk, removed, then the marks stated by hand in two publications).
+    const P = Array.from({ length: 72 }, (_, k) => `frpm${k}`);
+    await file(wa, P, "m.txt", false);
+    await run(wa, planRemoveEntries(efs, wa, { entries: [{ folder: path(...P), name: "m.txt" }] }));
+    await state(wa, walkMarks(P).slice(0, 36));
+    await state(wa, walkMarks(P).slice(36));
+    const r = planned(await planRepair(efs, wa, { path: P }));
+    expect(r.parts).toHaveLength(1);
+    const c = r.review.cascade as NonNullable<typeof r.review.cascade>;
+    const n = c.releases.length;
+    expect(n).toBeGreaterThan(0);
+    expect(n).toBeLessThan(72);
+    expect(released(c)[0]).toBe(P.join("/"));
+    expect(c.continues.map((x) => x.words)).toEqual([P.slice(0, 72 - n)]);
+    expect(c.remaining.releases).toBe(72 - n);
+    expect((await wa.runSequence(r.parts)).state).toBe("COMPLETE");
+    await finish(c, r.review);
+    const done = await folderChain(efs, P, { me: ann.address });
+    if (done.status !== "PRESENT") throw new Error(toJson(done));
+    expect(done.levels.every((l) => l.mine === "released")).toBe(true);
+  }, 300_000);
 
   it("planRepair never releases on an unknown count: a COUNT_UNKNOWN stop is UNKNOWN, not NOTHING_TO_REPAIR", async () => {
     // Walk marks of two empty levels (a registered path, its file removed, marked by hand).

@@ -777,12 +777,21 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
   shared path stop standing: `planRemoveEntries` (a removal or a hide of your own entry), the source side of
   `planMoveEntries`, `planUntag` and `planDeny` over a yes (a tag is data inside: `TAGS_ARE_DATA_INSIDE`), and Unpin
   (`planFolderMark` "unmark" that releases, from the parent). From each such place X, up: stop at the root, or when
-  the author has data at X counting this publication's own actions (named entries, tags, marks; the
-  `TopicLookupReader.entryCount` `live` counts); release the author's mark (parent(X), X) when it is a yes of number
+  the author has data at X counting this publication's own actions; release the author's mark (parent(X), X) when it is a yes of number
   exactly 0 whose target is X; stop at anything else (`PINNED`, `OTHER_NUMBER`, `HIDDEN`, `RELEASED`,
   `NEVER_MARKED`, `NOT_A_MARK` for a yes naming another target, `UNKNOWN_STATE`). A count that is not PRESENT and
-  COMPLETE, or below what the plan itself removes, stops it (`COUNT_UNKNOWN`): never release on unknown. A move's
-  destination, and every level above it, counts as data (`DATA_PLACED`), so a rename in place changes nothing.
+  COMPLETE, or below what the plan itself removes, stops it (`COUNT_UNKNOWN`): never release on unknown.
+- **The count** (the contracts' EfsFolders rule, one arithmetic for both twins; `publicationDelta`, the one helper
+  every planner uses). data(X) = live(X) + delta(X) > 0. live(X) is the three `TopicLookupReader.entryCount(author,
+  purpose, X, false).live` for named entries, tags and marks, each PRESENT and COMPLETE (else unknown: a stop).
+  delta(X) runs over every action of the publication whose subject is X at one of those three purposes, in order: +1
+  for a BIND where the author's head is not a yes before it, -1 for an UNBIND or RELEASE of a yes, 0 otherwise (a
+  re-bind of a yes, a change of number). "Before it" is the chain's head as the planner read it, or what an earlier
+  action of the same publication left there. The cascade's own releases count as they are added (releasing (X,
+  child) is -1 at X). So whatever the publication adds is data: the entry a move binds at its destination, the
+  walk's new marks above it, a tag. The only file moved from /a/b to /a/x: at /a, live 1, the release of (a, b) -1
+  and the walk's new mark (a, x) +1: /a stays. A rename in place is -1 and +1 at the same folder. (This replaced the
+  SDK's own `DATA_PLACED` stop, a special case of it; the stop is `DATA`.)
 - **Reads and order.** The counts and the raw heads are read on the plan's own endpoint at its basis, pinned at the
   latest block immediately before the plan is built. Several places are one tree, decided bottom-up, so a shared
   parent is decided once with every release below it counted. The releases (`releaseProperty`) follow the plan's last
@@ -793,7 +802,8 @@ any plan, no entry sits in a folder that does not show because of that plan.* Tw
   release is one more bind, action and read-set position, so a deep enough path has more releases than one
   publication holds (64 binds, 64 actions). The deepest releases that fit the removal's group (its binds, actions,
   read set and gas, measured with the plan's own split options) ride in it; the rest are not planned. The review's
-  `cascade.continues` names the levels it would release next (one per chain), and `cascade.remaining` says how much
+  `cascade.continues` names where the next step starts (the contracts' `next`: the first level reached past the
+  bound, not examined; one per chain), and `cascade.remaining` says how much
   this read sees left: `releases` (exact) and `steps`, the publications that takes at this one's room (null when the
   plan carries no release). Each step is one more approval, so a client says so before the first. The client finishes
   it with `planRepair` at each `continues` path, passing the step before as `after`, each step one publication from

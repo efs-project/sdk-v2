@@ -52,7 +52,14 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
-import { type CascadeReview, cascadeAt, cascadeRoom, withCascade } from "./cascade.js";
+import {
+  type CascadeReview,
+  cascadeAt,
+  cascadeRoom,
+  publicationDelta,
+  withCascade,
+  yesFrom,
+} from "./cascade.js";
 import { isMarkOf } from "./markOf.js";
 import { badReply, callOf, decoded, placeOf, READ_IDS, type TagPlanOpts } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
@@ -631,7 +638,19 @@ async function plan(
       me,
       guard.on,
       X > 0 ? [words.slice(0, X)] : [],
-      { starts: [up], removed: new Map([[up, { marks: 1 }]]) },
+      {
+        starts: [up],
+        // What this publication adds and takes away (the contracts' count): the unpin's release, and any walk mark.
+        delta: publicationDelta(
+          planned.map((a) => a.action),
+          yesFrom(
+            levels.flatMap((_, k) => {
+              const h = seen.heads.get(k);
+              return h ? [[positions[k] as Hex, h.state] as const] : [];
+            }),
+          ),
+        ),
+      },
       o,
     );
     if (!c.ok) return { kind: "efs.folderMarkPlan", status: "UNKNOWN", reason: c.reason, basis };

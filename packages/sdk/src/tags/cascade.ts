@@ -23,7 +23,7 @@ import { type PlannedAction, type SplitOptions, splitPublications } from "../act
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
-import type { CallOpts, Reason } from "../core/errors.js";
+import { type CallOpts, EfsFault, type Reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
 import {
@@ -50,10 +50,10 @@ import { pathIds, releaseAction, type TopicId, topicTypesOf } from "./topics.js"
 /**
  * Why the cascade stopped at a level it reached and did not release.
  * - ROOT: it reached the root (nothing above).
- * - DATA: the author still has data at the place (named entries, tags or marks), counting this publication's own
- *   actions.
- * - DATA_PLACED: this publication puts the author's data at the place or below it (a move's destination).
- * - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or contradicted this plan's own removals): treated as data.
+ * - DATA: the author still has data at the place (named entries, tags or marks), counting what this publication adds
+ *   and takes away there (`publicationDelta`): a move's destination, a tag or a walk mark in the same publication.
+ * - COUNT_UNKNOWN: a count was not PRESENT and COMPLETE (or below what this publication takes away there): treated as
+ *   data.
  * - PINNED: the author's mark there has bit 0 set (made on purpose): only their own act removes it.
  * - OTHER_NUMBER: a yes with a number other than 0 and bit 0 clear (a client that knows another bit).
  * - HIDDEN: the author says "not this" there. RELEASED / NEVER_MARKED: the author has no mark there to release.
@@ -63,7 +63,6 @@ import { pathIds, releaseAction, type TopicId, topicTypesOf } from "./topics.js"
 export type CascadeStopWhy =
   | "ROOT"
   | "DATA"
-  | "DATA_PLACED"
   | "COUNT_UNKNOWN"
   | "PINNED"
   | "OTHER_NUMBER"
@@ -83,18 +82,76 @@ export interface CascadeLevel {
   /** The author's raw head at the mark position (parent(X), X). */
   head: { state: number; strength: number; target: Hex; targetKind: number };
 }
+/** The change a publication makes to the author's live counts at a place: signed, per list (publicationDelta). */
+export interface CountDelta {
+  entries?: number;
+  tags?: number;
+  marks?: number;
+}
 /** What this publication itself does, which the counts read before it do not yet show. */
 export interface CascadeOwn {
   /** The places whose chains the cascade starts from (a removal's place, or the parent of a released mark). */
   starts: readonly Hex[];
-  /** Live statements this publication stops standing, by place: named entries, tags, marks. */
-  removed?: ReadonlyMap<Hex, { entries?: number; tags?: number; marks?: number }>;
-  /** Places at or below which this publication puts the author's data (each listed with all its ancestors). */
-  placed?: ReadonlySet<Hex>;
+  /** What the publication's own actions change at each place (publicationDelta), not the cascade's own releases. */
+  delta?: ReadonlyMap<Hex, CountDelta>;
+}
+
+const LIST_OF: Readonly<Record<string, keyof CountDelta>> = {
+  [lower(PURPOSES.folder)]: "entries",
+  [lower(PURPOSES.tag)]: "tags",
+  [lower(SUBFOLDER)]: "marks",
+};
+/**
+ * The change one publication makes to the author's live counts, by place (the contracts' EfsFolders rule, the same
+ * arithmetic on both sides): over the publication's actions in order, at a named entry, a tag or a mark (FOLDER,
+ * TAG, CHILD_MARK) whose subject is the place: +1 for a BIND where the author's head is not a yes before it, -1 for
+ * an UNBIND or RELEASE where it is a yes, 0 for anything else (a re-bind of a yes, a change of number). "Before it" is
+ * the chain's head (`yesBefore`, from the heads the planner read), or what an earlier action of the same publication
+ * left there. data(X) = live(X) + delta(X) > 0. The cascade's own releases count as cascadeSteps adds them.
+ */
+export function publicationDelta(
+  actions: readonly { kind: number; purpose: Hex; subject: Hex; role: Hex }[],
+  yesBefore: (position: Hex) => boolean,
+): Map<Hex, CountDelta> {
+  const out = new Map<Hex, CountDelta>();
+  const now = new Map<Hex, boolean>();
+  for (const a of actions) {
+    const list = LIST_OF[lower(a.purpose)];
+    if (!list) continue;
+    if (a.kind !== ACTION.BIND && a.kind !== ACTION.UNBIND && a.kind !== ACTION.RELEASE) continue;
+    const position = lower(positionKey(a.purpose, a.subject, a.role)) as Hex;
+    const yes = now.get(position) ?? yesBefore(position);
+    let d = 0;
+    if (a.kind === ACTION.BIND) {
+      if (!yes) d = 1;
+      now.set(position, true);
+    } else if (a.kind === ACTION.UNBIND || a.kind === ACTION.RELEASE) {
+      if (yes) d = -1;
+      now.set(position, false);
+    }
+    if (d === 0) continue;
+    const at = lower(a.subject) as Hex;
+    const x = out.get(at) ?? {};
+    out.set(at, { ...x, [list]: (x[list] ?? 0) + d });
+  }
+  return out;
+}
+/** @internal `yesBefore` over the heads a planner read: position to raw state (BOUND is a yes). Unread: INVARIANT. */
+export function yesFrom(heads: Iterable<readonly [Hex, number]>): (position: Hex) => boolean {
+  const m = new Map<string, boolean>();
+  for (const [p, st] of heads) m.set(lower(p), headState(st) === "BOUND");
+  return (position) => {
+    const y = m.get(lower(position));
+    if (y === undefined)
+      throw new EfsFault("INVARIANT", "a head this publication writes was not read for its count", {
+        details: { position },
+      });
+    return y;
+  };
 }
 /**
- * The pure result: the levels whose marks are released (deepest first), every stop, and the levels it would release
- * next but leaves for a later publication (`continues`: past `maxReleases`).
+ * The pure result: the levels whose marks are released (deepest first), every stop, and the places a later step
+ * starts from (`continues`: reached past `maxReleases`, not examined; empty when the cascade ended by its own rule).
  */
 export interface CascadeSteps {
   releases: readonly Hex[];
@@ -119,9 +176,10 @@ export function markStop(level: Pick<CascadeLevel, "id" | "head">): CascadeStopW
  * The cascade's decisions over the levels of every start's chain (pure; the root is not a level). A level is visited
  * when it is a start or a level below it was released; it is decided once, after every level below it, so the
  * releases of sibling chains are all counted at a shared parent.
- * `maxReleases`: past that many releases, a level that would be released is left for later (`continues`) and is not
- * counted released at its parent. The releases are then the first `maxReleases` of the uncapped run, deepest first,
- * so the state after them is one the readers accept: every mark released is deeper than every mark left (at worst an
+ * `maxReleases` (the contracts' EfsFolders `maxLevels`): past that many releases, a level reached is not examined:
+ * it is where a later step starts (`continues`, the contracts' `next`), the same function from there with a fresh
+ * read and no other actions. The releases are then the first `maxReleases` of the uncapped run, deepest first, so
+ * the state after them is one the readers accept: every mark released is deeper than every mark left (at worst an
  * empty folder shows, never one with data hidden).
  */
 export function cascadeSteps(
@@ -134,8 +192,7 @@ export function cascadeSteps(
   const byId = new Map<string, CascadeLevel>();
   for (const l of levels) byId.set(lower(l.id), l);
   const starts = new Set(own.starts.map((x) => lower(x)));
-  const placed = new Set([...(own.placed ?? [])].map((x) => lower(x)));
-  const removed = new Map([...(own.removed ?? new Map())].map(([k, v]) => [lower(k), v]));
+  const delta = new Map([...(own.delta ?? new Map())].map(([k, v]) => [lower(k), v]));
   for (const s of starts)
     if (s !== root && !byId.has(s)) throw new Error(`cascade: no level for start ${s}`);
   const releasedBelow = new Map<string, number>();
@@ -150,21 +207,22 @@ export function cascadeSteps(
     const id = lower(l.id);
     const below = releasedBelow.get(id) ?? 0;
     if (!starts.has(id) && below === 0) continue;
-    const stop = (why: CascadeStopWhy) => stops.push({ id: l.id, why });
-    if (placed.has(id)) {
-      stop("DATA_PLACED");
+    // Past the bound, the next level reached is not examined: a later step starts there, from a fresh read.
+    if (releases.length >= maxReleases) {
+      continues.push(l.id);
       continue;
     }
+    const stop = (why: CascadeStopWhy) => stops.push({ id: l.id, why });
     const { entries, tags, marks } = l.live;
     if (entries === null || tags === null || marks === null) {
       stop("COUNT_UNKNOWN");
       continue;
     }
-    const r = removed.get(id) ?? {};
-    const e = entries - BigInt(r.entries ?? 0);
-    const t = tags - BigInt(r.tags ?? 0);
-    const m = marks - BigInt(r.marks ?? 0) - BigInt(below);
-    // Fewer live entries than this plan removes contradicts the heads it read: never release on it.
+    const r = delta.get(id) ?? {};
+    const e = entries + BigInt(r.entries ?? 0);
+    const t = tags + BigInt(r.tags ?? 0);
+    const m = marks + BigInt(r.marks ?? 0) - BigInt(below);
+    // Fewer live entries than this publication takes away contradicts the heads it read: never release on it.
     if (e < 0n || t < 0n || m < 0n) {
       stop("COUNT_UNKNOWN");
       continue;
@@ -176,10 +234,6 @@ export function cascadeSteps(
     const why = markStop(l);
     if (why) {
       stop(why);
-      continue;
-    }
-    if (releases.length >= maxReleases) {
-      continues.push(l.id);
       continue;
     }
     releases.push(l.id);
@@ -382,9 +436,10 @@ export interface CascadeStop {
  *   parent no more for this author, unless another Lens author marks it).
  * - `stops`: every level the cascade reached and did not release, and why. An empty `releases` with a stop at the
  *   start is the common case: the folder still holds data, or is pinned.
- * - `continues`: levels the cascade would release next, left for a later publication because this one has no room
- *   for them (its binds, actions, read set or gas). Each is a path to pass to planRepair, which takes them back one
- *   publication at a time, each from a fresh read (it stops at data that arrived meanwhile). Empty when it is done.
+ * - `continues`: where a later step starts (the contracts' `next`): the first level reached and not examined, because
+ *   this publication has no room for more (its binds, actions, read set or gas). Each is a path to pass to planRepair,
+ *   which runs the same step from there with a fresh read (it stops at data that arrived meanwhile). Empty when the
+ *   cascade ended by its own rule.
  * - `remaining`: how much of the cascade this read sees left after this publication: `releases` (exact, from this
  *   read's counts and heads; 0 when it is done) and `steps`, the publications that takes at this one's room
  *   (null when this one has no room for any). Every step is one more approval for the person: say so before the first.
@@ -526,14 +581,6 @@ export async function cascadeAt(
   );
   if (!r.ok) return { ok: false, reason: r.reason };
   return { ok: true, value: cascadePlan(r.value, own, me) };
-}
-
-/** @internal Every prefix's id of each path (a destination and all its ancestors: the cascade stops there). */
-export function placesAtOrAbove(
-  efs: Pick<Efs, "deployment">,
-  paths: readonly (readonly string[])[],
-): Set<Hex> {
-  return new Set(chainLevels(efs, paths).map((l) => l.id));
 }
 
 /** The action kinds that write the author's head at their position (each named in the publication's read set). */
