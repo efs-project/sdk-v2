@@ -148,6 +148,13 @@ depend on anything in this repository yet.
   name once per author's first yes, so the listing keeps every name it has taken (32 bytes each) in its cursor to list
   each once. Reason: no deployed reader lists a folder's names once each; a reader that did would let the cursor keep
   only its place in the list.
+- **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block;
+  when a call at that block fails, the SDK reads the error text for a pruned state ("missing trie node", "pruned",
+  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts) and answers
+  BASIS_STALE, "read again from the start". "missing trie node" and "header not found" are Geth's wordings (the tests
+  inject the first); the others were written as likely wordings and were not checked against a named client.
+  A false match is safe (an RPC error becomes "read again from the start"); a missed one leaves the RPC error as it
+  is. The match by text goes when the nodes give pruned state its own error code.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 
