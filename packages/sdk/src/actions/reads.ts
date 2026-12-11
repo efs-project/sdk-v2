@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The heads a publication was decided from that its read-set guard has no room for (Plan.reads): each is read at the
-// latest block just before the send, and the send is refused unsent when one is not the head the plan was decided on.
+// latest block before the estimate, and the send is refused unsent when one is not the head the plan was decided on.
 // The rule: a head a part relies on and does not write is either guarded (the kernel refuses a move up to admission)
-// or read here, so a move before the read refuses the send unsent (the window between this read and admission stays
-// open, and the read is named on the review's `unguarded` and in UNGUARDED_HEADS for that reason).
+// or read here, so a move before the read refuses the send unsent. The window between this read and admission stays
+// open, so these heads are named: those its planner left out on the review's `unguarded`, and those an attempt left
+// out for room (SequencePart.guardDropped) in the UNGUARDED_HEADS notice once that part is submitted.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { callsAt } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";

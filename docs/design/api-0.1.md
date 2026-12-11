@@ -357,6 +357,8 @@ export interface Reason {
   unguarded?: { index?: number; planId?: Hex; positions: readonly Hex[]; off?: true };
                                   // on UNGUARDED_HEADS: the part, its attempt and the positions read before the send
                                   // but not in its guard; `off`: this writer adds no heads on this chain (no positions)
+  moved?: readonly Hex[];         // on STALE: positions of heads read before the send (Plan.reads, or a funds
+                                  // resend's stored guard) that changed since the plan, lowercase
   twin?: {                        // on ALREADY_ATTEMPTED for a held-back repeat: the open attempt that holds it
     planId: Hex;
     stage: "SUBMISSION_POSSIBLE" | "SUBMITTED" | "COMMITTED";
