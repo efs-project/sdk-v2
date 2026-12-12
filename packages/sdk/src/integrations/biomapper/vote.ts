@@ -21,7 +21,6 @@ import { gatedPollAbi } from "./abi.js";
 import { KNOWN_COUNTERS } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
-import type { PollChoice } from "./poll.js";
 import { pollTuple } from "./result.js";
 import { sendPlainCall } from "./send.js";
 
@@ -369,7 +368,7 @@ async function planCall(
   const fixedFee = side.fixedFeeAt(got.baseFee);
   const fees = feesOf({ baseFee: got.baseFee, priority: got.priority, fixed: fixedFee });
   const choices = poll.poll.choices;
-  const c = choice === undefined ? undefined : (choices[choice] as PollChoice);
+  const c = choice === undefined ? undefined : (choices[choice] as { label: string; target?: Hex });
   const picked =
     choice === undefined || c === undefined
       ? undefined
