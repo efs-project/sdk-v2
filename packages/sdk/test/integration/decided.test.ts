@@ -26,7 +26,12 @@ import {
 import { effectiveProperty } from "../../src/tags/decided.ts";
 import { decidedByKey, FRONTPAGE_KEY, VIEW_KEY } from "../../src/tags/keyform.ts";
 import { propertyOf } from "../../src/tags/properties.ts";
-import { planProperty, planReleaseDecidedBy, planSetting } from "../../src/tags/statements.ts";
+import {
+  planLabel,
+  planProperty,
+  planReleaseDecidedBy,
+  planSetting,
+} from "../../src/tags/statements.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -277,7 +282,10 @@ describe("a pointer that does not decide: refused by name, never absent, never t
     expect(await effectiveProperty(efs, PLACE, k, lens(A))).toMatchObject({
       status: "unknown",
       stage: "poll",
-      reason: { code: "UNSUPPORTED_PROFILE" },
+      reason: {
+        code: "UNSUPPORTED_PROFILE",
+        detail: "no poll reader was given (createPollReader)",
+      },
     });
   });
 
@@ -308,6 +316,28 @@ describe("a pointer that does not decide: refused by name, never absent, never t
 });
 
 describe("a literal takes the writer's pointer back in the same save", () => {
+  it.each(["planProperty", "planSetting", "planLabel"])(
+    "%s refuses a pointer bound after review",
+    async (planner) => {
+      const key = planner === "planLabel" ? "label:en" : keyOf(planner);
+      const p =
+        planner === "planLabel"
+          ? await planLabel(efs, wa, { topic: PLACE, lang: "en", text: "Label" })
+          : planner === "planSetting"
+            ? await planSetting(efs, wa, {
+                place: { kind: "path", words: PLACE },
+                key,
+                value: plainFile.file,
+              })
+            : await planProperty(efs, wa, { subject: PLACE, key, value: plainFile.file });
+      if (p.status !== "PLANNED") throw new Error(p.status);
+      await rawPointer(wa, key, { kind: "revision", recordId: question.revision });
+      expect(await wa.runSequence(p.parts)).toMatchObject({
+        reason: { code: "STALE", revert: { error: "E_READSET_STALE" } },
+      });
+    },
+  );
+
   it("planProperty: one publication, the release beside the value; the read is the value", async () => {
     const k = keyOf("literal");
     await rawPointer(wb, k, { kind: "revision", recordId: question.revision });
@@ -320,11 +350,13 @@ describe("a literal takes the writer's pointer back in the same save", () => {
     expect(p.review.releasesPointer).toEqual({
       keyId: decidedByKey(k).id,
       target: question.revision,
+      poll: { kind: "revision", recordId: question.revision },
     });
     const last = p.parts.at(-1) as (typeof p.parts)[number];
     // the pointer's release and the value in one publication
     expect(last.actions.length).toBeGreaterThanOrEqual(2);
     expect(last.effects[0]?.args["releases"]).toBe(decidedByKey(k).id);
+    expect(last.effects[0]?.text).toContain(`stops following the poll ${question.revision}`);
     await send(wb, p);
     expect(await read(k, B)).toMatchObject({
       status: "value",
@@ -359,9 +391,34 @@ describe("a literal takes the writer's pointer back in the same save", () => {
     if (p.status !== "PLANNED") throw new Error(p.status);
     expect(p.parts).toHaveLength(1);
     expect(p.parts[0]?.actions).toHaveLength(1);
+    expect(p.parts[0]?.effects[0]?.text).toContain(`stops following the poll ${question.revision}`);
     expect(p.review.releasesPointer?.keyId).toBe(decidedByKey(k).id);
     await send(wb, p);
     expect(await read(k, B)).toMatchObject({ status: "value", value: { text: "Same" } });
+  });
+
+  it("a release-only save refuses if the unchanged literal was removed after review", async () => {
+    const key = keyOf("changedLiteral");
+    const input = { subject: PLACE, key, value: plainFile.file };
+    await send(wb, planProperty(efs, wb, input));
+    await rawPointer(wb, key, { kind: "revision", recordId: question.revision });
+    const p = await planProperty(efs, wb, input);
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    await send(wb, planProperty(efs, wb, { subject: PLACE, key, remove: true }));
+    expect(await wb.runSequence(p.parts)).toMatchObject({
+      reason: { code: "STALE", revert: { error: "E_READSET_STALE" } },
+    });
+  });
+
+  it("a bad file pointer can be released but is not presented as a poll revision", async () => {
+    const key = keyOf("wrongTarget");
+    await rawPointer(wb, key, plainFile.file);
+    const p = await planProperty(efs, wb, { subject: PLACE, key, value: plainFile.file });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect(p.review.releasesPointer?.poll).toBeUndefined();
+    expect(p.parts.at(-1)?.effects[0]?.text).toContain(
+      `releases the pointer to ${plainFile.file.subject}`,
+    );
   });
 
   it("planSetting does the same for any non-settings key; planReleaseDecidedBy releases alone", async () => {
@@ -374,6 +431,13 @@ describe("a literal takes the writer's pointer back in the same save", () => {
     });
     if (s.status !== "PLANNED") throw new Error(s.status);
     expect(s.review.releasesPointer?.keyId).toBe(decidedByKey(k).id);
+    expect(s.review.releasesPointer?.poll).toEqual({
+      kind: "revision",
+      recordId: question.revision,
+    });
+    expect(s.parts.at(-1)?.effects[0]?.text).toContain(
+      `stops following the poll ${question.revision}`,
+    );
     await send(wb, s);
     expect(await read(k, B)).toMatchObject({ status: "value", value: { kind: "file" } });
     // release alone

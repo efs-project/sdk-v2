@@ -394,11 +394,7 @@ export async function pollDecision(
     return {
       ok: false,
       stage: "poll",
-      reason: reason(
-        "UNSUPPORTED_PROFILE",
-        "never",
-        "a poll decides this, and the read was given no poll reader (an integration's createPollReader)",
-      ),
+      reason: reason("UNSUPPORTED_PROFILE", "never", "no poll reader was given (createPollReader)"),
       evidence: none,
     };
   const r = await polls.read(efs, poll, o);
@@ -563,6 +559,7 @@ export function listedAuthors(
   lens: LensInput | undefined,
   what: string,
 ): PrincipalId[] | null {
+  // Skip everyone for both keys: an unlisted author must not choose the poll; K follows propertyOf.
   const s = splitLens(lensArg(efs, lens));
   if (s.authors.length === 0) {
     if (s.everyone) return null;

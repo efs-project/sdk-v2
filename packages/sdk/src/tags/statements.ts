@@ -28,7 +28,7 @@ import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, type RecordId } from "../core/hex.js";
-import type { Ctx } from "../files/bytes.js";
+import type { Ctx, RevisionRef } from "../files/bytes.js";
 import { decodeCreator, subjectInfoCall } from "../files/folders.js";
 import {
   consistentSnapshot,
@@ -37,12 +37,13 @@ import {
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  readTerm,
   type Snapshot,
   writtenTerm,
 } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi } from "../generated/abis.js";
-import { PURPOSES } from "../generated/constants.js";
+import { FILES, PURPOSES } from "../generated/constants.js";
 import { foldLoaded, foldReady } from "../names/fold.js";
 import type { PlaceRef } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
@@ -143,6 +144,9 @@ export interface BroaderInput {
   remove?: boolean;
 }
 
+/** The pointer being released. A record target is the claimed poll revision, not a verified ballot. */
+type ReleasedPointer = { keyId: Hex; target: Hex; poll?: RevisionRef };
+
 export interface TopicStatementReview {
   kind: "efs.topicStatementReview";
   author: PrincipalId;
@@ -162,7 +166,7 @@ export interface TopicStatementReview {
    * Your pointer D(key) (decidedByKey) this literal takes back in the same save, so the value you state is the one
    * readers see, and the poll revision it named. Absent when you had none bound.
    */
-  releasesPointer?: { keyId: Hex; target: Hex };
+  releasesPointer?: ReleasedPointer;
   /** The topics this save registers, root first, and the records it publishes (those, plus a new text record). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -259,7 +263,7 @@ export interface PropertyReview {
    * Your pointer D(key) (decidedByKey) this literal takes back in the same save, so the value you state is the one
    * readers see, and the poll revision it named. Absent when you had none bound.
    */
-  releasesPointer?: { keyId: Hex; target: Hex };
+  releasesPointer?: ReleasedPointer;
   /** The topics this save registers, root first (a subject given by words), and the records it publishes. */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -539,7 +543,7 @@ export interface SettingReview {
    * Your pointer D(key) (decidedByKey) this literal takes back in the same save, so the value you state is the one
    * readers see, and the poll revision it named. Absent when you had none bound.
    */
-  releasesPointer?: { keyId: Hex; target: Hex };
+  releasesPointer?: ReleasedPointer;
   /** The topics this registers first, root first (a path's missing word pages and path records). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -765,7 +769,7 @@ type Core = {
   other?: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
   before: { state: "BOUND" | "MASKED"; target: Hex } | null;
   /** Your pointer D(key) this literal takes back in the same save, and the poll revision it named. */
-  releasesPointer?: { keyId: Hex; target: Hex };
+  releasesPointer?: ReleasedPointer;
   newTopics: { words: readonly string[]; id: TopicId }[];
   records: number;
   typedLabels: TypedLabelReview[];
@@ -1256,9 +1260,9 @@ async function plan(
   };
   // The pointer's release, kept in one publication with the literal (group 0; typed forms take 1 on).
   let release: PlannedAction | undefined;
+  if (guard.on && positionD && !pointer?.snapshot)
+    throw new EfsFault("INVARIANT", "the pointer this save relies on was not read for its guard");
   if (pointerBound && pointer) {
-    if (guard.on && !pointer.snapshot)
-      throw new EfsFault("INVARIANT", "a pointer this plan releases was not read for its guard");
     const rel = releaseAction(purpose, subjectId, decided as Hex, pointer.head.revision);
     release = {
       action: rel,
@@ -1280,6 +1284,16 @@ async function plan(
     };
   }
   const main = sameValue && release ? release : own;
+  // Both positions decide the reviewed effect, even when only one is written. Attach the read-only
+  // dependency to the action that survives splitting: D for a plain save, K for a release-only save.
+  if (!release && positionD && pointer?.snapshot) {
+    main.guard = [
+      ...(main.guard ?? []),
+      guardHead(me, positionD, pointer.snapshot, readTerm(pointer.head)),
+    ];
+  } else if (main === release && snapshot) {
+    main.guard = [...(main.guard ?? []), guardHead(me, position, snapshot, readTerm(head))];
+  }
   if (release && main !== release) {
     release.group = 0;
     own.group = 0;
@@ -1360,10 +1374,22 @@ async function plan(
             : spec.purpose === "same"
               ? `${subjectText} is the same as ${otherText}`
               : `${subjectText} is narrower than ${otherText}`;
-  const releaseText = release
-    ? `${sameValue ? " (your value already)" : ""}, and take back your pointer to a poll`
+  const released: ReleasedPointer | undefined =
+    release && pointer && decided
+      ? {
+          keyId: decided,
+          target: pointer.head.target,
+          ...(pointer.head.targetKind === FILES.targetKind.RECORD
+            ? { poll: { kind: "revision", recordId: pointer.head.target as RecordId } }
+            : {}),
+        }
+      : undefined;
+  const releaseText = released
+    ? `${sameValue ? " (your value already)" : ""}. This save ${released.poll ? "stops following the poll" : "releases the pointer to"} ${released.target}`
     : "";
-  const releaseArgs: Record<string, string> = release ? { releases: decided as Hex } : {};
+  const releaseArgs: Record<string, string> = released
+    ? { releases: released.keyId, releasedTarget: released.target }
+    : {};
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
     const finishes = part.actions.includes(main);
@@ -1460,9 +1486,7 @@ async function plan(
         }
       : {}),
     before,
-    ...(release && pointer
-      ? { releasesPointer: { keyId: decided as Hex, target: pointer.head.target } }
-      : {}),
+    ...(released ? { releasesPointer: released } : {}),
     newTopics,
     records,
     typedLabels: kept.review,
