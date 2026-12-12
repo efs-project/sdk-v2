@@ -27,7 +27,7 @@ import { encodeAbiParameters, keccak256 } from "viem";
 import { misuse } from "../core/errors.js";
 import { bytesToHex, type Hex, isHex, isWord, lower } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
-import { FOLD_RULE, foldWord, wordFoldLoaded } from "../names/fold.js";
+import { FOLD_RULE, foldWord, loadWordFold, wordFoldLoaded } from "../names/fold.js";
 import { checkWord } from "../names/word.js";
 
 // ---- the settings keys (config.ts re-exports them)
@@ -118,6 +118,15 @@ const asciiOnly = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) >= 0x80) return false;
   return true;
 };
+
+/** @internal Unlike a topic word, every non-ASCII named key needs the fold data, even "école". */
+export function propertyKeyReady(
+  key: PropertyKeyInput | readonly PropertyKeyInput[] | undefined,
+): Promise<void> | undefined {
+  if (!PINNED_FOLD || wordFoldLoaded()) return;
+  const keys = Array.isArray(key) ? key : [key];
+  if (keys.some((k) => typeof k === "string" && !asciiOnly(k))) return loadWordFold();
+}
 
 /** A named key's canonical form and role id by the authoring profile (header), or why it has none. Never throws. */
 export function namedKeyForm(name: string): NamedKeyForm {

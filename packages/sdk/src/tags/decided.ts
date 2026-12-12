@@ -43,6 +43,7 @@ import type { ReadOrder } from "./config.js";
 import {
   decidedByKey,
   type PropertyKeyInput,
+  propertyKeyReady,
   type ResolvedPropertyKey,
   refusePollDecided,
   resolvePropertyKey,
@@ -639,7 +640,7 @@ export function decisionFold(
   subject: PropertySubject,
   fold?: FoldStep,
 ): Promise<Reason | null> | null {
-  const ready = foldReady(undefined, key) ?? foldReady(fold, subject);
+  const ready = propertyKeyReady(key) ?? foldReady(fold, subject);
   return ready ? foldLoaded(ready) : null;
 }
 

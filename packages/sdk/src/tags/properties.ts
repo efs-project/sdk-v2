@@ -50,6 +50,7 @@ import {
   LENS_LIST_KEY,
   MAINTAINER_KEY,
   type PropertyKeyInput,
+  propertyKeyReady,
   type ResolvedPropertyKey,
   resolvePropertyKey,
   VIEW_KEY,
@@ -434,7 +435,7 @@ export async function propertyOf(
   o: PropertyOpts = {},
 ): Promise<PropertyResult> {
   {
-    const ready = foldReady(undefined, key);
+    const ready = propertyKeyReady(key);
     if (ready) await ready;
   }
   {
@@ -587,7 +588,7 @@ export async function propertiesAt(
     if (ready) await ready;
   }
   {
-    const ready = foldReady(undefined, o.keys);
+    const ready = propertyKeyReady(o.keys);
     if (ready) await ready;
   }
   const id = subjectIdOf(efs, subject, o.fold);
@@ -778,7 +779,7 @@ export async function propertyAuthors(
   o: Pick<PropertyOpts, "fold"> = {},
 ): Promise<PropertyAuthorsResult> {
   {
-    const ready = foldReady(undefined, key);
+    const ready = propertyKeyReady(key);
     if (ready) await ready;
   }
   {

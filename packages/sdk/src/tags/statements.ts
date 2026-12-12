@@ -61,6 +61,7 @@ import {
   isSettingKeyId,
   keyText,
   type PropertyKeyInput,
+  propertyKeyReady,
   type ResolvedPropertyKey,
   settingKeyId,
 } from "./keyform.js";
@@ -352,7 +353,7 @@ export async function propertyPlan(
   if (i === null || typeof i !== "object")
     throw misuse("planProperty takes { subject, key, value } or { subject, key, remove: true }");
   {
-    const ready = foldReady(undefined, input?.key);
+    const ready = propertyKeyReady(input.key);
     const why = ready ? await foldLoaded(ready) : null;
     if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
   }
@@ -445,7 +446,7 @@ export async function planReleaseDecidedBy(
 ): Promise<PropertyPlanResult> {
   if (input === null || typeof input !== "object")
     throw misuse("planReleaseDecidedBy takes { subject, key }");
-  const ready = foldReady(undefined, input.key);
+  const ready = propertyKeyReady(input.key);
   const why = ready && (await foldLoaded(ready));
   if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
   const d = decidedByKey(input.key);

@@ -958,8 +958,10 @@ string that an app places in its route, for example after `#/files/`:
   stray tag character refuses (FoldStep refusal). An all-ASCII word folds at once, and so does a word `checkWord`
   admits as it is (`école`, a joined emoji, a flag: it is its own fold). Any other word needs the fold's data, its own
   lazy chunk: `await loadWordFold()` once before a synchronous fold (`foldWord`, `checkStableWord`, `parseLink`,
-  `placeId`, `namedKeyForm`); before that such a word is MISUSE `FOLD_NOT_LOADED`. The async reads and planners load it
-  themselves, and a failed load is `FOLD_UNAVAILABLE` (transient; UNKNOWN where the result can say so).
+  `placeId`); before that such a word is MISUSE `FOLD_NOT_LOADED`. Named property keys need the data for **any**
+  non-ASCII spelling, even `école`: `namedKeyForm` returns `FOLD_NOT_LOADED` before loading. Exact bytes and role IDs
+  never need it. Async reads and planners load it themselves, and a failed load is `FOLD_UNAVAILABLE` (transient;
+  UNKNOWN where the result can say so).
   `checkStableWord(word)` is the write guard: a word is stable when it is its own fold (check `not-folded`
   otherwise; only a caller's own fold can make one). A write that adds a statement refuses an unstable word as MISUSE
   with `details: { rule: "not-own-fold", code: "NOT_OWN_FOLD", check, folded }` (named `unstable-until-ruled`,
