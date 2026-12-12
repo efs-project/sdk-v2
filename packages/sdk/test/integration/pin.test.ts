@@ -22,10 +22,12 @@ describe("cold pin (fixture)", () => {
       expect(pin.basis.endpoint).toBe(new URL(fixture.rpcUrl).origin);
       expect(pin.live.revision).toBeGreaterThanOrEqual(1);
     }
-    // chain check + block + one batch: describe(), the ERC-1967 slot, and the code hash probe
+    // chain check + block + one batch: the pin guard (chain/basis.ts), describe(), the ERC-1967 slot, and the code
+    // hash probe
     expect(methods.flat()).toEqual([
       "eth_chainId",
       "eth_getBlockByNumber",
+      "eth_getBlockByHash",
       "eth_call",
       "eth_getStorageAt",
       "eth_call",
@@ -184,6 +186,7 @@ describe("cold pin (fixture)", () => {
       expect(methods.filter((m) => m !== "eth_chainId").sort()).toEqual([
         "eth_call",
         "eth_call",
+        "eth_getBlockByHash", // the pin guard (chain/basis.ts)
         "eth_getBlockByNumber",
         "eth_getStorageAt",
       ]);

@@ -158,6 +158,14 @@ export type ReasonCode =
   | "CHAIN_MISMATCH"
   | "BASIS_STALE"
   /**
+   * No endpoint holds the block this read is pinned at: each one's eth_getBlockByHash, asked in the same batch as the
+   * read's calls, answered null or another block (it may be unmapped, pruned or off the canonical chain), so nothing it
+   * answered was used. Transient: read again (a fresh read takes a fresh block). A node a moment behind its own newest
+   * block is waited for briefly first (chain/basis.ts PIN_WAITS_MS). A paged read at a cursor's block answers
+   * BASIS_STALE instead, "read again from the start".
+   */
+  | "PIN_NOT_HELD"
+  /**
    * NOT_SENT: no block since before the plan's deadline (by this device's clock), so any block that could include it
    * would be stamped past it (E_EXPIRED) and the fee spent for nothing. `stall` says how long since the last block:
    * "the network hasn't made a block for N minutes". Wait for the chain (a dev chain: mine a block), then send again.
@@ -219,7 +227,9 @@ export type ReasonCode =
   | "NOT_YET_DECIDABLE"
   /**
    * Every endpoint offered a block older than one this client has already read (or than the read's `atLeast`), and
-   * none caught up within the short wait: UNKNOWN rather than an older read. Retry; see `floor` and `served`.
+   * none caught up within the short wait: UNKNOWN rather than an older read. Retry; see `floor` and `served`. Also a
+   * gas estimate refused by the estimate gate: the endpoint's head, read in the estimate's own batch, was below the
+   * plan's basis or the read floor (`floor`: the block it needed; `served`: the head it had).
    */
   | "BEHIND"
   /**

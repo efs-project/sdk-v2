@@ -15,6 +15,7 @@ import {
   currentGeneration,
   isUniqueHuman,
 } from "../src/integrations/biomapper/index.ts";
+import { held } from "./held.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -39,6 +40,8 @@ function endpoint(mode: Mode = "ok", mapped: Record<string, bigint> = { [HUMAN]:
   const answer = (m: { id: number; method: string; params: unknown[] }) => {
     if (m.method === "eth_chainId")
       return { jsonrpc: "2.0", id: m.id, result: `0x${deployment.chainId.toString(16)}` };
+    if (m.method === "eth_getBlockByHash")
+      return { jsonrpc: "2.0", id: m.id, result: held(m.params, BASIS.blockNumber) };
     if (m.method !== "eth_call")
       return { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "no" } };
     const [call, block] = m.params as [{ to: string; data: string }, unknown];
@@ -128,10 +131,15 @@ describe("the Biomapper check", () => {
       deployment: deployment as never,
       fetch: (async (_u: string, init: { body?: string }) => {
         const body = JSON.parse(init.body ?? "null");
-        const one = (m: { id: number; method: string }) => ({
+        const one = (m: { id: number; method: string; params: unknown[] }) => ({
           jsonrpc: "2.0",
           id: m.id,
-          result: m.method === "eth_chainId" ? `0x${deployment.chainId.toString(16)}` : word(0n),
+          result:
+            m.method === "eth_chainId"
+              ? `0x${deployment.chainId.toString(16)}`
+              : m.method === "eth_getBlockByHash"
+                ? held(m.params, BASIS.blockNumber)
+                : word(0n),
         });
         const out = Array.isArray(body) ? body.map(one) : one(body);
         return {

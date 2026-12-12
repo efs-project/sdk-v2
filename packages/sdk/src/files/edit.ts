@@ -384,7 +384,7 @@ export async function planEditFile(
       const keyChunks: PrincipalId[][] = [];
       for (let k = 0; k < read.length; k += 64) keyChunks.push(read.slice(k, k + 64));
       ctx.requests += 1 + (read.length ? keyChunks.length + 1 : 0);
-      const [out, ...guardOuts] = await callsAt(s, basis.blockHash, [
+      const [out, ...guardOuts] = await callsAt(s, basis, [
         {
           to: d.readers.ledgerReads,
           data: encodeFunctionData({

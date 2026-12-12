@@ -126,6 +126,14 @@ depend on anything in this repository yet.
 - **A fixed-fee notice can be lost.** FIXED_FEE_CHANGED (the chain's base fee is not the document's) rides on a send's
   progress; when the wallet then rejects the request, the result carries the rejection and the notice is dropped. A
   follow-up (PM ruling, 2026-12-04).
+- **A "fixed" base fee is never a constant.** Humanode's fixed base fee is a runtime parameter, and it has moved both
+  ways: a Testnet 5 transaction at block 8,367,467 paid 10,000 gwei; it then rose to 4,300,000 gwei and came down to
+  715,000 gwei now (10,000 → 4,300,000 → 715,000 in autumn 2026: actions/send.ts `feesOf`, and the contracts dev's
+  probe of 2026-12-04 in test/fixed-fee.test.ts). A send signs with the
+  node's own `baseFeePerGas` from the latest block, read at send time (actions/send.ts `feesFrom`). The deployment
+  document's `chain.fixedBaseFee` only adds the FIXED_FEE_CHANGED notice when the block's differs, and decides "don't
+  double the base fee for headroom" (a vote's reader decides it with integrations/biomapper/count.ts `fixedFeeAt`,
+  which trusts a stated fee only when the block shows it); it never lowers a fee and is never signed.
 - **An underpriced refusal reads as AMBIGUOUS.** When a node refuses a single send with a plain "transaction
   underpriced" or "priority fee below minimum" (a tip under a chain's minimum), the result is AMBIGUOUS (RESPONSE_LOST
   for a local account) and reconcile decides, though such a refusal may be a definite NOT_SENT. A follow-up, not built
@@ -164,13 +172,82 @@ depend on anything in this repository yet.
   picks the winner at a position, so the pick is TypeScript (`files/everyone.ts`), reading the position's author list
   a page at a time within the call's budget (chain-read; raisable by the caller's `budget`, paged past it).
 - **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block;
-  when a call at that block fails, the SDK reads the error text for a pruned state ("missing trie node", "pruned",
-  "state not available", "header not found", "unknown block"; tags/paging.ts, files/everyone.ts) and answers
-  BASIS_STALE, "read again from the start". Every paged everyone read does so (the tag reads, the paths, `openFile`
-  with a FileRef, `fileVersions`' decision, `listFolder`, `subFolders`), mid-read as well as at the cursor's probe. "missing trie node" and "header not found" are Geth's wordings (the tests
-  inject the first); the others were written as likely wordings and were not checked against a named client.
-  A false match is safe (an RPC error becomes "read again from the start"); a missed one leaves the RPC error as it
-  is. The match by text goes when the nodes give pruned state its own error code.
+  when a call at that block fails, the SDK reads the error text for a pruned state (tags/paging.ts `prunedState`,
+  files/everyone.ts) and answers BASIS_STALE, "read again from the start". Every paged everyone read does so (the tag
+  reads, the paths, `openFile` with a FileRef, `fileVersions`' decision, `listFolder`, `subFolders`), mid-read as well
+  as at the cursor's probe. The wordings: Geth's "missing trie node" and "header not found"; "pruned", "pruning",
+  "state (is) not available", "historical state … is not available" and "no state available for block" (Erigon,
+  reth and Nethermind style); Substrate's "UnknownBlock" and "State already discarded"; and Frontier's eth_call answer
+  at pruned state, "failed to retrieve Runtime Api version" (Frontier ff7ccb16 execute.rs:132, which throws the real
+  cause away: it can also mean a broken runtime, so a false match there is possible). Each is tested at the transport
+  (test/integration/frontier-pin.test.ts). The match is made only for a call at a cursor's block: a fresh read's call
+  keeps the node's error. A false match is safe (an RPC error becomes "read again from the start"); a missed one
+  leaves the RPC error as it is. The match by text goes when the nodes give pruned state its own error code.
+- **The pin guard: a pinned batch is answered from only when the endpoint holds its block** (PM 2026-12-11, seen live
+  on Humanode Testnet 5). Every batch of calls at a block hash (eth_call, and the pinned eth_getCode and
+  eth_getStorageAt) carries `eth_getBlockByHash(pin, false)` first, in the same HTTP batch (chain/basis.ts `sendAt`);
+  unless it names the pin (its hash, and its number where the read knows it), the whole batch is refused
+  (PIN_NOT_HELD) and the read moves to the next endpoint. The entry is not a read: it never counts in a read's
+  `budget` or `requests`. Why: Frontier (Substrate's EVM) runs eth_call at a hash it cannot map to a canonical block
+  (unknown, not yet mapped, or off the canonical chain) on its best block, or on the pending block for a deployless
+  call, with no error, and answers eth_getCode / eth_getStorageAt there 0x / 0; it parses `requireCanonical` and
+  ignores it. A node a moment behind its own mapping (the pin is its newest head: Frontier's eth_getBlockByNumber
+  reads past the mapping) gets the same batch again at the same pin, 3 sends over 1.5 s (`PIN_WAITS_MS`, its reason
+  beside it), before the next endpoint. What the guard leaves open:
+  - **It is not atomic with the calls.** The guard and the calls are separate lookups in one batch; jsonrpsee (0.16,
+    Frontier's server) runs a batch's entries interleaved on one task, answers in order. The guard goes first, so a
+    server that runs entries in order looks the pin up before the calls, and a mapping only grows; but a reorg that
+    retracts the pin, or (with the guard after an unmapped lookup) a mapping landing mid-batch, between the guard's
+    lookup and a call's, is not caught. An in-call witness would be atomic; see the report of 2026-12-11 (not built).
+  - **A transport that cannot batch gets it as a separate request.** An EIP-1193 provider (no batch: the entry is asked
+    alongside the calls) and an endpoint with `maxBatch: 1` (the entry goes just before each call) catch an endpoint
+    that does not hold the pin at all, not a balancer that sends the entry and the calls to different backends.
+  - **An endpoint that refuses eth_getBlockByHash fails every pinned read, by design.** A method allowlist that
+    leaves it out (some hosted endpoints allow a fixed list) refuses the guard's entry, so every batch at a block hash
+    is refused (the entry's error) and no read the SDK pins to a block answers there; give the client another
+    endpoint. tools/conformance.mjs names the check: "eth_getBlockByHash at the pin".
+  - **A try the guard discarded is not the read's.** When the guard waits and sends a batch again, the read's
+    `requests` and its "did a call fail" checks see only the answers sendAt returned, once: not the discarded try,
+    not the head read that decided the wait (chain/basis.ts `observed`; files/siblings.ts, records/lists.ts and the
+    object link's fallback in files/folders.ts use it).
+  - **Pruned state can pass the guard on Frontier.** Frontier's eth_getBlockByHash reads the block from state, so at
+    pruned state it answers null (PIN_NOT_HELD; at a cursor's block, BASIS_STALE) unless the block is still in its LRU
+    block cache, which answers without touching state (fc-rpc cache/mod.rs). A listing's pin is asked for in every
+    batch, so it is often cached. Then eth_call answers "failed to retrieve Runtime Api version" (matched above), but
+    eth_getCode and eth_getStorageAt answer 0x / 0 with no error. The SDK's pinned eth_getCode and eth_getStorageAt
+    (the cold pin's ERC-1967 slot, the Biomapper label, scope and test-gate code reads) read at a fresh basis taken
+    just before, far inside any pruning window, never at an old cursor's block. Reading eth_getCode by number is just
+    as silent, so the SDK does not switch to numbers.
+  - **`requireCanonical` is not relied on.** The SDK still sends it (EIP-1898) on every call at a block hash, the
+    deployment pin's own calls included, and Geth-family nodes honour it: Geth answers eth_getBlockByHash for a
+    side-chain block too, so there the flag, not the guard, refuses a pin that was reorged out. On Frontier the guard
+    stands in for it, since a non-canonical hash answers null. The SDK's own canonical checks are the
+    pin's `atLeast` check (`reorgedSince`: the endpoint's block at that height against the hash asked for), which a
+    reconcile and a paged read's cursor use, and a cursor's probe. They check a block before a read, on that endpoint's
+    word; none makes a batch's calls atomic with the check. (`stillCanonical` in chain/basis.ts is the same check by
+    number; no read calls it today.)
+- **The estimate gate: a send is estimated only by an endpoint whose head has reached the plan** (PM 2026-12-11, the
+  seed's lying-node audit row 12). eth_estimateGas judges at its endpoint's head; a backend behind the plan (a lagging
+  node behind a balancer) simulates it on older state, can pass a plan the head refuses, and the send then burns gas
+  (an early revert, up to about 250 eHMND on Humanode). So every estimate the SDK takes sends
+  eth_getBlockByNumber("latest") and eth_estimateGas in one batch, the head first (chain/basis.ts `sendAtHead`, judged
+  by `headRefusal`). The gated paths, which are every eth_estimateGas the SDK sends: a save's send (actions/send.ts
+  `estimate`), a vote and a retract (integrations/biomapper/vote.ts `planVote` / `planRetract`), and the test gate's
+  allow (integrations/biomapper/testing/allow.ts `planTestAllow`). The estimate is refused when that head is below the
+  plan's basis block or the read floor of the pool the plan was read through (a vote's: the count chain's pool, not
+  the files pool), is another block at the basis height, or is no block. A head behind is sent again after the pin
+  step's waits (`PIN_WAITS_MS`, 3 sends over 1.5 s: one endpoint balancing over backends a block apart, Testnet 5's
+  shape, is current a moment later), then refused BEHIND; a fork at the basis height is refused at once, BASIS_STALE.
+  Both are transient and move to the next endpoint; with none, there is no estimate and nothing is sent. Neither counts
+  as an endpoint that answered (both are in NOT_REACHED), so a gated endpoint never hides another one's gas cap
+  (`rpcGasCap`). What it leaves open:
+  - **A head above the basis on another fork is not caught.** Only a head AT the basis height is compared with the
+    basis; checking a higher head's ancestry would need one more entry (eth_getBlockByNumber at the basis height). The
+    ledger's own checks (the plan's CAS, the read-set guard, the nonce) still refuse such a plan on chain.
+  - **The head and the estimate are separate lookups,** as with the pin guard: not atomic, and a transport that cannot
+    batch (an EIP-1193 provider, `maxBatch: 1`) sends them as separate requests, which a balancer may route apart.
+  - **A backend that is current but wrong is not caught.** The gate checks lag, not lies: an endpoint is trusted for
+    chain state (the read floor's rule).
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 

@@ -9,6 +9,7 @@ import { encodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Address, Hex, RecordId } from "../../src/core/hex.ts";
 import { type FileRef, openFile } from "../../src/files/bytes.ts";
@@ -249,6 +250,30 @@ describe("a counter poll behind the test gate", () => {
     );
     expect(moved.counter).toMatchObject({ address: ELSEWHERE });
     expect(moved.gate).toMatchObject({ label: "TEST", kind: "eligibility" });
+  });
+
+  it("the estimate gate: a backend whose head is behind the vote's basis is never estimated from (UNKNOWN BEHIND)", async () => {
+    // A balancer: every request reaches a current backend but the estimate's batch, which reaches one at block 1. Its
+    // estimate answers as the current one does (here, the counter's NotEligible revert): it is not used either way.
+    const batches: string[][] = [];
+    const lagging: FetchLike = async (url, init) => {
+      const body = JSON.parse(init.body ?? "null");
+      const reqs = (Array.isArray(body) ? body : [body]) as { id: number; method: string }[];
+      batches.push(reqs.map((r) => r.method));
+      const res = await fetch(url, init as RequestInit);
+      if (!reqs.some((r) => r.method === "eth_estimateGas")) return res as never;
+      const json = (await res.json()) as { id: number; result?: { number?: string } }[];
+      for (const o of json)
+        if (reqs.find((r) => r.id === o.id)?.method === "eth_getBlockByNumber" && o.result)
+          o.result = { ...o.result, number: "0x1" };
+      return new Response(JSON.stringify(json), { status: 200 }) as never;
+    };
+    const behind = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: lagging });
+    const plan = await planVote(behind, { account: V1, poll: p, choice: 0 });
+    expect(plan).toMatchObject({ status: "UNKNOWN", reason: { code: "BEHIND" } });
+    expect(plan.status === "UNKNOWN" && plan.reason.detail).toMatch(/head is behind the plan/);
+    const est = batches.find((b) => b.includes("eth_estimateGas"));
+    expect(est?.[0]).toBe("eth_getBlockByNumber");
   });
 
   it("not let in: NOT_ELIGIBLE before anything is signed; the result says so for the voter", async () => {

@@ -20,7 +20,7 @@
 // An entry an endpoint drops or swaps (an admitted record it calls absent, a record of another digest) is that
 // endpoint's fault: the read moves to the next endpoint, never returns a shorter list.
 import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, keccak256 } from "viem";
-import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type CallRequest, callsAt, observed, readsIn } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import { type Efs, type Lens, lensArg, splitLens } from "../client.js";
@@ -320,17 +320,11 @@ async function readDigestList(
     efs._internal.pool,
     async (raw: Session) => {
       // Every eth_call this read sends, counted for its evidence (cached record bodies send none).
-      const s: Session = {
-        ...raw,
-        send: (rq) => {
-          requests += rq.length;
-          return raw.send(rq);
-        },
-        request: (method, params) => {
-          requests += 1;
-          return raw.request(method, params);
-        },
-      };
+      // The reads of EFS it used (chain/basis.ts observed): never the pin guard's entry (readsIn), a try the guard
+      // discarded, or the head read that decided its wait (PM review of #63, C6).
+      const s = observed(raw, (rq) => {
+        requests += readsIn(rq);
+      });
       // 1. The live index, and the list's head.
       const [ixOut, headOut] = await callsAt(s, at, [
         callOf(d.ledger, ledgerAbi, "index", []),

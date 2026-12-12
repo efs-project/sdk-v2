@@ -168,7 +168,7 @@ export async function marksTier<R>(
     // The next page of the place list: children, with who decides each.
     const limit = Math.max(1, Math.min(PAGE, left.n));
     ctx.requests += 1;
-    const [out] = await callsAt(s, basis.blockHash, [
+    const [out] = await callsAt(s, basis, [
       {
         to: reader,
         data: encodeFunctionData({

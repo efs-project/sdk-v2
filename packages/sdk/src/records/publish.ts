@@ -384,7 +384,7 @@ export async function planPublishRecords(
         });
         chunks.push({ at: at - 1, ids: chunk });
       }
-      const outs = await batched(s, basis.blockHash, calls);
+      const outs = await batched(s, basis, calls);
       const reg = decodeRegistry(outs[0]);
       if (!reg.ok) return reg;
       const present = new Map<string, Hex>();

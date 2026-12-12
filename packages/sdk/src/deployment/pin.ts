@@ -3,7 +3,7 @@
 // ERC-1967 implementation slot and five code hashes, compared with the deployment document. Until this passes,
 // nothing describe() says about code is trusted.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
-import { getBlock } from "../chain/basis.js";
+import { getBlock, sendAt } from "../chain/basis.js";
 import type { FloorBlock } from "../chain/floor.js";
 import {
   type Attempt,
@@ -237,7 +237,10 @@ export async function pinDeployment(
       `efs-pin/1:${d.chainId}:${d.ledger}:${d.realmId}:${s.port.label}:${b.hash}`.toLowerCase();
     const seen = memory?.get(key);
     if (seen) return { ok: true, value: { ...seen, basis: withReorg(seen.basis), mismatches: [] } };
-    const at = { blockHash: block.value.hash };
+    // requireCanonical (EIP-1898): Geth answers eth_getBlockByHash for a side-chain block too, so the guard alone
+    // passes a pin that was reorged out; asked canonical, Geth refuses the calls (PM review of #63, C7). Frontier
+    // ignores the flag; there the guard's null is what refuses an unmapped or off-chain hash.
+    const at = { blockHash: block.value.hash, requireCanonical: true };
     const describeCall = encodeFunctionData({
       abi: ledgerReadsAbi,
       functionName: "describe",
@@ -268,8 +271,10 @@ export async function pinDeployment(
     for (const [what, address, codehash] of optional)
       if (address && codehash) pinned.push({ what, address, codehash });
     const codeAddresses = pinned.map((x) => x.address);
-    requests += 1; // one batch envelope (3 calls)
-    const outs = await s.send([
+    // One batch envelope (3 calls), guarded (chain/basis.ts sendAt): on Frontier an unmapped head answers the slot 0
+    // and runs the deployless probe on the pending block, with no error; refused, it never reaches the comparison.
+    requests += 1;
+    const outs = await sendAt(s, { blockHash: b.hash, blockNumber: b.number }, [
       { method: "eth_call", params: [{ to: d.readers.ledgerReads, data: describeCall }, at] },
       { method: "eth_getStorageAt", params: [d.ledger, IMPLEMENTATION_SLOT, at] },
       { method: "eth_call", params: [{ data: codehashProbe(codeAddresses) }, at] },

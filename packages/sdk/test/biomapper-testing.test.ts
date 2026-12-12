@@ -18,6 +18,7 @@ import {
   sendTestAllow,
   testGateAbi,
 } from "../src/integrations/biomapper/testing/index.ts";
+import { held } from "./held.ts";
 
 const art = JSON.parse(
   readFileSync(join(import.meta.dirname, "integration/biomapper/poll-artifacts.json"), "utf8"),
@@ -42,7 +43,8 @@ const basisOn = (chainId: number): Basis => ({
   endpoint: "fake",
 });
 
-type Fault = "none" | "code" | "estimate";
+/** lag: every estimate batch's head is one block below the basis; lagOnce: only the first one's. */
+type Fault = "none" | "code" | "estimate" | "lag" | "lagOnce";
 function endpoint(o: { chainId?: number; fault?: Fault } = {}) {
   const chainId = o.chainId ?? 31337;
   const deployment = {
@@ -52,6 +54,7 @@ function endpoint(o: { chainId?: number; fault?: Fault } = {}) {
     chainId,
   };
   const seen: { method: string; params: unknown[] }[] = [];
+  let heads = 0;
   const codes: Record<string, Hex> = {
     [local.gate]: art.contracts.TestGate.runtime,
     [ELSEWHERE]: art.contracts.TestGate.runtime,
@@ -61,14 +64,20 @@ function endpoint(o: { chainId?: number; fault?: Fault } = {}) {
     const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
     const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
     if (m.method === "eth_chainId") return ok(`0x${chainId.toString(16)}`);
+    // the pin guard: a test's basis at its own number (block 17,000,000; the lagging head is one below)
+    if (m.method === "eth_getBlockByHash")
+      return ok(held(m.params, m.params[0] === `0x${"c".repeat(64)}` ? 16_999_999 : 17_000_000));
     seen.push({ method: m.method, params: m.params });
-    if (m.method === "eth_getBlockByNumber")
+    if (m.method === "eth_getBlockByNumber") {
+      heads++;
+      const lag = o.fault === "lag" || (o.fault === "lagOnce" && heads === 1);
       return ok({
-        number: "0x10",
-        hash: `0x${"c".repeat(64)}`,
+        number: `0x${(lag ? 16_999_999 : 17_000_000).toString(16)}`,
+        hash: `0x${(lag ? "c" : "b").repeat(64)}`,
         timestamp: "0x1",
         baseFeePerGas: "0x3b9aca00",
       });
+    }
     if (m.method === "eth_maxPriorityFeePerGas") return ok("0x3b9aca00");
     if (m.method === "eth_estimateGas") return o.fault === "estimate" ? no : ok("0xb000");
     if (m.method === "eth_getCode") {
@@ -229,6 +238,70 @@ describe("planTestAllow: TestGate.allow(scope, account), only at the TestGate's 
       );
       expect(r.status, fault).toBe("UNKNOWN");
     }
+  });
+
+  it("the estimate gate: the head first in the estimate's batch; a lagging backend is UNKNOWN BEHIND, never PLANNED", async () => {
+    const { efs, basis, seen } = endpoint({ fault: "lag" });
+    const r = await planTestAllow(
+      efs,
+      { gate: local.gate, scope: SCOPE, account: VOTER },
+      { basis },
+    );
+    expect(r).toMatchObject({
+      status: "UNKNOWN",
+      reason: {
+        code: "BEHIND",
+        floor: { blockNumber: 17_000_000n },
+        served: [{ blockNumber: 16_999_999n }],
+      },
+    });
+    expect(r.status === "UNKNOWN" && r.reason.detail).toMatch(/head is behind the plan/);
+    const at = seen.findIndex((x) => x.method === "eth_estimateGas");
+    expect(seen[at - 1]?.method).toBe("eth_getBlockByNumber");
+  });
+
+  it("behind once, then current (the same endpoint): PLANNED after the wait, priced at the head it read", async () => {
+    const { efs, basis, seen } = endpoint({ fault: "lagOnce" });
+    const r = await planTestAllow(
+      efs,
+      { gate: local.gate, scope: SCOPE, account: VOTER },
+      { basis },
+    );
+    expect(r.status).toBe("PLANNED");
+    expect(seen.filter((x) => x.method === "eth_estimateGas")).toHaveLength(2);
+  });
+
+  it("the count pool's read floor gates it; on another count chain, the files pool's floor does not", async () => {
+    const same = endpoint();
+    same.efs._internal.pool.floor.raise("latest", {
+      blockNumber: 17_000_005n,
+      blockHash: `0x${"ab".repeat(32)}`,
+    });
+    const r = await planTestAllow(
+      same.efs,
+      { gate: local.gate, scope: SCOPE, account: VOTER },
+      { basis: same.basis },
+    );
+    expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "BEHIND" } });
+    expect(r.status === "UNKNOWN" && r.reason.detail).toMatch(/below the read floor 17000005/);
+    // the poll counted on chain 14853 through a reader; the client (chain 31337) has read far past it
+    const files = endpoint();
+    files.efs._internal.pool.floor.raise("latest", {
+      blockNumber: 99_000_000n,
+      blockHash: `0x${"ab".repeat(32)}`,
+    });
+    const other = endpoint({ chainId: 14853 });
+    const count = createCountReader({
+      chainId: 14853,
+      rpcs: ["http://127.0.0.1:9/"],
+      fetch: other.fetch as never,
+    });
+    const c = await planTestAllow(
+      files.efs,
+      { gate: local.gate, scope: SCOPE, account: VOTER },
+      { basis: other.basis, count },
+    );
+    expect(c.status).toBe("PLANNED");
   });
 
   it("bad input is MISUSE before anything is read", async () => {

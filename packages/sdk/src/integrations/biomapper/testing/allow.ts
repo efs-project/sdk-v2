@@ -11,7 +11,7 @@
 // allow(scope, account)). TypeScript only: the review's words, and the fee arithmetic shown before signing.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { feesOf, TIP_CEILING } from "../../../actions/send.js";
-import { callsAt } from "../../../chain/basis.js";
+import { callsAt, sendAt, sendAtHead } from "../../../chain/basis.js";
 import { type Basis, onEndpoint } from "../../../chain/pool.js";
 import type { Eip1193Like } from "../../../chain/rpc.js";
 import type { Efs } from "../../../client.js";
@@ -209,12 +209,12 @@ export async function planTestAllow(
     async (s) => {
       requests++;
       const at = { blockHash: basis.blockHash, requireCanonical: true };
-      const [code] = await s.send([{ method: "eth_getCode", params: [gate, at] }]);
+      const [code] = await sendAt(s, basis, [{ method: "eth_getCode", params: [gate, at] }]);
       const ch = codeHash(code);
       if (!ch.ok) return ch;
       if (ch.value !== expected)
         return { ok: true as const, value: { outcome: "refused", codehash: ch.value } as Got };
-      const [was] = await callsAt(s, basis.blockHash, [
+      const [was] = await callsAt(s, basis, [
         {
           to: gate,
           data: encodeFunctionData({
@@ -245,11 +245,16 @@ export async function planTestAllow(
         };
       }
       if (already) return { ok: true as const, value: { outcome: "unchanged" } as Got };
-      const [est, block, tip] = await s.send([
+      // The estimate gate (chain/basis.ts sendAtHead, PM review of #63): the count chain's head first in the
+      // estimate's batch, at or above the plan's basis and the count pool's read floor, else (after the pin step's
+      // waits) this estimate is not used. Its base fee prices the plan.
+      const gated = await sendAtHead(s, basis, () => side.pool.floor.need("latest"), [
         { method: "eth_estimateGas", params: [{ from, to: gate, data }] },
-        { method: "eth_getBlockByNumber", params: ["latest", false] },
         { method: "eth_maxPriorityFeePerGas", params: [] },
       ]);
+      if ("refused" in gated)
+        return { ok: false as const, retryElsewhere: true, reason: gated.refused };
+      const [est, tip] = gated.outs;
       if (!est?.ok)
         return {
           ok: false as const,
@@ -257,8 +262,7 @@ export async function planTestAllow(
           reason: est ? est.reason : reason("RPC_UNAVAILABLE", "transient"),
         };
       const estimate = quantityOf(est.result);
-      const head = block?.ok ? (block.result as { baseFeePerGas?: unknown } | null) : null;
-      const baseFee = quantityOf(head?.baseFeePerGas);
+      const baseFee = quantityOf((gated.head as { baseFeePerGas?: unknown } | null)?.baseFeePerGas);
       if (estimate === undefined || baseFee === undefined)
         return {
           ok: false as const,

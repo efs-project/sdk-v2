@@ -522,7 +522,7 @@ async function plan(
           });
         }
       ctx.requests += calls.length;
-      const outs = await callsAt(s, basis.blockHash, calls);
+      const outs = await callsAt(s, basis, calls);
       const present = new Set<string>();
       for (const c of chunks) {
         const rec = decoded<[readonly number[], readonly unknown[]]>(

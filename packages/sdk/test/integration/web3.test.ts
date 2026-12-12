@@ -75,8 +75,18 @@ describe("web3:// reads (fixture gateway)", () => {
     const r = await readBytes(efs, at(`${SEED_URL}big.bin`, "big.bin"));
     expect(r.grade).toBe("VERIFIED");
     expect(r.bytes).toEqual(want);
-    // block + [resolveMode, first chunk] + two more chunks; the chain check was done earlier on this client
-    expect(calls).toEqual(["eth_getBlockByNumber", "eth_call", "eth_call", "eth_call", "eth_call"]);
+    // block + [resolveMode, first chunk] + two more chunks, each batch with the pin guard's eth_getBlockByHash first
+    // (never a read); the chain check was done earlier on this client
+    expect(calls).toEqual([
+      "eth_getBlockByNumber",
+      "eth_getBlockByHash",
+      "eth_call",
+      "eth_call",
+      "eth_getBlockByHash",
+      "eth_call",
+      "eth_getBlockByHash",
+      "eth_call",
+    ]);
   });
 
   it("a gateway serving bytes that fail the claim is MISMATCH, never content", async () => {

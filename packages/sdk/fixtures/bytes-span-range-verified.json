@@ -34,7 +34,7 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 10
+          "ms": 12
         }
       ],
       "requests": 5

@@ -5,9 +5,9 @@
 // registry's refTypes, read at the same block). A record has no author: two authors who publish the same bytes of the
 // same Type publish one record, so the read names none (who stated it is a statement read, not a record read).
 import { decodeFunctionResult } from "viem";
-import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type CallRequest, callsAt, callsPerBatch, type PinRef } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import { DEFAULT_MAX_BATCH, type RpcOutcome } from "../chain/rpc.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -98,10 +98,10 @@ const failed = (out: RpcOutcome | undefined): Step<never> => ({
 /** @internal eth_call `calls` at one block, in the endpoint's batches. */
 export async function batched(
   s: Session,
-  blockHash: Hex,
+  blockHash: PinRef,
   calls: readonly CallRequest[],
 ): Promise<RpcOutcome[]> {
-  const size = s.port.maxBatch ?? DEFAULT_MAX_BATCH;
+  const size = callsPerBatch(s); // one guarded batch each (chain/basis.ts)
   const outs: RpcOutcome[] = [];
   for (let i = 0; i < calls.length; i += size)
     outs.push(...(await callsAt(s, blockHash, calls.slice(i, i + size))));
@@ -223,7 +223,7 @@ export async function readRecords(
       // the registry's address rides with the first record reads
       const calls: CallRequest[] = [registryCall(d), ...unique.map((id) => recordCall(d, id))];
       requests += calls.length;
-      const outs = await batched(s, basis.blockHash, calls);
+      const outs = await batched(s, basis, calls);
       const reg = decodeRegistry(outs[0]);
       if (!reg.ok) return reg;
       const raw = new Map<string, RawRecord | null>();

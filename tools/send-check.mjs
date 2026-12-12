@@ -454,7 +454,26 @@ async function check(cli, record, out, setRedact) {
   record.balance = state.balance;
   record.getBlockNumber = callBlock;
 
-  const est = await sdk.estimate(ctx, { account: from, ledger: MULTICALL3, calldata: SELECTOR });
+  // The estimate gate (chain/basis.ts sendAtHead) judges the endpoint's head against a plan's basis: this check's
+  // plan is read at the endpoint's latest block, as a save's plan is read at its basis.
+  const head = need(
+    await sdk.onEndpoint(pool, (s) => sdk.getBlock(s, "latest")),
+    "reading the latest block",
+  );
+  const basis = {
+    chainId: cli.chainId,
+    blockNumber: head.number,
+    blockHash: head.hash,
+    timestamp: head.timestamp,
+    executionSet: "0x",
+    endpoint: "send-check",
+  };
+  const est = await sdk.estimate(ctx, {
+    account: from,
+    ledger: MULTICALL3,
+    calldata: SELECTOR,
+    basis,
+  });
   if ("revert" in est)
     throw new Refusal(`the estimate reverts (${est.revert.error ?? est.revert.selector})`);
   if (!("gas" in est)) throw new Refusal(`no gas estimate: ${est.unknown}`);

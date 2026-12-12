@@ -176,7 +176,7 @@ export async function tagAt(
           : []),
       ];
       ctx.requests += calls.length;
-      const outs = await callsIn(s, basis.blockHash, calls);
+      const outs = await callsIn(s, basis, calls);
       const stances: { number: number | null }[] = [];
       if (lensList.length > 0) {
         const h = decoded<[number, unknown, number, readonly RawHead[]]>(

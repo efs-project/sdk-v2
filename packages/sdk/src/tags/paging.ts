@@ -10,6 +10,7 @@
 //   - an inner read (synonyms, registration, a topic's path) read at its paged read's block, never a fresh pin.
 
 import type { Basis, Step } from "../chain/pool.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type LensSplit, pageBudget } from "../client.js";
 import { type CallOpts, type Reason, reason } from "../core/errors.js";
@@ -25,11 +26,27 @@ import type { Ctx } from "../files/bytes.js";
  */
 export const DEFAULT_TAG_BUDGET = 256;
 
-/** @internal A call refused because its block's state is gone from the endpoint (pruned): BASIS_STALE, never RPC_ERROR. */
+/**
+ * @internal A call refused because its block's state is gone from the endpoint (pruned): BASIS_STALE, never RPC_ERROR.
+ * Matched only for a call at a cursor's block. The wordings (PM 2026-12-11; LIMITATIONS.md "A pruned block is
+ * recognised by the node's wording"): Geth ("missing trie node", "header not found"), Erigon/reth/Nethermind style
+ * ("pruned", "pruning", "state not available", "historical state … is not available", "no state available for
+ * block"), and Substrate/Frontier ("UnknownBlock", "State already discarded", and eth_call's "failed to retrieve
+ * Runtime Api version", which Frontier also gives for a broken runtime).
+ */
 export const prunedState = (message: string | undefined): boolean =>
-  /missing trie node|pruned|state (is )?not available|header not found|unknown block/i.test(
+  /missing trie node|prun(ed|ing)|state (is )?not available|header not found|unknown ?block|state already discarded|failed to retrieve runtime api version|historical state .*is not available|no state available for block/i.test(
     message ?? "",
   );
+/**
+ * @internal A failed outcome of a call at a cursor's block that says the block is gone from this endpoint: a pruned
+ * state's wording, or the pin guard's refusal (PIN_NOT_HELD: the endpoint does not hold the block at all; on Frontier
+ * that is also how a pruned block shows, chain/basis.ts). BASIS_STALE there, as a pruned state is.
+ */
+export const goneAt = (out: RpcOutcome | undefined): boolean =>
+  out !== undefined &&
+  !out.ok &&
+  ((out.kind === "rpc" && prunedState(out.message)) || out.reason.code === "PIN_NOT_HELD");
 /** @internal The BASIS_STALE step for a pruned block (the next endpoint may still serve it). */
 export const staleStep = (): Step<never> => ({
   ok: false,
@@ -42,11 +59,11 @@ export const staleStep = (): Step<never> => ({
 });
 
 /**
- * @internal A reason for a read at a cursor's block: an RPC error whose wording is a pruned state's (the node no longer
- * holds that block) is BASIS_STALE, "read again from the start"; any other reason as it is.
+ * @internal A reason for a read at a cursor's block: an RPC error whose wording is a pruned state's, or PIN_NOT_HELD (no
+ * endpoint holds that block), is BASIS_STALE, "read again from the start"; any other reason as it is.
  */
 export const staleIfPruned = (r: Reason): Reason =>
-  r.code === "RPC_ERROR" && prunedState(r.detail)
+  (r.code === "RPC_ERROR" && prunedState(r.detail)) || r.code === "PIN_NOT_HELD"
     ? reason(
         "BASIS_STALE",
         "after-replan",

@@ -226,7 +226,7 @@ export async function planAdoptRevision(
           },
         };
       ctx.requests += guard.on ? 2 : 1;
-      const [hd, snap] = await callsAt(s, basis.blockHash, [
+      const [hd, snap] = await callsAt(s, basis, [
         {
           to: d.readers.ledgerViews,
           data: encodeFunctionData({

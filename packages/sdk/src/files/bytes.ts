@@ -372,7 +372,7 @@ export async function headUnderLens(
   subject: Hex,
 ): Promise<Step<HeadSelection>> {
   ctx.requests += 1;
-  const [out] = await callsAt(s, basis.blockHash, [headCall(ctx.efs, lens, subject)]);
+  const [out] = await callsAt(s, basis, [headCall(ctx.efs, lens, subject)]);
   return decodeHead(out, lens);
 }
 

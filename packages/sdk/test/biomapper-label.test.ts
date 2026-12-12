@@ -26,6 +26,7 @@ import {
   readLabel,
 } from "../src/integrations/biomapper/label.ts";
 import { scopeOfGeneration } from "../src/integrations/biomapper/poll.ts";
+import { held } from "./held.ts";
 
 const art = JSON.parse(
   readFileSync(join(import.meta.dirname, "integration/biomapper/poll-artifacts.json"), "utf8"),
@@ -231,7 +232,9 @@ const BASIS: Basis = {
   endpoint: "fake",
 };
 const word = (n: bigint) => `0x${n.toString(16).padStart(64, "0")}`;
-type Fault = "none" | "client" | "code" | "head" | "item" | "anvil" | "mock";
+/** The endpoint's newest head: one block after BASIS. */
+const HEAD = `0x${"9".repeat(64)}`;
+type Fault = "none" | "client" | "code" | "head" | "item" | "anvil" | "mock" | "unmapped";
 function endpoint(fault: Fault = "none", chainId = T5) {
   const deployment = {
     ...JSON.parse(
@@ -245,12 +248,20 @@ function endpoint(fault: Fault = "none", chainId = T5) {
     const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
     seen.push(m.method);
     if (m.method === "eth_chainId") return ok(`0x${chainId.toString(16)}`);
-    if (m.method === "eth_getBlockByNumber")
-      return ok({ number: "0x10", hash: BASIS.blockHash, timestamp: "0x1" });
+    // "unmapped": Frontier at a block hash it cannot map (source: frontier ff7ccb16 lib.rs load_hash, state.rs):
+    // eth_getBlockByHash null, eth_getCode "0x" with no error, eth_call from its best block.
+    if (m.method === "eth_getBlockByHash")
+      return ok(
+        fault === "unmapped"
+          ? null
+          : held(m.params, BASIS.blockNumber + (m.params[0] === HEAD ? 1n : 0n)),
+      );
+    if (m.method === "eth_getBlockByNumber") return ok(held([HEAD], BASIS.blockNumber + 1n)); // a newer head than the basis
     if (m.method === "web3_clientVersion")
       return fault === "client" ? no : ok(fault === "anvil" ? "anvil/v1.4.3" : "Humanode/v0.1.0");
     if (m.method === "eth_getCode") {
       if (fault === "code") return no;
+      if (fault === "unmapped") return ok("0x");
       const a = (m.params[0] as string).toLowerCase();
       if (a === GATE) return ok(art.contracts.BiomapperGate.byChain["14853"].runtime);
       if (a === COUNTER) return ok(art.contracts.GatedPoll.runtime);
@@ -319,8 +330,8 @@ function mainnet(counterCode: "deployed" | "none") {
     const ok = (result: unknown) => ({ jsonrpc: "2.0", id: m.id, result });
     const no = { jsonrpc: "2.0", id: m.id, error: { code: -32000, message: "unavailable" } };
     if (m.method === "eth_chainId") return ok(`0x${MAIN.toString(16)}`);
-    if (m.method === "eth_getBlockByNumber")
-      return ok({ number: "0x10", hash: BASIS.blockHash, timestamp: "0x1" });
+    if (m.method === "eth_getBlockByHash") return ok(held(m.params, BASIS.blockNumber));
+    if (m.method === "eth_getBlockByNumber") return ok(held([BASIS.blockHash], BASIS.blockNumber)); // one block: latest is the basis
     if (m.method === "web3_clientVersion") return ok("Humanode/v0.1.0");
     if (m.method === "eth_getCode") {
       const a = (m.params[0] as string).toLowerCase();
@@ -423,6 +434,16 @@ describe("readLabel: every fact read at the basis; a failed read is UNKNOWN (R4)
       { known: R1_LIST },
     );
     expect(r.label).toEqual({ label: "CUSTOM", kind: "eligibility" });
+  });
+  it("Frontier at a block it does not hold (getBlockByHash null, eth_getCode 0x): UNKNOWN PIN_NOT_HELD, never no code", async () => {
+    const r = await readLabel(
+      countSide(endpoint("unmapped").efs, T5, undefined, "test") as CountSide,
+      target,
+      BASIS,
+      { known: R1_LIST },
+    );
+    expect(r.label).toMatchObject({ label: "UNKNOWN", reason: { code: "PIN_NOT_HELD" } });
+    expect(r.gate).toEqual({ address: GATE }); // no code hash, not "no code there"
   });
   for (const fault of ["client", "code", "head", "item"] as const)
     it(`the ${fault} read failing: UNKNOWN, never a weaker label`, async () => {

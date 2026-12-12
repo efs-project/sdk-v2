@@ -30,6 +30,7 @@ import {
   textsCoverage,
 } from "../src/tags/texts.ts";
 import { textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
+import { held } from "./held.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -472,6 +473,8 @@ const stub = (answer: Answer) => {
     send: async (reqs: { method: string; params: [{ data: Hex }] }[]) => {
       sent.requests++;
       return reqs.map((r) => {
+        if ((r.method as string) === "eth_getBlockByHash")
+          return { ok: true, result: held(r.params as unknown[], 0) }; // the pin guard
         for (const abi of abis) {
           let call: { functionName: string; args?: readonly unknown[] } | undefined;
           try {

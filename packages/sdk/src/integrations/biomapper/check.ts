@@ -292,7 +292,7 @@ export async function biomappedAt(
   if (accounts.length === 0) return { ok: true, value: [] };
   const outs = await callsAt(
     s,
-    basis.blockHash,
+    basis,
     accounts.map((a) => biomappingCall(log, a, generation)),
   );
   const at: bigint[] = [];
@@ -333,7 +333,7 @@ export async function currentGeneration(
     side.pool,
     async (s) => {
       requests++;
-      const [out] = await callsAt(s, basis.blockHash, [headCall(log)]);
+      const [out] = await callsAt(s, basis, [headCall(log)]);
       return uintOf("generationsHead", out);
     },
     o,

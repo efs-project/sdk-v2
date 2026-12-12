@@ -82,6 +82,8 @@ jobs:
       # the client's live-chain path from the packed tarballs: @efs/fixture starts a chain, @efs/sdk edits it
       - run: pnpm --filter @efs/sdk build && node tools/pack.mjs --only sdk,fixture
       - run: node tools/consumers.mjs --only fixture
+      # the operator's pre-flight check (tools/conformance.mjs) against a transport double, on the SDK build above
+      - run: node --test tools/conformance.test.mjs
       # the owner's live send check, against a local anvil only (needs the build above)
       - run: node --test tools/send-check.test.mjs
 
