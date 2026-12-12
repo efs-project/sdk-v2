@@ -84,6 +84,8 @@ jobs:
       - run: node tools/consumers.mjs --only fixture
       # the operator's pre-flight check (tools/conformance.mjs) against a transport double, on the SDK build above
       - run: node --test tools/conformance.test.mjs
+      # the owner's live send check, against a local anvil only (needs the build above)
+      - run: node --test tools/send-check.test.mjs
 
   solidity-package:
     runs-on: ubuntu-24.04
