@@ -302,7 +302,7 @@ export type PropertyPlanResult =
  * published as a text/1 record in the same save, as a label's is. Labels and settings have their own planners
  * (planLabel, planSetting): their keys are MISUSE here. Contract twin: EfsTopics.property (and EfsTopics.label).
  */
-export function planProperty(
+export async function planProperty(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: PropertyInput,
@@ -424,7 +424,7 @@ export interface DecidedByInput {
  * your silence, speaks for you again. REFUSED NOT_STATED when you have no pointer there. Setting a literal with
  * planProperty, planSetting or planLabel releases it in the same save; this is the release alone.
  */
-export function planReleaseDecidedBy(
+export async function planReleaseDecidedBy(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: DecidedByInput,
@@ -446,7 +446,7 @@ export function planReleaseDecidedBy(
  * exact revision record. `texts`: the poll's text choices, whose text/1 records must exist (or, with `publish`, are
  * published in the same save).
  */
-export function pointerPlan(
+export async function pointerPlan(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: DecidedByInput & { revision: Hex },
