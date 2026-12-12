@@ -27,7 +27,7 @@ import { encodeAbiParameters, keccak256 } from "viem";
 import { misuse } from "../core/errors.js";
 import { bytesToHex, type Hex, isHex, isWord, lower } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
-import { FOLD_RULE, foldWord, wordFoldLoaded } from "../names/fold.js";
+import { FOLD_RULE, foldWord, loadWordFold, wordFoldLoaded } from "../names/fold.js";
 import { checkWord } from "../names/word.js";
 
 // ---- the settings keys (config.ts re-exports them)
@@ -60,6 +60,17 @@ const SETTINGS = [VIEW_KEY, LENS_LIST_KEY, COMMUNITY_KEY, MAINTAINER_KEY] as con
 const SETTING_IDS: ReadonlySet<Hex> = new Set(
   SETTINGS.map((k) => roleOf(bytesToHex(utf8Encode(k)))),
 );
+
+/** The front page of a place: a convenience key name for a property a poll may decide. Not an allowlist. */
+export const FRONTPAGE_KEY = "frontpage";
+/** An item's thumbnail: a convenience key name for a property a poll may decide. Not an allowlist. */
+export const THUMBNAIL_KEY = "thumbnail";
+/**
+ * A place's look: a theme file's revision (PM 2026-12-12). The one inheritable key of a poll-decided read
+ * (effectiveProperty walks a path's places for it, nearest first). Not efs/view: a View chooses data sources, and a
+ * vote on colours must never change whose records are read.
+ */
+export const THEME_KEY = "theme";
 
 /** A settings key's role id: its exact bytes, hashed (planSetting and loadConfig take a settings key this way). */
 export function settingKeyId(key: string): Hex {
@@ -107,6 +118,15 @@ const asciiOnly = (s: string): boolean => {
   for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) >= 0x80) return false;
   return true;
 };
+
+/** @internal Unlike a topic word, every non-ASCII named key needs the fold data, even "école". */
+export function propertyKeyReady(
+  key: PropertyKeyInput | readonly PropertyKeyInput[] | undefined,
+): Promise<void> | undefined {
+  if (!PINNED_FOLD || wordFoldLoaded()) return;
+  const keys = Array.isArray(key) ? key : [key];
+  if (keys.some((k) => typeof k === "string" && !asciiOnly(k))) return loadWordFold();
+}
 
 /** A named key's canonical form and role id by the authoring profile (header), or why it has none. Never throws. */
 export function namedKeyForm(name: string): NamedKeyForm {
@@ -194,3 +214,36 @@ export function resolvePropertyKey(
 /** How a resolved key reads in a review or an effect: the canonical name, else its bytes or its id. */
 export const keyText = (k: ResolvedPropertyKey): string =>
   k.lane === "named" ? k.name : k.lane === "bytes" ? `key bytes ${k.bytes}` : `key ${k.id}`;
+
+// ---- the decided-by key
+
+/** The bytes D(K) is spelled from: this prefix, then K's role id as 64 lower-case hex digits (no 0x). */
+const DECIDED_BY_PREFIX = "efs:decided_by:1:";
+/** The key decidedByKey returns: the exact-bytes lane, its bytes and its role id. */
+export type DecidedByKey = { lane: "bytes"; bytes: Hex; id: Hex; reserved: false };
+/**
+ * D(K), the companion key that points K at the poll deciding it (PM working ruling 2026-12-12; Codex's voting reply
+ * §1): the exact UTF-8 bytes `efs:decided_by:1:` followed by K's role id as 64 lower-case hex digits (no 0x), hashed
+ * in the exact-bytes lane (never folded: the named lane would hash the same ASCII, but a key's identity is its bytes).
+ * K is taken in any lane and named by its role id, never by its spelling. The only place D(K) is spelled. Any key but
+ * the four settings keys, which are MISUSE (refusePollDecided).
+ */
+export function decidedByKey(key: PropertyKeyInput): DecidedByKey {
+  const k = resolvePropertyKey(key, "decidedByKey: the key");
+  refusePollDecided(k, "decidedByKey");
+  const bytes = bytesToHex(utf8Encode(`${DECIDED_BY_PREFIX}${k.id.slice(2)}`));
+  return { lane: "bytes", bytes, id: roleOf(bytes), reserved: false };
+}
+
+/**
+ * @internal MISUSE for the four settings keys: no pointer read through a Lens decides one. efs/lenslist, efs/community
+ * and efs/osmaintainer are config, read from a fixed authority list and never through a Lens (James 2026-12-08);
+ * efs/view chooses data (a View names sources), so a vote must never decide whose records are read (PM 2026-12-12).
+ * Every other key may be poll-decided (James: no limit without a written reason).
+ */
+export function refusePollDecided(k: ResolvedPropertyKey, what: string): void {
+  if (k.reserved)
+    throw misuse(
+      `${what}: ${keyText(k)} is a settings key: config is read from a fixed authority list and a View chooses data, so no pointer read through a Lens decides it`,
+    );
+}

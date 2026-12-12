@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk/vectors/property-keys/2",
-  "note": "The property key's three lanes (PM ruling 2026-12-10, handoff 8.1). named: the authoring profile (split on ASCII ':' first; refuse an empty segment; fold and validate each segment by the word rule; refuse a folded segment holding ':'; join with ':'); the four settings keys verbatim and reserved (in every lane, recognised by role id); until the pinned fold tables are vendored, ASCII only (INTERNATIONAL_PROFILE_NOT_IN_RELEASE otherwise). `expect` is the canonical key, its UTF-8 bytes and its id, or the refusal (code, the chain's word code as chainCode, the segment counted from 0). bytes: hashed exactly as given. Every id is EfsTopics.propertyKey(bytes) = keccak256(abi.encode(keccak256(\"efs/property-key/1\"), keccak256(bytes))), computed here with viem from those bytes, not by the SDK.",
+  "note": "The property key's three lanes (PM ruling 2026-12-10, handoff 8.1). named: the authoring profile (split on ASCII ':' first; refuse an empty segment; fold and validate each segment by the word rule; refuse a folded segment holding ':'; join with ':'); the four settings keys verbatim and reserved (in every lane, recognised by role id); until the pinned fold tables are vendored, ASCII only (INTERNATIONAL_PROFILE_NOT_IN_RELEASE otherwise). `expect` is the canonical key, its UTF-8 bytes and its id, or the refusal (code, the chain's word code as chainCode, the segment counted from 0). bytes: hashed exactly as given. Every id is EfsTopics.propertyKey(bytes) = keccak256(abi.encode(keccak256(\"efs/property-key/1\"), keccak256(bytes))), computed here with viem from those bytes, not by the SDK. decidedBy: D(K) = the exact UTF-8 bytes \"efs:decided_by:1:\" followed by K's role id as 64 lower-case hex digits (no 0x), hashed in the bytes lane; `keyBytes` is K's bytes, `keyId` its role id, `bytes` and `id` D(K)'s, all computed with viem from the definition.",
   "named": [
     {
       "label": "ASCII as typed",
@@ -309,6 +309,36 @@
       "label": "a label key's bytes",
       "input": "0x6c6162656c3a70742d6272",
       "id": "0xc720ae1e7a74126cc1f2635af0e2e554a203fd991649b57c44ca8cbdb6864d05"
+    }
+  ],
+  "decidedBy": [
+    {
+      "label": "theme (named)",
+      "keyBytes": "0x7468656d65",
+      "keyId": "0xa3efe218fa46d1fdb74374209f5e0705808423fd0efff1de3ee4a6b75324aa63",
+      "bytes": "0x6566733a646563696465645f62793a313a61336566653231386661343664316664623734333734323039663565303730353830383432336664306566666631646533656534613662373533323461613633",
+      "id": "0xea0f5a104acbd9bfefebea5f39900e3ba2e35765c6edd5d842c384808207587c"
+    },
+    {
+      "label": "frontpage (named)",
+      "keyBytes": "0x66726f6e7470616765",
+      "keyId": "0x95ce86125b1c88efc6689a454e076e288542cceba094e5556f5cafc47dd10d79",
+      "bytes": "0x6566733a646563696465645f62793a313a39356365383631323562316338386566633636383961343534653037366532383835343263636562613039346535353536663563616663343764643130643739",
+      "id": "0x2eac2477d9505b46d8507ba8335022181c8ca47214479517b9a89b5a91990bc8"
+    },
+    {
+      "label": "label:en",
+      "keyBytes": "0x6c6162656c3a656e",
+      "keyId": "0x28703bbe448488e14770b73db6c3d0f2facd83ade38f8691aaebd5bb96a219f6",
+      "bytes": "0x6566733a646563696465645f62793a313a32383730336262653434383438386531343737306237336462366333643066326661636438336164653338663836393161616562643562623936613231396636",
+      "id": "0xe662957af0c18db02c73842f9b3beca61967201cd6378b7e3eb42b48c0553195"
+    },
+    {
+      "label": "binary key bytes",
+      "keyBytes": "0x00ff80fe",
+      "keyId": "0x7c8a5e0e140c88d704669e9ebf1d4d78492fa813d752384ea0c6cd65ffa99a2c",
+      "bytes": "0x6566733a646563696465645f62793a313a37633861356530653134306338386437303436363965396562663164346437383439326661383133643735323338346561306336636436356666613939613263",
+      "id": "0x15b5ca9294f61996a8542e54b89558d61acc7ae2e6d3b6d98492436c27453860"
     }
   ]
 }

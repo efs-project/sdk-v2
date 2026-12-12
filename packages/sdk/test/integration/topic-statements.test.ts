@@ -385,9 +385,12 @@ describe("same as and broader (fixture)", () => {
       expect(p.parts.length).toBe(1);
       const part = p.parts[0] as { actions: ActionData[]; bodies: Hex[]; guard?: PartGuardHead[] };
       expect(part.actions.length).toBe(rows.length);
-      // the statement's head is guarded (the fixture's Realm has the guard): priced with it, as the planner priced it
+      // A literal label binds K and relies on an empty D(K). Charge that extra read only on label binds.
       const guardOf = (i: number) => (part.guard ?? []).filter((h) => h.action === i);
-      expect(part.guard?.length).toBe(1);
+      const labelBind = rows.includes("bindPropertyFresh") || rows.includes("bindPropertyRebind");
+      expect(part.guard?.map((h) => h.term)).toEqual(
+        labelBind ? ["written", "oneWord"] : ["written"],
+      );
       const acts: PlannedAction[] = part.actions.map((a, i) =>
         rows[i] === "text/1"
           ? { action: a, body: part.bodies[i] as Hex, shape: "text/1" }

@@ -48,6 +48,7 @@ import type { ParentRef } from "../../src/files/folders.ts";
 import { planAddLocation, planWithdrawLocation } from "../../src/files/location.ts";
 import { ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
+import { encodePoll, planDecidedBy } from "../../src/integrations/biomapper/index.ts";
 import {
   bindingKey,
   keyPrincipal,
@@ -56,6 +57,7 @@ import {
   subjectId,
 } from "../../src/protocol/keys.ts";
 import {
+  decidedByKey,
   labelKey,
   pathIds,
   planBroader,
@@ -123,7 +125,7 @@ interface Asked {
   from: Hex;
   /** Each bind-kind action's head for both accounts, read from the node just before the call went out. */
   pre: Map<Hex, Head>;
-  /** The node's own snapshot of the writer's head at each bind-kind action's position, read at the same moment. */
+  /** The node's own snapshot of each written and dependent head, read at the same moment. */
   snapshots: Map<Hex, Hex>;
   /** Each WITHDRAW's target admission, read from the node at the same moment (by ordinal). */
   withdraws: Map<bigint, Withdrawn>;
@@ -209,16 +211,24 @@ async function headsBefore(data: Hex): Promise<Map<Hex, Head>> {
   return out;
 }
 
-/** The node's snapshot (LedgerViews.headSnapshots) of the writer's head at each bind-kind action's position, now. */
+/** Every written head, plus D(K) for the literal label binds this suite signs. Never read the planner's guard. */
+function requiredHeads(actions: ReturnType<typeof execute>["actions"]): Hex[] {
+  const positions = new Set<Hex>();
+  for (const a of actions) {
+    if (!BIND_KINDS.includes(a.kind)) continue;
+    positions.add(lower(positionKey(a.purpose, a.subject, a.role)));
+    if (a.kind === ACTION.BIND && a.purpose === PURPOSES.property) {
+      const pointer = decidedByKey({ roleId: a.role }).id;
+      positions.add(lower(positionKey(a.purpose, a.subject, pointer)));
+    }
+  }
+  return [...positions];
+}
+
+/** The node's snapshot (LedgerViews.headSnapshots) of the writer's required heads, now. */
 async function snapshotsBefore(data: Hex): Promise<Map<Hex, Hex>> {
   const { actions } = execute(data);
-  const positions = [
-    ...new Set(
-      actions
-        .filter((a) => BIND_KINDS.includes(a.kind))
-        .map((a) => lower(positionKey(a.purpose, a.subject, a.role))),
-    ),
-  ];
+  const positions = requiredHeads(actions);
   const out = new Map<Hex, Hex>();
   for (let at = 0; at < positions.length; at += 256) {
     const chunk = positions.slice(at, at + 256);
@@ -367,10 +377,10 @@ interface Known {
   langs: readonly string[];
   lens: readonly Hex[];
   /**
-   * What the requests' read-set guards must be: "written" (default), every head a request's actions write and nothing
-   * else, each expected value the node's own snapshot just before; "none", no guard (a planner not guarded yet).
+   * What the requests' read-set guards must be: "required" (default), exactly the written and dependent heads,
+   * each expected value the node's own snapshot just before; "none", no guard (a planner not guarded yet).
    */
-  guard?: "written" | "none";
+  guard?: "required" | "none";
 }
 
 interface Tx {
@@ -795,30 +805,24 @@ const READ_SET = [
   },
 ] as const;
 /**
- * The read-set guard a request signs, from its decoded actions alone: it names the writer at exactly the positions its
- * BIND, UNBIND and RELEASE actions write (each once, nothing else), and every expected snapshot is the node's own
+ * The read-set guard a request signs, from its decoded actions alone: it names the writer at exactly the required
+ * positions (each once, nothing else), and every expected snapshot is the node's own
  * snapshot of that head just before the request, so the guard passes on an honest chain. A request that writes no
  * head carries none.
  */
-function guardIsTheWrittenHeads(
+function guardIsTheRequiredHeads(
   e: ReturnType<typeof execute>,
   x: Asked,
-  mode: "written" | "none",
+  mode: "required" | "none",
 ): void {
-  const written = [
-    ...new Set(
-      e.actions
-        .filter((a) => BIND_KINDS.includes(a.kind))
-        .map((a) => lower(positionKey(a.purpose, a.subject, a.role))),
-    ),
-  ];
-  if (mode === "none" || written.length === 0) {
+  const required = requiredHeads(e.actions);
+  if (mode === "none" || required.length === 0) {
     expect(e.guard).toBe("0x");
     return;
   }
   const [rs] = decodeAbiParameters(READ_SET, e.guard);
   expect(rs.principals.map((p) => lower(p))).toEqual([lower(ME)]);
-  expect([...rs.positions.map((p) => lower(p))].sort()).toEqual([...written].sort());
+  expect([...rs.positions.map((p) => lower(p))].sort()).toEqual(required.sort());
   expect(rs.expectedHeads.map((h) => lower(h))).toEqual(
     rs.positions.map((p) => x.snapshots.get(lower(p))),
   );
@@ -838,7 +842,7 @@ function signedIsReviewed(
     expect(x.to).toBe(lower(d.ledger));
     expect(x.from).toBe(W);
     const e = execute(x.data);
-    guardIsTheWrittenHeads(e, x, k.guard ?? "written");
+    guardIsTheRequiredHeads(e, x, k.guard ?? "required");
     return { ...e, pre: x.pre, withdraws: x.withdraws };
   });
   // Which part each request is: the same actions and bodies, in order (a refused part is asked again on resume).
@@ -1205,6 +1209,109 @@ describe("folders and files: every planner, signed as reviewed", () => {
 });
 
 describe("topics and homes: every planner, signed as reviewed", () => {
+  it("a split poll adoption reviews each permanent text under the adopter, including a shared typed label exactly once", async () => {
+    const title = `Choice${tag}`;
+    const subject = [title];
+    const id = wordPageId(topics, title.toLowerCase());
+    const key = "label:de";
+    const values = [title, ...Array.from({ length: 13 }, (_, i) => `Value "${i}" ${tag}`)];
+    const content = encodePoll(
+      {
+        format: "efs-poll/2",
+        question: "A name?",
+        choices: [...values, title].map((text) => ({
+          label: "Name",
+          value: { kind: "text", text },
+        })),
+        count: { kind: "tags", chainId: d.chainId, gate: W, scope: keccak256(utf8Encode(tag)) },
+        effect: {
+          realm: d.realmId,
+          subject: { kind: "topic", id },
+          key: labelKey("de"),
+          valueKind: "record",
+          scope: "here",
+          rule: { name: "most-votes", version: 1 },
+          round: keccak256(utf8Encode(`round-${tag}`)),
+        },
+      },
+      topics,
+    );
+    const made = planned(
+      await planCreateFile(
+        efs,
+        { principal: OTHER },
+        {
+          folder: { kind: "home", address: O },
+          name: named(`${tag}-choice.json`),
+          content,
+        },
+      ),
+    );
+    expect((await run(made.parts, { account: O })).progress.state).toBe("COMPLETE");
+    const plan = planned(
+      await planDecidedBy(
+        efs,
+        { principal: ME },
+        {
+          subject,
+          key,
+          poll: { kind: "revision", recordId: made.review.revision },
+        },
+        { txGasCap: 1_800_000n },
+      ),
+    );
+    const { progress, asked } = await run(plan.parts);
+    expect(progress.state).toBe("COMPLETE");
+    expect(asked).toHaveLength(plan.parts.length);
+    let standalone = false;
+    const signed = asked.flatMap((request, n) => {
+      expect(request.from).toBe(W);
+      const tx = execute(request.data);
+      const published = tx.actions.flatMap((a, i) => {
+        if (a.kind !== ACTION.PUBLISH || a.typeId !== topics.text) return [];
+        const body = tx.bodies[i] as Hex;
+        expect(a.bodyHashOrRecordId).toBe(keccak256(body));
+        return [
+          {
+            part: n + 1,
+            text: new TextDecoder().decode(hexToBytes(body)),
+            recordId: recordId(a.typeId, body),
+          },
+        ];
+      });
+      if (!published.length) return [];
+      const effects = plan.parts[n]?.effects ?? [];
+      if (tx.actions.length === published.length) {
+        standalone = true;
+        expect(effects.every((e) => e.code === "poll.publishText")).toBe(true);
+      }
+      const reviews = effects.filter((e) => e.code === "poll.publishText");
+      expect(
+        reviews.map(({ args }) => ({
+          part: Number(args["part"]),
+          text: args["text"],
+          recordId: args["recordId"],
+        })),
+      ).toEqual(published);
+      expect(tx.guard).not.toBe("0x");
+      const [guard] = decodeAbiParameters(READ_SET, tx.guard);
+      expect(guard.principals).toEqual([ME]);
+      expect(guard.positions).toContain(positionKey(PURPOSES.property, id, decidedByKey(key).id));
+      for (const [i, pub] of published.entries()) {
+        const effect = reviews[i];
+        expect(effect?.args["author"]).toBe(ME);
+        expect(effect?.text).toContain(JSON.stringify(pub.text));
+        expect(effect?.text).toContain(pub.recordId);
+        expect(effect?.text).toMatch(/permanent/i);
+      }
+      return published;
+    });
+    expect(standalone).toBe(true);
+    expect(signed.map((x) => x.text)).toEqual(values);
+    expect(plan.review.choiceTexts).toEqual(signed);
+    expect(plan.review.typedLabels).toMatchObject([{ typed: title, write: true }]);
+  });
+
   const deep = [tag, "x", "y"];
   const A1 = `0x${"a1".repeat(20)}` as Address;
   const A2 = `0x${"a2".repeat(20)}` as Address;

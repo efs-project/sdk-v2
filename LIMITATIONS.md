@@ -261,6 +261,11 @@ depend on anything in this repository yet.
 - **The tags fallback is not counted yet.** A poll with `count.kind: "tags"` opens, but `pollResult` answers UNKNOWN
   (UNSUPPORTED_PROFILE). Counting it needs a reader that lists every author's statement on one thing
   (TopicLookupReader.byName), which the SDK does not wrap yet, and then a Biomapper read per author.
+- **An efs-poll/2 poll counted by tags is not built either.** It parses and opens, and `pollResult` answers UNKNOWN,
+  as for /1. A contract applying a /2 result refuses a tags count outright (its counter word is zero).
+- **efs-poll/2 text values depend on the Files deployment's text/1 Type.** The declaration may differ between
+  deployments. Pass the exact Type when encoding or parsing text ballots. `POLL_TEXT_TYPE` is a vector fixture,
+  never a default. The SDK uses the Files deployment profile, not the count chain, when opening a decision.
 - **A code hash pins a proxy, not what is behind it.** Humanode's Biomapper contracts are proxies. "Verified humans"
   says the gate and its log are the listed code at the listed addresses. It cannot see Humanode upgrade the
   implementation behind the log.
@@ -282,6 +287,26 @@ depend on anything in this repository yet.
 - **One vote per address, one address per person.** The gate checks the voting account in the poll's generation.
   Biomapper lets one person map one address per generation, so a poll in an old generation counts the people who
   were biomapped then, and a person who maps a new address in a later generation cannot vote twice in it.
+
+## A setting decided by a poll (`effectiveProperty`, `planDecidedBy`)
+
+- **The SDK checks the complete file.** The committed words alone cannot establish that the readable JSON is
+  canonical or even agrees with the commitment. A different revision carrying inconsistent JSON is not an SDK
+  ballot, even if its 99-byte prefix would pass a contract's check of the committed words. A two-chain decision
+  is client-only. These checks make no deployment or cross-repo release claim.
+- **A tags-counted poll answers unknown.** A pointer to a poll with `count.kind: "tags"` reads `unknown` at the count
+  stage (UNSUPPORTED_PROFILE, "not built"), as pollResult does: never the plain value.
+- **Reader policy.** The SDK reader applies only VERIFIED_HUMANS by default. Explicit `allowTest: true` also
+  accepts a TEST gate, labelled as such. CUSTOM, UNKNOWN and failed counts never decide. A custom PollReader is
+  trusted application code. The SDK can reject inconsistent results, not authenticate its external reads.
+- **Value references are not previews.** The SDK checks every candidate at the selector block: file creation,
+  records and revision Types, the committed text/1 record, or a well-formed address. It does not fetch each
+  candidate's content. A consumer must still verify the selected content before using it. A file choice names a
+  file, not an immutable version of it.
+- **theme is the only inheritable key**, and only along a path given by its words (a topic by id, a home, a file or a
+  folder is read alone). A poll found above the subject decides only when its scope is "here-and-below".
+- **A role-id key's pointer is read as given.** decidedByKey takes K in any lane and spells D from K's role id, so a
+  pointer written under any spelling of K is found.
 
 ## Placeholders
 

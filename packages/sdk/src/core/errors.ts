@@ -296,6 +296,12 @@ export type ReasonCode =
    * everyone is the reader's own choice, last in their Lens. The page reads on under the explicit Lens.
    */
   | "VIEW_NAMES_EVERYONE"
+  /**
+   * Retry "never", on a poll-decided read (effectiveProperty, loadView, nameToShow; stage "poll"): an author's pointer
+   * D(K) names something that does not decide this key here: not a poll's revision, a poll with no effect
+   * (efs-poll/1), or one whose stated realm, subject, key or rule is not this read's. Never read as absence.
+   */
+  | "POLL_DOES_NOT_DECIDE_THIS"
   | (string & Record<never, never>);
 
 export function reason(code: ReasonCode, retry: Reason["retry"], detail?: string): Reason {

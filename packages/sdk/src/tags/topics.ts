@@ -128,7 +128,7 @@ export function homeId(address: Address): Hex {
   return lower(pad(address, { size: 32 }));
 }
 /** A text/1 record (a label's display string). MISUSE for a refused text. */
-export function textRecordId(t: TopicTypes, text: string | Uint8Array): Hex {
+export function textRecordId(t: Pick<TopicTypes, "text">, text: string | Uint8Array): Hex {
   const c = checkText(text);
   if (!c.ok) throw misuse(`not a text the chain admits (code ${c.code}: ${c.rule})`);
   return lower(recordId(t.text, c.bytes));

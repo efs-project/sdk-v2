@@ -50,6 +50,7 @@ import {
   LENS_LIST_KEY,
   MAINTAINER_KEY,
   type PropertyKeyInput,
+  propertyKeyReady,
   type ResolvedPropertyKey,
   resolvePropertyKey,
   VIEW_KEY,
@@ -107,7 +108,7 @@ export function subjectOf(s: PropertySubject): TagPlace | ThingSubject {
   const k = (s as { kind?: unknown } | null)?.kind;
   if (k === "home") return s as TagPlace;
   if (k === "address") return { kind: "home", address: (s as { address: Address }).address };
-  if (k === "file" || k === "revision" || k === "folder" || k === "topic") {
+  if (k === "file" || k === "revision" || k === "record" || k === "folder" || k === "topic") {
     const t = thingOf(s as TagTarget, "the subject");
     return {
       kind: "thing",
@@ -117,7 +118,7 @@ export function subjectOf(s: PropertySubject): TagPlace | ThingSubject {
     };
   }
   throw misuse(
-    "a property's subject is a list of words, a home, or a file, revision, folder, topic or address",
+    "a property's subject is a list of words, a home, or a file, revision, record, folder, topic or address",
   );
 }
 /** @internal The subject's id as a read takes it (words folded by `fold`, as labelOf reads a place). */
@@ -143,13 +144,14 @@ const lensOf = (efs: Efs, lens: LensInput | undefined, what: string): PrincipalI
 
 /** @internal One value a Lens author states: who, the stated word, and the value it reads as. */
 export type Stated = { author: PrincipalId; target: Hex; value: PropertyValueRead };
-type Candidate = { author: PrincipalId; target: Hex; kind: number };
+/** @internal A stated word to read back: its author, the word and its target kind. */
+export type Candidate = { author: PrincipalId; target: Hex; kind: number };
 /** @internal An address word (a left-padded address), or null. */
 const addressWord = (w: Hex): Address | null =>
   /^0x0{24}[0-9a-f]{40}$/.test(w) && !/^0x0{64}$/.test(w) ? (`0x${w.slice(26)}` as Address) : null;
 
 /** @internal One Lens author's head at a cell, as headsAt reads it: a yes (its target), a "no value here", or nothing. */
-type AuthorHead =
+export type AuthorHead =
   | { state: "BOUND"; author: PrincipalId; target: Hex; kind: number }
   | { state: "MASKED"; author: PrincipalId }
   | { state: "NONE" };
@@ -158,7 +160,7 @@ type AuthorHead =
  * @internal Every Lens author's head at each cell, on one endpoint at the basis: one headsAt per (subject, key), its
  * status and selection checked against the Lens law, every BOUND head checked to name a target the chain admits.
  */
-async function headsOf(
+export async function headsOf(
   ctx: Ctx,
   s: Session,
   basis: Basis,
@@ -231,7 +233,7 @@ async function headsOf(
  * @internal What each stated word reads as: a record read back (Type and body checked against its id), a file, an
  * address. A record that is a text/1 record of an admitted text reads as its text.
  */
-async function readValues(
+export async function readValues(
   ctx: Ctx,
   s: Session,
   basis: Basis,
@@ -433,7 +435,7 @@ export async function propertyOf(
   o: PropertyOpts = {},
 ): Promise<PropertyResult> {
   {
-    const ready = foldReady(undefined, key);
+    const ready = propertyKeyReady(key);
     if (ready) await ready;
   }
   {
@@ -586,7 +588,7 @@ export async function propertiesAt(
     if (ready) await ready;
   }
   {
-    const ready = foldReady(undefined, o.keys);
+    const ready = propertyKeyReady(o.keys);
     if (ready) await ready;
   }
   const id = subjectIdOf(efs, subject, o.fold);
@@ -777,7 +779,7 @@ export async function propertyAuthors(
   o: Pick<PropertyOpts, "fold"> = {},
 ): Promise<PropertyAuthorsResult> {
   {
-    const ready = foldReady(undefined, key);
+    const ready = propertyKeyReady(key);
     if (ready) await ready;
   }
   {

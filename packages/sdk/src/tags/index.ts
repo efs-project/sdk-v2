@@ -5,7 +5,9 @@
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
  * give (labelOf, displayName, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
- * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
+ * place, a home, a file, a folder or a record; a label is the property label:<lang>). A setting decided by a poll:
+ * decidedByKey (the pointer key D(K)), effectiveProperty (what K is for this reader, pointers and masks included),
+ * nameToShow and planReleaseDecidedBy; an integration's createPollReader opens and counts the poll. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and
@@ -43,6 +45,20 @@ export {
   VIEW_KEY,
 } from "./config.js";
 export type {
+  DecisionEffect,
+  DecisionSubject,
+  DecisionValue,
+  EffectiveOpts,
+  EffectivePlace,
+  EffectiveResult,
+  NameToShowOpts,
+  NameToShowResult,
+  PollDecision,
+  PollReader,
+  PollReading,
+} from "./decided.js";
+export { effectiveProperty, MOST_VOTES_RULE, mostVotes, nameToShow } from "./decided.js";
+export type {
   FileName,
   FileNameInput,
   FileNameRow,
@@ -51,6 +67,7 @@ export type {
 } from "./filenames.js";
 export { fileNames } from "./filenames.js";
 export type {
+  DecidedByKey,
   NamedKeyForm,
   NamedKeyRefusal,
   PropertyKeyBytes,
@@ -58,7 +75,14 @@ export type {
   PropertyRoleId,
   ResolvedPropertyKey,
 } from "./keyform.js";
-export { namedKeyForm, resolvePropertyKey } from "./keyform.js";
+export {
+  decidedByKey,
+  FRONTPAGE_KEY,
+  namedKeyForm,
+  resolvePropertyKey,
+  THEME_KEY,
+  THUMBNAIL_KEY,
+} from "./keyform.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
 export type {
@@ -168,6 +192,7 @@ export {
 } from "./read.js";
 export type {
   BroaderInput,
+  DecidedByInput,
   LabelInput,
   PropertyInput,
   PropertyPlanResult,
@@ -177,6 +202,7 @@ export type {
   SettingInput,
   SettingPlanResult,
   SettingReview,
+  TextNotPublished,
   TopicStatementPlanResult,
   TopicStatementReview,
 } from "./statements.js";
@@ -185,6 +211,7 @@ export {
   planBroader,
   planLabel,
   planProperty,
+  planReleaseDecidedBy,
   planSame,
   planSetting,
 } from "./statements.js";

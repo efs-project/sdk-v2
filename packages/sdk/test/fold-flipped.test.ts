@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PrincipalId } from "../src/core/hex.ts";
+import type { PrincipalId, RecordId } from "../src/core/hex.ts";
 
 /** Set to make the next loads fail as a chunk that didn't arrive (a TypeError, as a dynamic import gives). */
 const failing = vi.hoisted(() => ({ loads: 0 }));
@@ -422,12 +422,77 @@ describe("switched on: every async read and planner loads the data itself", SLOW
   });
 });
 
+describe("poll decisions: fold before deriving either position", SLOW, () => {
+  const writer = { principal: ME };
+  const poll = { kind: "revision" as const, recordId: THING as RecordId };
+  const variants = [
+    { subject: ["notes"], key: "Clé" },
+    { subject: ["notes"], key: "école" },
+    { subject: ["École"], key: "label:fr" },
+  ];
+  for (const input of variants) {
+    it.each(["adopt", "release", "read"])(
+      `%s: cold Unicode ${input.key} loads and a failed load is retriable`,
+      async (mode) => {
+        const { fold, efs } = await fresh();
+        const { planDecidedBy } = await import("../src/integrations/biomapper/decide.ts");
+        const { planReleaseDecidedBy } = await import("../src/tags/statements.ts");
+        const { effectiveProperty } = await import("../src/tags/decided.ts");
+        const call = () =>
+          mode === "read"
+            ? effectiveProperty(efs, input.subject, input.key, { lens: { principals: [ME] } })
+            : mode === "adopt"
+              ? planDecidedBy(efs, writer, { ...input, poll })
+              : planReleaseDecidedBy(efs, writer, input);
+        failing.loads = 1;
+        const result = await call();
+        expect(result).toMatchObject({
+          ...(mode === "read"
+            ? { status: "unknown", stage: "pointer", evidence: { requests: 0 } }
+            : { status: "UNKNOWN" }),
+          reason: { code: "FOLD_UNAVAILABLE", retry: "transient" },
+        });
+        expect(result).not.toHaveProperty("keyId");
+        expect(fold.wordFoldLoaded()).toBe(false);
+        const retried = await call();
+        expect(retried).not.toMatchObject({ reason: { code: "FOLD_UNAVAILABLE" } });
+        expect(fold.wordFoldLoaded()).toBe(true);
+      },
+    );
+  }
+
+  it("an admitted topic word and exact key lanes still work without loading", async () => {
+    const { fold, efs } = await fresh();
+    const { propertyAuthors } = await import("../src/tags/properties.ts");
+    const { effectiveProperty } = await import("../src/tags/decided.ts");
+    const { namedKeyForm } = await import("../src/tags/keyform.ts");
+    expect(namedKeyForm("école")).toMatchObject({ ok: false, code: "FOLD_NOT_LOADED" });
+    const subject = ["école"];
+    expect(
+      await effectiveProperty(efs, subject, "label:fr", { lens: { principals: ["everyone"] } }),
+    ).toMatchObject({ status: "unset" });
+    for (const key of [{ bytes: new TextEncoder().encode("école") }, { roleId: THING }]) {
+      expect(await propertyAuthors(efs, subject, key)).toMatchObject({ status: "UNSUPPORTED" });
+    }
+    expect(fold.wordFoldLoaded()).toBe(false);
+  });
+});
+
 describe("switched on: a load that fails", SLOW, () => {
   // Reads and planners whose result can say "nothing decided" return UNKNOWN, reason FOLD_UNAVAILABLE (transient).
   const W = ["École"];
   const lens = { principals: [ME] };
   const writer = { principal: ME };
   const unknown: [string, (efs: never) => Promise<unknown>][] = [
+    [
+      "planProperty (lowercase named key)",
+      async (efs) =>
+        (await import("../src/tags/statements.ts")).planProperty(efs, writer, {
+          subject: ["notes"],
+          key: "école",
+          value: { kind: "text", text: "x" },
+        }),
+    ],
     ["tagAt", async (efs) => (await import("../src/tags/at.ts")).tagAt(efs, W, THING, { lens })],
     ["topicChildren", async (efs) => (await import("../src/tags/read.ts")).topicChildren(efs, W)],
     ["wordPage", async (efs) => (await import("../src/tags/read.ts")).wordPage(efs, "École")],
@@ -514,6 +579,24 @@ describe("switched on: a load that fails", SLOW, () => {
 
   // A read whose result names the place's id can't answer without the fold: it throws the SDK's own fault.
   const thrown: [string, (efs: never) => Promise<unknown>][] = [
+    [
+      "propertyOf (lowercase named key)",
+      async (efs) =>
+        (await import("../src/tags/properties.ts")).propertyOf(efs, ["notes"], "école", { lens }),
+    ],
+    [
+      "propertiesAt (lowercase named key)",
+      async (efs) =>
+        (await import("../src/tags/properties.ts")).propertiesAt(efs, ["notes"], {
+          lens,
+          keys: [{ roleId: THING }, "ascii", "école"],
+        }),
+    ],
+    [
+      "propertyAuthors (lowercase named key)",
+      async (efs) =>
+        (await import("../src/tags/properties.ts")).propertyAuthors(efs, ["notes"], "école"),
+    ],
     [
       "topicItems",
       async (efs) => (await import("../src/tags/read.ts")).topicItems(efs, W, { lens }),

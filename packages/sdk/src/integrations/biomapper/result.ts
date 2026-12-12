@@ -14,11 +14,12 @@ import type { Efs } from "../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, isAddress, lower } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
+import { mostVotes } from "../../tags/decided.js";
 import { eligibilityAbi, gatedPollAbi } from "./abi.js";
 import { biomappingCall, uintOf } from "./check.js";
 import { basisAt, type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
-import { generationOfScope, type PollChoice } from "./poll.js";
+import { generationOfScope } from "./poll.js";
 
 /** @internal A poll's key fields as the counter takes them. */
 export const pollTuple = (
@@ -88,18 +89,9 @@ export type PollResult =
       evidence: Evidence;
     };
 
-/** @internal The winner by the rule above. */
-export function winnerOf(counts: readonly bigint[]): {
-  index: number;
-  decidedBy: "votes" | "tie" | "no-votes";
-} {
-  let best = 0;
-  for (let i = 1; i < counts.length; i++)
-    if ((counts[i] as bigint) > (counts[best] as bigint)) best = i;
-  const top = counts[best] ?? 0n;
-  if (top === 0n) return { index: 0, decidedBy: "no-votes" };
-  return { index: best, decidedBy: counts.filter((c) => c === top).length > 1 ? "tie" : "votes" };
-}
+/** @internal The winner by the rule above: the core's most-votes/1 (tags/decided.ts), so a poll's page and a
+ * poll-decided setting can never pick differently. */
+export const winnerOf: typeof mostVotes = mostVotes;
 
 const bad = (what: string): Step<never> => ({
   ok: false,
@@ -260,7 +252,8 @@ export async function pollResult(
   const v = r.value;
   const mine = v.mine;
   const w = winnerOf(v.counts);
-  const wc = poll.poll.choices[w.index] as PollChoice;
+  // A /1 choice's target is its effect; a /2 choice has none here (its value is applied through a setting).
+  const wc = poll.poll.choices[w.index] as { label: string; target?: Hex };
   return {
     kind,
     status: "PRESENT",
