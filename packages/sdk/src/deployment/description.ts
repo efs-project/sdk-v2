@@ -100,6 +100,7 @@ export function descriptionExpectations(
   doc: Record<string, unknown>,
   d: DeploymentInfo,
   problems: string[],
+  read: (parent: Record<string, unknown>, key: string) => unknown,
 ): Expectation[] {
   const out: (Expectation & { field: Field })[] = [];
   const add = (field: Field, path: string) => {
@@ -110,7 +111,7 @@ export function descriptionExpectations(
         problems.push(`${path} has a malformed parent`);
         return;
       }
-      v = (v as Record<string, unknown>)[key];
+      v = read(v as Record<string, unknown>, key);
     }
     if (v === undefined || (path === "activation.blockNumber" && v === null)) return;
     if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0)

@@ -404,15 +404,6 @@ export interface Efs {
   };
 }
 
-/** The deployment document's genesis.blockNumber (the block the ledger was deployed in), when it names one. */
-function genesisBlockOf(doc: unknown): bigint | undefined {
-  const g = (doc as { genesis?: { blockNumber?: unknown } } | null)?.genesis;
-  const n = g && typeof g === "object" ? g.blockNumber : undefined;
-  if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) return BigInt(n);
-  if (typeof n === "string" && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(n)) return BigInt(n);
-  return undefined;
-}
-
 const toPrincipal = (x: PrincipalId | Address): PrincipalId => {
   if (isAddress(x)) return keyPrincipal(x);
   if (isWord(x)) return lower(x);
@@ -580,7 +571,7 @@ export function createEfs(config: EfsConfig): Efs {
   // Records in a store the app supplies are keyed by the chain they were read on (the hash of the block at the
   // deployment's genesis.blockNumber); a document that names no genesis block keeps them in this client's memory only.
   const supplied = config.cache?.bytes;
-  const genesisBlock = supplied ? genesisBlockOf(config.deployment) : undefined;
+  const genesisBlock = deployment.genesisBlock;
   const bytes = supplied ?? memoryByteStore();
   const cache = {
     bytes,

@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { memoryByteStore } from "../src/cache/stores.ts";
 import { createEfs } from "../src/client.ts";
 import { type RpcTranscript, replayFetch } from "../src/testing/index.ts";
 
@@ -99,20 +100,56 @@ const observations = [
   "publications",
 ];
 
-function changed(field: string) {
+function changed(field: string, replace?: (word: string) => string) {
   const t = structuredClone(transcript);
   const response = t.calls
     .flatMap((c) => [c.response].flat() as { result: unknown }[])
     .find(({ result }) => typeof result === "string" && result.length === 2 + 64 * fields.length);
   if (!response || typeof response.result !== "string") throw new Error("missing describe reply");
-  const end = 2 + fields.indexOf(field) * 64 + (field === "chainNamespace" ? 16 : 64);
+  const start = 2 + fields.indexOf(field) * 64;
+  const end = start + (field === "chainNamespace" ? 16 : 64);
   const bytes = response.result;
-  response.result =
-    bytes.slice(0, end - 1) + (bytes[end - 1] === "0" ? "1" : "0") + bytes.slice(end);
+  response.result = replace
+    ? bytes.slice(0, start) + replace(bytes.slice(start, start + 64)) + bytes.slice(start + 64)
+    : bytes.slice(0, end - 1) + (bytes[end - 1] === "0" ? "1" : "0") + bytes.slice(end);
   return replayFetch(t);
 }
 
 describe("describe() at the pin", () => {
+  const legacy = structuredClone(doc);
+  delete legacy.activation.capabilities;
+  delete legacy.activation.set.capabilities;
+
+  it.each([
+    ["genesisChainId", () => "10000000000000000".padStart(64, "0")], // 2^64
+    ["capabilities", () => "10000".padStart(64, "0")], // 2^16, not a valid guard decision
+    ["ledgerImpl", (word: string) => `1${word.slice(1)}`], // nonzero address padding
+  ] as const)(
+    "a noncanonical %s alone is a transient RPC fault, even for a legacy document",
+    async (field, replace) => {
+      const efs = createEfs({ rpcs, deployment: legacy, fetch: changed(field, replace) });
+      await expect(efs.at()).resolves.toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR", retry: "transient" },
+      });
+    },
+  );
+
+  it("an out-of-range genesis chain id does not prevent trying the next endpoint", async () => {
+    const bad = changed("genesisChainId", () => "10000000000000000".padStart(64, "0"));
+    const good = replayFetch(transcript);
+    const efs = createEfs({
+      deployment: legacy,
+      rpcs: ["https://bad.test", "https://good.test"],
+      fetch: (url, init) => (url.includes("bad.test") ? bad : good)(url, init),
+    });
+    await expect(efs.at()).resolves.toMatchObject({
+      status: "VERIFIED",
+      basis: { endpoint: "https://good.test" },
+      live: { capabilities: 1 },
+    });
+  });
+
   it.each(fields)("classifies %s against the live activation, never the seed", async (field) => {
     const pin = await createEfs({ rpcs, deployment: doc, fetch: changed(field) }).at();
     expect(pin.status).toBe(observations.includes(field) ? "VERIFIED" : "MISMATCH");
@@ -149,6 +186,50 @@ describe("describe() at the pin", () => {
     delete d.activation.capabilities;
     d.activation.set.capabilities = 0;
     expect((await client(d).at()).status).toBe("MISMATCH");
+  });
+
+  it.each([
+    ["activation", "capabilities", 0],
+    ["", "activation", { ...doc.activation, set: { ...doc.activation.set, capabilities: 0 } }],
+    ["activation", "set", { ...doc.activation.set, capabilities: 0 }],
+    ["activation.set", "limits", { ...doc.activation.set.limits, kernelTail: 0 }],
+    ["activation.set", "components", { ...doc.activation.set.components, ingress: doc.ledger }],
+    [
+      "contracts",
+      "LedgerIngress",
+      { ...doc.contracts.LedgerIngress, runtimeCodehash: doc.realmId },
+    ],
+  ] as const)(
+    "a changing %s.%s cannot hide a conflicting expectation",
+    async (parent, key, wrong) => {
+      const d = structuredClone(doc);
+      const object = parent ? parent.split(".").reduce((value, name) => value[name], d) : d;
+      const right = object[key];
+      let first = true;
+      Object.defineProperty(object, key, {
+        get() {
+          if (!first) return right;
+          first = false;
+          return wrong;
+        },
+      });
+      expect((await client(d).at()).status).toBe("MISMATCH");
+    },
+  );
+
+  it("can initialize a persistent cache from a deployment supplied only once", async () => {
+    let first = true;
+    const efs = createEfs({
+      rpcs,
+      fetch: replayFetch(transcript),
+      cache: { bytes: memoryByteStore() },
+      get deployment() {
+        if (!first) throw new Error("no second deployment");
+        first = false;
+        return doc;
+      },
+    });
+    expect((await efs.at()).status).toBe("VERIFIED");
   });
 
   it("checks the exact limit retained by the planner even if the caller returns another value on a second read", async () => {

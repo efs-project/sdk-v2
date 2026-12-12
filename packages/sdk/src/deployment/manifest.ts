@@ -321,7 +321,19 @@ export function parseDeploymentManifest(
       problems.push(`limits.maxReadIds is ${v}; this SDK needs at least ${MIN_READ_IDS}`);
     return n;
   };
-  const readers = obj(d["readers"]) ?? {};
+  // The planner's fields and describe()'s other expectations share parents. Read each parent
+  // once, even through a getter. Discard this map (and all document references) after parsing.
+  const seen = new WeakMap<Obj, Map<string, unknown>>();
+  const read = (parent: Obj, key: string): unknown => {
+    let fields = seen.get(parent);
+    if (!fields) {
+      fields = new Map();
+      seen.set(parent, fields);
+    }
+    if (!fields.has(key)) fields.set(key, parent[key]);
+    return fields.get(key);
+  };
+  const readers = obj(read(d, "readers")) ?? {};
   // A field only newer documents carry: absent is null; present but malformed is a problem, never a silent null.
   const optAddr = (v: unknown): Address | null => {
     const a = obj(v)?.["address"] ?? v;
@@ -336,14 +348,16 @@ export function parseDeploymentManifest(
     v === undefined ? null : word(path, v);
   const lens = obj(readers["lensReader"]) ?? {};
   const files = obj(readers["filesPageReader"]) ?? {};
-  const contracts = obj(d["contracts"]) ?? {};
-  const unit = (name: string): Obj => obj(contracts[name]) ?? {};
-  const proxy = obj(obj(d["proxies"])?.["ledger"]) ?? {};
+  const contracts = obj(read(d, "contracts")) ?? {};
+  const unit = (name: string): Obj => obj(read(contracts, name)) ?? {};
+  const proxies = obj(read(d, "proxies")) ?? {};
+  const proxy = obj(read(proxies, "ledger")) ?? {};
   const root = obj(d["root"]) ?? {};
-  const indexDoc = obj(d["index"]) ?? {};
+  const indexDoc = obj(read(d, "index")) ?? {};
   const indexStores = obj(indexDoc["stores"]) ?? {};
-  const limits = obj(d["limits"]) ?? {};
-  const activation = obj(d["activation"]) ?? {};
+  const limits = obj(read(d, "limits")) ?? {};
+  const activation = obj(read(d, "activation")) ?? {};
+  const capabilities = activation["capabilities"];
   const typeIds = obj(d["typeIds"]) ?? {};
   const typeIdOut: Record<string, Hex> = {};
   for (const [k, v] of Object.entries(typeIds)) typeIdOut[k] = word(`typeIds.${k}`, v);
@@ -409,13 +423,14 @@ export function parseDeploymentManifest(
       };
     }
   }
-  const g = obj(d["genesis"])?.["blockNumber"];
+  const genesis = obj(d["genesis"]);
+  const g = genesis?.["blockNumber"];
   let genesisBlock: bigint | undefined;
   if (typeof g === "number" && Number.isSafeInteger(g) && g >= 0) genesisBlock = BigInt(g);
   else if (typeof g === "string" && /^(0x[0-9a-fA-F]+|[0-9]+)$/.test(g)) genesisBlock = BigInt(g);
   else if (g !== undefined && g !== null)
     problems.push("genesis.blockNumber must be a non-negative integer");
-  const gh = obj(d["genesis"])?.["blockHash"];
+  const gh = genesis?.["blockHash"];
   if (gh !== undefined && gh !== null && !isWord(gh))
     problems.push("genesis.blockHash must be a 32-byte hex block hash");
   const genesisBlockHash = isWord(gh) ? lower(gh as Hex) : undefined;
@@ -525,10 +540,7 @@ export function parseDeploymentManifest(
     executionSet: word("activation.executionSet", activation["executionSet"]),
     revision: num("activation.revision", activation["revision"]),
     // An expectation the pin checks; a document from before capabilities were recorded has none (null)
-    capabilities:
-      activation["capabilities"] === undefined
-        ? null
-        : num("activation.capabilities", activation["capabilities"]),
+    capabilities: capabilities === undefined ? null : num("activation.capabilities", capabilities),
   };
   // Every contract the SDK reads through is pinned by its code hash: an address the document names without one is
   // refused, never read through unchecked.
@@ -556,6 +568,6 @@ export function parseDeploymentManifest(
   ) {
     problems.push("proxies.ledger.address differs from ledger");
   }
-  const expectations = descriptionExpectations(d, deployment, problems);
+  const expectations = descriptionExpectations(d, deployment, problems, read);
   return problems.length ? { ok: false, problems } : { ok: true, deployment, expectations };
 }

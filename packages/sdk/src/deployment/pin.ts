@@ -2,7 +2,7 @@
 // The cold pin (contracts tools/RELEASE.md "Cold pin"): one block, describe() at that block, the ledger proxy's
 // ERC-1967 implementation slot and five code hashes, compared with the deployment document. Until this passes,
 // nothing describe() says about code is trusted.
-import { decodeFunctionResult, encodeFunctionData } from "viem";
+import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult } from "viem";
 import { getBlock, sendAt } from "../chain/basis.js";
 import type { FloorBlock } from "../chain/floor.js";
 import {
@@ -292,6 +292,14 @@ export async function pinDeployment(
         functionName: "describe",
         data: desc as Hex,
       });
+      // Decoding alone can accept high bits outside a uint's width or discard address padding.
+      // Reject these as endpoint faults before deriving realmOrigin or trusting a guard capability.
+      const canonical = encodeFunctionResult({
+        abi: ledgerReadsAbi,
+        functionName: "describe",
+        result: described,
+      });
+      if (canonical !== desc?.toLowerCase()) throw new Error("noncanonical describe() result");
     } catch {
       // No code at the document's reader here (a wrong network, or a document for a deployment not made yet): that is
       // a mismatch at this block, never an unreachable network (client dev, 2026-12-05). The basis names the block;
