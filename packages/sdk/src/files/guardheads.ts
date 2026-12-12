@@ -20,6 +20,7 @@ import {
   type GuardMode,
   type GuardTerm,
   guardingOn,
+  hasNativeGuard,
   headSnapshotHash,
   type PartGuardHead,
 } from "../actions/guard.js";
@@ -28,7 +29,6 @@ import type { PlannedAction } from "../actions/split.js";
 import type { CallRequest } from "../chain/basis.js";
 import { limitsRefused, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
-import type { Efs } from "../client.js";
 import { EfsFault, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
@@ -207,11 +207,16 @@ export const guardHead = (
 export const partGuardOf = (actions: readonly PlannedAction[]): PartGuardHead[] =>
   actions.flatMap((a, action) => (a.guard ?? []).map((h) => ({ ...h, action })));
 
-/** Whether this writer's plans are guarded (WriterConfig.guard on this deployment), or why it can't plan. */
+/**
+ * Whether this writer's plans are guarded (WriterConfig.guard), or why it can't plan: from the Realm's capabilities as
+ * the chain's describe() gave them at the plan's own pin (`live`, PinResult), never from the deployment document
+ * (PM 2026-12-12). So a planner decides it after its pin, and a save never reaches the decision before one.
+ */
 export const guardingOf = (
-  efs: Efs,
   writer: { readonly guard?: GuardMode },
-): ReturnType<typeof guardingOn> => guardingOn(writer.guard ?? "auto", efs.deployment.nativeGuard);
+  live: { readonly capabilities: number },
+): ReturnType<typeof guardingOn> =>
+  guardingOn(writer.guard ?? "auto", hasNativeGuard(live.capabilities));
 
 /** One head a plan read for its guard, with its expected snapshot (readSeen's map, by position). */
 export type GuardedHeadOf<H extends HeadRead = HeadRead> = Snapshot & { head: H };

@@ -10,7 +10,14 @@ import { type CallOpts, EfsFault, reason } from "../core/errors.js";
 import { type Address, type Hex, isAddress, lower, quantityOf } from "../core/hex.js";
 import { ingressAbi, ledgerAbi } from "../generated/abis.js";
 import { keyPrincipal, nativeIntentDigest } from "../protocol/keys.js";
-import { EMPTY_GUARD, encodeGuard, guardGrid, guardOver, type PartGuardHead } from "./guard.js";
+import {
+  EMPTY_GUARD,
+  encodeGuard,
+  guardGrid,
+  guardOver,
+  hasNativeGuard,
+  type PartGuardHead,
+} from "./guard.js";
 import { scheduleCheck } from "./schedule.js";
 import type { ActionData, EffectView, Plan, PlanResult } from "./types.js";
 
@@ -166,8 +173,8 @@ export async function planPublication(
     };
   }
   // The guard: one grid within the read-set limits, each head on one of this publication's actions, on a Realm that
-  // has the guard (b0 in its live execution set; the plan binds that set, so a document that lied about it is refused
-  // E_EXECUTION_SET before the guard is read).
+  // has the guard (b0 in its live capabilities, as the chain gives them at the pin below: checked there, never taken
+  // from the document).
   const heads = input.guard ?? [];
   let guard: Hex = EMPTY_GUARD;
   if (heads.length) {
@@ -180,11 +187,6 @@ export async function planPublication(
         status: "REFUSED",
         reason: reason(code, "never", detail),
       }) as const;
-    if (!d.nativeGuard)
-      return refused(
-        "NOT_VERIFIED_DEPLOYMENT",
-        "this Realm's live execution set has no read-set guard (capability b0): a guarded publication can't be sent",
-      );
     if (
       heads.some(
         (h) => !Number.isInteger(h.action) || h.action < 0 || h.action >= input.actions.length,
@@ -221,6 +223,16 @@ export async function planPublication(
       kind: "efs.planResult",
       status: "UNKNOWN",
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    };
+  if (heads.length && !hasNativeGuard(pin.live.capabilities))
+    return {
+      kind: "efs.planResult",
+      status: "REFUSED",
+      reason: reason(
+        "NOT_VERIFIED_DEPLOYMENT",
+        "never",
+        "this Realm's live execution set has no read-set guard (capability b0): a guarded publication can't be sent",
+      ),
     };
   const basis = pin.basis;
   // The signed expectation is the deployment document's execution set, and only while the chain's is the same one:

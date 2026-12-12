@@ -1669,9 +1669,10 @@ on a difference (E_READSET_STALE). The CAS on an action binds only a head's revi
 target too, so an endpoint's false head report reverts instead of turning a reviewed save into another one.
 
 - **When:** `WriterConfig.guard`, default **"auto"**: guard whenever the deployment's live execution set has the
-  guard (`DeploymentInfo.nativeGuard`, capability b0 of `activation.capabilities`; the execution set commits to its
-  capabilities and a write is planned only while the chain's is the document's, so the claim is bound to the
-  chain). **"always"** guards too, and on a Realm without it the planners answer UNKNOWN with reason
+  guard: capability b0 of the Realm's capabilities as the chain's describe() gives them at the plan's own pin
+  (`PinResult.live.capabilities`), decided after that pin, never from the document. The document's
+  `activation.capabilities` (`DeploymentInfo.capabilities`, null when it records none) is an expectation the pin
+  checks: a difference is a MISMATCH (`capabilities`), so the planners answer UNKNOWN NOT_VERIFIED_DEPLOYMENT. **"always"** guards too, and on a Realm without it the planners answer UNKNOWN with reason
   NOT_VERIFIED_DEPLOYMENT (`retry: "never"`). **"never"** sends no guard, for an app that trusts its own node. The
   planners read `writer.guard`; a plain `{ principal }` writer is "auto".
 - **What is guarded:** every head a part's BIND, UNBIND and RELEASE actions write (the folder, tag, statement and
@@ -3383,7 +3384,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `GasModel` | interface | The model the planner splits with: what the per-transaction cap counts, for one fee schedule. |
 | `GasPlan` | type |  |
 | `GuardHead` | interface | One guarded head: whose, where, and the snapshot hash the plan expects it to have before the publication. |
-| `GuardMode` | type | Whether a writer guards its publications (WriterConfig.guard): "never" does not; "auto" (the default) does whenever the deployment's live execution set has the guard (DeploymentInfo.nativeGuard, b0); "always" does, and a Realm without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent). |
+| `GuardMode` | type | Whether a writer guards its publications (WriterConfig.guard): "never" does not; "auto" (the default) does whenever the deployment's live execution set has the guard (capability b0, as the chain's describe() gives it at the plan's pin: PinResult `live.capabilities`; the document's `activation.capabilities` is only checked against it); "always" does, and a Realm without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent). |
 | `GuardTerm` | type | How a guarded head is priced, by what the planner read of it before the publication and whether the publication writes it (gas/model.json profiles.<schedule>.guard.note): - `written`: one of the publication's actions writes it (except the next case); - `writtenUnread`: an UNBIND or RELEASE of a head that is MASKED or RELEASED with a kept target (targetKind ≠ 0); - `twoWords`: not written, targetKind ≠ 0 (BOUND, or MASKED or RELEASED with a kept target); - `oneWord`: not written, targetKind 0 (UNSET, or a lone no). |
 | `GuardTerms` | interface | One schedule's guard terms (gas/model.json profiles.<schedule>.guard: constants, split.executionGas or kernel). |
 | `Journal` | interface |  |

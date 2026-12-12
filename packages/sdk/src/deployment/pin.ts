@@ -353,6 +353,10 @@ export async function pinDeployment(
       d.codehashes.ledgerImplementation,
       described.ledgerImplCodehash,
     );
+    // The Realm's capabilities (b0: the native read-set guard, which decides whether a writer guards) are the chain's;
+    // the document's are an expectation, checked when it states one (PM 2026-12-12).
+    if (d.capabilities !== null)
+      eq("capabilities", String(d.capabilities), String(Number(described.capabilities)));
     const basis: Basis = {
       chainId: d.chainId,
       blockNumber: block.value.number,

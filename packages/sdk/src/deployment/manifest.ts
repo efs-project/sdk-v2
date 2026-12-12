@@ -177,11 +177,12 @@ export interface DeploymentInfo {
   executionSet: Hex;
   revision: number;
   /**
-   * Whether that execution set has the native read-set guard (capability b0 of `activation.capabilities`). It is bound
-   * to the chain by the same check: the execution set commits to its capabilities, and a write is planned only while the
-   * chain's execution set is this one, so a document that claimed b0 falsely is refused before any guard is read.
+   * The capabilities the document expects of the Realm (`activation.capabilities`; b0 is the native read-set guard),
+   * or null for a document from before they were recorded. An expectation only, never the source (PM 2026-12-12): the
+   * pin compares it with the chain's describe().capabilities (a difference is a MISMATCH, NOT_VERIFIED_DEPLOYMENT),
+   * and whether a writer guards is decided from the chain's value at the plan's pin (PinResult `live.capabilities`).
    */
-  nativeGuard: boolean;
+  capabilities: number | null;
 }
 
 export type ManifestCheck =
@@ -507,11 +508,11 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
     kernelFloor: kernelFloorOf(indexDoc, limits, problems),
     executionSet: word("activation.executionSet", activation["executionSet"]),
     revision: num("activation.revision", activation["revision"]),
-    // b0 (NATIVE_GUARD); a document from before capabilities were recorded has none
-    nativeGuard:
+    // An expectation the pin checks; a document from before capabilities were recorded has none (null)
+    capabilities:
       activation["capabilities"] === undefined
-        ? false
-        : (num("activation.capabilities", activation["capabilities"]) & 1) === 1,
+        ? null
+        : num("activation.capabilities", activation["capabilities"]),
   };
   // Every contract the SDK reads through is pinned by its code hash: an address the document names without one is
   // refused, never read through unchecked.

@@ -277,9 +277,6 @@ export async function planEditFile(
   const gas = g.gas;
   const model = gas.model;
 
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.editPlan", status: "UNKNOWN", reason: guard.reason };
-
   // ---- one basis: the Lens's HEAD (the base check) and the editor's own HEAD binding (the CAS revision)
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
@@ -289,6 +286,9 @@ export async function planEditFile(
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
   const basis = pin.basis;
+  // Whether this writer guards: the Realm's capabilities as the chain gave them at this pin (never the document's).
+  const guard = guardingOf(writer, pin.live);
+  if (!guard.ok) return { kind: "efs.editPlan", status: "UNKNOWN", reason: guard.reason };
   const ctx: Ctx = { efs, requests: 0 };
   const position = lower(positionKey(PURPOSES.head, file, ZERO_WORD));
   const myBinding = bindingKey(me, position);

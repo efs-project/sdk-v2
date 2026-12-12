@@ -428,8 +428,6 @@ async function plan(
     throw misuse("the same target is listed twice");
   const positions = things.map((x) => lower(positionKey(PURPOSES.tag, placeId, x.thing)));
 
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: guard.reason };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -438,6 +436,9 @@ async function plan(
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
   const basis = pin.basis;
+  // Whether this writer guards: the Realm's capabilities as the chain gave them at this pin (never the document's).
+  const guard = guardingOf(writer, pin.live);
+  if (!guard.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: guard.reason };
   const ctx: Ctx = { efs, requests: 0 };
   type Seen = {
     present: Set<string>;
