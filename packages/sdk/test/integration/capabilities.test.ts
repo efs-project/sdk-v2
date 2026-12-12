@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionResult } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { describe, expect, inject, it } from "vitest";
+import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Address, Hex } from "../../src/core/hex.ts";
 import { planCreateFolder } from "../../src/files/entries.ts";
@@ -26,7 +27,8 @@ const raw = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   activation: { capabilities?: number };
 };
 const MNEMONIC = "test test test test test test test test test test test junk";
-const A = mnemonicToAccount(MNEMONIC, { addressIndex: 932 }).address.toLowerCase() as Address;
+const account = mnemonicToAccount(MNEMONIC, { addressIndex: 932 });
+const A = account.address.toLowerCase() as Address;
 const RUN = `cap${Date.now().toString(36)}`;
 const home = { kind: "home" as const, address: A };
 const writer = (guard: "auto" | "always") => ({ principal: keyPrincipal(A), guard });
@@ -112,6 +114,38 @@ describe("capabilities: the chain's at the pin; the document's only an expectati
     const r = await planCreateFolder(efs, writer("auto"), { folder: home, name: `${RUN}-none` });
     if (r.status !== "PLANNED") throw new Error(show(r));
     expect(r.parts[0]?.guard?.length, show(r.parts[0]?.guard)).toBeGreaterThan(0);
+  });
+
+  it("clearing the caller's guard while planActions waits cannot authorize encoded guard bytes without b0", async () => {
+    const fixtureEfs = createEfs({ rpcs: [fixture.rpcUrl], deployment: raw });
+    const folder = await planCreateFolder(fixtureEfs, writer("auto"), {
+      folder: home,
+      name: `${RUN}-pending`,
+    });
+    if (folder.status !== "PLANNED") throw new Error(show(folder));
+    const part = folder.parts[0];
+    if (!part?.guard?.length) throw new Error("expected a guarded folder plan");
+    const efs = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment: docWith(undefined),
+      fetch: describing((raw.activation.capabilities as number) & ~1),
+    });
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account },
+      journal: memoryJournal(),
+    });
+    const guard = [...part.guard];
+    const pending = w.planActions({
+      actions: part.actions,
+      bodies: part.bodies,
+      effects: [],
+      guard,
+    });
+    guard.length = 0;
+    await expect(pending).resolves.toMatchObject({
+      status: "REFUSED",
+      reason: { code: "NOT_VERIFIED_DEPLOYMENT", detail: expect.stringMatching(/capability b0/) },
+    });
   });
 
   it("a document that overstates b0 (the chain has none): MISMATCH at the pin; with no field, the chain decides", async () => {
