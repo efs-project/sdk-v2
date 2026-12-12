@@ -13,7 +13,7 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
 import { EfsFault } from "../../src/core/errors.ts";
-import type { Address, Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
+import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { type FileRef, openFile } from "../../src/files/bytes.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
