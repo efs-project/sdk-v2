@@ -120,8 +120,10 @@ depend on anything in this repository yet.
   so a new client with that store reads records the rewind removed. `resetReadFloor()` starts the cache over on the
   client that calls it; clearing the store covers every client.
 - **A VERIFIED pin does not authenticate the entire deployment document.** It checks the live index manifest hash,
-  not the preimage: a supplied family id, bitmap store or work model still needs independent verification. Root
-  and Type ids and the genesis block hash are also outside `LedgerReads.describe`. Use a trusted deployment document.
+  not the preimage. List reads require the release's family IDs, kinds and universes; scope reads also check
+  the live bitmap store. These checks do not verify arbitrary family recipes or the supplied work model against
+  the hash. Root and Type ids and the genesis block hash are also outside `LedgerReads.describe`. Use a trusted
+  deployment document.
 - **The read floor guards against lag, not lies.** Endpoints are trusted for chain state. A chain shorter than the
   floor (a reset or rewound dev chain) stays BEHIND until `resetReadFloor()` or a reload.
 - **A lookup's row carries no Type id.** lookupEntry's `selected` and resolvePath's `entry` leave `typeId` out (a

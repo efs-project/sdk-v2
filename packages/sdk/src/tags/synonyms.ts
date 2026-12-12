@@ -185,6 +185,40 @@ async function topicKinds(
   return { ok: true, value: kinds };
 }
 
+type TopicLists = { index: Hex; scopeFamily: Hex; bitmapStore: Hex; backlinkFamily: Hex };
+
+// Once per endpoint, before any hop: coverage from one index cannot vouch for another store.
+async function topicLists(ctx: Ctx, s: Session, basis: Basis): Promise<Step<TopicLists>> {
+  const d = ctx.efs.deployment;
+  const { address: index, scopeFamily, bitmapStore, backlinkFamily } = d.index;
+  if (!index || !scopeFamily || !bitmapStore || !backlinkFamily)
+    return {
+      ok: false,
+      retryElsewhere: false,
+      reason: reason("UNSUPPORTED_PROFILE", "never", "the deployment lacks supported topic lists"),
+    };
+  ctx.requests += 2;
+  const [ix, store] = await callsIn(s, basis, [
+    callOf(d.ledger, ledgerAbi, "index", []),
+    callOf(index, indexAbi, "bitmapStore", []),
+  ]);
+  const live = decoded<Hex>(ledgerAbi, "index", ix);
+  if (!live.ok) return live;
+  const bitmap = decoded<Hex>(indexAbi, "bitmapStore", store);
+  if (!bitmap.ok) return bitmap;
+  if (lower(live.value) !== index || lower(bitmap.value) !== bitmapStore)
+    return {
+      ok: false,
+      retryElsewhere: false,
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "the live index or bitmap store differs from the deployment",
+      ),
+    };
+  return { ok: true, value: { index, scopeFamily, bitmapStore, backlinkFamily } };
+}
+
 /**
  * @internal Every SAME (or BROADER) edge the Lens keeps at these topics, on one endpoint at the basis, from both
  * sides. `complete` is false when the index does not vouch for a list; `truncated` when one held more than `scan`.
@@ -193,19 +227,13 @@ async function topicEdges(
   ctx: Ctx,
   s: Session,
   basis: Basis,
+  { index, scopeFamily, bitmapStore, backlinkFamily }: TopicLists,
   principals: readonly PrincipalId[],
   topics: readonly Hex[],
   scan: number,
   statement: Hex = PURPOSES.same,
 ): Promise<Step<{ edges: Edge[]; complete: boolean; truncated: boolean }>> {
   const d = ctx.efs.deployment;
-  const { address: index, scopeFamily, bitmapStore, backlinkFamily } = d.index;
-  if (!index || !scopeFamily || !bitmapStore || !backlinkFamily)
-    return {
-      ok: false,
-      retryElsewhere: false,
-      reason: reason("UNSUPPORTED_PROFILE", "never", "the deployment names no index lists to read"),
-    };
   const at = basis.blockHash;
   const scopes = topics.flatMap((x) =>
     principals.map((p) => ({ x, scope: lower(scopeKey(p, statement, x)) })),
@@ -440,21 +468,8 @@ export async function topicSynonyms(
   const r = await onEndpoint(
     efs._internal.pool,
     async (s: Session) => {
-      // Only the generation the deployment names (its family ids are that generation's).
-      ctx.requests += 1;
-      const [ix] = await callsIn(s, basis, [callOf(d.ledger, ledgerAbi, "index", [])]);
-      const live = decoded<Hex>(ledgerAbi, "index", ix);
-      if (!live.ok) return live;
-      if (lower(live.value) !== d.index.address)
-        return {
-          ok: false as const,
-          retryElsewhere: false,
-          reason: reason(
-            "UNSUPPORTED_PROFILE",
-            "never",
-            "the live index is not the one the deployment names",
-          ),
-        };
+      const lists = await topicLists(ctx, s, basis);
+      if (!lists.ok) return lists;
       let limited = false;
       let complete = true;
       const kinds = new Map<Hex, "word" | "path">();
@@ -470,7 +485,7 @@ export async function topicSynonyms(
         const seen = new Map<Hex, Joined | null>([[start, null]]);
         let frontier: Hex[] = [start];
         for (let hop = 1; hop <= maxHops && frontier.length; hop++) {
-          const e = await topicEdges(ctx, s, basis, principals, frontier, scan);
+          const e = await topicEdges(ctx, s, basis, lists.value, principals, frontier, scan);
           if (!e.ok) return e;
           if (!e.value.complete) complete = false;
           if (e.value.truncated) limited = true;
@@ -695,21 +710,18 @@ export async function topicBroader(
   const r = await onEndpoint(
     efs._internal.pool,
     async (s: Session) => {
-      ctx.requests += 1;
-      const [ix] = await callsIn(s, basis, [callOf(d.ledger, ledgerAbi, "index", [])]);
-      const live = decoded<Hex>(ledgerAbi, "index", ix);
-      if (!live.ok) return live;
-      if (lower(live.value) !== d.index.address)
-        return {
-          ok: false as const,
-          retryElsewhere: false,
-          reason: reason(
-            "UNSUPPORTED_PROFILE",
-            "never",
-            "the live index is not the one the deployment names",
-          ),
-        };
-      const e = await topicEdges(ctx, s, basis, principals, [id], scan, PURPOSES.broader);
+      const lists = await topicLists(ctx, s, basis);
+      if (!lists.ok) return lists;
+      const e = await topicEdges(
+        ctx,
+        s,
+        basis,
+        lists.value,
+        principals,
+        [id],
+        scan,
+        PURPOSES.broader,
+      );
       if (!e.ok) return e;
       // Each other end's kind (word page or path record): the validator admits a first BROADER only between topics.
       const others = [...new Set(e.value.edges.map((x) => x.to))];

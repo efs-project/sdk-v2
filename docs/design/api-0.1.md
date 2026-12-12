@@ -253,6 +253,16 @@ a fresh read of the controller's owner. A VERIFIED pin is not proof of every doc
 `LedgerReads.describe` does not return the root or Type ids, or authenticate the supplied family and work-model data
 against the index manifest hash.
 
+For list reads the SDK accepts a family only when its kind and generated release ID each occur once,
+on the same row, with the expected universe. Supported mappings (kind / universe) are `backlink` (5 / 4),
+`scope` (10 / 3), `reference-position` (11 / 1), `unique-by-type` (13 / 1), `digest` (15 / 5) and
+`head-authors` (22 / 3). A missing, custom or conflicting mapping makes that family unavailable
+(`null`), without invalidating unrelated features. The SDK never fills in a missing row. In particular,
+`recordsOfType` and `recordsReferencing` then answer UNKNOWN, not ABSENT_PROVEN.
+
+The scope row's store must also match `index.stores.bitmap`. Reads of removed entries and topic links
+(SAME and BROADER) check the live index and its bitmap store at the read's basis before reading scopes.
+
 ### The read floor (0.1)
 
 A read is never served from a block older than one this client has already read (design: docs/design/read-floor.md,

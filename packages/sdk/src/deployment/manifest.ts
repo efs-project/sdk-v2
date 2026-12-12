@@ -11,6 +11,7 @@ import {
   type RecordId,
   ZERO_WORD,
 } from "../core/hex.js";
+import { FAMILIES } from "../generated/domains.js";
 import { descriptionExpectations } from "./description.js";
 
 export interface ProtocolLimits {
@@ -132,8 +133,8 @@ export interface DeploymentInfo {
   /** The Realm's shared root folder: its files-directory/1 record and the principal that created it. */
   root: { directoryRecordId: RecordId; principalId: PrincipalId };
   /**
-   * The index families the SDK reads, as the deployment recorded them (the live generation's address is read from
-   * the ledger at each basis). `backlinkFamily`: bindings by target (kind 5, universe TARGET), null when absent.
+   * Supported index families named by the deployment. Missing, ambiguous or unfamiliar mappings are null.
+   * `backlinkFamily`: bindings by target (kind 5, universe TARGET).
    */
   index: {
     address: Address | null;
@@ -248,22 +249,41 @@ function kernelFloorOf(
   };
 }
 
-/** The id of the family of `kind` over `universe` in the document's index, or null when it names none. */
-function familyOf(index: Record<string, unknown>, kind: number, universe: number): Hex | null {
-  const families = index["families"];
-  if (!Array.isArray(families)) return null;
-  for (const f of families) {
-    const o = obj(f);
-    const id = o?.["familyId"];
+/** COMPLETE for another family proves nothing about the requested list. Take one snapshot, and
+ * require one unambiguous row for both the requested kind and the supported release's ID. */
+function indexFamilies(input: unknown, bitmap: Address | null) {
+  const rows = Array.from(Array.isArray(input) ? input : [], (value: unknown) => {
+    const row = obj(value);
+    const id = row?.["familyId"];
+    return {
+      kind: row?.["kind"],
+      universe: row?.["universe"],
+      id: isWord(id) ? lower(id) : null,
+      store: row?.["store"],
+    };
+  });
+  const family = (kind: number, universe: number, id: Hex): Hex | null => {
+    const matches = rows.filter((row) => row.kind === kind || row.id === id);
+    const [row] = matches;
     if (
-      o?.["kind"] === kind &&
-      o["universe"] === universe &&
-      typeof id === "string" &&
-      /^0x[0-9a-fA-F]{64}$/.test(id)
+      !row ||
+      matches.length !== 1 ||
+      row.kind !== kind ||
+      row.universe !== universe ||
+      row.id !== id
     )
-      return id.toLowerCase() as Hex;
-  }
-  return null;
+      return null;
+    if (kind === 10 && (!isAddress(row.store) || lower(row.store) !== bitmap)) return null;
+    return row.id;
+  };
+  return {
+    backlinkFamily: family(5, 4, FAMILIES.backlink),
+    scopeFamily: family(10, 3, FAMILIES.scope),
+    headAuthorsFamily: family(22, 3, FAMILIES["head-authors"]),
+    digestFamily: family(15, 5, FAMILIES.digest),
+    referenceFamily: family(11, 1, FAMILIES["reference-position"]),
+    uniqueByTypeFamily: family(13, 1, FAMILIES["unique-by-type"]),
+  };
 }
 
 /**
@@ -437,6 +457,7 @@ export function parseDeploymentManifest(
   const releaseDigest = d["releaseDigest"];
   const keysView = readers["keysView"];
   const bitmap = indexStores["bitmap"];
+  const bitmapStore = isAddress(bitmap) ? lower(bitmap) : null;
   const deployment: DeploymentInfo = {
     chainId: num("chainId", d["chainId"]),
     chain,
@@ -499,13 +520,8 @@ export function parseDeploymentManifest(
     index: {
       address: optAddr(indexDoc["address"]),
       reads: optAddr(obj(indexDoc["reads"])?.["address"]),
-      backlinkFamily: familyOf(indexDoc, 5, 4),
-      scopeFamily: familyOf(indexDoc, 10, 3),
-      headAuthorsFamily: familyOf(indexDoc, 22, 3),
-      digestFamily: familyOf(indexDoc, 15, 5),
-      referenceFamily: familyOf(indexDoc, 11, 1),
-      uniqueByTypeFamily: familyOf(indexDoc, 13, 1),
-      bitmapStore: isAddress(bitmap) ? lower(bitmap) : null,
+      ...indexFamilies(indexDoc["families"], bitmapStore),
+      bitmapStore,
     },
     defaultLens: Array.from(
       defaultLens,
