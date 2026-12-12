@@ -201,6 +201,30 @@ depend on anything in this repository yet.
   Biomapper lets one person map one address per generation, so a poll in an old generation counts the people who
   were biomapped then, and a person who maps a new address in a later generation cannot vote twice in it.
 
+## A setting decided by a poll (`effectiveProperty`, `planDecidedBy`)
+
+- **The both-sides check is TypeScript only.** effectiveProperty accepts a pointer D(K) only when the poll file's own
+  JSON effect states this realm, subject, key and the rule most-votes/1. A contract cannot parse the poll's JSON, so
+  no on-chain twin makes this check today; the K/D read itself (heads, masks, Lens order) is what LensReader already
+  reads. When the efs-poll/2 id commits to the effect in ABI words (contracts dev, pending), a contract can check the
+  commitment instead. Until then: on one chain the rest is contract-capable; with the poll counted on another chain,
+  the whole read is client-only (no contract reads two chains).
+- **A tags-counted poll answers unknown.** A pointer to a poll with `count.kind: "tags"` reads `unknown` at the count
+  stage (UNSUPPORTED_PROFILE, "not built"), as pollResult does: never the plain value.
+- **The poll is opened at the latest block, not at the pointer's.** K and D are read at one files-chain block; the
+  poll's revision, being immutable, is then opened and counted at the latest block of each chain. The answer carries
+  both bases (`basis`, `countBasis`).
+- **A choice's file or record value is not read back.** A winning value names what the poll says; only a revision
+  value is checked to exist when the poll opens (as efs-poll/1 targets are). A consumer reading the winner proves the
+  rest.
+- **theme is the only inheritable key**, and only along a path given by its words (a topic by id, a home, a file or a
+  folder is read alone). A poll found above the subject decides only when its scope is "here-and-below".
+- **A subject that is a revision or a record cannot be poll-decided.** The efs-poll/2 effect names a file, a folder, a
+  topic or an address; a pointer on a revision or a record reads POLL_DOES_NOT_DECIDE_THIS. Widening it is a format
+  change (no written reason excludes them; flagged for the PM).
+- **A role-id key's pointer is read as given.** decidedByKey takes K in any lane and spells D from K's role id, so a
+  pointer written under any spelling of K is found.
+
 ## Placeholders
 
 Every file below is an S0 smoke placeholder. Each exists only to prove that the build,

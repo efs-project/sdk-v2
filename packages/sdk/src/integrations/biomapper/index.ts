@@ -19,6 +19,9 @@
  *   Biomapper gate's current generation; the test gate's default; a custom gate needs the caller's), and
  *   `checkPollContracts(efs, count)` reads the codes at the gate and counter and the label the poll would get, at one
  *   block, before it is published. `localTestPoll()` names where a local rehearsal chain's test gate and counter sit.
+ * - A setting decided by a poll (PM 2026-12-12): `createPollReader({ counts })` is what the core's effectiveProperty
+ *   and nameToShow take as `polls` to open and count a pointer's poll; `planDecidedBy` binds the pointer D(K) to an
+ *   efs-poll/2 poll's revision after checking the poll states this subject and key.
  */
 
 export { eligibilityAbi, gatedPollAbi } from "./abi.js";
@@ -30,6 +33,13 @@ export type { ContractCode, PollContractsOpts, PollContractsResult } from "./con
 export { checkPollContracts } from "./contracts.js";
 export type { CountChain, CountReader, CountReaderConfig } from "./count.js";
 export { createCountReader } from "./count.js";
+export type {
+  DecidedByPlanInput,
+  DecidedByPlanOpts,
+  DecidedByPlanResult,
+  PollReaderConfig,
+} from "./decide.js";
+export { createPollReader, planDecidedBy } from "./decide.js";
 export type { GateLabel } from "./label.js";
 export type { LocalTestPoll } from "./local.js";
 export { localTestPoll } from "./local.js";

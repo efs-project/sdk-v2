@@ -684,6 +684,7 @@ export type ReasonCode =
   | "CURSOR_REFUSED"            // UNKNOWN, after-replan: an everyone cursor failed its seal (changed, or another client's)
   | "NO_LISTED_AUTHORS"         // never: the Lens is the everyone token alone and this read never reads everyone (no request)
   | "VIEW_NAMES_EVERYONE"       // never: a view's sources name the everyone token; the view is refused (ViewLens.refused)
+  | "POLL_DOES_NOT_DECIDE_THIS" // never: a pointer D(K) names no poll that decides this key here (effectiveProperty, stage poll)
   | (string & Record<never, never>);    // open union
 ```
 
@@ -2784,6 +2785,58 @@ Biomapper (`test/integrations-boundary.test.ts`).
     contract can do all of it (EXTCODEHASH against the same hash, then `allowed` and `allow`). TypeScript only: the
     review's words and fee arithmetic.
 
+### A setting decided by a poll (`effectiveProperty`, 0.1)
+
+PM working ruling 2026-12-12, after Codex's voting reply (planning `Reviews/2026-12-12-voting-codex-reply.md`). Any
+property K of a subject S may be handed to a poll: an author binds the companion key D(K) on S to the exact revision
+record of an efs-poll/2 poll file. Nothing on chain changes: D(K) is an ordinary PROPERTY position.
+
+- **The key.** `decidedByKey(key)` is the only place D(K) is spelled: the exact UTF-8 bytes `efs:decided_by:1:`
+  followed by K's role id as 64 lower-case hex digits (no `0x`), hashed in the bytes lane. K is taken in any lane;
+  its spelling never enters D. Vectors: `test/vectors/property-keys.json` (`decidedBy`). The four settings keys are
+  MISUSE, everywhere in this feature: efs/lenslist, efs/community and efs/osmaintainer are config, read from a fixed
+  authority list and never through a Lens (James 2026-12-08); efs/view chooses data (a View names sources), so a vote
+  must never decide whose records are read (PM 2026-12-12). Every other key may be decided. `FRONTPAGE_KEY`
+  ("frontpage"), `THUMBNAIL_KEY` ("thumbnail") and `THEME_KEY` ("theme", a theme file's revision) are named for
+  convenience, not an allowlist.
+- **The read.** `effectiveProperty(efs, subject, key, { lens?, polls?, order?, fold? })` is the only answer to "what
+  is K at S for this reader". theme is read at S and each path above it, nearest first (`order: "author"` swaps the
+  loops, as loadConfig); every other key at S alone. Authors in Lens order; the everyone token is skipped for K and D
+  alike (a pointer from an unlisted author would be a stranger choosing what decides, and a plain property is never
+  read from everyone either). The first author who says anything at K or D decides: a mask on K is `none`; a bound D
+  is the poll's winner; a masked D is that author's plain K, or `none`; else their plain K. Only an author silent (or
+  released) at both lets the next speak. K and D are read per author at one files-chain block, never as two Lens
+  reads.
+- **Following a pointer.** D's value must be a revision record (`files-root/1` or `files-child/1`). The poll is opened
+  on that exact revision (openPoll recomputes the tally key from its publisher), must be efs-poll/2, and its effect
+  must state exactly this realm, subject (kind and id), K's role id and the rule most-votes/1; found above S, its
+  scope must be "here-and-below". Anything else is `unknown`, stage `poll`, POLL_DOES_NOT_DECIDE_THIS. The tally is
+  read at one block of the count chain. A failed read, a poll that can't be opened, a failed count and a
+  tags-counted poll are `unknown` with their stage, never the plain value and never `unset`. The core never opens a
+  poll itself: `polls` is a PollReader an integration makes (`createPollReader({ counts })` in
+  `@efs/sdk/integrations/biomapper`); with none, a pointer is `unknown` (UNSUPPORTED_PROFILE).
+- **The answer** is a union on `status`: `value` (`value`, `target`, `author`, `place`), `poll` (`poll`, `winner`
+  `{ index, label, value }`, `tally` `{ counts, total }`, `decidedBy` votes, tie or no-votes, `author`, `place`,
+  `basis`, `countBasis`), `none` (`author`, `place`), `unset`, and `unknown` (`reason`, `stage` pointer, poll or
+  count, and the pointer's `author`, `place` and `poll` when one was found). `place` is `{ id, up }`, `up` 0 for S.
+  most-votes/1 (`mostVotes`): most votes, the earliest listed among equals, choice 0 when nobody voted.
+- **The subject a poll names.** A file by its subject, a folder by its directory record, a topic by its id (a path
+  given by its words is its path id), a home by its address. A revision or a record subject has no kind: no poll
+  decides one.
+- **A name.** `nameToShow(efs, subject, { language, lens?, polls? })`: the label:<language> a poll decides, else
+  displayName's answer in that language (`source` says which). displayName is unchanged; a pointer that can't be
+  followed is `source: "unknown"`, never displayName's fallback.
+- **The look** is the effective `theme`; a client falls back to the View's own theme field, then the app's. loadView is
+  not a poll read and is unchanged.
+- **Writes.** `planDecidedBy(efs, writer, { subject, key, poll }, { publishTexts? })` (biomapper integration) reads
+  and checks the poll file as the read does, then binds D(K) to its revision; each text choice's text/1 record is
+  published in the same save when the ledger does not have it (a contract applying the result needs it), or with
+  `publishTexts: false` refused as TEXT_NOT_PUBLISHED. `planReleaseDecidedBy(efs, writer, { subject, key })` takes
+  your pointer back. A literal set by `planProperty`, `planSetting` or `planLabel` takes back your bound D(K) in the
+  same save, in the same publication (read at the plan's basis; the review's `releasesPointer` names it, and the
+  effect carries `releases`); a literal equal to your current value is then not UNCHANGED, and the save is the release
+  alone.
+
 ### Records of any Type (`@efs/sdk/records`, 0.1)
 
 Layer 1, the DATA layer: a record is a Type and a body, its id `recordId(typeId, body)`. Nothing here knows Files,
@@ -3417,12 +3470,15 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkWord` | function | The chain's word grammar (topic-word/1, TopicProfile.wordRefusal; the emoji release, contracts cc2411b): 1–255 bytes of strict UTF-8; of ASCII only a–z, 0–9, '-', '_' and '.'; no scalar of the refused table, except a joiner or a flag's tag character in context; its own NFC; not ending with '.'; not starting with '-'; not '0x' and 40 lowercase hex digits. |
 | `childId` | function | The topic one word below `parent`: the topic/1 record (parent, word page). |
 | `COMMUNITY_KEY` | const | The address that belongs to a place (a config key: lensAt splices it into the Lens after the reader). |
+| `decidedByKey` | function | D(K), the companion key that points K at the poll deciding it (PM working ruling 2026-12-12; Codex's voting reply §1): the exact UTF-8 bytes `efs:decided_by:1:` followed by K's role id as 64 lower-case hex digits (no 0x), hashed in the exact-bytes lane (never folded: the named lane would hash the same ASCII, but a key's identity is its bytes). |
 | `DEFAULT_TAG_BUDGET` | const | The default budget of a tag read under the token: the most reads (eth_calls) one call makes when `budget` is left out. |
 | `denyAction` | function | "not this", n < 0 (−1 by default): a TAG UNBIND, which may be a first statement (a lone negative). |
 | `displayName` | function | The name to show for a subject under a Lens, the twin of EfsProperties.displayName (contracts 06c8d97, docs/design/display-name.md): a label in the reader's languages, else the typed form ("und") of the subject, else for a path the typed form of its last word, else the word; a subject that is no topic and has neither label has no name (ABSENT_PROVEN, source "none"). |
+| `effectiveProperty` | function | What K is at a subject for this reader: the first Lens author who says anything at K or its pointer D(K) decides (a mask on K: none; a bound D: the poll's winner, checked on both sides and counted; a masked D: their plain K, or none; else their plain K). theme is read nearest place first up the path; every other key at the subject alone. |
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
 | `fitText` | function | The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
+| `FRONTPAGE_KEY` | const | The front page of a place: a convenience key name for a property a poll may decide. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
 | `labelKey` | const | The label helper: a label's key in one language, the property key of "label:" ‖ labelLang(lang) (EfsTopics.labelKey's twin, so `pt-BR` and `pt-br` are one key). |
@@ -3436,8 +3492,11 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `loadView` | function | A place's view (efs/view): data, so read through a Lens (normally `lensAt`'s), by the same walk as loadConfig (the place and each place above it, each Lens author in order, in the caller's `order`). |
 | `markAction` | const | A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). |
 | `markRow` | function | The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`; efs-gas-model/4, a mark's own rows). |
+| `MOST_VOTES_RULE` | const | The one rule this SDK applies: most votes, the earliest tied choice on a tie, choice 0 with no votes. |
+| `mostVotes` | function | The rule most-votes/1: the choice with the most votes; a tie goes to the earliest of the tied choices (the curator's order); with no votes at all, choice 0. |
 | `NAME_SOURCE` | const | displayName's `source`, as the chain numbers it (EfsProperties.NAME_NONE … NAME_WORD). |
 | `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
+| `nameToShow` | function | The name to show: the label:<language> a poll decides (effectiveProperty), else displayName's answer in that language, saying which. displayName itself is unchanged; a governed label is never its fallback's to claim. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |
 | `pathId` | function | A path's topic id, from its words alone: never an author, a Realm or a chain. |
@@ -3453,6 +3512,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planLabel` | function | Plan a label of a topic or home in one language (or, with `remove`, take yours back). |
 | `planNewFolder` | const | New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. |
 | `planProperty` | function | Plan a property: your value for `key` on `subject` (any node: a place by its words, registered as needed; a home; a file, revision, folder or topic that exists), or with `remove` take yours back (RELEASE). |
+| `planReleaseDecidedBy` | function | Take back your pointer D(key) on `subject` (a RELEASE of the decidedByKey position): your plain value of `key`, or your silence, speaks for you again. |
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
@@ -3485,6 +3545,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `textRecordId` | function | A text/1 record (a label's display string). |
 | `textsAt` | function | A page of texts tagged at a place, newest first, under a Lens. |
 | `textsOf` | function | Read texts by their record ids, not filtered by any Lens: a caller can show an author's text that the reader's view would not have listed (a stranger's comment, one a Lens author said "not this" to), so a UI that reads ids from somewhere other than a Lens-filtered listing decides itself whether to show them. |
+| `THEME_KEY` | const | A place's look: a theme file's revision (PM 2026-12-12). |
+| `THUMBNAIL_KEY` | const | An item's thumbnail: a convenience key name for a property a poll may decide. |
 | `topicBroader` | function | "Under…" and "Over…" for a topic, one hop each way, under a Lens: the topics it is narrower than, and the topics narrower than it. |
 | `topicChildren` | function | A topic's child topics, newest first, each with its own word (read from its path record and word page and checked against the parent) and its counts. |
 | `topicItems` | function | A page of things at a place. |
@@ -3509,9 +3571,17 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `ConfigResult` | type |  |
 | `ConfigSource` | interface | Where a setting was found: the place and its id, the author who stated it, and what it points at. |
 | `CountResult` | type |  |
+| `DecidedByInput` | interface | What planReleaseDecidedBy takes back: your pointer D(key) on `subject`. |
+| `DecidedByKey` | type | The key decidedByKey returns: the exact-bytes lane, its bytes and its role id. |
 | `Decider` | type | Who decided a row: a Lens author (with their index and number), or the public tier (someone says yes). |
+| `DecisionEffect` | interface | What a poll says it decides: in which files realm, on which subject, which key (its role id), by which rule. |
+| `DecisionSubject` | interface | The subject a poll says it decides. |
+| `DecisionValue` | type | A poll choice's value: what the setting becomes when the choice wins (the shapes a property value takes). |
 | `DisplayNameOpts` | interface |  |
 | `DisplayNameResult` | type |  |
+| `EffectiveOpts` | interface |  |
+| `EffectivePlace` | interface | Where an answer was stated: the place's id, and how far up from the subject (0: the subject itself). |
+| `EffectiveResult` | type |  |
 | `FiledRow` | interface | One place a thing is filed at (tagsOf): the row of `everyone` with no Lens, rows nobody says yes to included. |
 | `FileName` | interface |  |
 | `FileNameInput` | interface |  |
@@ -3546,9 +3616,14 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NamedKeyRefusal` | type | Why a named key has no canonical form. |
 | `NameOpts` | interface |  |
 | `NameSource` | type |  |
+| `NameToShowOpts` | interface |  |
+| `NameToShowResult` | type |  |
 | `PassedOver` | interface | An author displayName passed over in a key it read before its answer: "not this", or a value that is no text. |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |
+| `PollDecision` | interface | A poll's decision, as effectiveProperty reports it. |
+| `PollReader` | interface | Opens and counts a poll for effectiveProperty and nameToShow. |
+| `PollReading` | type | What a PollReader found for one poll revision: the poll's stated effect, its choices and their counts (read at one block of the chain it is counted on, `countBasis`), or why not and at which stage ("poll": the file is not a poll that decides anything, or could not be opened; "count": its tally could not be read). |
 | `PositionRow` | interface |  |
 | `PositionsAtOpts` | interface |  |
 | `PositionsCoverage` | type |  |
@@ -3606,6 +3681,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TagTarget` | type | What a statement is about: any existing record or subject, or an address. |
 | `TextAuthorsOpts` | interface |  |
 | `TextGrammarRefusal` | interface | Why text/1 bytes are not a text: the chain's text grammar (TopicProfile.textRefusal, codes 20 to 23) refuses them. |
+| `TextNotPublished` | type | planDecidedBy's refusal: text choices whose text/1 records the ledger does not have (and `publishTexts` was off). |
 | `TextOf` | type | One id as textsOf read it, at the read's block. |
 | `TextRefusal` | interface | A refusal, with the text's size and the limit. |
 | `TextRefusalCode` | type | Why a text can't be posted. |
@@ -3721,6 +3797,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `checkPollContracts` | function | The codes at a poll's gate and counter on its count chain, and the label the poll would get, read at one block. |
 | `checkPollFile` | function | Is `value` a poll file encodePoll would write, and if not, why and which field: for a form, before encoding. |
 | `createCountReader` | function | A reader for the chain a poll is counted on (its own endpoints, never the client's). |
+| `createPollReader` | function | The poll reader a poll-decided read needs (effectiveProperty's `polls`): it opens the pointer's exact revision with openPoll (the tally key recomputed from the revision's publisher) and reads its tally with pollResult, at one block of the chain the poll is counted on (through `counts` for another chain). |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
 | `eligibilityAbi` | const | The gate seam (IEligibility). |
 | `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order; a text-only choice has no `target` key). |
@@ -3734,6 +3811,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MAX_POLL_BYTES` | const | The largest poll file, and the only limit on one (PM 2026-12-11). |
 | `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
 | `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. |
+| `planDecidedBy` | function | Plan your pointer D(key) on `subject` to the poll's exact revision (PM working ruling 2026-12-12): the poll file is read and checked first, as effectiveProperty checks it (efs-poll/2, this realm, this subject, this key, the rule most-votes/1), and the poll's text choices' text/1 records are published in the same save when missing. |
 | `planRetract` | function | Plan taking back the account's vote in a counter poll. |
 | `planVote` | function | Plan a vote for `choice` (an index into the poll's choices) in a counter poll. |
 | `POLL_DOMAIN` | const | keccak256("efs.integrations.GatedPoll.poll/1"): the counter's own domain word. |
@@ -3749,6 +3827,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `CountChain` | interface | The chain a poll is counted on, named where this SDK lists it (BIOMAPPER_CHAINS), so a page can say "Counted on Humanode" as a plain fact. |
 | `CountReader` | interface | A reader for the chain a poll is counted on. |
 | `CountReaderConfig` | interface |  |
+| `DecidedByPlanInput` | interface |  |
+| `DecidedByPlanOpts` | interface |  |
+| `DecidedByPlanResult` | type |  |
 | `Eligibility` | type | May this account vote in the poll, at the read's block, by its gate. |
 | `GateKind` | type | How a gate asks its question. - `biomapper-log`: the gate is a BiomapperLog itself. |
 | `GateLabel` | type | What a poll's gate is, as far as this SDK can vouch (see the rules above). |
@@ -3768,6 +3849,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PollGateKind` | type | What a gate is, for its scope: a Biomapper gate, the test gate, or anything else. |
 | `PollKeyFields` | interface | The fields of a poll's on-chain key. |
 | `PollOpenResult` | type |  |
+| `PollReaderConfig` | interface |  |
 | `PollRefusal` | interface | Why a value is not a poll. |
 | `PollResult` | type |  |
 | `PollResultOpts` | interface |  |

@@ -5,7 +5,9 @@
  * readers' views (Mine, Everyone, Raw; exact or roll-up) with the page laws: a short page is never the end, and
  * repeats are removed by thing across pages. Topic statements: planLabel, planSame, planBroader, and the names they
  * give (labelOf, displayName, topicName) under a Lens. Properties: planProperty, propertyOf, propertiesAt (any key on any node: a
- * place, a home, a file, a folder or a record; a label is the property label:<lang>). positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
+ * place, a home, a file, a folder or a record; a label is the property label:<lang>). A setting decided by a poll:
+ * decidedByKey (the pointer key D(K)), effectiveProperty (what K is for this reader, pointers and masks included),
+ * nameToShow and planReleaseDecidedBy; an integration's createPollReader opens and counts the poll. positionsAt: a Lens's listing of any (purpose, subject), purpose-generic.
  * subFolders: a place's sub-folders under a Lens (folder marks: marked, hidden, unmarked; the root as a parent).
  * planNewFolder and planFolderMark (unmark, "not this", unhide): the folder-mark writers.
  * Texts at a topic: planTextTag (a text/1 record tagged at a topic, in one save), textsAt (a page of them) and

@@ -16,8 +16,8 @@
 //     (kind and id), K's role id and the rule most-votes/1 (the both-sides check: the pointer's author and the poll's
 //     own effect must agree). Anything else is a named refusal (POLL_DOES_NOT_DECIDE_THIS), never absence. A failed
 //     read, an unverifiable poll or a failed count is "unknown" with its stage: never the plain value, never unset.
-// The poll is opened and counted by a PollReader, which the core never builds: integrations make one (the Biomapper
-// integration's createPollReader). The core knows only the reader's answer, checks it here and applies the rule.
+// The poll is opened and counted by a PollReader, which the core never builds: an integration makes one (its
+// createPollReader). The core knows only the reader's answer, checks it here and applies the rule.
 // The four settings keys are MISUSE (refusePollDecided): efs/lenslist, efs/community and efs/osmaintainer are config,
 // read from a fixed authority list and never through a Lens (James 2026-12-08); efs/view chooses data, so a vote
 // must never decide whose records are read (PM 2026-12-12). Every other key may be poll-decided. loadView is not a
@@ -135,8 +135,8 @@ export type PollReading =
     }
   | { ok: false; stage: "poll" | "count"; reason: Reason; evidence: Evidence };
 /**
- * Opens and counts a poll for effectiveProperty and nameToShow. The core never builds one: an integration does (the
- * Biomapper integration's createPollReader). A read with none answers "unknown" wherever a pointer decides.
+ * Opens and counts a poll for effectiveProperty and nameToShow. The core never builds one: an integration does (its
+ * createPollReader). A read with none answers "unknown" wherever a pointer decides.
  */
 export interface PollReader {
   readonly kind: "efs.pollReader";
