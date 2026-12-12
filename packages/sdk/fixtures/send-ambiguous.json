@@ -6,7 +6,7 @@
   "result": {
     "kind": "efs.send",
     "status": "AMBIGUOUS",
-    "planId": "0x80e1ce98758985d02bf73030ee3fd3bae0fdb61cc91f25e544d367dda688eff6",
+    "planId": "0x3258454e89ffee25d4a194cee5050d2f0f9e9fbfa736f67b1c58392f51663147",
     "reason": {
       "code": "RESPONSE_LOST",
       "retry": "after-reconcile",
