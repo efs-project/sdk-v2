@@ -2844,8 +2844,13 @@ Biomapper (`test/integrations-boundary.test.ts`).
   the poll: the counter's id must be the one recomputed here, with a count per choice that adds up to the total, or the
   result is UNKNOWN. A tags poll answers UNKNOWN (UNSUPPORTED_PROFILE): counting tags is not built yet (LIMITATIONS).
 - **`planVote(efs, { account, poll, choice })`** and **`planRetract(efs, { account, poll })`** plan one plain call to
-  the counter, outside the EFS gas model and its journal. Before anything is signed they read the account's vote and
-  estimate the call. The counter's refusals are named: NOT_ELIGIBLE (the gate does not let the account in) and
+  the counter, outside the EFS gas model and its journal. Pass the unmodified `OpenedPoll` from `openPoll`. Its
+  parsed ballot is frozen; use a separate copy to edit a form. Both planners snapshot the choices, gate, tally and
+  fee settings before reading the account's vote and estimating the call. They check the tally ID and, for /2,
+  check the canonical ballot against the opened file hash and counter subject (mismatch: MISUSE). A /1 subject
+  keeps the hash of the original bytes, even for indented JSON. These consistency checks do not authenticate
+  caller-built poll objects or refresh the open's gate label.
+  The counter's refusals are named: NOT_ELIGIBLE (the gate does not let the account in) and
   UNCHANGED (already this vote, or no vote to take back). They are named only when the code that could have said
   them is pinned: a vote calls the gate, and a gate's revert data passes straight through the counter, so any gate
   can answer with the counter's own errors and made-up arguments. A vote's refusal is trusted only when the counter
@@ -2859,7 +2864,8 @@ Biomapper (`test/integrations-boundary.test.ts`).
   includes `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
   (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.
-- **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count? })`** checks the EIP-1193 wallet's chain and account
+- **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count? })`** takes a copy of the call as supplied (pass the
+  reviewed plan unchanged), checks the EIP-1193 wallet's chain and account
   (otherwise NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the
   endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
   wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in

@@ -28,10 +28,10 @@ export interface BiomapperChain {
 }
 
 /**
- * Frozen all the way down: the labels rest on these lists (VERIFIED_HUMANS only for a listed entry, Testnet 5's TEST by
+ * @internal Frozen all the way down: the labels rest on these lists (VERIFIED_HUMANS only for a listed entry, Testnet 5's TEST by
  * ruling), so no code sharing this module can relabel an entry or move a pin after load.
  */
-function deepFreeze<T>(o: T): T {
+export function deepFreeze<T>(o: T): T {
   if (o !== null && typeof o === "object" && !Object.isFrozen(o)) {
     for (const v of Object.values(o)) deepFreeze(v);
     Object.freeze(o);

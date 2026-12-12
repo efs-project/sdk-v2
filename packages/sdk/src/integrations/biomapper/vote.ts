@@ -16,12 +16,13 @@ import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, isAddress, lower, quantityOf } from "../../core/hex.js";
+import { clone } from "../../core/platform.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { gatedPollAbi } from "./abi.js";
 import { KNOWN_COUNTERS } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
-import type { PollValue } from "./poll.js";
+import { type PollValue, pollIdOf, pollTypesOf, voteBallot } from "./poll.js";
 import { pollTuple } from "./result.js";
 import { sendPlainCall } from "./send.js";
 
@@ -217,10 +218,11 @@ export function planVote(
   input: { account: Address; poll: OpenedPoll; choice: number },
   o: VoteOpts = {},
 ): Promise<VotePlanResult> {
-  const n = input.poll.poll.choices.length;
-  if (!Number.isInteger(input.choice) || input.choice < 0 || input.choice >= n)
+  const { account, poll, choice } = input;
+  const n = poll.poll.choices.length;
+  if (!Number.isInteger(choice) || choice < 0 || choice >= n)
     throw misuse(`choice must be an index from 0 to ${n - 1}`);
-  return planCall(efs, "vote", input.account, input.poll, input.choice, o);
+  return planCall(efs, "vote", account, poll, choice, o);
 }
 
 /** Plan taking back the account's vote in a counter poll. */
@@ -236,29 +238,47 @@ async function planCall(
   efs: Efs,
   action: "vote" | "retract",
   account: Address,
-  poll: OpenedPoll,
+  opened: OpenedPoll,
   choice: number | undefined,
-  o: VoteOpts,
+  options: VoteOpts,
 ): Promise<VotePlanResult> {
   const kind = "biomapper.votePlan" as const;
   if (!isAddress(account)) throw misuse("account must be an address");
   const from = lower(account);
+  // One selection feeds the counter call, estimate and review. Never re-read the form after
+  // awaiting the node, including when the earlier choice is learned only from that read.
+  const poll = { ...opened };
+  const { author, subject, pollId, file } = poll;
+  poll.poll = voteBallot(poll.poll, subject, file.sha256, pollTypesOf(efs.deployment));
+  poll.gate = clone(poll.gate);
   const count = poll.poll.count;
   if (count.kind !== "counter")
     throw misuse("a tags poll is voted with a tag (planTag), not a counter call");
+  const tuple = pollTuple(poll);
+  if (
+    author !== lower(file.revisionPublisher) ||
+    pollIdOf(tuple) !== pollId ||
+    poll.gate.address !== count.gate ||
+    poll.counter?.address !== count.counter ||
+    poll.countChain.chainId !== count.chainId
+  )
+    throw misuse("the poll does not match its opened tally; open it again");
+  const trusted = wordsTrusted(poll, action);
+  const o = { ...options };
+  if (o.atLeast) o.atLeast = { ...o.atLeast };
+  const ceiling = o.tipCeiling ?? TIP_CEILING;
   const side = sideOf(efs, count.chainId, o.count, action === "vote" ? "planVote" : "planRetract");
   const data =
     action === "vote"
       ? encodeFunctionData({
           abi: gatedPollAbi,
           functionName: "vote",
-          args: [pollTuple(poll), choice as number],
+          args: [tuple, choice as number],
         })
-      : encodeFunctionData({ abi: gatedPollAbi, functionName: "retract", args: [pollTuple(poll)] });
+      : encodeFunctionData({ abi: gatedPollAbi, functionName: "retract", args: [tuple] });
   const pin = await side.latest(o);
   if (!pin.ok) return { kind, status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
   const basis = pin.basis;
-  const ceiling = o.tipCeiling ?? TIP_CEILING;
   let requests = 0;
   type Got =
     | { outcome: "revert"; name: string }
@@ -364,7 +384,7 @@ async function planCall(
   if (!r.ok) return { kind, status: "UNKNOWN", reason: r.reason, basis, evidence };
   const got = r.value;
   if (got.outcome === "revert") {
-    if (!wordsTrusted(poll, action))
+    if (!trusted)
       return { kind, status: "REFUSED", gate: poll.gate, said: got.name, basis, evidence };
     if (got.name === "NotEligible")
       return { kind, status: "NOT_ELIGIBLE", gate: poll.gate, basis, evidence };

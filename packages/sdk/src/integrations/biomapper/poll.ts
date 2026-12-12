@@ -23,7 +23,7 @@
 // against c. The parser recomputes c from the readable fields and refuses a file where they disagree, or whose bytes
 // are not exactly the encoder's (one canonical encoding), so a file's readable fields and its c are one fact.
 // Proposed 2026-12-12 (PM correction), pending the contracts dev; vectors in test/vectors/poll-effect.json.
-import { concat, encodeAbiParameters, keccak256, pad, toBytes } from "viem";
+import { concat, encodeAbiParameters, keccak256, pad, sha256, toBytes } from "viem";
 import { EfsFault, misuse } from "../../core/errors.js";
 import {
   type Address,
@@ -516,6 +516,25 @@ function checked(
 export function checkPollFile(value: unknown, types?: PollTypes): PollFileCheck {
   const r = checked(value, types);
   return r.ok ? { ok: true, poll: r.poll } : r;
+}
+
+/** @internal Detach all ballot fields for voting, including each typed value. Only /2 is
+ * canonical: verify those exact bytes against both the opened file and the counter subject.
+ * A /1 subject is always the hash of the original bytes, never of a new JSON spelling. */
+export function voteBallot(
+  value: PollFile | PollFile2,
+  subject: Hex,
+  fileHash: Hex,
+  types?: PollTypes,
+): PollFile | PollFile2 {
+  const checked = checkPoll(value, types);
+  if (!checked.ok) throw misuse(`invalid opened poll: ${checked.why}`);
+  if (checked.poll.format === POLL_FORMAT_2) {
+    const bytes = bytesOf(checked.poll, types);
+    if (bytes.length > MAX_POLL_BYTES || keccak256(bytes) !== subject || sha256(bytes) !== fileHash)
+      throw misuse("the poll does not match the opened revision; open it again");
+  }
+  return checked.poll;
 }
 
 /** A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. Never throws. */
