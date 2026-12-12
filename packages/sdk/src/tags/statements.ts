@@ -19,6 +19,7 @@ import {
   type BindRow,
   batchGasOf,
   type PlannedAction,
+  type SplitOptions,
   splitPublications,
 } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -243,6 +244,8 @@ export type PropertySubjectView =
   | TagReview["place"]
   | { kind: "thing"; ref: Exclude<TagTarget, { kind: "address" }>; id: Hex };
 
+type ChoicePublication = { part: number; text: string; recordId: RecordId };
+
 /** What a property plan does, for the person to read before they sign. */
 export interface PropertyReview {
   kind: "efs.propertyReview";
@@ -264,6 +267,10 @@ export interface PropertyReview {
    * readers see, and the poll revision it named. Absent when you had none bound.
    */
   releasesPointer?: ReleasedPointer;
+  /** Each missing poll text this author publishes permanently, with its one-based signing part. */
+  choiceTexts?: readonly ChoicePublication[];
+  /** Only publish missing choices under the existing pointer. No new binding or label. */
+  repairOnly?: true;
   /** The topics this save registers, root first (a subject given by words), and the records it publishes. */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -405,6 +412,8 @@ export async function propertyPlan(
       key: key,
       keyId,
       remove,
+      ...(c.choiceTexts.length ? { choiceTexts: c.choiceTexts } : {}),
+      ...(c.repairOnly ? { repairOnly: true } : {}),
       ...(remove ? {} : { value: input.value as PropertyValue, target: c.target as Hex }),
       before: c.before,
       ...(c.releasesPointer ? { releasesPointer: c.releasesPointer } : {}),
@@ -436,6 +445,9 @@ export async function planReleaseDecidedBy(
 ): Promise<PropertyPlanResult> {
   if (input === null || typeof input !== "object")
     throw misuse("planReleaseDecidedBy takes { subject, key }");
+  const ready = foldReady(undefined, input.key);
+  const why = ready && (await foldLoaded(ready));
+  if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
   const d = decidedByKey(input.key);
   return propertyPlan(
     efs,
@@ -764,6 +776,8 @@ const PURPOSE = {
 type Core = {
   author: PrincipalId;
   subject: PropertySubjectView;
+  choiceTexts: ChoicePublication[];
+  repairOnly: boolean;
   /** The word the statement states (absent for a removal or a block). */
   target?: Hex;
   other?: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
@@ -1168,19 +1182,35 @@ async function plan(
     )
   )
     return refused("TARGET_ABSENT");
-  const missingTexts = choiceTexts.filter((x) => !present.has(x.id)).map((x) => x.text);
+  const missingTexts = choiceTexts.filter((x) => !present.has(x.id));
   if (missingTexts.length && spec.purpose === "property" && !spec.texts?.publish)
-    return { status: "REFUSED", code: "TEXT_NOT_PUBLISHED", missing: missingTexts, basis };
+    return {
+      status: "REFUSED",
+      code: "TEXT_NOT_PUBLISHED",
+      missing: missingTexts.map((x) => x.text),
+      basis,
+    };
   if (verb === "block" && state === "MASKED") return refused("UNCHANGED");
   const target = textId ?? value?.thing ?? otherId;
-  // Your value already: unchanged, unless your pointer still hands the key to a poll (then only the pointer goes).
+  // The value matches: a literal may still need a pointer release, or a pointer its missing poll texts.
   const sameValue = verb === "state" && state === "BOUND" && head.target === lower(target as Hex);
-  if (sameValue && !pointerBound) return refused("UNCHANGED");
+  const repairOnly = sameValue && missingTexts.length > 0;
+  if (sameValue && !pointerBound && !repairOnly) return refused("UNCHANGED");
+  if (repairOnly && !guard.on)
+    return {
+      status: "UNKNOWN",
+      basis,
+      reason: reason(
+        "UNSUPPORTED_PROFILE",
+        "never",
+        "repairing missing poll texts without rebinding requires a guarded pointer",
+      ),
+    };
 
-  // ---- registration (not for a removal: a statement you made was about registered topics)
+  // ---- registration (not for a removal or a text-only repair)
   const registration: PlannedAction[] = [];
   const newTopics: { words: readonly string[]; id: TopicId }[] = [];
-  if (!remove) {
+  if (!remove && !repairOnly) {
     const pagesDone = new Set<string>();
     for (const x of topics) {
       if (!present.has(x.pageOf) && !pagesDone.has(x.pageOf)) {
@@ -1202,9 +1232,12 @@ async function plan(
     actions.push({ action: a.action, body: a.body, shape: "text/1" });
     records++;
   }
+  const choiceActions = new Map<PlannedAction, { text: string; id: Hex }>();
   for (const x of missingTexts) {
-    const a = textRecordAction(t, x);
-    actions.push({ action: a.action, body: a.body, shape: "text/1" });
+    const a = textRecordAction(t, x.text);
+    const publication: PlannedAction = { action: a.action, body: a.body, shape: "text/1" };
+    choiceActions.set(publication, x);
+    actions.push(publication);
     records++;
   }
   const rev = head.revision;
@@ -1300,12 +1333,15 @@ async function plan(
     own.group = 0;
     actions.push(release);
   }
-  actions.push(main);
+  if (!repairOnly) actions.push(main);
   // The typed forms, after the statement: each its text record (when new) and its bind, in one publication.
-  const kept = typedLabelActions(t, me, typedLabels, typedSeen, {
+  const kept = typedLabelActions(t, me, repairOnly ? [] : typedLabels, typedSeen, {
     firstGroup: 1,
     skip: new Set([position]),
-    published: new Set(textId && !present.has(lower(textId)) ? [lower(textId)] : []),
+    published: new Set([
+      ...(textId && !present.has(lower(textId)) ? [lower(textId)] : []),
+      ...missingTexts.map((x) => x.id),
+    ]),
     guarded: guard.on,
   });
   actions.push(...kept.actions);
@@ -1317,7 +1353,7 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  const split = splitPublications(actions, {
+  const pricing: SplitOptions = {
     model: gas.model,
     limits: d.limits,
     txGasCap: gas.txGasCap,
@@ -1325,8 +1361,22 @@ async function plan(
     ...(gas.blockGasLimit !== undefined ? { blockGasLimit: gas.blockGasLimit } : {}),
     typeNames: gas.typeNames,
     firstWrite: true,
-  });
+  };
+  const split = splitPublications(actions, pricing);
   if (!split.ok) return { status: "TOO_LARGE", reason: split.reason };
+  // Before a bind (or instead of one, for a repair), each independently signed choice publication
+  // relies on D(K) staying put. The splitter only accepts one copy of a head per input. Price each
+  // affected part again with one guard; any new tail without that guard gets its own on the next pass.
+  if (snapshot && choiceActions.size) {
+    for (const [i, part] of split.parts.entries()) {
+      const first = part.actions.find((a) => choiceActions.has(a));
+      if (!first || first.guard || part.actions.includes(main)) continue;
+      first.guard = [guardHead(me, position, snapshot, readTerm(head))];
+      const guarded = splitPublications(part.actions, { ...pricing, firstWrite: i === 0 });
+      if (!guarded.ok) return { status: "TOO_LARGE", reason: guarded.reason };
+      split.parts.splice(i, 1, ...guarded.parts);
+    }
+  }
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
@@ -1392,6 +1442,7 @@ async function plan(
     ? { releases: released.keyId, releasedTarget: released.target }
     : {};
   const total = split.parts.length;
+  const publications: ChoicePublication[] = [];
   const parts = split.parts.map((part, k): SequencePartInput => {
     const finishes = part.actions.includes(main);
     const typedUnits = typedPartUnits(part.actions, typedSet, typedByPage, k + 1, total);
@@ -1458,9 +1509,28 @@ async function plan(
                     : `Register ${subjectText}${otherText ? ` and ${otherText}` : ""}`,
               },
     ];
-    // A part that carries only typed forms shows them alone; any other shows its own effect, then theirs.
-    const own = finishes || part.actions.some((a) => !typedSet.has(a));
-    const effects: EffectView[] = [...(own ? shown : []), ...typedUnits.effects];
+    // A choice record survives even if a later part fails. Never describe it as mere registration.
+    const choices: EffectView[] = [];
+    for (const a of part.actions) {
+      const choice = choiceActions.get(a);
+      if (!choice) continue;
+      const { text, id: recordId } = choice;
+      publications.push({ part: k + 1, text, recordId: recordId as RecordId });
+      choices.push({
+        code: "poll.publishText",
+        args: {
+          author: me,
+          recordId,
+          text,
+          part: String(k + 1),
+          parts: String(total),
+          stage: "publish",
+        },
+        text: `Permanently publish poll choice ${JSON.stringify(text)} as ${me} (text/1 ${recordId}), even if a later part fails`,
+      });
+    }
+    const own = finishes || part.actions.some((a) => !typedSet.has(a) && !choiceActions.has(a));
+    const effects: EffectView[] = [...choices, ...(own ? shown : []), ...typedUnits.effects];
     const heads = partGuardOf(part.actions);
     return {
       actions: part.actions.map((a) => a.action),
@@ -1474,6 +1544,8 @@ async function plan(
   const core: Core = {
     author: me,
     subject: subject.place,
+    choiceTexts: publications,
+    repairOnly,
     ...(remove || verb === "block" ? {} : { target: lower(target as Hex) }),
     ...(other
       ? {

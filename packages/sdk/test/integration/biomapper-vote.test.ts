@@ -561,12 +561,46 @@ describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 do
     await allow(poll2.count.scope, A1);
     const r = await vote(p, A1, 1);
     if (r.status !== "PLANNED" || r.sent.status !== "COMMITTED") throw new Error(r.status);
-    expect(r.review.choice).toEqual({ index: 1, label: "List" });
+    expect(r.review.choice).toEqual({
+      index: 1,
+      label: "List",
+      value: { kind: "text", text: "list" },
+    });
     const res = await pollResult(efs, p);
     if (res.status !== "PRESENT") throw new Error(res.status);
     expect(res).toMatchObject({ counts: [0n, 1n], total: 1n });
     // a /2 winner has no `target`: its value is applied through the setting it decides
     expect(res.winner).toEqual({ index: 1, label: "List", decidedBy: "votes" });
+  });
+
+  it("identical labels: review the typed consequence on vote, change and retraction", async () => {
+    const p = await opened(
+      w4,
+      {
+        ...poll2,
+        choices: [
+          { label: "Name", value: { kind: "text", text: "day" } },
+          { label: "Name", value: { kind: "text", text: "night" } },
+        ],
+      },
+      "identical.json",
+    );
+    await allow(poll2.count.scope, A1);
+    const day = { index: 0, label: "Name", value: { kind: "text", text: "day" } };
+    const night = { index: 1, label: "Name", value: { kind: "text", text: "night" } };
+    const first = await vote(p, A1, 0);
+    if (first.status !== "PLANNED" || first.sent.status !== "COMMITTED")
+      throw new Error(first.status);
+    expect(first.review.choice).toEqual(day);
+    expect(first.review.text).toContain("day");
+    const change = await planVote(efs, { account: A1, poll: p, choice: 1 });
+    if (change.status !== "PLANNED") throw new Error(change.status);
+    expect(change.review).toMatchObject({ choice: night, previous: day });
+    expect(change.review.text).toMatch(/day.*night/);
+    const back = await planRetract(efs, { account: A1, poll: p });
+    if (back.status !== "PLANNED") throw new Error(back.status);
+    expect(back.review.previous).toEqual(day);
+    expect(back.review.text).toContain("day");
   });
 
   it("the readable fields changed under the old head (values swapped): INVALID, never a poll", async () => {

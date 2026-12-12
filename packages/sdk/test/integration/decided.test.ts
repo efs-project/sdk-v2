@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { keccak256, pad, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
-import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
@@ -567,7 +567,7 @@ describe("efs-poll/2: read and adopt the same exact revision", () => {
   it("missing texts are refused on request, otherwise published and readable as a governed name", async () => {
     const key = "label:es";
     const p = ballot(key);
-    const texts = ["Uno", "Dos"].map((t) => t + RUN);
+    const texts = Array.from({ length: 10 }, (_, i) => `choice-${i}-${RUN}`);
     p.choices = texts.map((text) => ({ label: "Not the value", value: { kind: "text", text } }));
     const poll = await edition("name", p);
     const input = { subject: PLACE, key, poll };
@@ -577,17 +577,44 @@ describe("efs-poll/2: read and adopt the same exact revision", () => {
       stage: "poll",
       reason: { code: "INVALID" },
     });
-    expect(await planDecidedBy(efs, wa, input, { publishTexts: false })).toMatchObject({
+    expect(await planDecidedBy(efs, wb, input, { publishTexts: false })).toMatchObject({
       status: "REFUSED",
       code: "TEXT_NOT_PUBLISHED",
       missing: texts,
     });
-    await send(wa, planDecidedBy(efs, wa, input));
+    const repair = await planDecidedBy(efs, wb, input, { txGasCap: 1_800_000n });
+    if (repair.status !== "PLANNED")
+      throw new Error(JSON.stringify(repair, (_, v) => (typeof v === "bigint" ? String(v) : v)));
+    expect(repair.review).toMatchObject({ repairOnly: true, records: texts.length });
+    expect(repair.parts.length).toBeGreaterThan(1);
+    for (const part of repair.parts) {
+      expect(part.guard?.map((h) => h.term)).toEqual(["twoWords"]);
+      expect(part.actions.every((a) => a.kind === ACTION.PUBLISH && a.typeId === T.text)).toBe(
+        true,
+      );
+      expect(part.effects.every((e) => e.code === "poll.publishText")).toBe(true);
+    }
+    expect(await planDecidedBy(efs, { principal: B, guard: "never" }, input)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "UNSUPPORTED_PROFILE" },
+    });
+    const first = repair.parts.slice(0, 1);
+    expect((await wb.runSequence(first)).state).toBe("COMPLETE");
+    await send(wb, planReleaseDecidedBy(efs, wb, { subject: PLACE, key }));
+    expect(await wb.runSequence(repair.parts.slice(1))).toMatchObject({
+      reason: { code: "STALE", revert: { error: "E_READSET_STALE" } },
+    });
+    await rawPointer(wb, key, poll);
+    await send(wb, planDecidedBy(efs, wb, input));
+    expect(await planDecidedBy(efs, wb, input)).toMatchObject({
+      status: "REFUSED",
+      code: "UNCHANGED",
+    });
     expect(await planDecidedBy(efs, wc, input, { publishTexts: false })).toMatchObject({
       status: "PLANNED",
       review: { records: 0 },
     });
-    expect(await nameToShow(efs, PLACE, { ...lens(A), polls, language: "es" })).toMatchObject({
+    expect(await nameToShow(efs, PLACE, { ...lens(B), polls, language: "es" })).toMatchObject({
       source: "poll",
       text: texts[0],
       effective: { gate: { label: "TEST" } },

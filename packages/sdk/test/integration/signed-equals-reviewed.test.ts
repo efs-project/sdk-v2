@@ -48,6 +48,7 @@ import type { ParentRef } from "../../src/files/folders.ts";
 import { planAddLocation, planWithdrawLocation } from "../../src/files/location.ts";
 import { ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
+import { encodePoll, planDecidedBy } from "../../src/integrations/biomapper/index.ts";
 import {
   bindingKey,
   keyPrincipal,
@@ -1208,6 +1209,109 @@ describe("folders and files: every planner, signed as reviewed", () => {
 });
 
 describe("topics and homes: every planner, signed as reviewed", () => {
+  it("a split poll adoption reviews each permanent text under the adopter, including a shared typed label exactly once", async () => {
+    const title = `Choice${tag}`;
+    const subject = [title];
+    const id = wordPageId(topics, title.toLowerCase());
+    const key = "label:de";
+    const values = [title, ...Array.from({ length: 13 }, (_, i) => `Value "${i}" ${tag}`)];
+    const content = encodePoll(
+      {
+        format: "efs-poll/2",
+        question: "A name?",
+        choices: [...values, title].map((text) => ({
+          label: "Name",
+          value: { kind: "text", text },
+        })),
+        count: { kind: "tags", chainId: d.chainId, gate: W, scope: keccak256(utf8Encode(tag)) },
+        effect: {
+          realm: d.realmId,
+          subject: { kind: "topic", id },
+          key: labelKey("de"),
+          valueKind: "record",
+          scope: "here",
+          rule: { name: "most-votes", version: 1 },
+          round: keccak256(utf8Encode(`round-${tag}`)),
+        },
+      },
+      topics,
+    );
+    const made = planned(
+      await planCreateFile(
+        efs,
+        { principal: OTHER },
+        {
+          folder: { kind: "home", address: O },
+          name: named(`${tag}-choice.json`),
+          content,
+        },
+      ),
+    );
+    expect((await run(made.parts, { account: O })).progress.state).toBe("COMPLETE");
+    const plan = planned(
+      await planDecidedBy(
+        efs,
+        { principal: ME },
+        {
+          subject,
+          key,
+          poll: { kind: "revision", recordId: made.review.revision },
+        },
+        { txGasCap: 1_800_000n },
+      ),
+    );
+    const { progress, asked } = await run(plan.parts);
+    expect(progress.state).toBe("COMPLETE");
+    expect(asked).toHaveLength(plan.parts.length);
+    let standalone = false;
+    const signed = asked.flatMap((request, n) => {
+      expect(request.from).toBe(W);
+      const tx = execute(request.data);
+      const published = tx.actions.flatMap((a, i) => {
+        if (a.kind !== ACTION.PUBLISH || a.typeId !== topics.text) return [];
+        const body = tx.bodies[i] as Hex;
+        expect(a.bodyHashOrRecordId).toBe(keccak256(body));
+        return [
+          {
+            part: n + 1,
+            text: new TextDecoder().decode(hexToBytes(body)),
+            recordId: recordId(a.typeId, body),
+          },
+        ];
+      });
+      if (!published.length) return [];
+      const effects = plan.parts[n]?.effects ?? [];
+      if (tx.actions.length === published.length) {
+        standalone = true;
+        expect(effects.every((e) => e.code === "poll.publishText")).toBe(true);
+      }
+      const reviews = effects.filter((e) => e.code === "poll.publishText");
+      expect(
+        reviews.map(({ args }) => ({
+          part: Number(args["part"]),
+          text: args["text"],
+          recordId: args["recordId"],
+        })),
+      ).toEqual(published);
+      expect(tx.guard).not.toBe("0x");
+      const [guard] = decodeAbiParameters(READ_SET, tx.guard);
+      expect(guard.principals).toEqual([ME]);
+      expect(guard.positions).toContain(positionKey(PURPOSES.property, id, decidedByKey(key).id));
+      for (const [i, pub] of published.entries()) {
+        const effect = reviews[i];
+        expect(effect?.args["author"]).toBe(ME);
+        expect(effect?.text).toContain(JSON.stringify(pub.text));
+        expect(effect?.text).toContain(pub.recordId);
+        expect(effect?.text).toMatch(/permanent/i);
+      }
+      return published;
+    });
+    expect(standalone).toBe(true);
+    expect(signed.map((x) => x.text)).toEqual(values);
+    expect(plan.review.choiceTexts).toEqual(signed);
+    expect(plan.review.typedLabels).toMatchObject([{ typed: title, write: true }]);
+  });
+
   const deep = [tag, "x", "y"];
   const A1 = `0x${"a1".repeat(20)}` as Address;
   const A2 = `0x${"a2".repeat(20)}` as Address;

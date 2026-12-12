@@ -13,6 +13,7 @@ import type { PrincipalId } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { openFile, type RevisionRef, readBytes } from "../../files/bytes.js";
 import {
+  decisionFold,
   decisionPlaces,
   type PollReader,
   type PollReading,
@@ -205,6 +206,9 @@ export async function planDecidedBy(
 ): Promise<DecidedByPlanResult> {
   if (input === null || typeof input !== "object")
     throw misuse("planDecidedBy takes { subject, key, poll }");
+  const ready = decisionFold(input.key, input.subject, o.fold);
+  const why = ready && (await ready);
+  if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
   const k = resolvePropertyKey(input.key, "planDecidedBy: the key");
   decidedByKey(k.lane === "id" ? { roleId: k.id } : { bytes: k.bytes }); // MISUSE for a settings key
   if (input.poll?.kind !== "revision")

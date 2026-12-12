@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { PrincipalId } from "../src/core/hex.ts";
+import type { PrincipalId, RecordId } from "../src/core/hex.ts";
 
 /** Set to make the next loads fail as a chunk that didn't arrive (a TypeError, as a dynamic import gives). */
 const failing = vi.hoisted(() => ({ loads: 0 }));
@@ -420,6 +420,45 @@ describe("switched on: every async read and planner loads the data itself", SLOW
     expect(code(thrown)).not.toBe("FOLD_NOT_LOADED");
     expect(fold.wordFoldLoaded()).toBe(false);
   });
+});
+
+describe("poll decisions: fold before deriving either position", SLOW, () => {
+  const writer = { principal: ME };
+  const poll = { kind: "revision" as const, recordId: THING as RecordId };
+  const variants = [
+    { subject: ["notes"], key: "Clé" },
+    { subject: ["École"], key: "label:fr" },
+  ];
+  for (const input of variants) {
+    it.each(["adopt", "release", "read"])(
+      `%s: cold Unicode ${input.key} loads and a failed load is retriable`,
+      async (mode) => {
+        const { fold, efs } = await fresh();
+        const { planDecidedBy } = await import("../src/integrations/biomapper/decide.ts");
+        const { planReleaseDecidedBy } = await import("../src/tags/statements.ts");
+        const { effectiveProperty } = await import("../src/tags/decided.ts");
+        const call = () =>
+          mode === "read"
+            ? effectiveProperty(efs, input.subject, input.key, { lens: { principals: [ME] } })
+            : mode === "adopt"
+              ? planDecidedBy(efs, writer, { ...input, poll })
+              : planReleaseDecidedBy(efs, writer, input);
+        failing.loads = 1;
+        const result = await call();
+        expect(result).toMatchObject({
+          ...(mode === "read"
+            ? { status: "unknown", stage: "pointer", evidence: { requests: 0 } }
+            : { status: "UNKNOWN" }),
+          reason: { code: "FOLD_UNAVAILABLE", retry: "transient" },
+        });
+        expect(result).not.toHaveProperty("keyId");
+        expect(fold.wordFoldLoaded()).toBe(false);
+        const retried = await call();
+        expect(retried).not.toMatchObject({ reason: { code: "FOLD_UNAVAILABLE" } });
+        expect(fold.wordFoldLoaded()).toBe(true);
+      },
+    );
+  }
 });
 
 describe("switched on: a load that fails", SLOW, () => {

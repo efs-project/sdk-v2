@@ -2696,9 +2696,10 @@ Biomapper (`test/integrations-boundary.test.ts`).
   have adopted it), and `subject` is the keccak256 of the file's exact bytes. `pollIdOf` computes it and matches the
   contract's own vectors. The id is never written in the file: a reader recomputes it. The counter computes the same
   id from the same five fields on every vote, so every vote under an id passed that id's gate in that scope.
-  Publishing the same bytes as someone else gives another id and an empty tally, and any edit makes a new poll. The
-  id holds no record id, by design: one author publishing byte-identical poll files (in two folders, or twice) has
-  one poll with one tally, wherever the files sit.
+  Reusing or adopting a revision keeps its first publisher and tally. The id holds no record id: a distinct revision
+  with identical bytes and the same first publisher also shares that tally. A different first publisher on a distinct
+  revision gives a different id, not necessarily an empty tally: votes for that id may already exist. For a fresh /2
+  round, generate a new `round` so the committed bytes change.
 - **A poll that decides a setting** (`efs-poll/2`, PM rulings 2026-12-12; the encoding agreed with the contracts dev
   the same day, test/vectors/poll-effect.json). `efs-poll/1` stays as it is: a question with no effect but a winner's
   `target`. A /2 file is `{ format: "efs-poll/2", commit, question, choices, count, effect }`. Every choice is
@@ -2822,8 +2823,10 @@ Biomapper (`test/integrations-boundary.test.ts`).
   its chain, address, log and counter, never a code hash alone: a gate may call further, as BiomapperGate calls the
   log its code names); a retract never calls the gate, so only the counter must be. Otherwise the plan is REFUSED with `said`, the decoded
   error's name: show it as the gate's word ("the gate refused this vote"), never as a fact. PLANNED carries the review: `text` ("Vote "Dawn"", "Change
-  your vote from "Dawn" to "Dusk""), `choice { index, label, target? }` (no target for a text-only choice),
-  `previous`, `gas { estimate, limit }` (the limit is the estimate plus a fifth),
+  your vote from "Dawn" to "Dusk""), `choice { index, label, target? }` for /1 (no target for a text-only choice),
+  and `previous` (null if none). For /2, `choice` and `previous` include the exact typed `value` instead of a target.
+  The review text names those values on a vote, change or retraction, even when labels coincide. The review also
+  includes `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
   (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.
 - **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count? })`** checks the EIP-1193 wallet's chain and account
@@ -2895,7 +2898,8 @@ record of an efs-poll/2 poll file. Nothing on chain changes: D(K) is an ordinary
   read from everyone either). The first author who says anything at K or D decides: a mask on K is `none`; a bound D
   is the poll's winner; a masked D is that author's plain K, or `none`; else their plain K. Only an author silent (or
   released) at both lets the next speak. K and D are read per author at one files-chain block, never as two Lens
-  reads.
+  reads. If the word fold cannot load before a Unicode key or subject is resolved, the read returns `unknown` at
+  stage `pointer` without resolved IDs, and the planners return UNKNOWN. Both report retriable FOLD_UNAVAILABLE.
 - **Following a pointer.** D's value must be a revision record (`files-root/1` or `files-child/1`). The poll is opened
   on that exact revision (openPoll recomputes the tally key from its publisher), must be efs-poll/2, and its effect
   must state exactly this realm, subject (kind and id), K's role id and the rule most-votes/1; found above S, its
@@ -2930,7 +2934,12 @@ record of an efs-poll/2 poll file. Nothing on chain changes: D(K) is an ordinary
   and checks the file, effect and choice references, then binds D(K) to its revision. It does not check the gate or
   tally; a successful write is not an effective decision. Each text choice's text/1 record is
   published in the same save when the ledger does not have it (a contract applying the result needs it), or with
-  `publishTexts: false` refused as TEXT_NOT_PUBLISHED. `planReleaseDecidedBy(efs, writer, { subject, key })` takes
+  `publishTexts: false` refused as TEXT_NOT_PUBLISHED. Show `review.choiceTexts` when present: each
+  `{ part, text, recordId }` is a permanent publication **by the adopter**, even if a later part fails. The part
+  number starts at one. Each signing part lists its own `poll.publishText` effects, including the author.
+  A matching pointer with missing texts plans only those publications (`review.repairOnly: true`), no rebind or
+  labels. Each guarded part publishing choices checks D(K). Repair requires that guard (otherwise UNKNOWN).
+  `planReleaseDecidedBy(efs, writer, { subject, key })` takes
   your pointer back. A literal set by `planProperty`, `planSetting` or `planLabel` takes back your bound D(K) in the
   same save, in the same publication (read at the plan's basis; the review's `releasesPointer` names it, and the
   effect carries `releases` and `releasedTarget`). The review's `releasesPointer.poll` is the claimed revision

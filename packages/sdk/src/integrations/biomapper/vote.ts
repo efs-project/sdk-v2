@@ -21,6 +21,7 @@ import { gatedPollAbi } from "./abi.js";
 import { KNOWN_COUNTERS } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
+import type { PollValue } from "./poll.js";
 import { pollTuple } from "./result.js";
 import { sendPlainCall } from "./send.js";
 
@@ -46,6 +47,16 @@ export interface VotePlan {
   choice?: number;
 }
 
+type ReviewedChoice = { index: number; label: string; target?: Hex; value?: PollValue };
+
+function showChoice(c: ReviewedChoice): string {
+  if (!c.value) return `"${c.label}"`; // /1
+  const v = c.value;
+  const target =
+    v.kind === "text" ? JSON.stringify(v.text) : v.kind === "address" ? v.address : v.id;
+  return `${JSON.stringify(c.label)} (${v.kind}: ${target})`;
+}
+
 export interface VoteReview {
   kind: "biomapper.voteReview";
   /** What the wallet is asked to do, in a sentence. */
@@ -54,10 +65,10 @@ export interface VoteReview {
   /** The chain the vote is sent on (the poll's count chain), with its name where this SDK lists it. */
   countChain: CountChain;
   question: string;
-  /** For a vote: the choice, its label and the revision it stands for (absent for a text-only choice). */
-  choice?: { index: number; label: string; target?: Hex };
+  /** The /1 label and optional target, or the /2 label and exact typed value. */
+  choice?: ReviewedChoice;
   /** The account's vote before this one (null: none). */
-  previous: { index: number; label: string } | null;
+  previous: ReviewedChoice | null;
   account: Address;
   counter: Address;
   gate: OpenedPoll["gate"];
@@ -371,23 +382,18 @@ async function planCall(
   const fixedFee = side.fixedFeeAt(got.baseFee);
   const fees = feesOf({ baseFee: got.baseFee, priority: got.priority, fixed: fixedFee });
   const choices = poll.poll.choices;
-  const c = choice === undefined ? undefined : (choices[choice] as { label: string; target?: Hex });
-  const picked =
-    choice === undefined || c === undefined
-      ? undefined
-      : {
-          index: choice,
-          label: c.label,
-          ...(c.target !== undefined ? { target: c.target } : {}),
-        };
-  const previous =
-    got.previous === null
-      ? null
-      : {
-          index: got.previous,
-          label:
-            (choices[got.previous] as { label: string } | undefined)?.label ?? `#${got.previous}`,
-        };
+  const reviewed = (index: number): ReviewedChoice => {
+    const c = choices[index];
+    if (!c) return { index, label: `#${index}` };
+    if ("value" in c) return { index, label: c.label, value: c.value };
+    return {
+      index,
+      label: c.label,
+      ...(index === choice && c.target !== undefined ? { target: c.target } : {}),
+    };
+  };
+  const picked = choice === undefined ? undefined : reviewed(choice);
+  const previous = got.previous === null ? null : reviewed(got.previous);
   const plan: VotePlan = {
     kind: "biomapper.vote",
     action,
@@ -405,9 +411,9 @@ async function planCall(
     kind: "biomapper.voteReview",
     text: picked
       ? previous
-        ? `Change your vote from "${previous.label}" to "${picked.label}"`
-        : `Vote "${picked.label}"`
-      : `Take back your vote${previous ? ` for "${previous.label}"` : ""}`,
+        ? `Change your vote from ${showChoice(previous)} to ${showChoice(picked)}`
+        : `Vote ${showChoice(picked)}`
+      : `Take back your vote${previous ? ` for ${showChoice(previous)}` : ""}`,
     pollId: poll.pollId,
     countChain: countChainOf(side.chainId),
     question: poll.poll.question,

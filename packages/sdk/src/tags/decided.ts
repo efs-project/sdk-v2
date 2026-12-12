@@ -299,17 +299,18 @@ export type EffectiveResult =
   /**
    * Not known: the pointer read failed ("pointer"), the poll could not be opened or does not decide this
    * ("poll", POLL_DOES_NOT_DECIDE_THIS when it is refused by name), or its tally could not be read ("count").
-   * `author`, `place` and `poll` name the pointer when one was found.
+   * `author`, `place` and `poll` name the pointer when one was found. A fold failure precedes key and subject IDs.
    */
-  | (EffectiveBase & {
-      status: "unknown";
-      reason: Reason;
-      stage: "pointer" | "poll" | "count";
-      author?: PrincipalId;
-      place?: EffectivePlace;
-      poll?: RevisionRef;
-      basis?: Basis;
-    });
+  | (Pick<EffectiveBase, "kind" | "evidence"> &
+      Partial<Pick<EffectiveBase, "subject" | "keyId" | "key">> & {
+        status: "unknown";
+        reason: Reason;
+        stage: "pointer" | "poll" | "count";
+        author?: PrincipalId;
+        place?: EffectivePlace;
+        poll?: RevisionRef;
+        basis?: Basis;
+      });
 
 /** @internal What one read of the grid found, before the poll is opened. */
 export type GridFound =
@@ -632,6 +633,16 @@ export function decisionPlaces(
   return [{ id, up: 0, expect: { kind: k, id } }];
 }
 
+/** @internal A named key always uses the ruled fold. A subject can supply its own. Both share one data load. */
+export function decisionFold(
+  key: PropertyKeyInput,
+  subject: PropertySubject,
+  fold?: FoldStep,
+): Promise<Reason | null> | null {
+  const ready = foldReady(undefined, key) ?? foldReady(fold, subject);
+  return ready ? foldLoaded(ready) : null;
+}
+
 export interface EffectiveOpts extends CallOpts {
   /** Whose statements count, in order (default: the client's default Lens). The everyone token is skipped. */
   lens?: LensInput;
@@ -657,9 +668,16 @@ export async function effectiveProperty(
   o: EffectiveOpts = {},
 ): Promise<EffectiveResult> {
   const none: Evidence = { attempts: [], requests: 0 };
-  let unready: Reason | null = null;
-  for (const ready of [foldReady(undefined, key), foldReady(o.fold, subject)])
-    if (ready && !unready) unready = await foldLoaded(ready);
+  const ready = decisionFold(key, subject, o.fold);
+  const unready = ready && (await ready);
+  if (unready)
+    return {
+      kind: "efs.effectiveProperty",
+      status: "unknown",
+      stage: "pointer",
+      reason: unready,
+      evidence: none,
+    };
   const k = resolvePropertyKey(key, "effectiveProperty: the key");
   refusePollDecided(k, "effectiveProperty");
   if (o.polls !== undefined && (o.polls as { kind?: unknown })?.kind !== "efs.pollReader")
@@ -672,8 +690,6 @@ export async function effectiveProperty(
     keyId: k.id,
     key: k,
   };
-  if (unready)
-    return { ...base, status: "unknown", stage: "pointer", reason: unready, evidence: none };
   const principals = listedAuthors(efs, o.lens, "effectiveProperty");
   if (principals === null)
     return {
