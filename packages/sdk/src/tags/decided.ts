@@ -34,6 +34,7 @@ import {
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
+import { utf8Encode } from "../core/platform.js";
 import type { Evidence } from "../deployment/pin.js";
 import { type Ctx, type RevisionRef, typeName } from "../files/bytes.js";
 import { FILES } from "../generated/constants.js";
@@ -49,7 +50,7 @@ import {
   resolvePropertyKey,
   THEME_KEY,
 } from "./keyform.js";
-import { type DisplayNameResult, displayName } from "./names.js";
+import { type DisplayNameResult, displayNameAt, maxBytesOf } from "./names.js";
 import { thingOf } from "./plan.js";
 import {
   type AuthorHead,
@@ -58,7 +59,7 @@ import {
   type PropertyValueRead,
   readValues,
 } from "./properties.js";
-import { homeId, labelKey, pathIds, textRecordId, topicTypesOf } from "./topics.js";
+import { homeId, labelKey, labelLang, pathIds, textRecordId, topicTypesOf } from "./topics.js";
 import { foldTyped } from "./typed.js";
 
 // ---- what a poll states, as the core checks it
@@ -634,6 +635,11 @@ export function decisionPlaces(
   return [{ id, up: 0, expect: { kind: k, id } }];
 }
 
+/** @internal Retain the typed words or the exact reference across async decision checks. */
+export function decisionSubject(subject: PropertySubject): PropertySubject {
+  return Array.isArray(subject) ? [...subject] : ({ ...subject } as PropertySubject);
+}
+
 /** @internal A named key always uses the ruled fold. A subject can supply its own. Both share one data load. */
 export function decisionFold(
   key: PropertyKeyInput,
@@ -759,7 +765,7 @@ export interface NameToShowOpts extends CallOpts {
   language: string;
   lens?: LensInput;
   polls?: PollReader;
-  /** Passed to displayName. */
+  /** The maximum UTF-8 bytes for a poll winner or a displayName fallback. */
   maxBytes?: number;
   fold?: FoldStep;
 }
@@ -771,11 +777,11 @@ export type NameToShowResult =
       text: string;
       effective: Extract<EffectiveResult, { status: "poll" }>;
     }
-  /** No poll decides the label: displayName's answer, unchanged. */
+  /** displayName's answer at the checked block, excluding the masked label cell, if any. */
   | { kind: "efs.nameToShow"; source: "displayName"; name: DisplayNameResult }
   /**
-   * A pointer decides the label and could not be followed, or its winner is not a text: never displayName's
-   * fallback in its place.
+   * The pointer check failed, or its winner is not a text within the limit. `effective` is evidence,
+   * not a name to display. Never show a fallback in its place.
    */
   | {
       kind: "efs.nameToShow";
@@ -797,10 +803,27 @@ export async function nameToShow(
   const language = (o as { language?: unknown } | undefined)?.language;
   if (typeof language !== "string" || !/^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(language))
     throw misuse("nameToShow: language is a BCP 47 tag");
-  const { language: _l, maxBytes, ...rest } = o;
-  const effective = await effectiveProperty(efs, subject, { roleId: labelKey(language) }, rest);
+  const { language: _l, maxBytes: limit, ...rest } = o;
+  const maxBytes = maxBytesOf(limit);
+  const lens = { principals: [...lensArg(efs, rest.lens).principals] };
+  const selected = decisionSubject(subject);
+  const home = "kind" in selected && (selected.kind === "home" || selected.kind === "address");
+  const effective = await effectiveProperty(
+    efs,
+    selected,
+    { roleId: labelKey(language) },
+    { ...rest, lens },
+  );
   if (effective.status === "poll") {
     const v = effective.winner.value;
+    if (v.kind === "text" && utf8Encode(v.text).length > maxBytes)
+      return {
+        kind: "efs.nameToShow",
+        source: "unknown",
+        stage: "poll",
+        reason: reason("TOO_LARGE", "never", `the winning label exceeds maxBytes (${maxBytes})`),
+        effective,
+      };
     if (v.kind === "text")
       return { kind: "efs.nameToShow", source: "poll", text: v.text, effective };
     return {
@@ -823,13 +846,21 @@ export async function nameToShow(
       reason: effective.reason,
       effective,
     };
-  const name = await displayName(efs, subject, {
-    ...(o.lens !== undefined ? { lens: o.lens } : {}),
-    langs: [language],
-    ...(maxBytes !== undefined ? { maxBytes } : {}),
-    ...(o.fold ? { fold: o.fold } : {}),
-    ...(o.signal ? { signal: o.signal } : {}),
-    ...(o.atLeast ? { atLeast: o.atLeast } : {}),
-  });
+  const name = await displayNameAt(
+    efs,
+    effective.subject,
+    home,
+    splitLens(lens).authors,
+    [labelLang(language)],
+    maxBytes,
+    rest,
+    effective.basis
+      ? {
+          basis: effective.basis,
+          evidence: effective.evidence,
+          ...(effective.status === "none" ? { maskedKey: effective.keyId } : {}),
+        }
+      : undefined,
+  );
   return { kind: "efs.nameToShow", source: "displayName", name };
 }

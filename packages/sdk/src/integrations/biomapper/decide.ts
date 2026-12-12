@@ -9,12 +9,13 @@ import type { GuardMode } from "../../actions/guard.js";
 import type { Basis } from "../../chain/pool.js";
 import type { Efs } from "../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js";
-import type { PrincipalId } from "../../core/hex.js";
+import { lower, type PrincipalId } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { openFile, type RevisionRef, readBytes } from "../../files/bytes.js";
 import {
   decisionFold,
   decisionPlaces,
+  decisionSubject,
   type PollReader,
   type PollReading,
   type PollSelection,
@@ -206,19 +207,43 @@ export async function planDecidedBy(
 ): Promise<DecidedByPlanResult> {
   if (input === null || typeof input !== "object")
     throw misuse("planDecidedBy takes { subject, key, poll }");
-  const ready = decisionFold(input.key, input.subject, o.fold);
-  const why = ready && (await ready);
-  if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
-  const k = resolvePropertyKey(input.key, "planDecidedBy: the key");
-  decidedByKey(k.lane === "id" ? { roleId: k.id } : { bytes: k.bytes }); // MISUSE for a settings key
-  if (input.poll?.kind !== "revision")
+  // The caller may reuse the form while loading fold data or opening the file. Only primitives
+  // (including an exact key's role id) and our own copies cross that boundary.
+  const owner = { principal: writer.principal, guard: writer.guard ?? "auto" };
+  const subject = decisionSubject(input.subject);
+  const poll = { ...input.poll };
+  if (poll.kind !== "revision")
     throw misuse(
       "planDecidedBy: poll is the poll file's revision ({ kind: 'revision', recordId })",
     );
-  const at = decisionPlaces(efs, input.subject, k.id, o.fold)[0];
   const { publishTexts, ...plan } = o;
+  if (plan.atLeast) plan.atLeast = { ...plan.atLeast };
+  const raw = input.key;
+  const what = "planDecidedBy: the key";
+  const key = typeof raw === "string" ? raw : { roleId: resolvePropertyKey(raw, what).id };
+  const ready = decisionFold(key, subject, plan.fold);
+  const why = ready && (await ready);
+  if (why) return { kind: "efs.propertyPlan", status: "UNKNOWN", reason: why };
+  const roleId = typeof key === "string" ? resolvePropertyKey(key, what).id : key.roleId;
+  const pointer = decidedByKey({ roleId }); // MISUSE for a settings key
+  // Keep the typed input for its labels, but use one folding of each segment for the check,
+  // topic registration, labels and pointer, even if a supplied fold changes its answer.
+  const fold = plan.fold;
+  if (fold) {
+    const words = new Map<string, string>();
+    plan.fold = (typed) => {
+      const known = words.get(typed);
+      if (known !== undefined) return { ok: true, word: known };
+      const result = fold(typed);
+      if (!result.ok) return result;
+      const word = result.word;
+      words.set(typed, word);
+      return { ok: true, word };
+    };
+  }
+  const at = decisionPlaces(efs, subject, roleId, plan.fold)[0];
   const kind = "efs.propertyPlan" as const;
-  const opened = await openFile(efs, input.poll, callOf(o));
+  const opened = await openFile(efs, poll, callOf(plan));
   if (opened.status !== "PRESENT")
     return {
       kind,
@@ -236,7 +261,7 @@ export async function planDecidedBy(
       why: "not a poll: too large",
     };
   const bytes = await readBytes(efs, opened.file, {
-    ...callOf(o),
+    ...callOf(plan),
     maxBytes: BigInt(MAX_POLL_BYTES),
   });
   if (bytes.grade !== "VERIFIED" || !bytes.bytes)
@@ -268,9 +293,9 @@ export async function planDecidedBy(
     efs,
     file,
     opened.basis,
-    { subject: at.expect, key: k.id, up: 0 },
+    { subject: at.expect, key: roleId, up: 0 },
     "adopt",
-    o,
+    plan,
   );
   if (problem) {
     if (problem.code === "INVALID" || problem.code === "POLL_DOES_NOT_DECIDE_THIS")
@@ -283,11 +308,25 @@ export async function planDecidedBy(
     return { kind, status: "UNKNOWN", reason: problem, basis: opened.basis };
   }
   const texts = file.choices.flatMap((c) => (c.value.kind === "text" ? [c.value.text] : []));
-  return pointerPlan(
+  const planned = await pointerPlan(
     efs,
-    writer,
-    { subject: input.subject, key: input.key, revision: opened.file.revision },
+    owner,
+    { subject, key: { roleId }, revision: opened.file.revision },
     { texts, publish: publishTexts !== false },
     plan,
   );
+  if (
+    planned.status === "PLANNED" &&
+    (planned.review.author !== lower(owner.principal) ||
+      planned.review.subject.id !== at.id ||
+      planned.review.keyId !== pointer.id ||
+      planned.review.target !== lower(poll.recordId))
+  )
+    return {
+      kind,
+      status: "REFUSED",
+      code: "POLL_DOES_NOT_DECIDE_THIS",
+      why: "the plan does not match the checked poll and position",
+    };
+  return planned;
 }

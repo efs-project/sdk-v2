@@ -500,6 +500,80 @@ const edition = async (name: string, p: PollFile2) => ({
 });
 
 describe("efs-poll/2: read and adopt the same exact revision", () => {
+  it("keeps the checked position and author when a form is reused during adoption", async () => {
+    const key = keyOf("stable");
+    const poll = await edition("stable", ballot(key));
+    const bytes = new TextEncoder().encode(key);
+    const author: { principal: PrincipalId; guard: "always" | "never" } = {
+      principal: B,
+      guard: "always",
+    };
+    const input = { subject: [...PLACE], key: { bytes }, poll: { ...poll } };
+    const pending = planDecidedBy(efs, author, input);
+    input.subject[1] = "other";
+    bytes[0] = 116;
+    input.poll.recordId = question.revision;
+    author.principal = C;
+    author.guard = "never";
+    const p = await pending;
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    const subject = pathId(T, PLACE);
+    const role = decidedByKey(key).id;
+    expect(p.review).toMatchObject({
+      author: B,
+      subject: { id: subject },
+      keyId: role,
+      target: poll.recordId,
+    });
+    expect(
+      p.parts.flatMap((part) => part.actions).filter((a) => a.kind === ACTION.BIND),
+    ).toMatchObject([{ subject, role, target: poll.recordId }]);
+    expect(p.parts.at(-1)?.guard?.length).toBeGreaterThan(0);
+    await send(wb, p);
+    expect(await read(key, B)).toMatchObject({ status: "poll", poll });
+  });
+
+  it("keeps the checked position for mutable topic and key references", async () => {
+    const key = keyOf("stable-id");
+    const poll = await edition("stable-id", ballot(key));
+    const id = pathId(T, PLACE);
+    const subject = { kind: "topic" as const, id };
+    const role = { roleId: resolvePropertyKey(key).id };
+    const pending = planDecidedBy(efs, wb, { subject, key: role, poll });
+    subject.id = pathId(T, [ROOT]);
+    role.roleId = resolvePropertyKey("other").id;
+    expect(await pending).toMatchObject({
+      status: "PLANNED",
+      review: { subject: { id }, keyId: decidedByKey(key).id, target: poll.recordId },
+    });
+  });
+
+  it("keeps the checked position for both typed labels and the pointer with an unstable fold", async () => {
+    const key = keyOf("stable-fold");
+    const typed = `Typed${RUN}`;
+    const word = typed.toLowerCase();
+    const id = pathId(T, [word]);
+    const poll = await edition("stable-fold", ballot(key, { subject: { kind: "topic", id } }));
+    let calls = 0;
+    const p = await planDecidedBy(
+      efs,
+      wb,
+      { subject: [typed], key, poll },
+      {
+        fold: () => ({ ok: true, word: ++calls === 1 ? word : "other" }),
+      },
+    );
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect(p.review).toMatchObject({
+      subject: { id },
+      typedLabels: [{ word, typed, page: id, write: true }],
+      newTopics: [{ id }],
+    });
+    const binds = p.parts.flatMap((part) => part.actions).filter((a) => a.kind === ACTION.BIND);
+    expect(binds).toMatchObject([{ subject: id }, { subject: id }]);
+    expect(calls).toBe(1);
+  });
+
   it("separates proposal from adoption, original publisher from selector, and Test from verified", async () => {
     const key = keyOf("decision");
     const p = ballot(key);
@@ -563,6 +637,111 @@ describe("efs-poll/2: read and adopt the same exact revision", () => {
       });
     },
   );
+
+  it.each([
+    { lang: "es", fallback: "subject" },
+    { lang: "und", fallback: "page" },
+    { lang: "und", fallback: "word" },
+  ])(
+    "a mask on D(label:$lang) still allows a safe $fallback fallback",
+    async ({ lang, fallback }) => {
+      const word = keyOf(`mask-${fallback}`);
+      const topic = fallback === "word" ? [word] : [ROOT, word];
+      await send(wb, planLabel(efs, wb, { topic, lang, text: "Hidden" }));
+      if (fallback !== "word") {
+        await send(
+          wb,
+          planLabel(efs, wb, {
+            topic: fallback === "page" ? [word] : topic,
+            lang: "und",
+            text: "Safe",
+          }),
+        );
+      }
+      const key = `label:${lang}`;
+      const dText = new TextDecoder().decode(
+        Uint8Array.from(Buffer.from(decidedByKey(key).bytes.slice(2), "hex")),
+      );
+      await send(
+        wa,
+        planSetting(efs, wa, { place: { kind: "path", words: topic }, key: dText, block: true }),
+      );
+      expect(await effectiveProperty(efs, topic, key, lens(A, B))).toMatchObject({
+        status: "none",
+        author: A,
+      });
+      expect(await nameToShow(efs, topic, { ...lens(A, B), language: lang })).toMatchObject({
+        source: "displayName",
+        name: {
+          status: "PRESENT",
+          name:
+            fallback === "word"
+              ? { source: "word", text: word }
+              : { source: "typed", text: "Safe" },
+        },
+      });
+    },
+  );
+
+  it("uses the first basis and subject for the displayName fallback, even for a non-text literal", async () => {
+    const topic = [keyOf("stable-name")];
+    const lang = "fr";
+    await send(wb, planLabel(efs, wb, { topic, lang, text: "Old" }));
+    await send(
+      wa,
+      planProperty(efs, wa, {
+        subject: topic,
+        key: { roleId: resolvePropertyKey("label:fr").id },
+        value: plainFile.file,
+      }),
+    );
+    let first: string | undefined;
+    const moving: typeof efs = {
+      ...efs,
+      at: async (...args) => {
+        const p = await efs.at(...args);
+        if (!first && p.status === "VERIFIED") {
+          first = p.basis.blockHash;
+          await send(wb, planLabel(efs, wb, { topic, lang, text: "New" }));
+        }
+        return p;
+      },
+    };
+    const result = await nameToShow(moving, topic, { ...lens(A, B), language: lang });
+    expect(first).toBeDefined();
+    expect.soft(result).toMatchObject({
+      source: "displayName",
+      name: { status: "PRESENT", name: { text: "Old", author: B }, basis: { blockHash: first } },
+    });
+    const form = [...topic];
+    const options = { ...lens(A, B), language: lang };
+    const reading = nameToShow(efs, form, options);
+    form[0] = "other";
+    options.lens.principals.splice(1);
+    expect(await reading).toMatchObject({
+      source: "displayName",
+      name: { name: { text: "New", author: B } },
+    });
+  });
+
+  it("applies maxBytes to a poll winner in UTF-8 without falling back", async () => {
+    const key = "label:it";
+    const p = ballot(key);
+    p.choices = ["é", "x"].map((text) => ({ label: "Name", value: { kind: "text", text } }));
+    const poll = await edition("limited-name", p);
+    await send(wb, planDecidedBy(efs, wb, { subject: PLACE, key, poll }));
+    const show = (maxBytes: number) =>
+      nameToShow(efs, PLACE, { ...lens(B), polls, language: "IT", maxBytes });
+    const short = await show(1);
+    expect(short).toMatchObject({
+      source: "unknown",
+      stage: "poll",
+      reason: { code: "TOO_LARGE" },
+    });
+    expect(short).not.toHaveProperty("text");
+    expect(await show(2)).toMatchObject({ source: "poll", text: "é" });
+    await expect(show(-1)).rejects.toSatisfy(misuse);
+  });
 
   it("missing texts are refused on request, otherwise published and readable as a governed name", async () => {
     const key = "label:es";

@@ -288,7 +288,8 @@ const langListOf = (langs: readonly string[] | undefined): string[] => {
   if (!Array.isArray(langs)) throw misuse("`langs` is a list of BCP 47 tags, most preferred first");
   return langs.map(langTag);
 };
-const maxBytesOf = (n: number | undefined): number => {
+/** @internal The shared name limit, including poll winners. */
+export const maxBytesOf = (n: number | undefined): number => {
   if (n === undefined) return Number.POSITIVE_INFINITY;
   if (!Number.isSafeInteger(n) || n < 0 || n > 0xffffffff)
     throw misuse("`maxBytes` is a whole number of bytes, 0 to 4,294,967,295");
@@ -574,8 +575,13 @@ export async function namesAt(
   items: readonly NameItem[],
   langs: readonly string[],
   maxBytes: number,
+  masked?: { subject: Hex; key: Hex },
 ): Promise<Step<NameAnswer[]>> {
-  const cells = principals.length === 0 ? [] : nameCells(items, langs);
+  const all = principals.length === 0 ? [] : nameCells(items, langs);
+  // Skip the cell, not just the language: und can serve as both label and typed form.
+  const cells = masked
+    ? all.filter((c) => c.subject !== masked.subject || c.key !== masked.key)
+    : all;
   const r = cells.length ? await spokenAt(ctx, s, basis, principals, cells) : null;
   if (r && !r.ok) return r;
   const byCell = new Map<string, readonly Spoken[]>();
@@ -668,8 +674,22 @@ export async function displayName(
   // A home is an address word, never a record: no read tells it from "no topic".
   const kind = (subject as { kind?: unknown }).kind;
   const home = !words && (kind === "home" || kind === "address");
-  const pin = await efs.at("latest", o);
-  if (pin.status !== "VERIFIED")
+  return displayNameAt(efs, id, home, principals, langs, maxBytes, o);
+}
+
+/** @internal A resolved subject and Lens. A governed name keeps the pointer check's block and any mask. */
+export async function displayNameAt(
+  efs: Efs,
+  id: Hex,
+  home: boolean,
+  principals: readonly PrincipalId[],
+  langs: readonly string[],
+  maxBytes: number,
+  o: CallOpts,
+  checked?: { basis: Basis; evidence: Evidence; maskedKey?: Hex },
+): Promise<DisplayNameResult> {
+  const pin = checked ?? (await efs.at("latest", o));
+  if ("status" in pin && pin.status !== "VERIFIED")
     return {
       kind: "efs.displayName",
       status: "UNKNOWN",
@@ -688,7 +708,8 @@ export async function displayName(
         if (!it.ok) return it;
         item = it.value;
       }
-      const a = await namesAt(ctx, s, basis, principals, [item], langs, maxBytes);
+      const masked = checked?.maskedKey ? { subject: id, key: checked.maskedKey } : undefined;
+      const a = await namesAt(ctx, s, basis, principals, [item], langs, maxBytes, masked);
       if (!a.ok) return a;
       return { ok: true, value: a.value[0] as NameAnswer };
     },
@@ -696,7 +717,7 @@ export async function displayName(
   );
   const evidence: Evidence = {
     attempts: [...pin.evidence.attempts, ...r.attempts],
-    requests: ctx.requests,
+    requests: (checked?.evidence.requests ?? 0) + ctx.requests,
   };
   if (!r.ok)
     return {

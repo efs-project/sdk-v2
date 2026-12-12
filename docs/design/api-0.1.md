@@ -2927,14 +2927,21 @@ record of an efs-poll/2 poll file. Nothing on chain changes: D(K) is an ordinary
 - **The subject a poll names.** A file by its subject, a folder by its directory record, a topic by its id (a path
   given by its words is its path id), a home by its address left-padded to 32 bytes, a revision or a record by
   its record id. Use the exact subject kind: a revision and an arbitrary record are not interchangeable.
-- **A name.** `nameToShow(efs, subject, { language, lens?, polls? })`: the label:<language> a poll decides, else
-  displayName's answer in that language (`source` says which). displayName is unchanged; a pointer that can't be
-  followed is `source: "unknown"`, never displayName's fallback.
+- **A name.** `nameToShow(efs, subject, { language, lens?, polls?, maxBytes? })`: show the winning text for
+  `source: "poll"`, or the name for `source: "displayName"` with `name.status: "PRESENT"`. A failed pointer
+  check or an unusable winner is `source: "unknown"`, never a fallback. An oversized winner gives
+  `stage: "poll"`, reason `TOO_LARGE` (UTF-8 bytes); nested `effective` is evidence, not a name to show.
+  Fallback uses the same subject, Lens and files block as the label check. An effective `none` hides that label
+  for all authors, even when only D(label) was masked. A different typed form or the word can still name it:
+  masking `und` also hides the subject's typed form, but not a distinct last word page's. Non-text literals still
+  follow displayName's usual pass-over rule. Standalone displayName is unchanged.
 - **The look** is the effective `theme`; a client falls back to the View's own theme field, then the app's. loadView is
   not a poll read and is unchanged.
 - **Writes.** `planDecidedBy(efs, writer, { subject, key, poll }, { publishTexts? })` (biomapper integration) reads
-  and checks the file, effect and choice references, then binds D(K) to its revision. It does not check the gate or
-  tally; a successful write is not an effective decision. Each text choice's text/1 record is
+  and checks the file, effect and choice references, then binds D(K) to its revision. The selection and author
+  are captured before opening the file. The same folded words determine the check, registrations, typed labels
+  and binding. It does not check the gate or tally; a successful write is not an effective decision.
+  Each text choice's text/1 record is
   published in the same save when the ledger does not have it (a contract applying the result needs it), or with
   `publishTexts: false` refused as TEXT_NOT_PUBLISHED. Show `review.choiceTexts` when present: each
   `{ part, text, recordId }` is a permanent publication **by the adopter**, even if a later part fails. The part
