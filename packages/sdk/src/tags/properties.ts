@@ -107,7 +107,7 @@ export function subjectOf(s: PropertySubject): TagPlace | ThingSubject {
   const k = (s as { kind?: unknown } | null)?.kind;
   if (k === "home") return s as TagPlace;
   if (k === "address") return { kind: "home", address: (s as { address: Address }).address };
-  if (k === "file" || k === "revision" || k === "folder" || k === "topic") {
+  if (k === "file" || k === "revision" || k === "record" || k === "folder" || k === "topic") {
     const t = thingOf(s as TagTarget, "the subject");
     return {
       kind: "thing",
@@ -117,7 +117,7 @@ export function subjectOf(s: PropertySubject): TagPlace | ThingSubject {
     };
   }
   throw misuse(
-    "a property's subject is a list of words, a home, or a file, revision, folder, topic or address",
+    "a property's subject is a list of words, a home, or a file, revision, record, folder, topic or address",
   );
 }
 /** @internal The subject's id as a read takes it (words folded by `fold`, as labelOf reads a place). */

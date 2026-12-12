@@ -17,9 +17,9 @@ import { EfsFault } from "../src/core/errors.ts";
 import type { Address, Hex } from "../src/core/hex.ts";
 import { FILES, PURPOSES } from "../src/generated/constants.ts";
 import {
-  checkPollFile,
+  checkPollFile as checkWithTypes,
   effectMatches,
-  encodePoll,
+  encodePoll as encodeWithTypes,
   MAX_CHOICES,
   MAX_POLL_BYTES,
   newPollRound,
@@ -32,12 +32,12 @@ import {
   type PollFile2,
   type PollValue,
   type PollWords,
-  parsePoll,
+  parsePoll as parseWithTypes,
   pollCommit,
   pollIdOf,
-  pollWords,
   scopeOfGeneration,
   valueWords,
+  pollWords as wordsWithTypes,
 } from "../src/integrations/biomapper/index.ts";
 import { winnerOf } from "../src/integrations/biomapper/result.ts";
 import { recordId } from "../src/protocol/keys.ts";
@@ -54,6 +54,12 @@ const enc = (types: readonly { type: string }[], values: readonly unknown[]) =>
   keccak256(encodeAbiParameters(types, values as never));
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const textId = (t: string) => recordId(POLL_TEXT_TYPE, utf8(t));
+// The shared vectors use one explicit fixture declaration. Real applications use their Files deployment's.
+const fixtureTypes = { text: POLL_TEXT_TYPE };
+const checkPollFile = (v: unknown) => checkWithTypes(v, fixtureTypes);
+const encodePoll = (p: PollFile2) => encodeWithTypes(p, fixtureTypes);
+const parsePoll = (b: Uint8Array) => parseWithTypes(b, fixtureTypes);
+const pollWords = (p: PollFile2) => wordsWithTypes(p, fixtureTypes);
 const RULE = keccak256(toBytes("efs/rule/most-votes/1"));
 const ZERO_ADDRESS = `0x${"0".repeat(40)}` as Address;
 
@@ -181,7 +187,7 @@ describe("efs-poll/2: the words", () => {
     );
   });
 
-  it("the text Type a /2 poll commits under is the release's shared text/1 Type", () => {
+  it("the vector declaration is the fixture's text/1 Type", () => {
     const release = JSON.parse(
       readFileSync(
         join(import.meta.dirname, "../../../protocol-inputs/contracts/release/release.json"),
@@ -194,6 +200,31 @@ describe("efs-poll/2: the words", () => {
       readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
     ) as { typeIds: Record<string, string> };
     expect(POLL_TEXT_TYPE).toBe(fixture.typeIds["text/1"]?.toLowerCase());
+  });
+
+  it("a different Files declaration changes the commitment, and only its own pin verifies", () => {
+    const other = { text: w("9") };
+    const bytes = encodeWithTypes(POLL, other);
+    const words = wordsWithTypes(POLL, other);
+    expect(words.values[0]).toBe(recordId(other.text, utf8("grid")));
+    expect(bytes).not.toEqual(encodePoll(POLL));
+    expect(parseWithTypes(bytes, other)).toMatchObject({ ok: true, poll: POLL });
+    expect(parsePoll(bytes)).toMatchObject({ ok: false, field: "commit" });
+    expect(parseWithTypes(encodePoll(POLL), other)).toMatchObject({ ok: false, field: "commit" });
+    const doc = JSON.parse(new TextDecoder().decode(bytes));
+    expect(checkWithTypes(doc, other)).toMatchObject({ ok: true });
+    expect(checkPollFile(doc)).toMatchObject({ ok: false, field: "commit" });
+  });
+
+  it("text ballots need the Files text/1 pin, while non-text ballots do not", () => {
+    expect(() => encodeWithTypes(POLL)).toThrow(/text\/1/);
+    expect(() => wordsWithTypes(POLL)).toThrow(/text\/1/);
+    expect(parseWithTypes(encodePoll(POLL))).toMatchObject({ ok: false, field: "types.text" });
+    expect(checkWithTypes(POLL, { text: w("0") })).toMatchObject({
+      ok: false,
+      field: "types.text",
+    });
+    expect(parseWithTypes(encodeWithTypes(FILES_POLL))).toMatchObject({ ok: true });
   });
 
   it("valueWords refuses (MISUSE) a value the chain can't hold", () => {
@@ -397,7 +428,7 @@ describe("efs-poll/2: the file and its head", () => {
       ["effect.realm", withEffect({ realm: "0x01" })],
       ["effect.key", withEffect({ key: undefined })],
       ["effect.subject", withEffect({ subject: w("4") })],
-      ["effect.subject.kind", withEffect({ subject: { kind: "revision", id: w("4") } })],
+      ["effect.subject.kind", withEffect({ subject: { kind: "unknown", id: w("4") } })],
       ["effect.subject.id", withEffect({ subject: { kind: "folder", id: "0x4" } })],
       ["effect.subject.id", withEffect({ subject: { kind: "address", id: w("4") } })],
       ["effect.subject.id", withEffect({ subject: { kind: "address", id: w("0") } })],

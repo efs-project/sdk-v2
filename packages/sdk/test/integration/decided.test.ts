@@ -7,7 +7,7 @@
 // a count chain that is down) are in the second half. Accounts 961 to 963 of anvil's public mnemonic sign; voters are
 // impersonated addresses. GatedPoll and its test gate sit at their CREATE2 addresses, as in biomapper-vote.test.ts.
 import { readFileSync } from "node:fs";
-import { keccak256, toHex } from "viem";
+import { keccak256, pad, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -15,16 +15,26 @@ import { createEfs, EVERYONE } from "../../src/client.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { type FileRef, openFile } from "../../src/files/bytes.ts";
+import { planEditFile } from "../../src/files/edit.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
 import {
   createPollReader,
   encodePoll,
+  type PollEffect,
   type PollFile,
+  type PollFile2,
+  type PollValue,
   planDecidedBy,
 } from "../../src/integrations/biomapper/index.ts";
-import { effectiveProperty } from "../../src/tags/decided.ts";
-import { decidedByKey, FRONTPAGE_KEY, VIEW_KEY } from "../../src/tags/keyform.ts";
+import { effectiveProperty, nameToShow } from "../../src/tags/decided.ts";
+import {
+  decidedByKey,
+  FRONTPAGE_KEY,
+  resolvePropertyKey,
+  THEME_KEY,
+  VIEW_KEY,
+} from "../../src/tags/keyform.ts";
 import { propertyOf } from "../../src/tags/properties.ts";
 import {
   planLabel,
@@ -107,7 +117,7 @@ let C: PrincipalId;
 let plainFile: { file: FileRef; revision: RecordId };
 let question: { file: FileRef; revision: RecordId };
 const lens = (...ps: (PrincipalId | typeof EVERYONE)[]) => ({ lens: { principals: ps } });
-const polls = createPollReader();
+const polls = createPollReader({ allowTest: true });
 const D = decidedByKey(FRONTPAGE_KEY);
 /** A key unique to a test, so tests on the shared place never meet. */
 const keyOf = (name: string) => `${name.toLowerCase()}-${RUN}`;
@@ -453,5 +463,227 @@ describe("a literal takes the writer's pointer back in the same save", () => {
 
   it("D itself is frontpage's pointer key, spelled from frontpage's role id", () => {
     expect(D.lane).toBe("bytes");
+  });
+});
+
+function ballot(key: string, effect: Partial<PollEffect> = {}): PollFile2 {
+  return {
+    format: "efs-poll/2",
+    question: "Which page?",
+    choices: [
+      { label: "First", value: { kind: "revision", id: plainFile.revision } },
+      { label: "Second", value: { kind: "revision", id: question.revision } },
+    ],
+    count: {
+      kind: "counter",
+      chainId: efs.deployment.chainId,
+      counter: COUNTER,
+      gate: TEST_GATE,
+      scope: keccak256(toHex(RUN)),
+    },
+    effect: {
+      realm: efs.deployment.realmId,
+      subject: { kind: "topic", id: pathId(T, PLACE) },
+      key: resolvePropertyKey(key).id,
+      rule: { name: "most-votes", version: 1 },
+      scope: "here",
+      valueKind: "record",
+      round: keccak256(toHex(key)),
+      ...effect,
+    },
+  };
+}
+
+const edition = async (name: string, p: PollFile2) => ({
+  kind: "revision" as const,
+  recordId: (await published(wa, name, encodePoll(p, T))).revision,
+});
+
+describe("efs-poll/2: read and adopt the same exact revision", () => {
+  it("separates proposal from adoption, original publisher from selector, and Test from verified", async () => {
+    const key = keyOf("decision");
+    const p = ballot(key);
+    const { file, revision } = await published(wa, "decision", encodePoll(p));
+    const poll = { kind: "revision" as const, recordId: revision };
+    expect(await read(key, A, B)).toMatchObject({ status: "unset" });
+    await send(wb, planDecidedBy(efs, wb, { subject: PLACE, key, poll }));
+    await send(wa, planProperty(efs, wa, { subject: PLACE, key, value: plainFile.file }));
+    expect(await read(key, A, B)).toMatchObject({ status: "value", author: A });
+    await send(
+      wa,
+      planEditFile(efs, wa, {
+        file,
+        base: poll,
+        content: encodePoll({ ...p, choices: [...p.choices].reverse() }),
+        ...lens(A),
+      }),
+    );
+    const head = await openFile(efs, file, lens(A));
+    if (head.status !== "PRESENT") throw new Error(head.status);
+    expect(head.file.revision).not.toBe(revision);
+    expect(await read(key, B, A)).toMatchObject({
+      status: "poll",
+      poll,
+      author: B,
+      publisher: A,
+      gate: { label: "TEST" },
+      counter: COUNTER,
+      decidedBy: "no-votes",
+      winner: { index: 0, value: { kind: "revision", id: plainFile.revision } },
+    });
+    expect(
+      await effectiveProperty(efs, PLACE, key, { ...lens(B, A), polls: createPollReader() }),
+    ).toMatchObject({ status: "unknown", stage: "count", reason: { code: "UNSUPPORTED_PROFILE" } });
+  });
+
+  it.each(["revision", "record", "address", "home"] as const)(
+    "a %s subject uses its 32-byte identity",
+    async (kind) => {
+      const key = keyOf(kind);
+      const subject =
+        kind === "revision"
+          ? { kind, recordId: plainFile.revision }
+          : kind === "record"
+            ? { kind, id: plainFile.revision }
+            : { kind, address: amy.address };
+      const effectSubject =
+        kind === "revision" || kind === "record"
+          ? { kind, id: plainFile.revision }
+          : {
+              kind: "address" as const,
+              id: pad(amy.address.toLowerCase() as Address, { size: 32 }),
+            };
+      const poll = await edition(kind, ballot(key, { subject: effectSubject }));
+      await send(wb, planDecidedBy(efs, wb, { subject, key, poll }));
+      expect(await effectiveProperty(efs, subject, key, { ...lens(B), polls })).toMatchObject({
+        status: "poll",
+        poll,
+        subject: effectSubject.id,
+        gate: { label: "TEST" },
+      });
+    },
+  );
+
+  it("missing texts are refused on request, otherwise published and readable as a governed name", async () => {
+    const key = "label:es";
+    const p = ballot(key);
+    const texts = ["Uno", "Dos"].map((t) => t + RUN);
+    p.choices = texts.map((text) => ({ label: "Not the value", value: { kind: "text", text } }));
+    const poll = await edition("name", p);
+    const input = { subject: PLACE, key, poll };
+    await rawPointer(wb, key, poll);
+    expect(await read(key, B)).toMatchObject({
+      status: "unknown",
+      stage: "poll",
+      reason: { code: "INVALID" },
+    });
+    expect(await planDecidedBy(efs, wa, input, { publishTexts: false })).toMatchObject({
+      status: "REFUSED",
+      code: "TEXT_NOT_PUBLISHED",
+      missing: texts,
+    });
+    await send(wa, planDecidedBy(efs, wa, input));
+    expect(await planDecidedBy(efs, wc, input, { publishTexts: false })).toMatchObject({
+      status: "PLANNED",
+      review: { records: 0 },
+    });
+    expect(await nameToShow(efs, PLACE, { ...lens(A), polls, language: "es" })).toMatchObject({
+      source: "poll",
+      text: texts[0],
+      effective: { gate: { label: "TEST" } },
+    });
+  });
+
+  it.each(["here", "here-and-below"] as const)("theme at a parent, scope %s", async (scope) => {
+    const key = THEME_KEY;
+    const subject = [ROOT];
+    const p = ballot(key, { scope, subject: { kind: "topic", id: pathId(T, subject) } });
+    const poll = await edition(scope, p);
+    await send(wb, planDecidedBy(efs, wb, { subject, key, poll }));
+    expect(await read(key, B)).toMatchObject(
+      scope === "here"
+        ? { status: "unknown", stage: "poll", reason: { code: "POLL_DOES_NOT_DECIDE_THIS" } }
+        : { status: "poll", poll, place: { up: 1 }, gate: { label: "TEST" } },
+    );
+    expect(await effectiveProperty(efs, subject, key, { ...lens(B), polls })).toMatchObject({
+      status: "poll",
+      poll,
+      gate: { label: "TEST" },
+    });
+  });
+
+  it.each(["realm", "subject", "subjectKind", "key"])(
+    "another %s cannot decide here even with a broken counter",
+    async (field) => {
+      const key = keyOf(field);
+      const p = ballot(key);
+      if (field === "realm") p.effect.realm = keccak256(toHex("elsewhere"));
+      if (field === "subject") p.effect.subject.id = pathId(T, [ROOT]);
+      if (field === "subjectKind") p.effect.subject.kind = "folder";
+      if (field === "key") p.effect.key = resolvePropertyKey("elsewhere").id;
+      p.count = { ...p.count, kind: "counter", counter: ben.address };
+      const poll = await edition(field, p);
+      expect(await planDecidedBy(efs, wb, { subject: PLACE, key, poll })).toMatchObject({
+        status: "REFUSED",
+        code: "POLL_DOES_NOT_DECIDE_THIS",
+      });
+      await rawPointer(wb, key, poll);
+      expect(await read(key, B)).toMatchObject({
+        status: "unknown",
+        stage: "poll",
+        reason: { code: "POLL_DOES_NOT_DECIDE_THIS" },
+      });
+    },
+  );
+
+  it.each(["record", "revision", "file"] as const)(
+    "rejects a non-winning invalid %s reference on read and adoption",
+    async (kind) => {
+      const key = keyOf(`bad${kind}`);
+      const p = ballot(key, { valueKind: kind === "file" ? "subject" : "record" });
+      const valid: PollValue =
+        kind === "file" ? { kind, id: plainFile.file.subject } : { kind, id: plainFile.revision };
+      p.choices = [
+        { label: "OK", value: valid },
+        {
+          label: "Bad",
+          value: { kind, id: kind === "revision" ? pathId(T, PLACE) : keccak256(toHex("absent")) },
+        },
+      ];
+      const poll = await edition(key, p);
+      await rawPointer(wb, key, poll);
+      expect(await read(key, B)).toMatchObject({
+        status: "unknown",
+        stage: "poll",
+        reason: { code: "INVALID", detail: expect.stringMatching(/choice 1/) },
+      });
+      expect(await planDecidedBy(efs, wc, { subject: PLACE, key, poll })).toMatchObject({
+        status: "REFUSED",
+        code: "INVALID",
+        why: expect.stringMatching(/choice 1/),
+      });
+    },
+  );
+
+  it("a second revision carrying inconsistent JSON under a valid commitment is not a ballot", async () => {
+    const key = keyOf("inconsistent");
+    const p = ballot(key);
+    const valid = await edition("consistent", p);
+    const bytes = new TextDecoder()
+      .decode(encodePoll(p))
+      .replace(plainFile.revision, question.revision);
+    const changed = await published(wa, "inconsistent", new TextEncoder().encode(bytes));
+    const poll = { kind: "revision" as const, recordId: changed.revision };
+    expect(poll).not.toEqual(valid);
+    await rawPointer(wb, key, poll);
+    expect(await read(key, B)).toMatchObject({
+      status: "unknown",
+      stage: "poll",
+      reason: { code: "INVALID" },
+    });
+    expect(await planDecidedBy(efs, wc, { subject: PLACE, key, poll })).toMatchObject({
+      status: "REFUSED",
+      code: "INVALID",
+    });
   });
 });

@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import type { Basis } from "../src/chain/pool.ts";
 import type { Efs } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
-import type { Hex } from "../src/core/hex.ts";
+import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { winnerOf } from "../src/integrations/biomapper/result.ts";
 import {
   type DecisionEffect,
@@ -188,6 +188,8 @@ const effect = (e: Partial<DecisionEffect> = {}): DecisionEffect => ({
   key: KEY,
   rule: { name: "most-votes", version: 1 },
   scope: "here",
+  valueKind: "record",
+  round: KEY,
   ...e,
 });
 const reading = (
@@ -196,6 +198,15 @@ const reading = (
 ): Extract<PollReading, { ok: true }> => ({
   ok: true,
   format: "efs-poll/2",
+  publisher: FILE as PrincipalId,
+  pollId: KEY,
+  counter: "0x0000000000000000000000000000000000000001",
+  gate: {
+    label: "TEST",
+    kind: "eligibility",
+    name: "Test",
+    address: "0x0000000000000000000000000000000000000002",
+  },
   effect: effect(e),
   choices: [
     { label: "Dawn", value: { kind: "text", text: "dawn" } },
@@ -222,7 +233,9 @@ describe("the both-sides check (readingRefusal)", () => {
   });
 
   it("anything else is refused by name: format, realm, subject kind or id, key, rule, scope, tally shape", () => {
-    expect(readingRefusal(reading({}, { format: "efs-poll/1" }), want)).toMatch(/no effect/);
+    expect(readingRefusal(reading({}, { format: "efs-poll/1" as never }), want)).toMatch(
+      /no effect/,
+    );
     expect(readingRefusal(reading({ realm: `0x${"ac".repeat(32)}` as Hex }), want)).toMatch(
       /realm/,
     );
@@ -238,14 +251,17 @@ describe("the both-sides check (readingRefusal)", () => {
     expect(readingRefusal(reading({ key: `0x${"ce".repeat(32)}` as Hex }), want)).toMatch(
       /another key/,
     );
-    expect(readingRefusal(reading({ rule: { name: "most-votes", version: 2 } }), want)).toMatch(
-      /rule/,
-    );
-    expect(readingRefusal(reading({ rule: { name: "approval", version: 1 } }), want)).toMatch(
-      /rule/,
-    );
+    expect(
+      readingRefusal(reading({ rule: { name: "most-votes", version: 2 } as never }), want),
+    ).toMatch(/rule/);
+    expect(
+      readingRefusal(reading({ rule: { name: "approval", version: 1 } as never }), want),
+    ).toMatch(/rule/);
     expect(readingRefusal(reading({}, { counts: [0n] }), want)).toMatch(/one count per choice/);
-    expect(readingRefusal(reading(), { ...want, subject: null })).toMatch(/revision or a record/);
+    for (const kind of ["revision", "record"] as const) {
+      const subject = { kind, id: FILE };
+      expect(readingRefusal(reading({ subject }), { ...want, subject })).toBeNull();
+    }
   });
 
   it("a poll found above the subject decides only with scope here-and-below", () => {
@@ -253,6 +269,33 @@ describe("the both-sides check (readingRefusal)", () => {
     expect(readingRefusal(reading({ scope: "here-and-below" }), { ...want, up: 1 })).toBeNull();
     expect(readingRefusal(reading({ scope: "here-and-below" }), want)).toBeNull();
     expect(readingRefusal(reading({ scope: "everywhere" as never }), want)).toMatch(/scope/);
+  });
+
+  it("rejects impossible successful replies from an injected poll reader", () => {
+    const r = reading();
+    const selected = { ...want, basis };
+    for (const size of [1, 257]) {
+      const choices = Array.from(
+        { length: size },
+        () => r.choices[0] as (typeof r.choices)[number],
+      );
+      expect(
+        readingRefusal({ ...r, choices, counts: choices.map(() => 0n) }, selected),
+      ).not.toBeNull();
+    }
+    expect(readingRefusal({ ...r, total: 1n }, selected)).toMatch(/total/);
+    expect(readingRefusal({ ...r, counts: [1n, -1n] }, selected)).toMatch(/count/);
+    for (const gate of [undefined, { label: "UNKNOWN" }, { label: "CUSTOM" }])
+      expect(readingRefusal({ ...r, gate: gate as never }, selected)).toMatch(/gate/);
+    expect(readingRefusal({ ...r, countBasis: { ...basis, blockHash: KEY } }, selected)).toMatch(
+      /block/,
+    );
+    expect(readingRefusal({ ...r, countBasis: { ...basis, blockNumber: 1n } }, selected)).toMatch(
+      /block/,
+    );
+    expect(
+      readingRefusal({ ...r, countBasis: { ...basis, chainId: 5234, blockHash: KEY } }, selected),
+    ).toBeNull();
   });
 });
 

@@ -13,12 +13,10 @@ import type { PrincipalId } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { openFile, type RevisionRef, readBytes } from "../../files/bytes.js";
 import {
-  type DecisionEffect,
-  type DecisionValue,
   decisionPlaces,
   type PollReader,
   type PollReading,
-  readingRefusal,
+  type PollSelection,
 } from "../../tags/decided.js";
 import { decidedByKey, type PropertyKeyInput, resolvePropertyKey } from "../../tags/keyform.js";
 import type { TagPlanOpts } from "../../tags/plan.js";
@@ -29,41 +27,43 @@ import {
   type TextNotPublished,
 } from "../../tags/statements.js";
 import type { CountReader } from "./count.js";
-import { openPoll } from "./open.js";
-import { MAX_POLL_BYTES, parsePoll } from "./poll.js";
+import { checkDecision } from "./decision-check.js";
+import { openDecision } from "./open.js";
+import { MAX_POLL_BYTES, POLL_FORMAT_2, parsePoll, pollTypesOf } from "./poll.js";
 import { pollResult } from "./result.js";
 
-const none: Evidence = { attempts: [], requests: 0 };
 const sum = (a: Evidence, b: Evidence): Evidence => ({
   attempts: [...a.attempts, ...b.attempts],
   requests: a.requests + b.requests,
 });
 
-/** A parsed poll file as the decision reads it: its format, and for efs-poll/2 its effect and valued choices. */
-type Decidable = {
-  format: string;
-  effect?: DecisionEffect;
-  choices: readonly { label: string; value?: DecisionValue }[];
-};
-
 export interface PollReaderConfig {
   /** Readers for the chains a poll may be counted on (createCountReader), as openPoll takes them. */
   counts?: readonly CountReader[];
+  /** Explicit rehearsal policy: also apply a positively labelled TEST poll. Never a CUSTOM or UNKNOWN gate. */
+  allowTest?: boolean;
 }
 
 /**
  * The poll reader a poll-decided read needs (effectiveProperty's `polls`): it opens the pointer's exact revision with
  * openPoll (the tally key recomputed from the revision's publisher) and reads its tally with pollResult, at one block
- * of the chain the poll is counted on (through `counts` for another chain). A poll counted by tags is "unknown" at
+ * of the chain the poll is counted on (through `counts` for another chain). Only VERIFIED_HUMANS can decide by
+ * default; `allowTest: true` also accepts TEST for rehearsal, visibly labelled. A poll counted by tags is "unknown" at
  * the count stage: counting one is not built.
  */
 export function createPollReader(config: PollReaderConfig = {}): PollReader {
   const counts = config.counts ?? [];
+  const allowTest = config.allowTest === true;
   if (!Array.isArray(counts)) throw misuse("createPollReader: counts is a list of count readers");
   return Object.freeze({
     kind: "efs.pollReader" as const,
-    async read(efs: Efs, poll: RevisionRef, o: CallOpts): Promise<PollReading> {
-      const opened = await openPoll(efs, poll, { ...callOf(o), counts });
+    async read(
+      efs: Efs,
+      poll: RevisionRef,
+      o: CallOpts,
+      selection?: PollSelection,
+    ): Promise<PollReading> {
+      const opened = await openDecision(efs, poll, { ...callOf(o), counts }, selection);
       const fail = (stage: "poll" | "count", r: Reason, evidence: Evidence): PollReading => ({
         ok: false,
         stage,
@@ -93,8 +93,8 @@ export function createPollReader(config: PollReaderConfig = {}): PollReader {
             ),
           opened.evidence,
         );
-      const file = opened.poll.poll as unknown as Decidable;
-      if (!file.effect)
+      const file = opened.poll.poll;
+      if (file.format !== POLL_FORMAT_2)
         return fail(
           "poll",
           reason(
@@ -104,11 +104,37 @@ export function createPollReader(config: PollReaderConfig = {}): PollReader {
           ),
           opened.evidence,
         );
-      const chainId = opened.poll.poll.count.chainId;
+      if (file.count.kind !== "counter")
+        return fail(
+          "count",
+          reason("UNSUPPORTED_PROFILE", "never", "counting a tags poll is not built yet"),
+          opened.evidence,
+        );
+      const gate = opened.poll.gate;
+      if (gate.label === "UNKNOWN") return fail("count", gate.reason, opened.evidence);
+      if (gate.label !== "VERIFIED_HUMANS" && !(allowTest && gate.label === "TEST"))
+        return fail(
+          "count",
+          reason(
+            "UNSUPPORTED_PROFILE",
+            "never",
+            `the poll gate is ${gate.label}, not verified for this decision`,
+          ),
+          opened.evidence,
+        );
+      const chainId = file.count.chainId;
+      const basis = chainId === efs.deployment.chainId ? opened.basis : opened.countBasis;
+      if (!basis || basis.chainId !== chainId)
+        return fail(
+          "count",
+          reason("RPC_ERROR", "transient", "no gate basis for this count chain"),
+          opened.evidence,
+        );
       const count =
         chainId === efs.deployment.chainId ? undefined : counts.find((c) => c.chainId === chainId);
       const tally = await pollResult(efs, opened.poll, {
         ...callOf(o),
+        basis,
         ...(count ? { count } : {}),
       });
       const evidence = sum(opened.evidence, tally.evidence);
@@ -117,7 +143,11 @@ export function createPollReader(config: PollReaderConfig = {}): PollReader {
         ok: true,
         format: file.format,
         effect: file.effect,
-        choices: file.choices.map((c) => ({ label: c.label, value: c.value as DecisionValue })),
+        choices: file.choices,
+        gate,
+        counter: file.count.counter,
+        publisher: opened.poll.author,
+        pollId: tally.pollId,
         counts: tally.counts,
         total: tally.total,
         countBasis: tally.basis,
@@ -151,7 +181,12 @@ export type DecidedByPlanResult =
   | PropertyPlanResult
   | TextNotPublished
   /** The revision is not an efs-poll/2 poll that decides this key on this subject (`why`): nothing was planned. */
-  | { kind: "efs.propertyPlan"; status: "REFUSED"; code: "POLL_DOES_NOT_DECIDE_THIS"; why: string }
+  | {
+      kind: "efs.propertyPlan";
+      status: "REFUSED";
+      code: "POLL_DOES_NOT_DECIDE_THIS" | "INVALID";
+      why: string;
+    }
   /** The poll file could not be read (its revision, or its bytes verified): nothing was planned. */
   | { kind: "efs.propertyPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
@@ -193,7 +228,7 @@ export async function planDecidedBy(
     return {
       kind,
       status: "REFUSED",
-      code: "POLL_DOES_NOT_DECIDE_THIS",
+      code: "INVALID",
       why: "not a poll: too large",
     };
   const bytes = await readBytes(efs, opened.file, {
@@ -209,33 +244,41 @@ export async function planDecidedBy(
         reason("GATEWAY_UNAVAILABLE", "transient", `the poll's bytes read ${bytes.grade}`),
       basis: opened.basis,
     };
-  const parsed = parsePoll(bytes.bytes);
+  const parsed = parsePoll(bytes.bytes, pollTypesOf(efs.deployment));
   if (!parsed.ok)
     return {
       kind,
       status: "REFUSED",
-      code: "POLL_DOES_NOT_DECIDE_THIS",
+      code: "INVALID",
       why: `not a poll: ${parsed.why}`,
     };
-  const file = parsed.poll as unknown as Decidable;
-  // The read's own both-sides check, at this subject (a pointer decides at its own place: up 0).
-  const why = file.effect
-    ? readingRefusal(
-        {
-          ok: true,
-          format: file.format,
-          effect: file.effect,
-          choices: file.choices as { label: string; value: DecisionValue }[],
-          counts: file.choices.map(() => 0n),
-          total: 0n,
-          countBasis: opened.basis,
-          evidence: none,
-        },
-        { realm: efs.deployment.realmId, subject: at?.expect ?? null, key: k.id, up: 0 },
-      )
-    : `${file.format} is a question with no effect`;
-  if (why) return { kind, status: "REFUSED", code: "POLL_DOES_NOT_DECIDE_THIS", why };
-  const texts = file.choices.flatMap((c) => (c.value?.kind === "text" ? [c.value.text] : []));
+  const file = parsed.poll;
+  if (file.format !== POLL_FORMAT_2 || !at)
+    return {
+      kind,
+      status: "REFUSED",
+      code: "POLL_DOES_NOT_DECIDE_THIS",
+      why: `${file.format} is a question with no effect`,
+    };
+  const { problem } = await checkDecision(
+    efs,
+    file,
+    opened.basis,
+    { subject: at.expect, key: k.id, up: 0 },
+    "adopt",
+    o,
+  );
+  if (problem) {
+    if (problem.code === "INVALID" || problem.code === "POLL_DOES_NOT_DECIDE_THIS")
+      return {
+        kind,
+        status: "REFUSED",
+        code: problem.code === "INVALID" ? "INVALID" : "POLL_DOES_NOT_DECIDE_THIS",
+        why: problem.detail ?? "invalid decision",
+      };
+    return { kind, status: "UNKNOWN", reason: problem, basis: opened.basis };
+  }
+  const texts = file.choices.flatMap((c) => (c.value.kind === "text" ? [c.value.text] : []));
   return pointerPlan(
     efs,
     writer,

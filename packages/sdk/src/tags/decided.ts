@@ -69,30 +69,17 @@ export type DecisionValue =
   | { kind: "file"; id: Hex }
   | { kind: "record"; id: Hex }
   | { kind: "address"; address: Address };
-/**
- * The subject a poll says it decides. `id`: a file's subject, a folder's directory record, a topic's id (a path's id
- * for a place given by its words), or an address (20 bytes) for a home. A revision or a record has no kind here: no
- * poll decides a property of one.
- */
-export interface DecisionSubject {
-  kind: "file" | "folder" | "topic" | "address";
-  id: Hex;
-}
+/** The subject a poll says it decides. The id is always a 32-byte word, including an address's home. */
+export type DecisionSubject = DecisionEffect["subject"];
 /** What a poll says it decides: in which files realm, on which subject, which key (its role id), by which rule. */
 export interface DecisionEffect {
   realm: Hex;
-  subject: DecisionSubject;
+  subject: { kind: "file" | "folder" | "topic" | "address" | "revision" | "record"; id: Hex };
   key: Hex;
-  rule: { name: string; version: number };
-  /**
-   * "here": the poll decides at its subject only. "here-and-below": also at the places below it that inherit the key
-   * (theme, the one inheritable key). A poll found at an ancestor decides only with "here-and-below".
-   */
+  valueKind: "record" | "subject" | "address";
   scope: "here" | "here-and-below";
-  /** The kind every choice's value is (the poll file's own statement); the core reads each choice's value as stated. */
-  valueKind?: string;
-  /** The poll's round, as the file states it; the core does not read it. */
-  round?: unknown;
+  rule: { name: "most-votes"; version: 1 };
+  round: Hex;
 }
 /** The one rule this SDK applies: most votes, the earliest tied choice on a tie, choice 0 with no votes. */
 export const MOST_VOTES_RULE: { readonly name: "most-votes"; readonly version: 1 } = Object.freeze({
@@ -122,26 +109,46 @@ export function mostVotes(counts: readonly bigint[]): {
  * that decides anything, or could not be opened; "count": its tally could not be read).
  */
 export type PollReading =
-  | {
+  | (DecisionIdentity & {
       ok: true;
       /** The poll file's format word (only an efs-poll/2 poll has an effect). */
-      format: string;
+      format: "efs-poll/2";
       effect: DecisionEffect;
       choices: readonly { label: string; value: DecisionValue }[];
       counts: readonly bigint[];
       total: bigint;
       countBasis: Basis;
       evidence: Evidence;
-    }
+    })
   | { ok: false; stage: "poll" | "count"; reason: Reason; evidence: Evidence };
+
+/** The counter key and its original publisher are independent of the author who adopted this revision. */
+interface DecisionIdentity {
+  publisher: PrincipalId;
+  pollId: Hex;
+  counter: Address;
+  gate: { address: Address; name: string; kind: string; codehash?: Hex | null } & (
+    | { label: "TEST" }
+    | { label: "VERIFIED_HUMANS"; generation: bigint; currentGeneration: boolean }
+  );
+}
+
+/** @internal The property position and files-chain basis at which the pointer was selected. */
+export interface PollSelection {
+  subject: DecisionSubject;
+  key: Hex;
+  up: number;
+  basis?: Basis;
+}
 /**
  * Opens and counts a poll for effectiveProperty and nameToShow. The core never builds one: an integration does (its
- * createPollReader). A read with none answers "unknown" wherever a pointer decides.
+ * createPollReader). A read with none answers "unknown" wherever a pointer decides. A custom reader is trusted
+ * application code: it must authenticate the file, publisher, references, gate and tally at the specified bases.
  */
 export interface PollReader {
   readonly kind: "efs.pollReader";
   /** Open that poll revision exactly, and read its tally. Never throws for what it read. */
-  read(efs: Efs, poll: RevisionRef, o: CallOpts): Promise<PollReading>;
+  read(efs: Efs, poll: RevisionRef, o: CallOpts, selection?: PollSelection): Promise<PollReading>;
 }
 
 // ---- the decision, with no chain
@@ -193,16 +200,14 @@ export function decideGrid(
 
 /**
  * @internal The both-sides check: why a poll reading does not decide (realm, subject, key) by the rule this SDK
- * applies, or null when it does. `subject` null: the place is a revision or a record, which no poll decides.
+ * applies, or null when it does. Repeat the target check for externally supplied readers.
  */
 export function readingRefusal(
   r: Extract<PollReading, { ok: true }>,
-  want: { realm: Hex; subject: DecisionSubject | null; key: Hex; up: number },
+  want: PollSelection & { realm: Hex },
 ): string | null {
   if (r.format !== "efs-poll/2") return `${r.format} is a question with no effect`;
   const e = r.effect;
-  if (!want.subject)
-    return "the pointer is on a revision or a record: no poll decides a property of one";
   if (lower(e.realm) !== lower(want.realm)) return "the poll decides in another files realm";
   if (e.subject.kind !== want.subject.kind || lower(e.subject.id) !== lower(want.subject.id))
     return `the poll decides another subject (${e.subject.kind} ${e.subject.id})`;
@@ -213,8 +218,26 @@ export function readingRefusal(
     return "the poll decides here only, and this place is below it";
   if (e.rule.name !== MOST_VOTES_RULE.name || e.rule.version !== MOST_VOTES_RULE.version)
     return `the poll's rule ${e.rule.name}/${e.rule.version} is not one this SDK applies`;
-  if (r.choices.length < 1 || r.counts.length !== r.choices.length)
+  if (r.choices.length < 2 || r.choices.length > 256)
+    return "a decision poll needs 2 to 256 choices";
+  if (r.counts.length !== r.choices.length)
     return "the poll's tally does not have one count per choice";
+  let total = 0n;
+  for (const count of r.counts) {
+    if (typeof count !== "bigint" || count < 0n) return "the poll has an invalid count";
+    total += count;
+  }
+  if (total !== r.total) return "the poll's counts do not add up to its total";
+  if (r.gate?.label !== "VERIFIED_HUMANS" && r.gate?.label !== "TEST")
+    return "the reader supplied no accepted gate";
+  if (
+    !r.countBasis ||
+    (want.basis &&
+      r.countBasis.chainId === want.basis.chainId &&
+      (r.countBasis.blockNumber !== want.basis.blockNumber ||
+        lower(r.countBasis.blockHash) !== lower(want.basis.blockHash)))
+  )
+    return "the reader did not count at the selected block";
   return null;
 }
 
@@ -226,10 +249,10 @@ export interface EffectivePlace {
   up: number;
 }
 /** @internal A place to read, with the subject a poll there must state. */
-export type DecisionPlace = { id: Hex; up: number; expect: DecisionSubject | null };
+export type DecisionPlace = { id: Hex; up: number; expect: DecisionSubject };
 
 /** A poll's decision, as effectiveProperty reports it. */
-export interface PollDecision {
+export interface PollDecision extends DecisionIdentity {
   /** The poll file's exact revision, as the pointer names it. */
   poll: RevisionRef;
   winner: { index: number; label: string; value: DecisionValue };
@@ -370,7 +393,7 @@ export async function gridAt(
 export async function pollDecision(
   efs: Efs,
   revision: Hex,
-  want: { subject: DecisionSubject | null; key: Hex; up: number },
+  want: PollSelection,
   polls: PollReader | undefined,
   o: CallOpts,
 ): Promise<
@@ -379,17 +402,6 @@ export async function pollDecision(
 > {
   const poll: RevisionRef = { kind: "revision", recordId: revision as RevisionRef["recordId"] };
   const none: Evidence = { attempts: [], requests: 0 };
-  if (!want.subject)
-    return {
-      ok: false,
-      stage: "poll",
-      reason: reason(
-        "POLL_DOES_NOT_DECIDE_THIS",
-        "never",
-        "the pointer is on a revision or a record: no poll decides a property of one",
-      ),
-      evidence: none,
-    };
   if (!polls)
     return {
       ok: false,
@@ -397,13 +409,11 @@ export async function pollDecision(
       reason: reason("UNSUPPORTED_PROFILE", "never", "no poll reader was given (createPollReader)"),
       evidence: none,
     };
-  const r = await polls.read(efs, poll, o);
+  const r = await polls.read(efs, poll, o, want);
   if (!r.ok) return r;
   const why = readingRefusal(r, {
     realm: efs.deployment.realmId,
-    subject: want.subject,
-    key: want.key,
-    up: want.up,
+    ...want,
   });
   if (why)
     return {
@@ -418,6 +428,10 @@ export async function pollDecision(
     ok: true,
     decision: {
       poll,
+      publisher: r.publisher,
+      counter: r.counter,
+      pollId: r.pollId,
+      gate: r.gate,
       winner: { index: w.index, label: choice.label, value: choice.value },
       tally: { counts: r.counts, total: r.total },
       decidedBy: w.decidedBy,
@@ -519,7 +533,13 @@ export async function decidedRead(
     };
   const at = places[f.place] as DecisionPlace;
   const poll: RevisionRef = { kind: "revision", recordId: f.revision as RevisionRef["recordId"] };
-  const p = await pollDecision(efs, f.revision, { subject: at.expect, key, up: at.up }, o.polls, o);
+  const p = await pollDecision(
+    efs,
+    f.revision,
+    { subject: at.expect, key, up: at.up, basis },
+    o.polls,
+    o,
+  );
   if (!p.ok)
     return {
       status: "unknown",
@@ -603,18 +623,13 @@ export function decisionPlaces(
   if (k === "home" || k === "address") {
     const address = lower((subject as { address: Address }).address) as Address;
     if (!/^0x[0-9a-f]{40}$/.test(address)) throw misuse("an address is 20 bytes");
-    return [{ id: homeId(address), up: 0, expect: { kind: "address", id: address } }];
+    const id = homeId(address);
+    return [{ id, up: 0, expect: { kind: "address", id } }];
   }
   const id = lower(thingOf(subject as Parameters<typeof thingOf>[0], "the subject").thing);
-  const expect: DecisionSubject | null =
-    k === "file"
-      ? { kind: "file", id }
-      : k === "folder"
-        ? { kind: "folder", id }
-        : k === "topic"
-          ? { kind: "topic", id }
-          : null;
-  return [{ id, up: 0, expect }];
+  if (k !== "file" && k !== "folder" && k !== "topic" && k !== "revision" && k !== "record")
+    throw misuse("invalid property subject");
+  return [{ id, up: 0, expect: { kind: k, id } }];
 }
 
 export interface EffectiveOpts extends CallOpts {

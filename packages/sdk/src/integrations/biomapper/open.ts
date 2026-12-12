@@ -16,21 +16,27 @@ import {
   type Ctx,
   type FileRef,
   type OpenedFile,
+  type OpenResult,
   openFile,
+  openResult,
   type ReadOpts,
   type RevisionRef,
   readBytes,
   resolveRevision,
 } from "../../files/bytes.js";
+import type { PollSelection } from "../../tags/decided.js";
 import { type CountChain, type CountReader, countChainOf, countSide } from "./count.js";
+import { checkDecision } from "./decision-check.js";
 import { type GateLabel, readLabel } from "./label.js";
 import {
   MAX_POLL_BYTES,
   POLL_FORMAT,
+  POLL_FORMAT_2,
   type PollFile,
   type PollFile2,
   parsePoll,
   pollIdOf,
+  pollTypesOf,
 } from "./poll.js";
 
 /** A poll as one read saw it. */
@@ -137,6 +143,44 @@ export async function openPoll(
   target: FileRef | RevisionRef,
   o: OpenPollOpts = {},
 ): Promise<PollOpenResult> {
+  return openFor(efs, target, o);
+}
+
+/** @internal Open an exact revision as a decision, not just as a question for display. */
+export async function openDecision(
+  efs: Efs,
+  target: RevisionRef,
+  o: OpenPollOpts,
+  selection?: PollSelection,
+): Promise<PollOpenResult> {
+  return openFor(efs, target, o, { selection });
+}
+
+// Reuse the verified pointer's files-chain basis for the revision, publisher and all value headers.
+async function revisionAt(
+  efs: Efs,
+  target: RevisionRef,
+  basis: Basis,
+  o: ReadOpts,
+): Promise<OpenResult> {
+  const ctx: Ctx = { efs, requests: 0 };
+  const result = await onEndpoint(
+    efs._internal.pool,
+    (s) => resolveRevision(ctx, s, basis, target.recordId, target.file, null),
+    o,
+  );
+  const evidence = { attempts: result.attempts, requests: ctx.requests };
+  if (!result.ok)
+    return { kind: "efs.open", status: "UNKNOWN", reason: result.reason, basis, evidence };
+  return openResult(result.value, basis, evidence);
+}
+
+async function openFor(
+  efs: Efs,
+  target: FileRef | RevisionRef,
+  o: OpenPollOpts,
+  decision?: { selection: PollSelection | undefined },
+): Promise<PollOpenResult> {
   const kind = "biomapper.poll" as const;
   const { counts, ...given } = o;
   const readers = countReaders(efs, counts);
@@ -152,7 +196,10 @@ export async function openPoll(
       evidence: none,
     };
   const read = split?.everyone ? { ...given, lens: { principals: split.authors } } : given;
-  const opened = await openFile(efs, target, read);
+  const opened =
+    decision?.selection?.basis && target.kind === "revision"
+      ? await revisionAt(efs, target, decision.selection.basis, read)
+      : await openFile(efs, target, read);
   let evidence = opened.evidence;
   if (opened.status === "INVALID")
     return {
@@ -195,9 +242,26 @@ export async function openPoll(
       basis,
       evidence,
     };
-  const parsed = parsePoll(bytes.bytes);
+  const parsed = parsePoll(bytes.bytes, pollTypesOf(efs.deployment));
   if (!parsed.ok) return { kind, status: "INVALID", why: parsed.why, file, basis, evidence };
   const poll = parsed.poll;
+  if (decision) {
+    if (poll.format !== POLL_FORMAT_2)
+      return {
+        kind,
+        status: "UNKNOWN",
+        reason: reason(
+          "POLL_DOES_NOT_DECIDE_THIS",
+          "never",
+          `${poll.format} is a question with no effect`,
+        ),
+        basis,
+        evidence,
+      };
+    const check = await checkDecision(efs, poll, basis, decision.selection, "apply", o);
+    evidence = sum(evidence, check.evidence);
+    if (check.problem) return { kind, status: "UNKNOWN", reason: check.problem, basis, evidence };
+  }
   const side = countSide(efs, poll.count.chainId, readers.get(poll.count.chainId), "openPoll");
   if (!side)
     return {
@@ -213,7 +277,7 @@ export async function openPoll(
     throw new Error("unreachable: subject is the bytes' hash");
 
   // At the open's block: every /1 choice's target a revision. A text-only choice has none, and nothing is read for it.
-  // A /2 poll's values are read by whatever applies its result (the position must hold the winner's word).
+  // A /2 decision checked every value above. A proposal opened for display need not be adopted yet.
   const targeted =
     poll.format === POLL_FORMAT
       ? poll.choices.flatMap((c, i) => (c.target === undefined ? [] : [{ i, target: c.target }]))

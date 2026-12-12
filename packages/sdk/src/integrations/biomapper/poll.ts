@@ -35,7 +35,9 @@ import {
   type RecordId,
 } from "../../core/hex.js";
 import { utf8DecodeStrict, utf8Encode } from "../../core/platform.js";
+import type { DeploymentInfo } from "../../deployment/manifest.js";
 import { FILES, PURPOSES } from "../../generated/constants.js";
+import type { DecisionEffect, DecisionValue } from "../../tags/decided.js";
 import { checkText, type TopicTypes, textRecordId } from "../../tags/topics.js";
 
 /** The poll file's format word. */
@@ -83,15 +85,10 @@ export const POLL_FORMAT_2: "efs-poll/2" = "efs-poll/2";
  * ledger when a result is applied (a contract can't publish a record from its hash); a revision, a record or a file
  * is its id (a file by its subject); an address is itself, left-padded.
  */
-export type PollValue =
-  | { kind: "text"; text: string }
-  | { kind: "revision"; id: Hex }
-  | { kind: "file"; id: Hex }
-  | { kind: "record"; id: Hex }
-  | { kind: "address"; address: Address };
+export type PollValue = DecisionValue;
 
 /** How the ledger stores a /2 poll's values (one kind for all of them): the target kind a bind records. */
-export type PollValueKind = "record" | "subject" | "address";
+export type PollValueKind = DecisionEffect["valueKind"];
 /**
  * What a /2 poll decides: the property `key` (its role id) on `subject` in `realm`. `subject.id` is the subject word as
  * the chain holds it (an address subject is its home: the address left-padded to 32 bytes); its `kind` is for people
@@ -100,15 +97,7 @@ export type PollValueKind = "record" | "subject" | "address";
  * below it. `round`: 32 random bytes made once when the poll is made (newPollRound), never again, so two polls with
  * the same words are two polls.
  */
-export interface PollEffect {
-  realm: Hex;
-  subject: { kind: "file" | "folder" | "topic" | "address"; id: Hex };
-  key: Hex;
-  valueKind: PollValueKind;
-  scope: "here" | "here-and-below";
-  rule: { name: "most-votes"; version: 1 };
-  round: Hex;
-}
+export type PollEffect = DecisionEffect;
 /** A /2 choice: its label, and the value it stands for (required). */
 export interface PollChoice2 {
   label: string;
@@ -177,8 +166,8 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
  * is refused only when empty (spaces are text) or holding a lone surrogate: the file's size (MAX_POLL_BYTES) is the
  * only limit.
  */
-function checkPoll(v: unknown, fromFile = false): PollFileCheck {
-  if (isObject(v) && v["format"] === POLL_FORMAT_2) return checkPoll2(v, fromFile);
+function checkPoll(v: unknown, types?: PollTypes, fromFile = false): PollFileCheck {
+  if (isObject(v) && v["format"] === POLL_FORMAT_2) return checkPoll2(v, fromFile, types);
   return checkPoll1(v);
 }
 
@@ -334,8 +323,18 @@ function checkEffect(e: unknown): PollEffect | PollRefusal {
   if (sx !== undefined)
     return no(`effect.subject.${sx}`, `effect.subject: unknown field ${JSON.stringify(sx)}`);
   const kind = s["kind"];
-  if (kind !== "file" && kind !== "folder" && kind !== "topic" && kind !== "address")
-    return no("effect.subject.kind", "effect.subject.kind must be file, folder, topic or address");
+  if (
+    kind !== "file" &&
+    kind !== "folder" &&
+    kind !== "topic" &&
+    kind !== "address" &&
+    kind !== "revision" &&
+    kind !== "record"
+  )
+    return no(
+      "effect.subject.kind",
+      "effect.subject.kind must be file, folder, topic, address, revision or record",
+    );
   if (!isWord(s["id"])) return no("effect.subject.id", "effect.subject.id must be a 32-byte word");
   const id = lower(s["id"]);
   if (kind === "address" && !homeWord(id))
@@ -381,7 +380,11 @@ const kindOfValue = (v: PollValue): PollValueKind =>
  * `valueKind`, the effect, and the commit. A file (`fromFile`) must hold its commit; a value may leave it out (the
  * encoder writes it), and one it holds must be the fields' own.
  */
-function checkPoll2(v: Record<string, unknown>, fromFile: boolean): PollFileCheck {
+function checkPoll2(
+  v: Record<string, unknown>,
+  fromFile: boolean,
+  types?: PollTypes,
+): PollFileCheck {
   const extra = unknownKey(v, ["format", "commit", "question", "choices", "count", "effect"]);
   if (extra !== undefined) return no(extra, `unknown field ${JSON.stringify(extra)}`);
   const q = v["question"];
@@ -414,11 +417,16 @@ function checkPoll2(v: Record<string, unknown>, fromFile: boolean): PollFileChec
         `choice ${i}: a ${c.value.kind} value is stored as a ${kindOfValue(c.value)}, not the poll's ${effect.valueKind}`,
       );
   const poll: PollFile2 = { format: POLL_FORMAT_2, question: q, choices, count, effect };
+  if (
+    choices.some((c) => c.value.kind === "text") &&
+    (!isWord(types?.text) || /^0x0{64}$/.test(types.text))
+  )
+    return no("types.text", "a text choice needs the Files deployment's nonzero text/1 Type id");
   const commit = v["commit"];
   if (commit === undefined && !fromFile) return { ok: true, poll };
   if (typeof commit !== "string" || !/^[0-9a-f]{64}$/.test(commit))
     return no("commit", "commit must be the 64 lower-case hex digits of the poll's commitment");
-  if (`0x${commit}` !== commitOf(poll))
+  if (`0x${commit}` !== commitOf(poll, types))
     return no(
       "commit",
       "commit is not the commitment of the file's own fields (pollCommit(pollWords(poll)))",
@@ -430,7 +438,7 @@ function checkPoll2(v: Record<string, unknown>, fromFile: boolean): PollFileChec
  * A checked poll's bytes: compact JSON, fields in the format's order, no `target` key on a /1 text-only choice; a /2
  * value's `kind` first, then its `text`, `id` or `address`.
  */
-function bytesOf(p: PollFile | PollFile2): Uint8Array {
+function bytesOf(p: PollFile | PollFile2, types?: PollTypes): Uint8Array {
   const count =
     p.count.kind === "counter"
       ? {
@@ -448,7 +456,7 @@ function bytesOf(p: PollFile | PollFile2): Uint8Array {
     return utf8Encode(
       JSON.stringify({
         format: p.format,
-        commit: commitOf(p).slice(2),
+        commit: commitOf(p, types).slice(2),
         question: p.question,
         choices: p.choices.map((c) => ({ label: c.label, value: valueJson(c.value) })),
         count,
@@ -487,10 +495,11 @@ const valueJson = (v: PollValue): Record<string, unknown> =>
 /** The check and the bytes encodePoll would write: refused as too large where parsePoll would refuse them. */
 function checked(
   v: unknown,
+  types?: PollTypes,
 ): { ok: true; poll: PollFile | PollFile2; bytes: Uint8Array } | PollRefusal {
-  const r = checkPoll(v);
+  const r = checkPoll(v, types);
   if (!r.ok) return r;
-  const bytes = bytesOf(r.poll);
+  const bytes = bytesOf(r.poll, types);
   if (bytes.length > MAX_POLL_BYTES)
     return {
       ok: false,
@@ -504,13 +513,13 @@ function checked(
  * Is `value` a poll file encodePoll would write, and if not, why and which field: for a form, before encoding. The
  * poll comes back with its ids lower-cased, as encodePoll writes them. Never throws.
  */
-export function checkPollFile(value: unknown): PollFileCheck {
-  const r = checked(value);
+export function checkPollFile(value: unknown, types?: PollTypes): PollFileCheck {
+  const r = checked(value, types);
   return r.ok ? { ok: true, poll: r.poll } : r;
 }
 
 /** A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. Never throws. */
-export function parsePoll(bytes: Uint8Array): ParsedPoll {
+export function parsePoll(bytes: Uint8Array, types?: PollTypes): ParsedPoll {
   const whole = (why: string): PollRefusal => ({ ok: false, why, field: "" });
   if (bytes.length > MAX_POLL_BYTES) return whole(`larger than ${MAX_POLL_BYTES} bytes`);
   let v: unknown;
@@ -521,11 +530,11 @@ export function parsePoll(bytes: Uint8Array): ParsedPoll {
   } catch {
     return whole("not UTF-8 JSON");
   }
-  const r = checkPoll(v, true);
+  const r = checkPoll(v, types, true);
   if (!r.ok) return r;
   // A /2 file is byte-exact: the encoder's own bytes, or refused before any tally is read (a contract finds c at a
   // fixed offset, so no other spelling of the same fields may be a poll).
-  if (r.poll.format === POLL_FORMAT_2 && !sameBytes(bytesOf(r.poll), bytes))
+  if (r.poll.format === POLL_FORMAT_2 && !sameBytes(bytesOf(r.poll, types), bytes))
     return whole(
       `not the canonical ${POLL_FORMAT_2} encoding (encodePoll's exact bytes: its key order, no whitespace, lower-case ids)`,
     );
@@ -539,8 +548,8 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
  * The bytes of a poll file to publish (compact JSON, fields in the format's order; a text-only choice has no `target`
  * key). MISUSE if it isn't a poll, with the failing `field` in its details (see PollRefusal).
  */
-export function encodePoll(poll: PollFile | PollFile2): Uint8Array {
-  const r = checked(poll);
+export function encodePoll(poll: PollFile | PollFile2, types?: PollTypes): Uint8Array {
+  const r = checked(poll, types);
   if (!r.ok) {
     const f =
       (poll as { format?: unknown } | null)?.format === POLL_FORMAT_2 ? POLL_FORMAT_2 : POLL_FORMAT;
@@ -576,11 +585,17 @@ const POLL2_DOMAIN: Hex = keccak256(toBytes("efs/poll/2"));
  */
 const RULE_MOST_VOTES_1: Hex = keccak256(toBytes("efs/rule/most-votes/1"));
 /**
- * The text/1 Type id a /2 poll's text values are committed under: the release's shared Type id (content-addressed,
- * the same on every deployment of the release). A deployment registering another text/1 Type can't apply a text value.
+ * Fixture declaration for the shared /2 vectors only. Never a fallback for an application's Files deployment.
  */
 export const POLL_TEXT_TYPE: Hex =
   "0x87c98c0267eb6f0831e70015c7989f8ced400caa4eb7bc510fff231907a6fc78";
+/** Required for a /2 text choice: the Files deployment's text/1 declaration, never the count chain's. */
+type PollTypes = Pick<TopicTypes, "text">;
+/** @internal A deployment missing text/1 can still read /1 and /2 ballots with no text choice. */
+export function pollTypesOf(d: Pick<DeploymentInfo, "typeIds">): PollTypes | undefined {
+  const text = d.typeIds["text/1"];
+  return text ? { text } : undefined;
+}
 /** The ledger's target kinds (FILES.targetKind: 1 RECORD, 2 SUBJECT, 3 ADDRESS), as c commits them. */
 const VALUE_KIND: Readonly<Record<PollValueKind, number>> = {
   record: FILES.targetKind.RECORD,
@@ -632,7 +647,7 @@ export interface PollWords {
 }
 
 /** The words of a checked /2 poll. */
-function wordsOf(p: PollFile2): PollWords {
+function wordsOf(p: PollFile2, types?: PollTypes): PollWords {
   const e = p.effect;
   return {
     realm: e.realm,
@@ -643,7 +658,7 @@ function wordsOf(p: PollFile2): PollWords {
     scope: SCOPE[e.scope],
     ruleId: RULE_MOST_VOTES_1,
     round: e.round,
-    values: p.choices.map((c) => valueWords(c.value, { text: POLL_TEXT_TYPE })),
+    values: p.choices.map((c) => valueWords(c.value, types)),
     countChainId: BigInt(p.count.chainId),
     counter: p.count.kind === "counter" ? p.count.counter : ZERO_ADDRESS_WORD,
     gate: p.count.gate,
@@ -651,15 +666,15 @@ function wordsOf(p: PollFile2): PollWords {
   };
 }
 /** c of a checked /2 poll. */
-const commitOf = (p: PollFile2): Hex => pollCommit(wordsOf(p));
+const commitOf = (p: PollFile2, types?: PollTypes): Hex => pollCommit(wordsOf(p, types));
 
 /** A /2 poll's words (see PollWords). MISUSE, with the failing field, for anything but a /2 poll. */
-export function pollWords(poll: PollFile2): PollWords {
-  const r = checkPoll(poll);
+export function pollWords(poll: PollFile2, types?: PollTypes): PollWords {
+  const r = checkPoll(poll, types);
   if (!r.ok) throw misuse(`pollWords: not an ${POLL_FORMAT_2} poll: ${r.why}`, { field: r.field });
   if (r.poll.format !== POLL_FORMAT_2)
     throw misuse(`pollWords: not an ${POLL_FORMAT_2} poll`, { field: "format" });
-  return wordsOf(r.poll);
+  return wordsOf(r.poll, types);
 }
 
 const W = { type: "bytes32" } as const;
@@ -731,11 +746,14 @@ export function pollCommit(w: PollWords): Hex {
  * on the ledger when a result is applied: a contract can't publish it from its hash. MISUSE for a value the chain
  * can't hold (a text it refuses, a zero id or address).
  */
-export function valueWords(v: PollValue, types: Pick<TopicTypes, "text">): Hex {
+export function valueWords(v: PollValue, types?: PollTypes): Hex {
   const c = checkValue(v, 0, "value");
   if (isRefusal(c)) throw misuse(`valueWords: ${c.why}`, { field: c.field });
-  if (!isWord(types?.text)) throw misuse("valueWords: types.text is the text/1 Type id");
-  if (c.kind === "text") return textRecordId(types, c.text);
+  if (c.kind === "text") {
+    if (!types || !isWord(types.text) || /^0x0{64}$/.test(types.text))
+      throw misuse("valueWords: types.text is the text/1 Type id");
+    return textRecordId(types, c.text);
+  }
   if (c.kind === "address") return lower(pad(c.address, { size: 32 }));
   return c.id;
 }

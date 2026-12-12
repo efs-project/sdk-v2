@@ -20,17 +20,24 @@ import type { ParentRef } from "../../src/files/folders.ts";
 import {
   type CountReader,
   createCountReader,
+  createPollReader,
   currentGeneration,
   encodePoll,
   isUniqueHuman,
   type OpenedPoll,
   openPoll,
   type PollFile,
+  type PollFile2,
+  planDecidedBy,
   planRetract,
   planVote,
   pollResult,
   sendVote,
 } from "../../src/integrations/biomapper/index.ts";
+import { effectiveProperty } from "../../src/tags/decided.ts";
+import { resolvePropertyKey } from "../../src/tags/keyform.ts";
+import { planProperty } from "../../src/tags/statements.ts";
+import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -206,6 +213,139 @@ beforeAll(async () => {
 
 afterAll(() => {
   anvil?.kill("SIGTERM");
+});
+
+describe("decision on a second chain", () => {
+  const subject = [`two-chain-${runTag}`];
+  const key = "palette";
+  let p: OpenedPoll;
+  const read = (count: CountReader, allowTest = true) =>
+    effectiveProperty(efs, subject, key, {
+      ...lens(),
+      polls: createPollReader({ counts: [count], allowTest }),
+    });
+  beforeAll(async () => {
+    const decision: PollFile2 = {
+      format: "efs-poll/2",
+      question: "Which palette?",
+      choices: [
+        { label: "One", value: { kind: "text", text: "warm" } },
+        { label: "Two", value: { kind: "text", text: "cool" } },
+      ],
+      count: poll.count,
+      effect: {
+        realm: efs.deployment.realmId,
+        subject: { kind: "topic", id: pathId(topicTypesOf(efs.deployment), subject) },
+        key: resolvePropertyKey(key).id,
+        rule: { name: "most-votes", version: 1 },
+        scope: "here",
+        valueKind: "record",
+        round: scope,
+      },
+    };
+    const { revision } = await published(
+      "decision.json",
+      encodePoll(decision, topicTypesOf(efs.deployment)),
+    );
+    const ref = { kind: "revision" as const, recordId: revision };
+    const opened = await openPoll(efs, ref, { counts: [reader] });
+    if (opened.status !== "PRESENT") throw new Error(opened.status);
+    p = opened.poll;
+    const plain = await planProperty(efs, w, {
+      subject,
+      key,
+      value: { kind: "text", text: "fallback" },
+    });
+    if (plain.status !== "PLANNED") throw new Error(plain.status);
+    expect((await w.runSequence(plain.parts)).state).toBe("COMPLETE");
+    const planned = await planDecidedBy(efs, w, { subject, key, poll: ref });
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    expect((await w.runSequence(planned.parts)).state).toBe("COMPLETE");
+  });
+  it("rejects the Test gate by default even with a readable tally", async () => {
+    expect(await read(reader, false)).toMatchObject({
+      status: "unknown",
+      stage: "count",
+      reason: { code: "UNSUPPORTED_PROFILE" },
+    });
+  });
+  it("uses the gate block even when the count chain advances before tally", async () => {
+    let gateBlock: string | undefined;
+    const moving = createCountReader({
+      chainId: COUNT_CHAIN,
+      rpcs: [countUrl],
+      fetch: async (url, init) => {
+        const body = JSON.parse(init.body ?? "null");
+        const gate = (Array.isArray(body) ? body : [body]).find(
+          (m) => m.method === "eth_getCode" && m.params[0] === TEST_GATE,
+        );
+        const result = await fetch(url, init as RequestInit);
+        if (gate) {
+          gateBlock = gate.params[1].blockHash;
+          await onCount("evm_mine");
+        }
+        return result;
+      },
+    });
+    const result = await read(moving);
+    expect(gateBlock).toMatch(/^0x/);
+    expect(result).toMatchObject({
+      status: "poll",
+      gate: { label: "TEST" },
+      pollId: p.pollId,
+      basis: { chainId: FILES_CHAIN },
+      countBasis: { chainId: COUNT_CHAIN, blockHash: gateBlock },
+    });
+  });
+  it.each(["offline", "failed gate", "custom gate", "failed tally"])(
+    "%s cannot apply a winner or the fallback",
+    async (failure) => {
+      const broken = createCountReader({
+        chainId: COUNT_CHAIN,
+        rpcs: [countUrl],
+        fetch: async (url, init) => {
+          const body = JSON.parse(init.body ?? "null");
+          const batch = Array.isArray(body) ? body : [body];
+          const gate = batch.find((m) => m.method === "eth_getCode" && m.params[0] === TEST_GATE);
+          if (
+            failure === "offline" ||
+            (gate && failure === "failed gate") ||
+            (failure === "failed tally" &&
+              batch.some((m) => m.method === "eth_call" && m.params[0].to === COUNTER))
+          )
+            throw new Error("unavailable");
+          if (gate && failure === "custom gate") gate.params[0] = LIAR;
+          return fetch(url, { ...(init as RequestInit), body: JSON.stringify(body) });
+        },
+      });
+      expect(await read(broken)).toMatchObject({
+        status: "unknown",
+        stage: "count",
+        author: w.principal,
+      });
+    },
+  );
+  it("applies typed values, then breaks an actual tie by ballot order", async () => {
+    for (const [account, choice] of [
+      [V1, 1],
+      [SENDER, 0],
+    ] as const) {
+      await allow(scope, account);
+      const v = await planVote(efs, { poll: p, account, choice }, { count: reader });
+      if (v.status !== "PLANNED") throw new Error(v.status);
+      expect(
+        (await sendVote(efs, wallet(countUrl, account), v.plan, { count: reader, pollMs: 20 }))
+          .status,
+      ).toBe("COMMITTED");
+      expect(await read(reader)).toMatchObject({
+        status: "poll",
+        gate: { label: "TEST" },
+        decidedBy: choice === 1 ? "votes" : "tie",
+        tally: { counts: choice === 1 ? [0n, 1n] : [1n, 1n] },
+        winner: { index: choice, value: { kind: "text", text: choice === 1 ? "cool" : "warm" } },
+      });
+    }
+  });
 });
 
 describe("opening a poll counted on another chain", () => {

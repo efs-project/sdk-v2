@@ -32,10 +32,12 @@ import {
   scopeOfGeneration,
   sendVote,
 } from "../../src/integrations/biomapper/index.ts";
+import { topicTypesOf } from "../../src/tags/topics.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+const types = topicTypesOf(efs.deployment);
 const json = (name: string) =>
   JSON.parse(readFileSync(new URL(`./biomapper/${name}`, import.meta.url), "utf8"));
 const standin = json("biomapper-standin.json");
@@ -128,7 +130,7 @@ async function published(w: Writer, name: string, content: Uint8Array) {
   return { file, revision: o.file.revision as RecordId };
 }
 async function opened(w: Writer, poll: PollFile | PollFile2, name: string): Promise<OpenedPoll> {
-  const { file } = await published(w, name, encodePoll(poll));
+  const { file } = await published(w, name, encodePoll(poll, types));
   const r = await openPoll(efs, file, { lens: { principals: [w.principal] } });
   if (r.status !== "PRESENT") throw new Error(`${r.status} ${"why" in r ? r.why : ""}`);
   return r.poll;
@@ -534,7 +536,7 @@ describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 do
   it("opens with the bytes' hash as its subject, the counter agrees on the id, and a vote counts", async () => {
     const p = await opened(w4, poll2, "poll2.json");
     expect(p.poll).toEqual(poll2);
-    expect(p.subject).toBe(keccak256(encodePoll(poll2)));
+    expect(p.subject).toBe(keccak256(encodePoll(poll2, types)));
     const id = (await rpc("eth_call", [
       {
         to: COUNTER,
@@ -568,7 +570,7 @@ describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 do
   });
 
   it("the readable fields changed under the old head (values swapped): INVALID, never a poll", async () => {
-    const good = new TextDecoder().decode(encodePoll(poll2));
+    const good = new TextDecoder().decode(encodePoll(poll2, types));
     const swapped: PollFile2 = {
       ...poll2,
       choices: [
@@ -578,7 +580,7 @@ describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 do
     };
     const forged =
       good.slice(0, POLL2_HEAD_LENGTH) +
-      new TextDecoder().decode(encodePoll(swapped)).slice(POLL2_HEAD_LENGTH);
+      new TextDecoder().decode(encodePoll(swapped, types)).slice(POLL2_HEAD_LENGTH);
     const { file } = await published(w4, "poll2-forged.json", new TextEncoder().encode(forged));
     const r = await openPoll(efs, file, { lens: { principals: [w4.principal] } });
     expect(r).toMatchObject({ status: "INVALID", why: expect.stringMatching(/commit/) });
@@ -586,7 +588,7 @@ describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 do
 
   it("the same fields in another spelling (indented): INVALID, not the canonical encoding", async () => {
     const indented = JSON.stringify(
-      JSON.parse(new TextDecoder().decode(encodePoll(poll2))),
+      JSON.parse(new TextDecoder().decode(encodePoll(poll2, types))),
       null,
       2,
     );
