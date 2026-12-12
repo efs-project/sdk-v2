@@ -427,11 +427,13 @@ export async function pinDeployment(
   // Only a VERIFIED pin raises the floor: a call pinned to a block hash (a page, a body) never does.
   floor.raise(policy, r.value.basis);
   floor.served(policy, r.value.basis);
+  // Neither a cold verification nor a cache hit may hand out the objects in PinMemory. Both are flat;
+  // reorgedSince is added per call, never stored. A caller changing live.capabilities must not disarm a later save.
   return {
     kind: "efs.pin",
     status: "VERIFIED",
-    basis: r.value.basis,
-    live: r.value.live,
+    basis: { ...r.value.basis },
+    live: { ...r.value.live },
     evidence,
   };
 }

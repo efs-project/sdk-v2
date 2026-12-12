@@ -149,15 +149,13 @@ export interface Efs {
   /** The cold pin: chain id, block, describe(), proxy implementation slot and the code hashes of every contract the
    *  SDK reads through (the ledger implementation, LedgerReads, LedgerViews, the Lens and Files page readers, and,
    *  when the document names them, the index, its reads contract and the three topic readers), compared with
-   *  `release`. One deployless eth_call returns all the hashes after a zero word (EIP-3541 refuses returned code
-   *  that starts with 0xEF). Runs once, then reuses its result. Every read calls it implicitly. */
+   *  the deployment document. One deployless eth_call returns the hashes after a zero word (EIP-3541 refuses code
+   *  that starts with 0xEF). Reuses its first VERIFIED result (the result, basis and live fields are frozen).
+   *  Logical reads use at() instead: their snapshots do not share mutable fields with the pin cache. */
   pin(o?: CallOpts): Promise<PinResult>;
-  /** A view pinned to one basis. Reads made through `view.files` share that basis. */
-  at(basis: BasisPolicy | Basis, o?: CallOpts): Promise<ViewResult>;
-  /** Shorthand for `(await at("latest")).files`, re-pinned per call. */
-  readonly files: FilesReader;
-  readonly names: Names;
-  readonly paths: PathCodec;
+  /** A fresh basis for one logical read. Defaults to "latest". */
+  at(policy?: BasisPolicy, o?: CallOpts): Promise<PinResult>;
+  readonly gateways: GatewayConfig;
   readonly lens: LensTools;
 }
 
@@ -199,6 +197,7 @@ export interface Basis {
   blockHash: Hex;
   timestamp?: bigint;       // the block's time (unix seconds); absent in results recorded before 0.1 carried it
   executionSet: Hex;        // from describe()
+  admissions?: bigint;      // from describe() at this basis, once pinned
   /** The endpoint's LABEL, or its origin only when no label was given. A raw URL never appears in a result,
    *  cache, journal or export: URLs often carry API keys. */
   endpoint: string;
@@ -206,9 +205,17 @@ export interface Basis {
   reorgedSince?: { blockNumber: bigint; blockHash: Hex };
 }
 
+export interface LiveDeployment {
+  executionSet: Hex;
+  revision: number;
+  layoutId: Hex;
+  capabilities: number;
+  frozen: boolean;
+  admissions: bigint;
+}
 export type PinResult =
-  | { kind: "efs.pin"; status: "VERIFIED"; basis: Basis; deployment: DeploymentInfo; evidence: Evidence }
-  | { kind: "efs.pin"; status: "MISMATCH"; basis: Basis; mismatches: PinMismatch[]; evidence: Evidence }
+  | { kind: "efs.pin"; status: "VERIFIED"; basis: Basis; live: LiveDeployment; evidence: Evidence }
+  | { kind: "efs.pin"; status: "MISMATCH"; basis: Basis; mismatches: readonly PinMismatch[]; evidence: Evidence }
   | { kind: "efs.pin"; status: "UNKNOWN"; reason: Reason; evidence: Evidence };
 // MISMATCH also when the document's LedgerReads has no code at basis.blockNumber (a wrong network, or a document for a
 // deployment not made yet): every `code: …` row then reads actual "absent", and basis.executionSet is the zero word
@@ -217,6 +224,7 @@ export type PinResult =
 
 export interface DeploymentInfo {
   chainId: number;
+  capabilities: number | null; // expectation only; null when the document doesn't state one
   genesisBlockHash?: Hex;   // the document's genesis.blockHash (lowercase), when named: the journal scope (lockKey)
   realmId: Hex;
   ledger: Address;
@@ -1668,6 +1676,9 @@ the plan was decided on. The ledger compares every one before any action applies
 on a difference (E_READSET_STALE). The CAS on an action binds only a head's revision; a guard binds its state and
 target too, so an endpoint's false head report reverts instead of turning a reviewed save into another one.
 
+- **Migration:** `DeploymentInfo.nativeGuard` is removed. To show support at a particular block, call
+  `const pin = await efs.at("latest")` and check `(pin.live.capabilities & 1) !== 0` only when
+  `pin.status === "VERIFIED"`. Otherwise support is unknown. Leave guard selection to the planner.
 - **When:** `WriterConfig.guard`, default **"auto"**: guard whenever the deployment's live execution set has the
   guard: capability b0 of the Realm's capabilities as the chain's describe() gives them at the plan's own pin
   (`PinResult.live.capabilities`), decided after that pin, never from the document. The document's

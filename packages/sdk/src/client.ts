@@ -367,7 +367,7 @@ export interface Efs {
   readonly capabilities: Capabilities;
   readonly lens: LensTools;
   readonly gateways: GatewayConfig;
-  /** Verify the deployment against the chain. Runs once; a VERIFIED result is reused. */
+  /** Verify the deployment against the chain. Runs once; a VERIFIED result, its basis and live fields are frozen and reused. */
   pin(o?: CallOpts): Promise<PinResult>;
   /**
    * A fresh basis for one logical read (pins first if needed), never older than a block this client has already
@@ -594,7 +594,13 @@ export function createEfs(config: EfsConfig): Efs {
         pins,
       ).then(
         (r) => {
-          if (r.status !== "VERIFIED" && pinned === p) pinned = undefined;
+          if (r.status === "VERIFIED") {
+            // pin() shares one result across callers, unlike at()'s per-read copies.
+            if (r.basis.reorgedSince) Object.freeze(r.basis.reorgedSince);
+            Object.freeze(r.basis);
+            Object.freeze(r.live);
+            Object.freeze(r);
+          } else if (pinned === p) pinned = undefined;
           return r;
         },
         (e: unknown) => {

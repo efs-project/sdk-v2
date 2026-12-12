@@ -64,6 +64,31 @@ describe("capabilities: the chain's at the pin; the document's only an expectati
     expect(raw.activation.capabilities).toBe(pin.live.capabilities);
   });
 
+  it.each(["pin", "cold", "hit"])(
+    "mutating a public %s result cannot disable auto guarding or change the verified basis",
+    async (source) => {
+      const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment: docWith(undefined) });
+      if (source === "hit") await efs.at("latest");
+      const pin = source === "pin" ? await efs.pin() : await efs.at("latest");
+      if (pin.status !== "VERIFIED") throw new Error(show(pin));
+      const basis = { ...pin.basis };
+      const capabilities = pin.live.capabilities;
+      expect(capabilities & 1).toBe(1);
+      // Reflect.set also permits the SDK to protect shared results by freezing them.
+      Reflect.set(pin.live, "capabilities", capabilities & ~1);
+      Reflect.set(pin.basis, "admissions", -1n);
+      const plan = await planCreateFolder(efs, writer("auto"), {
+        folder: home,
+        name: `${RUN}-${source}`,
+      });
+      if (plan.status !== "PLANNED") throw new Error(show(plan));
+      expect(plan.parts[0]?.guard?.length ?? 0).toBeGreaterThan(0);
+      expect(plan.basis).toEqual(basis);
+      const again = source === "pin" ? await efs.pin() : await efs.at("latest");
+      expect(again).toMatchObject({ status: "VERIFIED", basis, live: { capabilities } });
+    },
+  );
+
   it("a document that understates b0: MISMATCH at the pin, and an auto writer's save is never planned", async () => {
     const chain = raw.activation.capabilities as number;
     const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment: docWith(chain & ~1) });
