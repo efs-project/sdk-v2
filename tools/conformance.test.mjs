@@ -53,7 +53,8 @@ const transaction = () => ({
 /**
  * A chain of blocks 0..100 with finalized at 98, a transaction in block 98 unless `noTx`, Multicall3 and the Safe
  * factory with code (Multicall3 not with `noMulticall`), and a proxy whose implementation slot is set. `byHash(hash)`
- * overrides eth_getBlockByHash; `receipt` is the transaction's receipt; `heights` the fresh-connection block numbers.
+ * overrides eth_getBlockByHash; `receipt` is the transaction's receipt; `heights` the fresh-connection block numbers
+ * (a number: that read answers it; null: that read fails); `refuse` the methods a method allowlist answers -32601.
  */
 function node(sdk, o = {}) {
   const block = (n) => ({
@@ -113,12 +114,21 @@ function node(sdk, o = {}) {
   };
   const fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
-    const out = body.map((m) => ({ jsonrpc: "2.0", id: m.id, result: answer(m) }));
+    const out = body.map((m) =>
+      o.refuse?.includes(m.method)
+        ? { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "method not allowed" } }
+        : { jsonrpc: "2.0", id: m.id, result: answer(m) },
+    );
     return { ok: true, status: 200, text: async () => JSON.stringify(out) };
   };
   let n = 0;
   const heights = o.heights ?? [HEAD];
-  const fresh = async () => ({ result: `0x${heights[n++ % heights.length].toString(16)}` });
+  const fresh = async () => {
+    const h = heights[n++ % heights.length];
+    return h === null
+      ? { error: { code: -32000, message: "unavailable" } }
+      : { result: `0x${h.toString(16)}` };
+  };
   return { fetch, fresh };
 }
 
@@ -145,7 +155,13 @@ test("verdict: 0 only when all passed; 1 on any FAIL; 3 when none failed and som
   const p = { name: "a", status: "PASS" };
   const f = { name: "b", status: "FAIL" };
   const n = { name: "c", status: "NOT CHECKED", how: "rerun with --x" };
-  assert.deepEqual(verdict([p]), { code: 0, line: "ALL CHECKED, ALL PASSED" });
+  assert.deepEqual(verdict([p]), { code: 0, notes: [], line: "ALL CHECKED, ALL PASSED" });
+  // a passing check's note is a NOTE line, and never changes the code
+  assert.deepEqual(verdict([{ ...p, note: "see this" }]), {
+    code: 0,
+    notes: ["NOTE: a: see this"],
+    line: "ALL CHECKED, ALL PASSED",
+  });
   assert.equal(verdict([p, n]).code, 3);
   assert.equal(verdict([p, n]).line, "NOT CHECKED: c (rerun with --x)");
   assert.equal(verdict([p, n, f]).code, 1);
@@ -177,6 +193,10 @@ test("an endpoint with everything the checks need: all PASS, exit 0", needsDist,
   assert.equal(r.code, 0, r.lines.join("\n"));
   assert.ok(!r.lines.some((l) => /^(FAIL|NOT CHECKED) /.test(l)), r.lines.join("\n"));
   assert.match(r.of("pin-shaped batch"), /^PASS .*names the pin/);
+  assert.match(
+    r.of("eth_getBlockByHash at the pin"),
+    /^PASS .*the pin guard's entry names the pin/,
+  );
   assert.match(r.of("transaction and receipt"), /^PASS .*every field the SDK reads/);
   assert.match(r.of("finalized lag"), /^PASS .*2 blocks \/ 12 s behind latest/);
   assert.equal(r.lines.at(-1), "ALL CHECKED, ALL PASSED");
@@ -211,7 +231,8 @@ test(
     const r = await run(ALL, node(await loadSdk(), { byHash: () => null }));
     assert.equal(r.code, 1);
     assert.match(r.of("pin-shaped batch"), /^FAIL /);
-    assert.equal(r.lines.at(-1), "FAILED: pin-shaped batch");
+    assert.match(r.of("eth_getBlockByHash at the pin"), /^FAIL .*PIN_NOT_HELD/);
+    assert.equal(r.lines.at(-1), "FAILED: pin-shaped batch, eth_getBlockByHash at the pin");
   },
 );
 
@@ -233,15 +254,42 @@ test(
 );
 
 test(
-  "eth_blockNumber stepping backwards on fresh connections FAILs with the largest step and the count",
+  "eth_blockNumber stepping backwards on fresh connections is informational: PASS, the step and count in its detail and a NOTE",
   needsDist,
   async () => {
     const r = await run(ALL, node(await loadSdk(), { heights: [100, 98, 100] }));
-    assert.equal(r.code, 1);
+    assert.equal(r.code, 0, r.lines.join("\n"));
     assert.match(
       r.of("eth_blockNumber on fresh connections"),
-      /^FAIL .*30 answers; 10 below one already seen; largest backwards step 2 blocks/,
+      /^PASS .*30 answers; 10 below one already seen; largest backwards step 2 blocks/,
     );
+    // the NOTE sits in the last summary lines, before the verdict
+    assert.equal(
+      r.lines.at(-2),
+      "NOTE: eth_blockNumber on fresh connections: 10 of 30 reads below a head already seen, largest backwards step 2 blocks: expect refused and retried reads; give the client a second endpoint",
+    );
+    assert.equal(r.lines.at(-1), "ALL CHECKED, ALL PASSED");
+    // never backwards: no NOTE
+    const steady = await run(ALL, node(await loadSdk()));
+    assert.ok(!steady.lines.some((l) => l.startsWith("NOTE:")), steady.lines.join("\n"));
+    // a read that does not answer: FAIL (the check is the 30 reads answering)
+    const failing = await run(ALL, node(await loadSdk(), { heights: [100, null] }));
+    assert.equal(failing.code, 1);
+    assert.match(failing.of("eth_blockNumber on fresh connections"), /^FAIL .*15 errors/);
+  },
+);
+
+test(
+  "an endpoint whose method allowlist refuses eth_getBlockByHash: the check named for it FAILs, every pinned read fails",
+  needsDist,
+  async () => {
+    const r = await run(ALL, node(await loadSdk(), { refuse: ["eth_getBlockByHash"] }));
+    assert.equal(r.code, 1);
+    assert.match(
+      r.of("eth_getBlockByHash at the pin"),
+      /^FAIL .*-32601.*every read the SDK pins to a block fails on this endpoint/,
+    );
+    assert.match(r.lines.at(-1), /^FAILED: .*eth_getBlockByHash at the pin/);
   },
 );
 

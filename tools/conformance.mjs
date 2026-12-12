@@ -25,7 +25,11 @@
 // names each and how to make it); 2 for a usage error.
 // Two measurements of a load-balanced endpoint (Humanode Testnet 5's behaviour): eth_getBlockByNumber("finalized")
 // read 3 times a few seconds apart (its lag behind latest), and 30 eth_blockNumber reads, each on a fresh connection
-// (Connection: close), for answers that step backwards (a balancer's backends at different heights).
+// (Connection: close), for answers that step backwards (a balancer's backends at different heights). The second is
+// informational (PM ruling on #63): it PASSES when its reads answer; a backwards step is in its detail and in a NOTE
+// before the last line ("expect refused and retried reads; give the client a second endpoint").
+// "eth_getBlockByHash at the pin" is its own check: an endpoint whose method allowlist refuses it fails every read the
+// SDK pins to a block (the pin guard), by design.
 // From the PM's checks of 2026-12-11 (Humanode Testnet 5: the deployless probes, the pin-shaped batch with the pin
 // guard's eth_getBlockByHash, the send path's reads). Node built-ins only. Never run it from CI against a network.
 import { randomBytes } from "node:crypto";
@@ -227,10 +231,19 @@ export async function conformance(o) {
         },
     );
   }
-  /** One result: ok true is PASS, false FAIL; `how` given instead makes it NOT CHECKED, with how to make it. */
-  const check = (name, ok, detail, how) => {
+  /**
+   * One result: ok true is PASS, false FAIL; `how` given instead makes it NOT CHECKED, with how to make it. `note`, if
+   * any, is repeated as a NOTE in the last summary lines (verdict): what a passing check found that the operator acts on.
+   */
+  const check = (name, ok, detail, how, note) => {
     const status = how !== undefined ? NOT_CHECKED : ok ? PASS : FAIL;
-    results.push({ name, status, detail, ...(how !== undefined ? { how } : {}) });
+    results.push({
+      name,
+      status,
+      detail,
+      ...(how !== undefined ? { how } : {}),
+      ...(note !== undefined ? { note } : {}),
+    });
     log(`${status.padEnd(11)} ${name}: ${detail}`);
   };
   const UNUSED = random(20);
@@ -359,6 +372,21 @@ export async function conformance(o) {
       `${shaped.length} answers, errors ${errs.length}${errs.length ? ` ${json(errs.map((e) => e.error))}` : ""}; getBlockByHash ${guard?.hash === head.hash && q(guard?.number) === q(head.number) ? "names the pin" : json(guard ?? null)}; probe words ${words}`,
     );
 
+    // 5b. the pin guard's own method, BY NAME: every read the SDK pins to a block asks eth_getBlockByHash(pin) first in
+    //     its batch, and is refused unless it names the pin. An endpoint whose method allowlist refuses it fails every
+    //     pinned read, by design (LIMITATIONS.md, "The pin guard").
+    const g0 = shaped[0];
+    const names = !g0.error && guard?.hash === head.hash && q(guard?.number) === q(head.number);
+    check(
+      "eth_getBlockByHash at the pin",
+      names,
+      g0.error
+        ? `${json(g0.error)}: every read the SDK pins to a block fails on this endpoint (its pin guard asks eth_getBlockByHash in each batch); allow the method, or give the client another endpoint`
+        : names
+          ? `the pin guard's entry names the pin (block ${BigInt(head.number)})`
+          : `answered ${json(guard ?? null)} for the head's own hash: every pinned read on this endpoint is refused (PIN_NOT_HELD)`,
+    );
+
     // 6. Multicall3 at the pin: getBlockNumber is the pin's number, and a call by hash answers as by number
     if (!hasCode(codeAt.get(MULTICALL3)))
       check(
@@ -429,10 +457,20 @@ export async function conformance(o) {
         if (top - n > step) step = top - n;
       } else top = n;
     }
+    // Informational (PM ruling on #63, (a)): a balancer whose backends sit at different heights is a fact about the
+    // endpoint, which the SDK handles (the read floor and the estimate gate refuse a backend behind, and retry); the
+    // check passes when its reads answer, and a backwards step is a NOTE for the operator.
+    const range = seen.length
+      ? `${seen.reduce((a, b) => (b < a ? b : a))}..${seen.reduce((a, b) => (b > a ? b : a))}`
+      : "none";
     check(
       "eth_blockNumber on fresh connections",
-      errors.length === 0 && below === 0,
-      `${seen.length} answers${errors.length ? `, ${errors.length} errors (${json(errors[0])})` : ""}; ${below} below one already seen; largest backwards step ${step} blocks${below ? " (a balancer's backends at different heights: the SDK's read floor and the estimate gate refuse a backend behind)" : ""}; range ${seen.length ? `${seen.reduce((a, b) => (b < a ? b : a))}..${seen.reduce((a, b) => (b > a ? b : a))}` : "none"}`,
+      errors.length === 0,
+      `${seen.length} answers${errors.length ? `, ${errors.length} errors (${json(errors[0])})` : ""}; ${below} below one already seen; largest backwards step ${step} blocks; range ${range}`,
+      undefined,
+      below
+        ? `${below} of ${seen.length + errors.length} reads below a head already seen, largest backwards step ${step} blocks: expect refused and retried reads; give the client a second endpoint`
+        : undefined,
     );
 
     // ---- the send path's reads (never a send)
@@ -561,18 +599,23 @@ export async function conformance(o) {
   return { results, raw, head: { number: head.number, hash: head.hash } };
 }
 
-/** The summary line and the exit code: 0 all passed, 1 any FAIL, 3 none failed but some not checked. */
+/**
+ * The summary line and the exit code: 0 all passed, 1 any FAIL, 3 none failed but some not checked. `notes`: one NOTE
+ * line per check that carries one (an informational finding), printed just before the summary line.
+ */
 export function verdict(results) {
   const failed = results.filter((r) => r.status === FAIL);
   const unchecked = results.filter((r) => r.status === NOT_CHECKED);
+  const notes = results.filter((r) => r.note).map((r) => `NOTE: ${r.name}: ${r.note}`);
   const notChecked = `NOT CHECKED: ${unchecked.map((r) => `${r.name} (${r.how})`).join("; ")}`;
   if (failed.length)
     return {
       code: 1,
+      notes,
       line: `FAILED: ${failed.map((r) => r.name).join(", ")}${unchecked.length ? `\n${notChecked}` : ""}`,
     };
-  if (unchecked.length) return { code: 3, line: notChecked };
-  return { code: 0, line: "ALL CHECKED, ALL PASSED" };
+  if (unchecked.length) return { code: 3, notes, line: notChecked };
+  return { code: 0, notes, line: "ALL CHECKED, ALL PASSED" };
 }
 
 /** The command line: parse, run, print, write --out, and the exit code (verdict's, or 2 for a usage error). */
@@ -629,7 +672,7 @@ export async function main(argv, o = {}) {
     log(`raw replies: ${args.out}`);
   }
   const v = verdict(r.results);
-  log(v.line);
+  for (const line of [...v.notes, ...v.line.split("\n")]) log(line);
   return v.code;
 }
 
