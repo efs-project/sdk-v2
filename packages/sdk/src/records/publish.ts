@@ -345,8 +345,6 @@ export async function planPublishRecords(
   if (new Set(recs.map((r) => r.id)).size !== recs.length)
     throw misuse("the same record is listed twice");
   const me = lower(writer.principal) as PrincipalId;
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.publishRecordsPlan", status: "UNKNOWN", reason: guard.reason };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -355,6 +353,9 @@ export async function planPublishRecords(
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
   const basis = pin.basis;
+  // Whether this writer guards: the Realm's capabilities as the chain gave them at this pin (never the document's).
+  const guard = guardingOf(writer, pin.live);
+  if (!guard.ok) return { kind: "efs.publishRecordsPlan", status: "UNKNOWN", reason: guard.reason };
 
   // ---- one block: the registry, every record and reference (exists? which Type?), then each Type's facts
   type Seen = {

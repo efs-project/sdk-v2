@@ -244,10 +244,14 @@ export function headsOfGuardBytes(guard: Hex | undefined): GuardHead[] | null {
 }
 const EMPTY_WORD = `0x${"00".repeat(32)}` as Hex;
 
+/** @internal Capability b0 (NATIVE_GUARD): the Realm's live execution set has the native read-set guard. */
+export const hasNativeGuard = (capabilities: number): boolean => (capabilities & 1) === 1;
+
 /**
  * Whether a writer guards its publications (WriterConfig.guard): "never" does not; "auto" (the default) does whenever
- * the deployment's live execution set has the guard (DeploymentInfo.nativeGuard, b0); "always" does, and a Realm
- * without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent).
+ * the deployment's live execution set has the guard (capability b0, as the chain's describe() gives it at the plan's
+ * pin: PinResult `live.capabilities`; the document's `activation.capabilities` is only checked against it); "always"
+ * does, and a Realm without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent).
  */
 export type GuardMode = "auto" | "always" | "never";
 

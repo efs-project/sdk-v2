@@ -851,11 +851,20 @@ async function toParts<R extends FolderReviewBase>(
   };
 }
 
-/** Pin, read and plan on one endpoint, at one basis. */
+/**
+ * Pin, read and plan on one endpoint, at one basis. Whether `writer` guards is decided here, from the Realm's
+ * capabilities as the chain gave them at this pin (guardingOf), and handed to `read`.
+ */
 async function atOneBasis<R>(
   efs: Efs,
   o: CallOpts,
-  read: (ctx: Ctx, s: Session, basis: Basis) => Promise<Step<() => Promise<FolderPlanResult<R>>>>,
+  writer: { readonly guard?: GuardMode },
+  read: (
+    ctx: Ctx,
+    s: Session,
+    basis: Basis,
+    guard: { on: boolean },
+  ) => Promise<Step<() => Promise<FolderPlanResult<R>>>>,
 ): Promise<FolderPlanResult<R>> {
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
@@ -864,9 +873,11 @@ async function atOneBasis<R>(
       status: "UNKNOWN",
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
+  const guard = guardingOf(writer, pin.live);
+  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   const basis = pin.basis;
   const ctx: Ctx = { efs, requests: 0 };
-  const r = await onEndpoint(efs._internal.pool, (s) => read(ctx, s, basis), o);
+  const r = await onEndpoint(efs._internal.pool, (s) => read(ctx, s, basis, guard), o);
   if (!r.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: r.reason, basis };
   return r.value();
 }
@@ -962,13 +973,11 @@ export async function planCreateFile(
     : encode.rootInline(file, built.inline as Uint8Array);
   const revision = lower(recordId(types.root, rootBody)) as RecordId;
   const nameId = nameRecord(types, place);
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   // External content is read before anything is planned (D1), so the plan's basis is fresh when it is returned.
   const unverified = await unverifiedLocation(efs, input.content, o);
   if (unverified)
     return { kind: "efs.folderPlan", status: "LOCATION_UNVERIFIED", check: unverified };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(
       ctx,
       s,
@@ -1121,9 +1130,7 @@ export async function planCreateFolder(
   const dirBody = encode.directory(me, salt);
   const directory = lower(recordId(types.directory, dirBody)) as RecordId;
   const nameId = nameRecord(types, place);
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(
       ctx,
       s,
@@ -1361,9 +1368,7 @@ export async function planMoveEntries(
   const ids = [
     ...new Set(moves.flatMap((m) => [...parentIds(efs, [m.to]), nameRecord(types, m.to)])),
   ];
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(ctx, s, basis, me, principals, places, ids, [], {
       snapshots: guard.on,
     });
@@ -1623,9 +1628,7 @@ export async function planRemoveEntries(
   const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(ctx, s, basis, me, principals, places, [], [], {
       snapshots: guard.on,
     });
@@ -1718,9 +1721,7 @@ export async function planUnhideEntries(
   const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(ctx, s, basis, me, principals, places, [], [], {
       snapshots: guard.on,
     });
@@ -1863,9 +1864,7 @@ export async function planHideEntries(
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const nameIds = [...new Set(places.map((p) => nameRecord(types, p)))];
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(ctx, s, basis, me, principals, places, nameIds, [], {
       snapshots: guard.on,
     });
@@ -1955,9 +1954,7 @@ export async function planOtherEntry(
   const salt = checkSalt(input.salt);
   const subject = lower(subjectId(me, salt)) as SubjectId;
   const nameId = nameRecord(types, p);
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(
       ctx,
       s,
@@ -2069,9 +2066,7 @@ export async function planFolderEntry(
   if (!/^0x[0-9a-f]{64}$/.test(target))
     throw misuse("target is a folder: { kind: 'folder', directory }");
   const nameId = nameRecord(types, p);
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(
       ctx,
       s,
@@ -2187,9 +2182,7 @@ export async function planLoneHide(
   const types = typesOf(efs);
   const p = placeOf(efs, input.folder, input.name, 0);
   const nameId = nameRecord(types, p);
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(
       ctx,
       s,
@@ -2295,9 +2288,7 @@ async function planHeadStatement(
   const me = lower(writer.principal) as PrincipalId;
   const file = lower(input.file.subject) as SubjectId;
   const position = positionKey(PURPOSES.head, file, ZERO_WORD);
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const d = ctx.efs.deployment;
     ctx.requests += guard.on ? 3 : 2;
     const [sub, hd, snap] = await callsAt(s, basis, [
@@ -2461,9 +2452,7 @@ export async function planRestoreEntries(
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const vias = input.entries.map((e, i) => viaOf(e.via, i));
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(ctx, s, basis, me, principals, places, [], [], { snapshots: true });
     if (!r.ok) return r;
     const seen = r.value;
@@ -2681,9 +2670,7 @@ export async function planLinkEntries(
   const places = links.map((l) => l.place);
   const subjects = [...new Set(links.map((l) => l.subject))];
   const ids = [...new Set(places.flatMap((p) => [...parentIds(efs, [p]), nameRecord(types, p)]))];
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
-  return atOneBasis(efs, o, async (ctx, s, basis) => {
+  return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     // Each target only needs to exist (a created subject): no HEAD is written, so none is guarded.
     const r = await readSeen(ctx, s, basis, me, principals, places, ids, subjects, {
       snapshots: guard.on,

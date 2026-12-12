@@ -160,9 +160,6 @@ export async function planAdoptRevision(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.adoptPlan", status: "UNKNOWN", reason: g.reason };
   const gas = g.gas;
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.adoptPlan", status: "UNKNOWN", reason: guard.reason };
-
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -171,6 +168,9 @@ export async function planAdoptRevision(
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
   const basis = pin.basis;
+  // Whether this writer guards: the Realm's capabilities as the chain gave them at this pin (never the document's).
+  const guard = guardingOf(writer, pin.live);
+  if (!guard.ok) return { kind: "efs.adoptPlan", status: "UNKNOWN", reason: guard.reason };
   const ctx: Ctx = { efs, requests: 0 };
   const position = lower(positionKey(PURPOSES.head, file, ZERO_WORD));
   // Your HEAD, and (for visibleInLens only) every Lens author before you: they decide the view before you do.

@@ -353,6 +353,10 @@ export async function pinDeployment(
       d.codehashes.ledgerImplementation,
       described.ledgerImplCodehash,
     );
+    // The Realm's capabilities (b0: the native read-set guard, which decides whether a writer guards) are the chain's;
+    // the document's are an expectation, checked when it states one (PM 2026-12-12).
+    if (d.capabilities !== null)
+      eq("capabilities", String(d.capabilities), String(Number(described.capabilities)));
     const basis: Basis = {
       chainId: d.chainId,
       blockNumber: block.value.number,
@@ -423,11 +427,13 @@ export async function pinDeployment(
   // Only a VERIFIED pin raises the floor: a call pinned to a block hash (a page, a body) never does.
   floor.raise(policy, r.value.basis);
   floor.served(policy, r.value.basis);
+  // Neither a cold verification nor a cache hit may hand out the objects in PinMemory. Both are flat;
+  // reorgedSince is added per call, never stored. A caller changing live.capabilities must not disarm a later save.
   return {
     kind: "efs.pin",
     status: "VERIFIED",
-    basis: r.value.basis,
-    live: r.value.live,
+    basis: { ...r.value.basis },
+    live: { ...r.value.live },
     evidence,
   };
 }

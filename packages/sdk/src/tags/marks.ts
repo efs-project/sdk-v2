@@ -297,8 +297,6 @@ async function plan(
   const positions = levels.map((l) => lower(positionKey(SUBFOLDER, l.parent, l.child)));
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);
 
-  const guard = guardingOf(efs, writer);
-  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   const pin = await efs.at("latest", o);
   if (pin.status !== "VERIFIED")
     return {
@@ -307,6 +305,9 @@ async function plan(
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
   const basis = pin.basis;
+  // Whether this writer guards: the Realm's capabilities as the chain gave them at this pin (never the document's).
+  const guard = guardingOf(writer, pin.live);
+  if (!guard.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: guard.reason };
   const ctx: Ctx = { efs, requests: 0 };
   type Seen = {
     present: Set<string>;

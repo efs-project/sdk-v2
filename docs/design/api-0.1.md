@@ -149,15 +149,13 @@ export interface Efs {
   /** The cold pin: chain id, block, describe(), proxy implementation slot and the code hashes of every contract the
    *  SDK reads through (the ledger implementation, LedgerReads, LedgerViews, the Lens and Files page readers, and,
    *  when the document names them, the index, its reads contract and the three topic readers), compared with
-   *  `release`. One deployless eth_call returns all the hashes after a zero word (EIP-3541 refuses returned code
-   *  that starts with 0xEF). Runs once, then reuses its result. Every read calls it implicitly. */
+   *  the deployment document. One deployless eth_call returns the hashes after a zero word (EIP-3541 refuses code
+   *  that starts with 0xEF). Reuses its first VERIFIED result (the result, basis and live fields are frozen).
+   *  Logical reads use at() instead: their snapshots do not share mutable fields with the pin cache. */
   pin(o?: CallOpts): Promise<PinResult>;
-  /** A view pinned to one basis. Reads made through `view.files` share that basis. */
-  at(basis: BasisPolicy | Basis, o?: CallOpts): Promise<ViewResult>;
-  /** Shorthand for `(await at("latest")).files`, re-pinned per call. */
-  readonly files: FilesReader;
-  readonly names: Names;
-  readonly paths: PathCodec;
+  /** A fresh basis for one logical read. Defaults to "latest". */
+  at(policy?: BasisPolicy, o?: CallOpts): Promise<PinResult>;
+  readonly gateways: GatewayConfig;
   readonly lens: LensTools;
 }
 
@@ -199,6 +197,7 @@ export interface Basis {
   blockHash: Hex;
   timestamp?: bigint;       // the block's time (unix seconds); absent in results recorded before 0.1 carried it
   executionSet: Hex;        // from describe()
+  admissions?: bigint;      // from describe() at this basis, once pinned
   /** The endpoint's LABEL, or its origin only when no label was given. A raw URL never appears in a result,
    *  cache, journal or export: URLs often carry API keys. */
   endpoint: string;
@@ -206,9 +205,17 @@ export interface Basis {
   reorgedSince?: { blockNumber: bigint; blockHash: Hex };
 }
 
+export interface LiveDeployment {
+  executionSet: Hex;
+  revision: number;
+  layoutId: Hex;
+  capabilities: number;
+  frozen: boolean;
+  admissions: bigint;
+}
 export type PinResult =
-  | { kind: "efs.pin"; status: "VERIFIED"; basis: Basis; deployment: DeploymentInfo; evidence: Evidence }
-  | { kind: "efs.pin"; status: "MISMATCH"; basis: Basis; mismatches: PinMismatch[]; evidence: Evidence }
+  | { kind: "efs.pin"; status: "VERIFIED"; basis: Basis; live: LiveDeployment; evidence: Evidence }
+  | { kind: "efs.pin"; status: "MISMATCH"; basis: Basis; mismatches: readonly PinMismatch[]; evidence: Evidence }
   | { kind: "efs.pin"; status: "UNKNOWN"; reason: Reason; evidence: Evidence };
 // MISMATCH also when the document's LedgerReads has no code at basis.blockNumber (a wrong network, or a document for a
 // deployment not made yet): every `code: …` row then reads actual "absent", and basis.executionSet is the zero word
@@ -217,6 +224,7 @@ export type PinResult =
 
 export interface DeploymentInfo {
   chainId: number;
+  capabilities: number | null; // expectation only; null when the document doesn't state one
   genesisBlockHash?: Hex;   // the document's genesis.blockHash (lowercase), when named: the journal scope (lockKey)
   realmId: Hex;
   ledger: Address;
@@ -1669,10 +1677,14 @@ the plan was decided on. The ledger compares every one before any action applies
 on a difference (E_READSET_STALE). The CAS on an action binds only a head's revision; a guard binds its state and
 target too, so an endpoint's false head report reverts instead of turning a reviewed save into another one.
 
+- **Migration:** `DeploymentInfo.nativeGuard` is removed. To show support at a particular block, call
+  `const pin = await efs.at("latest")` and check `(pin.live.capabilities & 1) !== 0` only when
+  `pin.status === "VERIFIED"`. Otherwise support is unknown. Leave guard selection to the planner.
 - **When:** `WriterConfig.guard`, default **"auto"**: guard whenever the deployment's live execution set has the
-  guard (`DeploymentInfo.nativeGuard`, capability b0 of `activation.capabilities`; the execution set commits to its
-  capabilities and a write is planned only while the chain's is the document's, so the claim is bound to the
-  chain). **"always"** guards too, and on a Realm without it the planners answer UNKNOWN with reason
+  guard: capability b0 of the Realm's capabilities as the chain's describe() gives them at the plan's own pin
+  (`PinResult.live.capabilities`), decided after that pin, never from the document. The document's
+  `activation.capabilities` (`DeploymentInfo.capabilities`, null when it records none) is an expectation the pin
+  checks: a difference is a MISMATCH (`capabilities`), so the planners answer UNKNOWN NOT_VERIFIED_DEPLOYMENT. **"always"** guards too, and on a Realm without it the planners answer UNKNOWN with reason
   NOT_VERIFIED_DEPLOYMENT (`retry: "never"`). **"never"** sends no guard, for an app that trusts its own node. The
   planners read `writer.guard`; a plain `{ principal }` writer is "auto".
 - **What is guarded:** every head a part's BIND, UNBIND and RELEASE actions write (the folder, tag, statement and
@@ -3506,7 +3518,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `GasModel` | interface | The model the planner splits with: what the per-transaction cap counts, for one fee schedule. |
 | `GasPlan` | type |  |
 | `GuardHead` | interface | One guarded head: whose, where, and the snapshot hash the plan expects it to have before the publication. |
-| `GuardMode` | type | Whether a writer guards its publications (WriterConfig.guard): "never" does not; "auto" (the default) does whenever the deployment's live execution set has the guard (DeploymentInfo.nativeGuard, b0); "always" does, and a Realm without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent). |
+| `GuardMode` | type | Whether a writer guards its publications (WriterConfig.guard): "never" does not; "auto" (the default) does whenever the deployment's live execution set has the guard (capability b0, as the chain's describe() gives it at the plan's pin: PinResult `live.capabilities`; the document's `activation.capabilities` is only checked against it); "always" does, and a Realm without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent). |
 | `GuardTerm` | type | How a guarded head is priced, by what the planner read of it before the publication and whether the publication writes it (gas/model.json profiles.<schedule>.guard.note): - `written`: one of the publication's actions writes it (except the next case); - `writtenUnread`: an UNBIND or RELEASE of a head that is MASKED or RELEASED with a kept target (targetKind ≠ 0); - `twoWords`: not written, targetKind ≠ 0 (BOUND, or MASKED or RELEASED with a kept target); - `oneWord`: not written, targetKind 0 (UNSET, or a lone no). |
 | `GuardTerms` | interface | One schedule's guard terms (gas/model.json profiles.<schedule>.guard: constants, split.executionGas or kernel). |
 | `Journal` | interface |  |

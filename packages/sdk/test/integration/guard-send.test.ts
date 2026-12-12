@@ -86,7 +86,11 @@ beforeAll(async () => {
 
 describe("the read-set guard on the fixture (its Realm has the guard)", () => {
   it("the deployment says so, and the snapshot hash is the chain's own", async () => {
-    expect(d.nativeGuard).toBe(true);
+    // b0 at the pin, the chain's own; the document states it too (an expectation the pin checks)
+    const pin = await efs.at("latest");
+    if (pin.status !== "VERIFIED") throw new Error(pin.status);
+    expect(pin.live.capabilities & 1).toBe(1);
+    expect(d.capabilities).toBe(pin.live.capabilities);
     const cases: [number, bigint, bigint, Hex][] = [
       [0, 0n, 0n, ZERO_WORD],
       [1, 1n, 7n, `0x${"ab".repeat(32)}` as Hex],
