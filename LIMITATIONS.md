@@ -256,6 +256,10 @@ depend on anything in this repository yet.
 - **The tags fallback is not counted yet.** A poll with `count.kind: "tags"` opens, but `pollResult` answers UNKNOWN
   (UNSUPPORTED_PROFILE). Counting it needs a reader that lists every author's statement on one thing
   (TopicLookupReader.byName), which the SDK does not wrap yet, and then a Biomapper read per author.
+- **An efs-poll/2 poll counted by tags is not built either.** It parses and opens, and `pollResult` answers UNKNOWN,
+  as for /1. A contract applying a /2 result refuses a tags count outright (its counter word is zero).
+- **efs-poll/2 commits text values under one text/1 Type** (`POLL_TEXT_TYPE`, the release's shared Type id). A
+  deployment registering another text/1 Type can't apply a text value of a /2 poll.
 - **A code hash pins a proxy, not what is behind it.** Humanode's Biomapper contracts are proxies. "Verified humans"
   says the gate and its log are the listed code at the listed addresses. It cannot see Humanode upgrade the
   implementation behind the log.

@@ -63,7 +63,7 @@ describe("efs-poll/1", () => {
 
   it("refuses anything but a well-formed poll, naming why and the field (INVALID, never a guess)", () => {
     const bad: [string, unknown][] = [
-      ["format", { ...POLL, format: "efs-poll/2" }],
+      ["format", { ...POLL, format: "efs-poll/3" }],
       ["extra", { ...POLL, extra: 1 }],
       ["count.note", { ...POLL, count: { ...POLL.count, note: "x" } }],
       ["count.counter", { ...POLL, count: { ...POLL.count, kind: "tags" } }],

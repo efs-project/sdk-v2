@@ -3,7 +3,7 @@
 // (integrations/poll, vendored beside this file) at their CREATE2 addresses, Humanode's mock at Testnet 5's Biomapper
 // addresses, polls published as ordinary EFS files, votes sent through an EIP-1193 wallet that the node signs for
 // (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic, 880 to 884 for text-only
-// choices, and 885 for the size edge.
+// choices, 885 for the size edge, and 970 and 971 for an efs-poll/2 poll.
 import { readFileSync } from "node:fs";
 import { encodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
@@ -20,9 +20,12 @@ import {
   encodePoll,
   gatedPollAbi,
   MAX_POLL_BYTES,
+  newPollRound,
   type OpenedPoll,
   openPoll,
+  POLL2_HEAD_LENGTH,
   type PollFile,
+  type PollFile2,
   planRetract,
   planVote,
   pollResult,
@@ -124,7 +127,7 @@ async function published(w: Writer, name: string, content: Uint8Array) {
   if (o.status !== "PRESENT") throw new Error(o.status);
   return { file, revision: o.file.revision as RecordId };
 }
-async function opened(w: Writer, poll: PollFile, name: string): Promise<OpenedPoll> {
+async function opened(w: Writer, poll: PollFile | PollFile2, name: string): Promise<OpenedPoll> {
   const { file } = await published(w, name, encodePoll(poll));
   const r = await openPoll(efs, file, { lens: { principals: [w.principal] } });
   if (r.status !== "PRESENT") throw new Error(`${r.status} ${"why" in r ? r.why : ""}`);
@@ -488,6 +491,108 @@ describe("text-only choices: a poll's effect is its winner's target", () => {
       label: "Leave the folder as it is",
       decidedBy: "votes",
     });
+  });
+});
+
+describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 does", () => {
+  // PM 2026-12-12: the key is /1's (keccak256 of the file's exact bytes); the file's head holds c. A file whose
+  // readable fields disagree with its head is not a poll: openPoll answers INVALID and nobody is shown it to vote on.
+  const curator4 = acct(970);
+  const A1 = acct(971).address.toLowerCase() as Address;
+  let w4: Writer;
+  let poll2: PollFile2;
+  beforeAll(async () => {
+    await rpc("anvil_impersonateAccount", [A1]);
+    await rpc("anvil_setBalance", [A1, "0x56bc75e2d63100000"]);
+    w4 = await writerOf(curator4);
+    poll2 = {
+      format: "efs-poll/2",
+      question: "Which view should this folder show?",
+      choices: [
+        { label: "Grid", value: { kind: "text", text: "grid" } },
+        { label: "List", value: { kind: "text", text: "list" } },
+      ],
+      count: {
+        kind: "counter",
+        chainId: efs.deployment.chainId,
+        counter: COUNTER,
+        gate: TEST_GATE,
+        scope: keccak256(toHex(`poll2-${runTag}`)),
+      },
+      effect: {
+        realm: efs.deployment.realmId as Hex,
+        subject: { kind: "folder", id: keccak256(toHex(`folder-${runTag}`)) },
+        key: keccak256(toHex("view")),
+        valueKind: "record",
+        scope: "here-and-below",
+        rule: { name: "most-votes", version: 1 },
+        round: newPollRound(),
+      },
+    };
+  });
+
+  it("opens with the bytes' hash as its subject, the counter agrees on the id, and a vote counts", async () => {
+    const p = await opened(w4, poll2, "poll2.json");
+    expect(p.poll).toEqual(poll2);
+    expect(p.subject).toBe(keccak256(encodePoll(poll2)));
+    const id = (await rpc("eth_call", [
+      {
+        to: COUNTER,
+        data: encodeFunctionData({
+          abi: [{ ...gatedPollAbi[2], name: "pollId", outputs: [{ name: "", type: "bytes32" }] }],
+          functionName: "pollId",
+          args: [
+            {
+              author: p.author,
+              gate: TEST_GATE,
+              scope: poll2.count.scope,
+              choices: 2,
+              subject: p.subject,
+            },
+          ],
+        } as never),
+      },
+      "latest",
+    ])) as Hex;
+    expect(id).toBe(p.pollId);
+    expect(p.author).toBe(w4.principal.toLowerCase());
+    await allow(poll2.count.scope, A1);
+    const r = await vote(p, A1, 1);
+    if (r.status !== "PLANNED" || r.sent.status !== "COMMITTED") throw new Error(r.status);
+    expect(r.review.choice).toEqual({ index: 1, label: "List" });
+    const res = await pollResult(efs, p);
+    if (res.status !== "PRESENT") throw new Error(res.status);
+    expect(res).toMatchObject({ counts: [0n, 1n], total: 1n });
+    // a /2 winner has no `target`: its value is applied through the setting it decides
+    expect(res.winner).toEqual({ index: 1, label: "List", decidedBy: "votes" });
+  });
+
+  it("the readable fields changed under the old head (values swapped): INVALID, never a poll", async () => {
+    const good = new TextDecoder().decode(encodePoll(poll2));
+    const swapped: PollFile2 = {
+      ...poll2,
+      choices: [
+        { label: "Grid", value: { kind: "text", text: "list" } },
+        { label: "List", value: { kind: "text", text: "grid" } },
+      ],
+    };
+    const forged =
+      good.slice(0, POLL2_HEAD_LENGTH) +
+      new TextDecoder().decode(encodePoll(swapped)).slice(POLL2_HEAD_LENGTH);
+    const { file } = await published(w4, "poll2-forged.json", new TextEncoder().encode(forged));
+    const r = await openPoll(efs, file, { lens: { principals: [w4.principal] } });
+    expect(r).toMatchObject({ status: "INVALID", why: expect.stringMatching(/commit/) });
+  });
+
+  it("the same fields in another spelling (indented): INVALID, not the canonical encoding", async () => {
+    const indented = JSON.stringify(
+      JSON.parse(new TextDecoder().decode(encodePoll(poll2))),
+      null,
+      2,
+    );
+    const { file } = await published(w4, "poll2-indented.json", new TextEncoder().encode(indented));
+    const r = await openPoll(efs, file, { lens: { principals: [w4.principal] } });
+    expect(r).toMatchObject({ status: "INVALID", why: expect.stringMatching(/canonical/) });
   });
 });
 

@@ -19,7 +19,7 @@ import { eligibilityAbi, gatedPollAbi } from "./abi.js";
 import { biomappingCall, uintOf } from "./check.js";
 import { basisAt, type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
 import type { OpenedPoll } from "./open.js";
-import { generationOfScope, type PollChoice } from "./poll.js";
+import { generationOfScope } from "./poll.js";
 
 /** @internal A poll's key fields as the counter takes them. */
 export const pollTuple = (
@@ -252,7 +252,8 @@ export async function pollResult(
   const v = r.value;
   const mine = v.mine;
   const w = winnerOf(v.counts);
-  const wc = poll.poll.choices[w.index] as PollChoice;
+  // A /1 choice's target is its effect; a /2 choice has none here (its value is applied through a setting).
+  const wc = poll.poll.choices[w.index] as { label: string; target?: Hex };
   return {
     kind,
     status: "PRESENT",

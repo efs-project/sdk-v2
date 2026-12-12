@@ -32,7 +32,7 @@
 | `@efs/sdk/tags` | topics, tags and homes: ids and the chain's word grammar, `planTag` / `planDeny` / `planUntag`, `planLabel` / `planSame` / `planBroader`, `topicItems` (the Lens decides: its authors, then everyone with the token; Raw; each row's kind, a `kinds` filter), `topicItemsMerged` (a topic with its Lens's synonyms), `tagsOf`, `topicChildren`, `wordPage`, `topicPath`, `labelOf` / `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt`, the counts (docs/design/tags-0.1.md) | reads yes, planners no |
 | `@efs/sdk/records` | layer 1, the DATA layer, records of any Type: `planPublishRecords` (typed references, checked at one block and by each Type's own rule before anything is signed), `readRecords` (records by id: Type, body, references, header; absent proven apart from unknown; no author) (§7, Records of any Type), `recordsReferencing` (records of a Type whose typed reference in one slot is one record, every author) and `recordsOfType` (every record of a Type, once); see "Record lists" below | reads yes, planner no |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: putting bytes on Swarm through the app's own Bee (never called by the SDK itself) | no |
-| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `checkPollFile`, `encodePoll`, `pollIdOf`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
+| `@efs/sdk/integrations/biomapper` | one person, one vote with Humanode's Biomapper: `currentGeneration`, `isUniqueHuman`, the poll file (`parsePoll`, `checkPollFile`, `encodePoll`, `pollIdOf`; `efs-poll/2`, a poll deciding a setting: `pollWords`, `pollCommit`, `valueWords`, `effectMatches`, `newPollRound`), `openPoll`, `pollResult`, `planVote` / `planRetract` / `sendVote`, the gate's label, decided in `openPoll` (`KNOWN_GATES`, `KNOWN_COUNTERS`), and for writing a poll `pollScopeFor`, `checkPollContracts`, `localTestPoll`. An integration beside the SDK: no other entry point imports it | reads yes, votes no |
 | `@efs/sdk/integrations/biomapper/testing` | rehearsals of Biomapper polls on a local chain: `localTestPollCode` (the TestGate's and GatedPoll's runtime code), `planTestAllow` / `sendTestAllow` (TestGate.allow, refused unless the gate's code is the TestGate's). Neither `@efs/sdk` nor the biomapper entry imports it | dev only |
 | `@efs/sdk/web` | browser helpers (no journal) | yes |
 | `@efs/sdk/web/journal` | `indexedDbJournal`, submission lock (Web Locks) | no |
@@ -2687,6 +2687,59 @@ Biomapper (`test/integrations-boundary.test.ts`).
   Publishing the same bytes as someone else gives another id and an empty tally, and any edit makes a new poll. The
   id holds no record id, by design: one author publishing byte-identical poll files (in two folders, or twice) has
   one poll with one tally, wherever the files sit.
+- **A poll that decides a setting** (`efs-poll/2`, PM rulings 2026-12-12; the encoding agreed with the contracts dev
+  the same day, test/vectors/poll-effect.json). `efs-poll/1` stays as it is: a question with no effect but a winner's
+  `target`. A /2 file is `{ format: "efs-poll/2", commit, question, choices, count, effect }`. Every choice is
+  `{ label, value }` and `value` is required: `{ kind: "text", text }`, `{ kind: "revision" | "file" | "record", id }`
+  or `{ kind: "address", address }`. `effect` is `{ realm, subject: { kind: "file" | "folder" | "topic" | "address", id },
+  key, valueKind: "record" | "subject" | "address", scope: "here" | "here-and-below", rule: { name: "most-votes",
+  version: 1 }, round }`: the PROPERTY position the poll decides (an address subject's `id` is its home, the address
+  left-padded), the ledger kind of all its values (a text, revision or record is a record, a file a subject), whether
+  it decides only at its own subject or also where the setting is inherited below, the rule, and `round`, 32 random
+  bytes made once when the poll is made (`newPollRound()`; a retry reuses it, so two polls with the same words are two
+  polls). The question, the labels, the count and the size limit follow /1's rules, and a file has 2 to 256 choices.
+  A text value follows the chain's text grammar (`checkText`), and a zero id or zero address is refused (the kernel
+  binds only to something that exists). Every refusal names its field path, as in /1 (`choices[2].value.text`,
+  `effect.scope`, `commit`).
+  - **The key is /1's**: `pollIdOf` over keccak256 of the file's exact bytes, `author` the revision's first publisher.
+  - **The head.** A contract can't read JSON, so the bytes begin with a fixed 99-byte head: `POLL2_PREFIX`
+    (`{"format":"efs-poll/2","commit":"`, 33 bytes), c's 64 lower-case hex digits (`POLL2_COMMIT_OFFSET`, bytes 33
+    to 96), then `",` (`POLL2_HEAD_LENGTH` is 99). c commits every word a contract needs (`pollWords(poll)`, then
+    `pollCommit(words)`): keccak256(abi.encode(keccak256("efs/poll/2"), realm, purpose, subject, key, uint8
+    valueKind, uint8 scope, ruleId, round, valuesHash, uint256 countChainId, address counter, address gate,
+    countScope)), 14 words, where `purpose` is the PROPERTY purpose word, `valueKind` the ledger kind (1 record, 2
+    subject, 3 address), `scope` 0 here only and 1 here and below, `ruleId` keccak256("efs/rule/most-votes/1"),
+    `valuesHash` keccak256 of the values' words packed (one per choice, in order: `valueWords(value, types)`, a text's
+    word being its text/1 record id under `POLL_TEXT_TYPE`, the release's shared text/1 Type), and `counter` zero for a
+    tags count. c itself takes 1 to 256 values; a file has at least 2 choices.
+  - **One encoding.** `encodePoll` writes one canonical encoding (its key order, no whitespace, JSON.stringify's
+    escaping, lower-case ids, integers as JSON numbers) and computes c from the poll's own fields. `parsePoll`
+    recomputes c and refuses (`field: "commit"`) a file whose readable fields disagree with its head, and refuses
+    (`field: ""`, "not the canonical encoding") any other spelling of the same fields, so a file whose fields and head
+    disagree is not a poll: `openPoll` answers INVALID and nobody using the SDK is shown it to vote on.
+    `checkPollFile` takes a value with or without `commit` (one it holds must be its own).
+  - **The rule** (PM ruling 2026-12-12, final): most-votes/1 is the choice with the most votes; among equals the
+    earliest listed, which includes nobody having voted. A counted vote stays counted if the voter later loses
+    eligibility. Whether a contract applying a result writes at zero votes is that contract's policy.
+  - **For a contract applying a result** (the rules beside the words): it reads a tally only when `countChainId` is
+    its own chain and the counter is not zero, and otherwise refuses; an unreadable count is not an empty one, so it
+    never falls to the first choice. The counter's address is the publisher's word: a consumer that cares pins the
+    counter's code hash. Its path has no file HEAD: R is the value of the selecting author's position (in Lens
+    order); the author is R's first publisher, from the ledger (R's record header's first admission, that PUBLISH
+    admission's publication, the publication's evidence principal; a re-publication is a REUSE and moves nothing, so
+    a caller can't supply an author and an adopter is never one); the bytes are checked against R; then the head,
+    c, the poll id and the tally. Only form 0 (inline) and form 1 with carrier 0 (one files-bytes/1 chunk) are
+    contract paths for the bytes; carriers 1 and 2, external descriptors and ciphers are not. `valueKind` is committed
+    in c: a reading contract checks every value against the chain with no bind (a record has a Type in its record
+    header, a subject has `subjectCreatedAt` ≠ 0, an address has its top 96 bits zero); the kernel decides the
+    kind on its own at a bind, and the two agree whenever that check passed. A text value's text/1 record must be on
+    the ledger when a result is applied (a contract can't publish it from its hash).
+  - **`effectMatches(poll, { realm, subject, key, below? })`**, for a read applying a result: `true`, or a refusal
+    naming the first field that differs (`effect.realm`, `effect.subject.id`, `effect.key`, or `effect.scope` for a
+    "here" poll read `below` its subject); a /1 poll decides nothing (`format`).
+  - `openPoll` and `pollResult` take a /2 poll as they take a /1 (`poll.poll.format` tells them apart). `openPoll`
+    resolves no /2 value: what applies the result checks the position holds the winner's word. A /2 winner carries
+    no `target`.
 - **`openPoll(efs, FileRef | RevisionRef, o?)`** opens the file, reads its bytes (verified), parses them, recomputes
   the key, and labels the gate from reads at the open's block. Every choice's target, where a choice has one, must be
   a revision at that block; a text-only choice reads nothing. It
@@ -3818,6 +3871,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `createCountReader` | function | A reader for the chain a poll is counted on (its own endpoints, never the client's). |
 | `createPollReader` | function | The poll reader a poll-decided read needs (effectiveProperty's `polls`): it opens the pointer's exact revision with openPoll (the tally key recomputed from the revision's publisher) and reads its tally with pollResult, at one block of the chain the poll is counted on (through `counts` for another chain). |
 | `currentGeneration` | function | The generation Biomapper counts in now: generationsHead() at one basis. |
+| `effectMatches` | function | Does the poll decide this read's setting? |
 | `eligibilityAbi` | const | The gate seam (IEligibility). |
 | `encodePoll` | function | The bytes of a poll file to publish (compact JSON, fields in the format's order; a text-only choice has no `target` key). |
 | `gatedPollAbi` | const | The GatedPoll functions this integration calls (contracts-v2 integrations/poll). |
@@ -3828,6 +3882,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `localTestPoll` | function | Where a local rehearsal chain's TestGate and GatedPoll sit, and their code hashes. |
 | `MAX_CHOICES` | const | The most choices the counter takes (uint16 choices, 1 to 256; a poll needs at least 2). |
 | `MAX_POLL_BYTES` | const | The largest poll file, and the only limit on one (PM 2026-12-11). |
+| `newPollRound` | function | A fresh round for a new /2 poll: 32 random bytes (Web Crypto). |
 | `openPoll` | function | Open a poll file: a FileRef (its HEAD under the Lens) or a RevisionRef (that poll exactly). |
 | `parsePoll` | function | A poll file's bytes, read: the poll and its subject, or why (and where) it is not a poll. |
 | `planDecidedBy` | function | Plan your pointer D(key) on `subject` to the poll's exact revision (PM working ruling 2026-12-12): the poll file is read and checked first, as effectiveProperty checks it (efs-poll/2, this realm, this subject, this key, the rule most-votes/1), and the poll's text choices' text/1 records are published in the same save when missing. |
@@ -3835,11 +3890,19 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planVote` | function | Plan a vote for `choice` (an index into the poll's choices) in a counter poll. |
 | `POLL_DOMAIN` | const | keccak256("efs.integrations.GatedPoll.poll/1"): the counter's own domain word. |
 | `POLL_FORMAT` | const | The poll file's format word. |
+| `POLL_FORMAT_2` | const | The /2 poll file's format word: a poll whose winner decides a setting (POLL_FORMAT, /1, has no effect). |
+| `POLL_TEXT_TYPE` | const | The text/1 Type id a /2 poll's text values are committed under: the release's shared Type id (content-addressed, the same on every deployment of the release). |
+| `POLL2_COMMIT_OFFSET` | const | The byte offset of c's 64 hex digits in a /2 file: bytes 33 to 96 (the prefix is ASCII). |
+| `POLL2_HEAD_LENGTH` | const | The length of a /2 file's fixed head: the prefix, c's 64 hex digits, then `",` (bytes 97 and 98), 99 bytes. |
+| `POLL2_PREFIX` | const | Every /2 file's bytes begin with this ASCII (33 bytes), then the 64 lower-case hex digits of c, then `",`. |
+| `pollCommit` | function | c, the commitment a /2 file carries in its head, hashed EIP-712 style (every word of the outer hash fixed, 14 words, 448 bytes): keccak256(abi.encode(keccak256("efs/poll/2"), realm, purpose, subject, key, uint8 valueKind, uint8 scope, ruleId, round, valuesHash, uint256 countChainId, address counter, address gate, countScope)), where valuesHash = keccak256(abi.encodePacked(bytes32[] values)), the words concatenated. |
 | `pollIdOf` | function | The poll's id in the counter: keccak256(abi.encode(POLL_DOMAIN, author, gate, scope, uint16 choices, subject)). |
 | `pollResult` | function | The poll's counts, its winner, and (with `voter`) their vote and eligibility, at one basis. |
 | `pollScopeFor` | function | The scope a new poll behind `gate` takes, decided from the gate's code at one block. |
+| `pollWords` | function | A /2 poll's words (see PollWords). |
 | `scopeOfGeneration` | function | A Biomapper generation as a poll's scope: the 32-byte big-endian number. |
 | `sendVote` | function | Send a planned vote through the app's wallet, then wait up to `waitMs` (default 120 s) for its receipt through the endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without one). |
+| `valueWords` | function | A value's target word, as the PROPERTY position holds it once the value is bound: a text's text/1 record id under `types.text`, a revision's, file's or record's id, an address left-padded to 32 bytes. |
 | `BiomapperChain` | interface | Biomapper's contracts on one chain. |
 | `BiomapperOpts` | interface |  |
 | `ContractCode` | type | The code at one address, at the read's block. |
@@ -3860,10 +3923,13 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OpenPollOpts` | interface |  |
 | `ParsedPoll` | type |  |
 | `PollChoice` | interface |  |
+| `PollChoice2` | interface | A /2 choice: its label, and the value it stands for (required). |
 | `PollContractsOpts` | interface |  |
 | `PollContractsResult` | type |  |
 | `PollCount` | type |  |
+| `PollEffect` | interface | What a /2 poll decides: the property `key` (its role id) on `subject` in `realm`. |
 | `PollFile` | interface |  |
+| `PollFile2` | interface | An efs-poll/2 file: a poll whose winner decides a setting. |
 | `PollFileCheck` | type | A value checked as a poll file (checkPollFile): the poll, or why not and where. |
 | `PollGateKind` | type | What a gate is, for its scope: a Biomapper gate, the test gate, or anything else. |
 | `PollKeyFields` | interface | The fields of a poll's on-chain key. |
@@ -3874,6 +3940,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PollResultOpts` | interface |  |
 | `PollScopeOpts` | interface |  |
 | `PollScopeResult` | type |  |
+| `PollValue` | type | What a /2 choice stands for: the value the setting takes when it wins. |
+| `PollValueKind` | type | How the ledger stores a /2 poll's values (one kind for all of them): the target kind a bind records. |
+| `PollWords` | interface | The words a /2 poll commits to (c), in pollCommit's order: what a contract applying the poll's result is given and checks against c. |
 | `UniqueHumanResult` | type |  |
 | `VoteOpts` | interface |  |
 | `VotePlan` | interface | A signed-ready plain call. |

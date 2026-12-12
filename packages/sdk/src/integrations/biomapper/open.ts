@@ -24,16 +24,24 @@ import {
 } from "../../files/bytes.js";
 import { type CountChain, type CountReader, countChainOf, countSide } from "./count.js";
 import { type GateLabel, readLabel } from "./label.js";
-import { MAX_POLL_BYTES, type PollFile, parsePoll, pollIdOf } from "./poll.js";
+import {
+  MAX_POLL_BYTES,
+  POLL_FORMAT,
+  type PollFile,
+  type PollFile2,
+  parsePoll,
+  pollIdOf,
+} from "./poll.js";
 
 /** A poll as one read saw it. */
 export interface OpenedPoll {
   /** The poll file's revision as opened (its `revisionPublisher` is the poll's author). */
   file: OpenedFile;
-  poll: PollFile;
+  /** The poll: efs-poll/1, or efs-poll/2 (a poll deciding a setting); tell them apart by `poll.format`. */
+  poll: PollFile | PollFile2;
   /** The principal that published the poll's revision: the key's author. */
   author: PrincipalId;
-  /** keccak256 of the file's exact bytes: the key's subject. */
+  /** keccak256 of the file's exact bytes: the key's subject (/1 and /2 alike). */
   subject: Hex;
   /** The tally's id in the counter, recomputed here: never read from anywhere. */
   pollId: Hex;
@@ -204,10 +212,12 @@ export async function openPoll(
   if (keccak256(bytes.bytes) !== parsed.subject)
     throw new Error("unreachable: subject is the bytes' hash");
 
-  // At the open's block: every choice's target a revision. A text-only choice has none, and nothing is read for it.
-  const targeted = poll.choices.flatMap((c, i) =>
-    c.target === undefined ? [] : [{ i, target: c.target }],
-  );
+  // At the open's block: every /1 choice's target a revision. A text-only choice has none, and nothing is read for it.
+  // A /2 poll's values are read by whatever applies its result (the position must hold the winner's word).
+  const targeted =
+    poll.format === POLL_FORMAT
+      ? poll.choices.flatMap((c, i) => (c.target === undefined ? [] : [{ i, target: c.target }]))
+      : [];
   const ctx: Ctx = { efs, requests: 0 };
   const r = await onEndpoint(
     efs._internal.pool,
