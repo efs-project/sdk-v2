@@ -224,7 +224,8 @@ export async function planPublication(
       status: "UNKNOWN",
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
-  if (heads.length && !hasNativeGuard(pin.live.capabilities))
+  // Check the bytes we will sign, not the caller's array, which may have changed during the awaits.
+  if (guard !== EMPTY_GUARD && !hasNativeGuard(pin.live.capabilities))
     return {
       kind: "efs.planResult",
       status: "REFUSED",
