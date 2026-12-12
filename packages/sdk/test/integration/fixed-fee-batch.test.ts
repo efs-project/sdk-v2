@@ -20,12 +20,15 @@ import { encode } from "../../src/content/codec.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
+import { ledgerReadsAbi } from "../../src/generated/abis.ts";
 import { ACTION } from "../../src/generated/constants.ts";
+import { lyingFetch } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
   chain: Record<string, unknown>;
   limits: Record<string, unknown>;
+  activation: { set: { limits: Record<string, unknown> } };
   seed: { root: { directoryRecordId: Hex } };
 };
 /** The document with a fixed base fee far from the fixture's own (the block's is asked for; a notice says so). */
@@ -157,13 +160,20 @@ describe("an atomic wallet", () => {
 });
 
 // A review counts the approvals a save takes: one per part, or with a wallet that runs calls atomically the batches the
-// parts pack into. With one chunk per publication (limits.maxBodyBytesPerPublication 8192), a 9 KiB file is two small
-// parts, which pack into one batch on any chain but a fixed-fee one.
+// parts pack into. Model a Realm with a one-chunk limit in both the document and describe(): two small
+// publications fit in one batch. This is review-only: no publication is sent under the synthetic limit.
 describe("a review's approvals with an atomic wallet (prompts.atomicBatch)", () => {
   const prompts = async (doc: typeof deployment) => {
+    const deploymentCopy = structuredClone(doc);
+    deploymentCopy.limits["maxBodyBytesPerPublication"] = 8192;
+    deploymentCopy.activation.set.limits["maxBodyBytesPerPublication"] = 8192;
     const efs = createEfs({
       rpcs: [fixture.rpcUrl],
-      deployment: { ...doc, limits: { ...doc.limits, maxBodyBytesPerPublication: 8192 } },
+      deployment: deploymentCopy,
+      fetch: lyingFetch(ledgerReadsAbi, "describe", ([description]) => {
+        const d = description as { limits: Record<string, unknown> };
+        return [{ ...d, limits: { ...d.limits, maxBodyBytesPerPublication: 8192 } }];
+      }),
     });
     const writer = await createWriter(efs, {
       authorizer: {

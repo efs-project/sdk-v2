@@ -224,7 +224,7 @@ export type PinResult =
 
 export interface DeploymentInfo {
   chainId: number;
-  capabilities: number | null; // expectation only; null when the document doesn't state one
+  capabilities: number | null; // activation.capabilities only; null when the outer field is absent
   genesisBlockHash?: Hex;   // the document's genesis.blockHash (lowercase), when named: the journal scope (lockKey)
   realmId: Hex;
   ledger: Address;
@@ -235,6 +235,23 @@ export interface DeploymentInfo {
   contractsCommit: string;
 }
 ```
+
+### What the deployment pin verifies
+
+`createEfs` copies the validated deployment and freezes its own copy, including `efs.limits`. The supplied
+document remains yours. Use a new client to change deployments. Each cold pin checks the current activation
+against the existing `LedgerReads.describe` reply at that basis, alongside the implementation slot and code probes.
+It checks Realm origin (including genesis chain and salt), current chain identity, revision and execution set,
+profiles, component addresses and hashes, activation roles, reader identity, index generation and manifest hash,
+and all described limits. Redundant fields count independently: a correct `activation.set` does not excuse
+a contradictory top-level limit, or vice versa. A disagreement is a MISMATCH on that endpoint. The planner's
+separate execution-set check and the send guards still apply.
+
+The current activation can differ from `genesisActivation`. The pin does not require admission and registry
+counters, phase or frozen state to match a deployment-time snapshot. The activation's controller owner is not
+a fresh read of the controller's owner. A VERIFIED pin is not proof of every document field: in particular,
+`LedgerReads.describe` does not return the root or Type ids, or authenticate the supplied family and work-model data
+against the index manifest hash.
 
 ### The read floor (0.1)
 
@@ -1682,8 +1699,9 @@ target too, so an endpoint's false head report reverts instead of turning a revi
 - **When:** `WriterConfig.guard`, default **"auto"**: guard whenever the deployment's live execution set has the
   guard: capability b0 of the Realm's capabilities as the chain's describe() gives them at the plan's own pin
   (`PinResult.live.capabilities`), decided after that pin, never from the document. The document's
-  `activation.capabilities` (`DeploymentInfo.capabilities`, null when it records none) is an expectation the pin
-  checks: a difference is a MISMATCH (`capabilities`), so the planners answer UNKNOWN NOT_VERIFIED_DEPLOYMENT. **"always"** guards too, and on a Realm without it the planners answer UNKNOWN with reason
+  `activation.capabilities` (`DeploymentInfo.capabilities`) and `activation.set.capabilities` are independent
+  expectations. Either may be absent; any contradiction is a MISMATCH, so the planners answer UNKNOWN
+  NOT_VERIFIED_DEPLOYMENT. **"always"** guards too, and on a Realm without it the planners answer UNKNOWN with reason
   NOT_VERIFIED_DEPLOYMENT (`retry: "never"`). **"never"** sends no guard, for an app that trusts its own node. The
   planners read `writer.guard`; a plain `{ principal }` writer is "auto".
 - **What is guarded:** every head a part's BIND, UNBIND and RELEASE actions write (the folder, tag, statement and

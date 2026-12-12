@@ -15,7 +15,7 @@ import { type Address, type Hex, isAddress, isWord, lower, type PrincipalId } fr
 import {
   type DeploymentInfo,
   type ProtocolLimits,
-  validateDeploymentManifest,
+  parseDeploymentManifest,
 } from "./deployment/manifest.js";
 import { PinMemory, type PinResult, pinDeployment } from "./deployment/pin.js";
 import type { PlaceRef } from "./names/links.js";
@@ -544,12 +544,21 @@ function checkGateways(config: GatewayConfig | undefined): GatewayConfig {
  * I/O: every read pins its own basis (`efs.at`), and nothing is fetched until a read or write asks.
  */
 export function createEfs(config: EfsConfig): Efs {
-  const checked = validateDeploymentManifest(config.deployment);
+  const checked = parseDeploymentManifest(config.deployment);
   if (!checked.ok)
     throw new EfsFault("MISUSE", `invalid deployment document: ${checked.problems.join("; ")}`, {
       details: { problems: checked.problems },
     });
   const deployment = checked.deployment;
+  // This plain graph contains only SDK-owned copies. A cache hit must not let a mutated limit, address or
+  // expectation stand in for the deployment that passed the pin. Never freeze the caller's document.
+  function freezeOwned(value: unknown): void {
+    if (value !== null && typeof value === "object") {
+      for (const child of Object.values(value)) freezeOwned(child);
+      Object.freeze(value);
+    }
+  }
+  freezeOwned(deployment);
   if (!Array.isArray(config.rpcs) || config.rpcs.length === 0)
     throw new EfsFault("MISUSE", "at least one RPC endpoint is required");
   const portOpts = {
@@ -588,7 +597,7 @@ export function createEfs(config: EfsConfig): Efs {
       // not VERIFIED, or a throw, is not cached, so a later call tries again.
       const p: Promise<PinResult> = pinDeployment(
         pool,
-        deployment,
+        checked,
         "latest",
         o.atLeast ? { atLeast: o.atLeast } : {},
         pins,
@@ -634,7 +643,7 @@ export function createEfs(config: EfsConfig): Efs {
     pin,
     // Every logical read takes a pin at its own basis. A VERIFIED pin is remembered for that endpoint and block
     // hash only, so a new block (or another endpoint) is verified again in full.
-    at: (policy = "latest", o) => pinDeployment(pool, deployment, policy, o, pins),
+    at: (policy = "latest", o) => pinDeployment(pool, checked, policy, o, pins),
     readFloor: () => floor.snapshot(),
     resetReadFloor: () => {
       floor.reset();

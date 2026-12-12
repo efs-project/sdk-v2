@@ -135,8 +135,8 @@ describe("fileVersions over more authors than the reader takes in one call", () 
     expect(new Set(first.public.rows.map((r) => r.author))).toEqual(new Set(OTHERS.map(p)));
   });
 
-  it("one endpoint refusing a chunk within the bound is its fault: the read moves on and is exact", async () => {
-    // The first endpoint answers every authorHeads row LIMIT_EXCEEDED (12), as a reader with a smaller bound would.
+  function refusing(all: boolean) {
+    // Answer every authorHeads row LIMIT_EXCEEDED (12), as a reader with a smaller bound would.
     const sel = toFunctionSelector(
       getAbiItem({ abi: ledgerViewsAbi, name: "authorHeads" }) as AbiFunction,
     );
@@ -144,7 +144,7 @@ describe("fileVersions over more authors than the reader takes in one call", () 
     const fetch: FetchLike = async (url, init) => {
       const res = await globalThis.fetch(url, init as RequestInit);
       let text = await res.text();
-      if (url.includes("127.0.0.1") && init.body) {
+      if ((all || url.includes("127.0.0.1")) && init.body) {
         const asked = JSON.parse(init.body) as unknown;
         const reqs = [asked].flat() as {
           id: number;
@@ -182,6 +182,11 @@ describe("fileVersions over more authors than the reader takes in one call", () 
         arrayBuffer: async () => new ArrayBuffer(0),
       };
     };
+    return { fetch, lies: () => lies };
+  }
+
+  it("one endpoint refusing a chunk within the bound is its fault: the read moves on and is exact", async () => {
+    const { fetch, lies } = refusing(false);
     const o = createEfs({ rpcs: [fixture.rpcUrl, other], deployment, fetch });
     const v = await fileVersions(
       o,
@@ -189,7 +194,7 @@ describe("fileVersions over more authors than the reader takes in one call", () 
       { lens: o.lens.from([C.address]) },
     );
     if (v.status !== "PRESENT") throw new Error(JSON.stringify(v, big));
-    expect(lies).toBeGreaterThan(0);
+    expect(lies()).toBeGreaterThan(0);
     expect(v.decision).toMatchObject({ kind: "version", author: p(C), revision: base });
     expect(v.public).toMatchObject({
       status: "PRESENT",
@@ -205,16 +210,15 @@ describe("fileVersions over more authors than the reader takes in one call", () 
   });
 
   it("every endpoint refusing a call within the document's bound: LIMITS_MISMATCH, retry never, no endless retry", async () => {
-    // A document that states a larger bound than the reader has: the SDK sends all 65 entries in one call, within the
-    // document's limits, and both endpoints refuse it for its size.
-    const overstated = createEfs({
+    const refusingBoth = createEfs({
       rpcs: [fixture.rpcUrl, other],
-      deployment: { ...deployment, limits: { ...deployment.limits, maxReadIds: 150 } },
+      deployment,
+      fetch: refusing(true).fetch,
     });
     const v = await fileVersions(
-      overstated,
+      refusingBoth,
       { kind: "file", subject: file },
-      { lens: overstated.lens.from([C.address]) },
+      { lens: refusingBoth.lens.from([C.address]) },
     );
     expect(v).toMatchObject({
       status: "UNKNOWN",

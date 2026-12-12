@@ -11,6 +11,7 @@ import {
   type RecordId,
   ZERO_WORD,
 } from "../core/hex.js";
+import { descriptionExpectations } from "./description.js";
 
 export interface ProtocolLimits {
   maxInlineBytes: number;
@@ -270,6 +271,19 @@ function familyOf(index: Record<string, unknown>, kind: number, universe: number
  * `{ ok: false, problems }`. createEfs runs it; call it yourself to report a bad document before creating a client.
  */
 export function validateDeploymentManifest(input: unknown): ManifestCheck {
+  const parsed = parseDeploymentManifest(input);
+  return parsed.ok ? { ok: true, deployment: parsed.deployment } : parsed;
+}
+
+// Keep the ABI-derived field types in description.ts: consumers of the manifest do not need viem's DOM types.
+export type Expectation = { field: string; path: string; value: string };
+
+/** Extra expectations stay private to this client; never retain a reference to the caller's document. */
+export type ParsedDeployment = { deployment: DeploymentInfo; expectations: readonly Expectation[] };
+
+export function parseDeploymentManifest(
+  input: unknown,
+): ({ ok: true } & ParsedDeployment) | { ok: false; problems: readonly string[] } {
   const problems: string[] = [];
   const d = obj(input);
   if (!d) return { ok: false, problems: ["the deployment document is not an object"] };
@@ -333,9 +347,8 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
   const typeIds = obj(d["typeIds"]) ?? {};
   const typeIdOut: Record<string, Hex> = {};
   for (const [k, v] of Object.entries(typeIds)) typeIdOut[k] = word(`typeIds.${k}`, v);
-  const defaultLens = Array.isArray(d["defaultLensPrincipals"])
-    ? (d["defaultLensPrincipals"] as unknown[])
-    : [];
+  const principals = d["defaultLensPrincipals"];
+  const defaultLens: unknown[] = Array.isArray(principals) ? principals : [];
   const maxBody = num("limits.maxBody", limits["maxBody"]);
   let chain: ChainFacts | null = null;
   if (d["chain"] !== undefined) {
@@ -365,7 +378,8 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       );
       return null;
     };
-    if (!c || typeof c["hardfork"] !== "string" || !c["hardfork"])
+    const hardfork = c?.["hardfork"];
+    if (!c || typeof hardfork !== "string" || !hardfork)
       problems.push("chain.hardfork must be a non-empty string");
     else {
       const fee = c["feeSchedule"];
@@ -386,7 +400,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
         problems.push(`chain.pair ${pair} is not chain.target/chain.feeSchedule`);
       chain = {
         target: v2 && typeof target === "string" ? target : null,
-        hardfork: c["hardfork"] as string,
+        hardfork,
         feeSchedule: typeof fee === "string" && fee ? fee : null,
         pair: v2 && typeof pair === "string" ? pair : null,
         txGasCap: gasNum("chain.txGasCap", c["txGasCap"], false) ?? TX_GAS_CAP_DEFAULT,
@@ -405,6 +419,9 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
   if (gh !== undefined && gh !== null && !isWord(gh))
     problems.push("genesis.blockHash must be a 32-byte hex block hash");
   const genesisBlockHash = isWord(gh) ? lower(gh as Hex) : undefined;
+  const releaseDigest = d["releaseDigest"];
+  const keysView = readers["keysView"];
+  const bitmap = indexStores["bitmap"];
   const deployment: DeploymentInfo = {
     chainId: num("chainId", d["chainId"]),
     chain,
@@ -413,7 +430,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
     realmId: word("realmId", d["realmId"]),
     realmOrigin: word("realmOrigin", d["realmOrigin"]),
     layoutId: word("layoutId", d["layoutId"]),
-    releaseDigest: isWord(d["releaseDigest"]) ? lower(d["releaseDigest"] as Hex) : null,
+    releaseDigest: isWord(releaseDigest) ? lower(releaseDigest) : null,
     ledger: addr("ledger", d["ledger"]),
     ledgerImplementation: addr("proxies.ledger.implementation", proxy["implementation"]),
     ingress: addr("contracts.LedgerIngress.address", unit("LedgerIngress")["address"]),
@@ -422,7 +439,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       ledgerViews: addr("readers.ledgerViews", readers["ledgerViews"]),
       lens: addr("readers.lensReader.address", lens["address"]),
       filesPage: addr("readers.filesPageReader.address", files["address"]),
-      keysView: isAddress(readers["keysView"]) ? lower(readers["keysView"] as Address) : null,
+      keysView: isAddress(keysView) ? lower(keysView) : null,
       topicMine: optAddr(readers["topicMineReader"]),
       topicEveryone: optAddr(readers["topicEveryoneReader"]),
       topicLookup: optAddr(readers["topicLookupReader"]),
@@ -465,9 +482,7 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       principalId: word("root.principalId", root["principalId"]) as PrincipalId,
     },
     index: {
-      address: isAddress(indexDoc["address"])
-        ? (lower(indexDoc["address"] as Address) as Address)
-        : null,
+      address: optAddr(indexDoc["address"]),
       reads: optAddr(obj(indexDoc["reads"])?.["address"]),
       backlinkFamily: familyOf(indexDoc, 5, 4),
       scopeFamily: familyOf(indexDoc, 10, 3),
@@ -475,11 +490,12 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
       digestFamily: familyOf(indexDoc, 15, 5),
       referenceFamily: familyOf(indexDoc, 11, 1),
       uniqueByTypeFamily: familyOf(indexDoc, 13, 1),
-      bitmapStore: isAddress(indexStores["bitmap"])
-        ? (lower(indexStores["bitmap"] as Address) as Address)
-        : null,
+      bitmapStore: isAddress(bitmap) ? lower(bitmap) : null,
     },
-    defaultLens: defaultLens.map((p, i) => word(`defaultLensPrincipals[${i}]`, p) as PrincipalId),
+    defaultLens: Array.from(
+      defaultLens,
+      (p, i) => word(`defaultLensPrincipals[${i}]`, p) as PrincipalId,
+    ),
     typeIds: typeIdOut,
     limits: {
       maxInlineBytes: Math.max(0, maxBody - ROOT_HEADER_BYTES),
@@ -540,5 +556,6 @@ export function validateDeploymentManifest(input: unknown): ManifestCheck {
   ) {
     problems.push("proxies.ledger.address differs from ledger");
   }
-  return problems.length ? { ok: false, problems } : { ok: true, deployment };
+  const expectations = descriptionExpectations(d, deployment, problems);
+  return problems.length ? { ok: false, problems } : { ok: true, deployment, expectations };
 }

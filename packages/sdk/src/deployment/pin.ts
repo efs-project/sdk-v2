@@ -19,8 +19,8 @@ import { type CallOpts, EfsFault, type Reason, reason, throwIfAborted } from "..
 import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
-import { STATUS_VOCABULARY_ID } from "../generated/constants.js";
-import type { DeploymentInfo } from "./manifest.js";
+import { compareDescription, type Description } from "./description.js";
+import type { ParsedDeployment } from "./manifest.js";
 
 /** keccak256("eip1967.proxy.implementation") - 1 */
 const IMPLEMENTATION_SLOT: Hex =
@@ -54,20 +54,6 @@ export type PinResult =
       evidence: Evidence;
     }
   | { kind: "efs.pin"; status: "UNKNOWN"; reason: Reason; evidence: Evidence };
-
-type Describe = {
-  realmId: Hex;
-  acceptedChainId: bigint;
-  executionSet: Hex;
-  revision: number;
-  layoutId: Hex;
-  capabilities: number;
-  ledgerImpl: Hex;
-  ledgerImplCodehash: Hex;
-  frozen: boolean;
-  admissions: bigint;
-  statusVocabularyId: Hex;
-};
 
 /** keccak256 of empty code: EXTCODEHASH of an account that exists but has no code. */
 const EMPTY_CODEHASH = "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470";
@@ -156,7 +142,7 @@ const POLLS = [0.125, 0.25, 0.5, 0.875];
 
 export async function pinDeployment(
   pool: Pool,
-  d: DeploymentInfo,
+  { deployment: d, expectations }: ParsedDeployment,
   policy: BasisPolicy,
   o: CallOpts = {},
   memory?: PinMemory,
@@ -299,13 +285,13 @@ export async function pinDeployment(
       const h = `0x${words.slice((i + 1) * 64, (i + 2) * 64).toLowerCase()}`;
       eq(`code: ${x.what}`, x.codehash, /^0x0{64}$/.test(h) || h === EMPTY_CODEHASH ? "absent" : h);
     });
-    let described: Describe;
+    let described: Description;
     try {
       described = decodeFunctionResult({
         abi: ledgerReadsAbi,
         functionName: "describe",
         data: desc as Hex,
-      }) as unknown as Describe;
+      });
     } catch {
       // No code at the document's reader here (a wrong network, or a document for a deployment not made yet): that is
       // a mismatch at this block, never an unreachable network (client dev, 2026-12-05). The basis names the block;
@@ -341,22 +327,8 @@ export async function pinDeployment(
       };
     }
     const implFromSlot = `0x${String(slot).slice(-40)}`;
-    eq("realmId", d.realmId, described.realmId);
-    eq("acceptedChainId", String(d.chainId), String(described.acceptedChainId));
-    eq("layoutId", d.layoutId, described.layoutId);
-    // The status mapping this SDK applies (protocol/status.ts) must be the deployment's own vocabulary.
-    eq("status vocabulary", STATUS_VOCABULARY_ID, described.statusVocabularyId);
+    compareDescription(d, expectations, described, eq);
     eq("implementation (ERC-1967 slot)", d.ledgerImplementation, implFromSlot);
-    eq("implementation (describe)", d.ledgerImplementation, described.ledgerImpl);
-    eq(
-      "code: describe().ledgerImplCodehash",
-      d.codehashes.ledgerImplementation,
-      described.ledgerImplCodehash,
-    );
-    // The Realm's capabilities (b0: the native read-set guard, which decides whether a writer guards) are the chain's;
-    // the document's are an expectation, checked when it states one (PM 2026-12-12).
-    if (d.capabilities !== null)
-      eq("capabilities", String(d.capabilities), String(Number(described.capabilities)));
     const basis: Basis = {
       chainId: d.chainId,
       blockNumber: block.value.number,

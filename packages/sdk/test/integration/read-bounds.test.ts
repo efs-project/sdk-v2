@@ -59,15 +59,17 @@ const big = (_k: string, x: unknown) => (typeof x === "bigint" ? `${x}` : x);
  * A fetch whose first endpoint (127.0.0.1) lies about one LedgerViews read, as a wrong node could: headSnapshots
  * reverts E_READSET_SHAPE(2), and records answers LIMIT_EXCEEDED (status 12) on every row. Other calls pass through.
  */
-const lying = (what: "headSnapshots" | "records") => {
+const lying = (what: "headSnapshots" | "records", all = false) => {
   let lies = 0;
   let honest = 0; // the same read, answered by another endpoint
+  const sent: string[] = [];
   const sel = toFunctionSelector(getAbiItem({ abi: ledgerViewsAbi, name: what }) as AbiFunction);
   const fetch: FetchLike = async (url, init) => {
     const res = await globalThis.fetch(url, init as RequestInit);
     let text = await res.text();
-    if (!url.includes("127.0.0.1") && init.body?.includes(sel.slice(2))) honest++;
-    if (url.includes("127.0.0.1") && init.body) {
+    if (!all && !url.includes("127.0.0.1") && init.body?.includes(sel.slice(2))) honest++;
+    if ((all || url.includes("127.0.0.1")) && init.body) {
+      if (init.body.includes(sel.slice(2))) sent.push(new URL(url).hostname);
       const asked = JSON.parse(init.body) as unknown;
       const reqs = [asked].flat() as { id: number; method: string; params?: { data?: string }[] }[];
       const answers = [JSON.parse(text)].flat() as { id: number; result?: Hex; error?: unknown }[];
@@ -114,7 +116,7 @@ const lying = (what: "headSnapshots" | "records") => {
       arrayBuffer: async () => new ArrayBuffer(0),
     };
   };
-  return { fetch, lies: () => lies, honest: () => honest };
+  return { fetch, sent, lies: () => lies, honest: () => honest };
 };
 const failed = (r: { evidence?: { attempts: readonly { outcome: string; endpoint: string }[] } }) =>
   (r.evidence?.attempts ?? []).filter((a) => a.outcome === "FAILED");
@@ -240,32 +242,10 @@ describe("a size refusal of a call within the document's limits (PM ruling, 2026
     expect(failed(r).map((a) => a.endpoint)).toEqual([new URL(fixture.rpcUrl).origin]);
   });
 
-  // A document that states larger bounds than the chain has: every endpoint refuses, so the document is wrong.
-  const overstated = (limits: Record<string, number>, fetch?: FetchLike) =>
-    createEfs({
-      rpcs: [fixture.rpcUrl, LOCAL],
-      deployment: { ...deployment, limits: { ...deployment.limits, ...limits } },
-      ...(fetch ? { fetch } : {}),
-    });
-
   it("every endpoint refusing is LIMITS_MISMATCH, never retried (head snapshots)", async () => {
-    // Which endpoint each headSnapshots call went to: the plan carries no attempts, so count them on the wire.
-    const sel = toFunctionSelector(
-      getAbiItem({ abi: ledgerViewsAbi, name: "headSnapshots" }) as AbiFunction,
-    ).slice(2);
-    const sent: string[] = [];
-    const o = overstated({ maxReadSetPositions: 256 }, async (url, init) => {
-      if (init.body?.includes(sel)) sent.push(new URL(url).hostname);
-      const res = await globalThis.fetch(url, init as RequestInit);
-      const text = await res.text();
-      return {
-        ok: res.ok,
-        status: res.status,
-        headers: res.headers,
-        text: async () => text,
-        arrayBuffer: async () => new ArrayBuffer(0),
-      };
-    });
+    // A forged document now fails at the pin. Both endpoints instead refuse a validly bounded call.
+    const { fetch, sent } = lying("headSnapshots", true);
+    const o = createEfs({ rpcs: [fixture.rpcUrl, LOCAL], deployment, fetch });
     const r = await planTag(o, writers[0] as Writer, {
       topic: [`ru${stamp}`],
       targets: targets(0x5eae00),
@@ -278,7 +258,11 @@ describe("a size refusal of a call within the document's limits (PM ruling, 2026
   });
 
   it("every endpoint refusing is LIMITS_MISMATCH, each endpoint tried once (records)", async () => {
-    const o = overstated({ maxReadIds: 150 });
+    const o = createEfs({
+      rpcs: [fixture.rpcUrl, LOCAL],
+      deployment,
+      fetch: lying("records", true).fetch,
+    });
     const r = await topicBroader(o, BROAD, { lens: o.lens.from(AUTHORS.map((a) => a.address)) });
     expect(r, JSON.stringify(r, big)).toMatchObject({
       status: "UNKNOWN",

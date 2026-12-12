@@ -24,7 +24,8 @@ import { sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const raw = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  activation: { capabilities?: number };
+  activation: { capabilities?: number; set: { capabilities?: number } };
+  limits: { maxReadSetPrincipals: number };
 };
 const MNEMONIC = "test test test test test test test test test test test junk";
 const account = mnemonicToAccount(MNEMONIC, { addressIndex: 932 });
@@ -36,8 +37,10 @@ const writer = (guard: "auto" | "always") => ({ principal: keyPrincipal(A), guar
 /** The fixture's document with `activation.capabilities` set to `c`, or removed (undefined). */
 const docWith = (c: number | undefined) => {
   const d = structuredClone(raw);
-  if (c === undefined) delete d.activation.capabilities;
-  else d.activation.capabilities = c;
+  if (c === undefined) {
+    delete d.activation.capabilities;
+    delete d.activation.set.capabilities;
+  } else d.activation.capabilities = c;
   return d;
 };
 /** A chain whose describe() says `capabilities` (the node's reply, rewritten at the transport). */
@@ -90,6 +93,18 @@ describe("capabilities: the chain's at the pin; the document's only an expectati
       expect(again).toMatchObject({ status: "VERIFIED", basis, live: { capabilities } });
     },
   );
+
+  it("an understated read-set principal limit refuses planning before shrinking a guard", async () => {
+    const deployment = structuredClone(raw);
+    deployment.limits.maxReadSetPrincipals = 1;
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    expect(
+      await planCreateFolder(efs, writer("auto"), { folder: home, name: `${RUN}-limit` }),
+    ).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "NOT_VERIFIED_DEPLOYMENT" },
+    });
+  });
 
   it("a document that understates b0: MISMATCH at the pin, and an auto writer's save is never planned", async () => {
     const chain = raw.activation.capabilities as number;
