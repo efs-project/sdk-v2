@@ -43,6 +43,20 @@ export {
   VIEW_KEY,
 } from "./config.js";
 export type {
+  DecisionEffect,
+  DecisionSubject,
+  DecisionValue,
+  EffectiveOpts,
+  EffectivePlace,
+  EffectiveResult,
+  NameToShowOpts,
+  NameToShowResult,
+  PollDecision,
+  PollReader,
+  PollReading,
+} from "./decided.js";
+export { effectiveProperty, MOST_VOTES_RULE, mostVotes, nameToShow } from "./decided.js";
+export type {
   FileName,
   FileNameInput,
   FileNameRow,
@@ -51,6 +65,7 @@ export type {
 } from "./filenames.js";
 export { fileNames } from "./filenames.js";
 export type {
+  DecidedByKey,
   NamedKeyForm,
   NamedKeyRefusal,
   PropertyKeyBytes,
@@ -58,7 +73,14 @@ export type {
   PropertyRoleId,
   ResolvedPropertyKey,
 } from "./keyform.js";
-export { namedKeyForm, resolvePropertyKey } from "./keyform.js";
+export {
+  decidedByKey,
+  FRONTPAGE_KEY,
+  namedKeyForm,
+  resolvePropertyKey,
+  THEME_KEY,
+  THUMBNAIL_KEY,
+} from "./keyform.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
 export type {
@@ -168,6 +190,7 @@ export {
 } from "./read.js";
 export type {
   BroaderInput,
+  DecidedByInput,
   LabelInput,
   PropertyInput,
   PropertyPlanResult,
@@ -177,6 +200,7 @@ export type {
   SettingInput,
   SettingPlanResult,
   SettingReview,
+  TextNotPublished,
   TopicStatementPlanResult,
   TopicStatementReview,
 } from "./statements.js";
@@ -185,6 +209,7 @@ export {
   planBroader,
   planLabel,
   planProperty,
+  planReleaseDecidedBy,
   planSame,
   planSetting,
 } from "./statements.js";

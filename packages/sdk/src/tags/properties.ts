@@ -143,13 +143,14 @@ const lensOf = (efs: Efs, lens: LensInput | undefined, what: string): PrincipalI
 
 /** @internal One value a Lens author states: who, the stated word, and the value it reads as. */
 export type Stated = { author: PrincipalId; target: Hex; value: PropertyValueRead };
-type Candidate = { author: PrincipalId; target: Hex; kind: number };
+/** @internal A stated word to read back: its author, the word and its target kind. */
+export type Candidate = { author: PrincipalId; target: Hex; kind: number };
 /** @internal An address word (a left-padded address), or null. */
 const addressWord = (w: Hex): Address | null =>
   /^0x0{24}[0-9a-f]{40}$/.test(w) && !/^0x0{64}$/.test(w) ? (`0x${w.slice(26)}` as Address) : null;
 
 /** @internal One Lens author's head at a cell, as headsAt reads it: a yes (its target), a "no value here", or nothing. */
-type AuthorHead =
+export type AuthorHead =
   | { state: "BOUND"; author: PrincipalId; target: Hex; kind: number }
   | { state: "MASKED"; author: PrincipalId }
   | { state: "NONE" };
@@ -158,7 +159,7 @@ type AuthorHead =
  * @internal Every Lens author's head at each cell, on one endpoint at the basis: one headsAt per (subject, key), its
  * status and selection checked against the Lens law, every BOUND head checked to name a target the chain admits.
  */
-async function headsOf(
+export async function headsOf(
   ctx: Ctx,
   s: Session,
   basis: Basis,
@@ -231,7 +232,7 @@ async function headsOf(
  * @internal What each stated word reads as: a record read back (Type and body checked against its id), a file, an
  * address. A record that is a text/1 record of an admitted text reads as its text.
  */
-async function readValues(
+export async function readValues(
   ctx: Ctx,
   s: Session,
   basis: Basis,

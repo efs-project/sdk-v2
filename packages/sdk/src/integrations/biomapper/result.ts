@@ -14,6 +14,7 @@ import type { Efs } from "../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js";
 import { type Address, type Hex, isAddress, lower } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
+import { mostVotes } from "../../tags/decided.js";
 import { eligibilityAbi, gatedPollAbi } from "./abi.js";
 import { biomappingCall, uintOf } from "./check.js";
 import { basisAt, type CountChain, type CountReader, countChainOf, sideOf } from "./count.js";
@@ -88,18 +89,9 @@ export type PollResult =
       evidence: Evidence;
     };
 
-/** @internal The winner by the rule above. */
-export function winnerOf(counts: readonly bigint[]): {
-  index: number;
-  decidedBy: "votes" | "tie" | "no-votes";
-} {
-  let best = 0;
-  for (let i = 1; i < counts.length; i++)
-    if ((counts[i] as bigint) > (counts[best] as bigint)) best = i;
-  const top = counts[best] ?? 0n;
-  if (top === 0n) return { index: 0, decidedBy: "no-votes" };
-  return { index: best, decidedBy: counts.filter((c) => c === top).length > 1 ? "tie" : "votes" };
-}
+/** @internal The winner by the rule above: the core's most-votes/1 (tags/decided.ts), so a poll's page and a
+ * poll-decided setting can never pick differently. */
+export const winnerOf: typeof mostVotes = mostVotes;
 
 const bad = (what: string): Step<never> => ({
   ok: false,

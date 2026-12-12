@@ -27,7 +27,7 @@ import { callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId, type RecordId } from "../core/hex.js";
 import type { Ctx } from "../files/bytes.js";
 import { decodeCreator, subjectInfoCall } from "../files/folders.js";
 import {
@@ -55,6 +55,8 @@ import {
 } from "../protocol/status.js";
 import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, placesUp, VIEW_KEY } from "./config.js";
 import {
+  decidedByKey,
+  isSettingKeyId,
   keyText,
   type PropertyKeyInput,
   type ResolvedPropertyKey,
@@ -156,6 +158,11 @@ export interface TopicStatementReview {
   remove: boolean;
   /** Your statement there before: its state and target (label: the text record id), or null. */
   before: { state: "BOUND" | "MASKED"; target: Hex } | null;
+  /**
+   * Your pointer D(key) (decidedByKey) this literal takes back in the same save, so the value you state is the one
+   * readers see, and the poll revision it named. Absent when you had none bound.
+   */
+  releasesPointer?: { keyId: Hex; target: Hex };
   /** The topics this save registers, root first, and the records it publishes (those, plus a new text record). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -215,6 +222,7 @@ export async function planLabel(
       lang,
       text: input.text,
       value: undefined,
+      decided: decidedByKey({ roleId: labelKey(lang) }).id,
     },
     !!input.remove,
     o,
@@ -247,6 +255,11 @@ export interface PropertyReview {
   target?: Hex;
   /** Your statement there before: its state and target, or null. */
   before: { state: "BOUND" | "MASKED"; target: Hex } | null;
+  /**
+   * Your pointer D(key) (decidedByKey) this literal takes back in the same save, so the value you state is the one
+   * readers see, and the poll revision it named. Absent when you had none bound.
+   */
+  releasesPointer?: { keyId: Hex; target: Hex };
   /** The topics this save registers, root first (a subject given by words), and the records it publishes. */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -289,12 +302,41 @@ export type PropertyPlanResult =
  * published as a text/1 record in the same save, as a label's is. Labels and settings have their own planners
  * (planLabel, planSetting): their keys are MISUSE here. Contract twin: EfsTopics.property (and EfsTopics.label).
  */
-export async function planProperty(
+export function planProperty(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: PropertyInput,
   o: TagPlanOpts = {},
 ): Promise<PropertyPlanResult> {
+  return propertyPlan(efs, writer, input, o, { kind: "literal" }) as Promise<PropertyPlanResult>;
+}
+
+/** planDecidedBy's refusal: text choices whose text/1 records the ledger does not have (and `publishTexts` was off). */
+export type TextNotPublished = {
+  kind: "efs.propertyPlan";
+  status: "REFUSED";
+  code: "TEXT_NOT_PUBLISHED";
+  /** The texts with no text/1 record yet, each once. */
+  missing: readonly string[];
+  basis: Basis;
+};
+/**
+ * @internal How propertyPlan writes: a literal (planProperty: it also releases your pointer D(key)), or a pointer's
+ * own statement (planDecidedBy binds it, after checking the poll's text choices' records; planReleaseDecidedBy takes
+ * it back), which never touches another pointer.
+ */
+export type PropertyPlanMode =
+  | { kind: "literal" }
+  | { kind: "pointer"; texts?: { texts: readonly string[]; publish: boolean } };
+
+/** @internal planProperty's core, for planProperty, planDecidedBy and planReleaseDecidedBy. */
+export async function propertyPlan(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: PropertyInput,
+  o: TagPlanOpts,
+  mode: PropertyPlanMode,
+): Promise<PropertyPlanResult | TextNotPublished> {
   const i = input as unknown as Record<string, unknown> | null;
   if (i === null || typeof i !== "object")
     throw misuse("planProperty takes { subject, key, value } or { subject, key, remove: true }");
@@ -330,7 +372,18 @@ export async function planProperty(
   const r = await plan(
     efs,
     writer,
-    { purpose: "property", topic: subject, key: keyText(key), keyId, text, value },
+    {
+      purpose: "property",
+      topic: subject,
+      key: keyText(key),
+      keyId,
+      text,
+      value,
+      ...(mode.kind === "literal" && !remove
+        ? { decided: decidedByKey({ roleId: keyId }).id }
+        : {}),
+      ...(mode.kind === "pointer" && mode.texts ? { texts: mode.texts } : {}),
+    },
     remove ? "remove" : "state",
     o,
   );
@@ -350,6 +403,7 @@ export async function planProperty(
       remove,
       ...(remove ? {} : { value: input.value as PropertyValue, target: c.target as Hex }),
       before: c.before,
+      ...(c.releasesPointer ? { releasesPointer: c.releasesPointer } : {}),
       newTopics: c.newTopics,
       records: c.records,
       typedLabels: c.typedLabels,
@@ -358,6 +412,59 @@ export async function planProperty(
       gas: c.gas,
     },
   };
+}
+/** What planReleaseDecidedBy takes back: your pointer D(key) on `subject`. */
+export interface DecidedByInput {
+  subject: PropertySubject;
+  /** K, in any lane (never a config key: MISUSE). */
+  key: PropertyKeyInput;
+}
+/**
+ * Take back your pointer D(key) on `subject` (a RELEASE of the decidedByKey position): your plain value of `key`, or
+ * your silence, speaks for you again. REFUSED NOT_STATED when you have no pointer there. Setting a literal with
+ * planProperty, planSetting or planLabel releases it in the same save; this is the release alone.
+ */
+export function planReleaseDecidedBy(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: DecidedByInput,
+  o: TagPlanOpts = {},
+): Promise<PropertyPlanResult> {
+  if (input === null || typeof input !== "object")
+    throw misuse("planReleaseDecidedBy takes { subject, key }");
+  const d = decidedByKey(input.key);
+  return propertyPlan(
+    efs,
+    writer,
+    { subject: input.subject, key: { bytes: d.bytes }, remove: true },
+    o,
+    { kind: "pointer" },
+  ) as Promise<PropertyPlanResult>;
+}
+/**
+ * @internal planDecidedBy's statement, once the poll is checked: your pointer D(key) on `subject`, bound to the poll's
+ * exact revision record. `texts`: the poll's text choices, whose text/1 records must exist (or, with `publish`, are
+ * published in the same save).
+ */
+export function pointerPlan(
+  efs: Efs,
+  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  input: DecidedByInput & { revision: Hex },
+  texts: { texts: readonly string[]; publish: boolean },
+  o: TagPlanOpts = {},
+): Promise<PropertyPlanResult | TextNotPublished> {
+  const d = decidedByKey(input.key);
+  return propertyPlan(
+    efs,
+    writer,
+    {
+      subject: input.subject,
+      key: { bytes: d.bytes },
+      value: { kind: "revision", recordId: input.revision as RecordId },
+    },
+    o,
+    { kind: "pointer", texts },
+  );
 }
 /** Plan "this topic is the same as that one" (or, with `remove`, take yours back). */
 export function planSame(
@@ -428,6 +535,11 @@ export interface SettingReview {
   target?: Hex;
   /** Your statement there before: its state and target, or null (you said nothing there). */
   before: { state: "BOUND" | "MASKED"; target: Hex } | null;
+  /**
+   * Your pointer D(key) (decidedByKey) this literal takes back in the same save, so the value you state is the one
+   * readers see, and the poll revision it named. Absent when you had none bound.
+   */
+  releasesPointer?: { keyId: Hex; target: Hex };
   /** The topics this registers first, root first (a path's missing word pages and path records). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
@@ -546,12 +658,23 @@ export async function planSetting(
   const r = await plan(
     efs,
     writer,
-    { purpose: "setting", topic, key: input.key, keyId, value },
+    {
+      purpose: "setting",
+      topic,
+      key: input.key,
+      keyId,
+      value,
+      // A settings key is never poll-decided (refusePollDecided): no pointer to release. Any other key's literal
+      // takes back your pointer.
+      ...(verb === "state" && !isSettingKeyId(keyId)
+        ? { decided: decidedByKey({ roleId: keyId }).id }
+        : {}),
+    },
     verb,
     o,
   );
   if (r.status === "REFUSED") {
-    if (r.code === "SUBJECT_ABSENT")
+    if (r.code === "SUBJECT_ABSENT" || r.code === "TEXT_NOT_PUBLISHED")
       throw new EfsFault(
         "INVARIANT",
         "a setting's place is a path or an address: nothing to prove",
@@ -578,6 +701,7 @@ export async function planSetting(
         ? { value: input.value as TagTarget, target: (value as { thing: Hex }).thing }
         : {}),
       before: c.before,
+      ...(c.releasesPointer ? { releasesPointer: c.releasesPointer } : {}),
       newTopics: c.newTopics,
       records: c.records,
       typedLabels: c.typedLabels,
@@ -601,6 +725,10 @@ type Spec =
       lang?: string;
       text: string | undefined;
       value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
+      /** A literal's pointer to release in the same save: D(key) (decidedByKey). */
+      decided?: Hex;
+      /** planDecidedBy: the poll's text choices, whose text/1 records must exist (or be published with them). */
+      texts?: { texts: readonly string[]; publish: boolean };
     }
   | { purpose: "same" | "broader"; topic: readonly string[]; other: readonly string[] }
   | {
@@ -609,6 +737,8 @@ type Spec =
       key: string;
       keyId: Hex;
       value: { thing: Hex; proof: "subject" | "record" | "address" } | undefined;
+      /** A literal's pointer to release in the same save: D(key) (decidedByKey). */
+      decided?: Hex;
     };
 /** state: say it; remove: take yours back (RELEASE); block: a setting's mask (UNBIND, no target). */
 type Verb = "state" | "remove" | "block";
@@ -634,6 +764,8 @@ type Core = {
   target?: Hex;
   other?: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
   before: { state: "BOUND" | "MASKED"; target: Hex } | null;
+  /** Your pointer D(key) this literal takes back in the same save, and the poll revision it named. */
+  releasesPointer?: { keyId: Hex; target: Hex };
   newTopics: { words: readonly string[]; id: TopicId }[];
   records: number;
   typedLabels: TypedLabelReview[];
@@ -648,6 +780,7 @@ type CoreResult =
       code: "UNCHANGED" | "NOT_STATED" | "TARGET_ABSENT" | "SUBJECT_ABSENT";
       basis: Basis;
     }
+  | { status: "REFUSED"; code: "TEXT_NOT_PUBLISHED"; missing: readonly string[]; basis: Basis }
   | { status: "TOO_LARGE"; reason: Reason }
   | { status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
@@ -666,7 +799,11 @@ async function statementPlan(
 ): Promise<TopicStatementPlanResult> {
   const r = await plan(efs, writer, spec, remove ? "remove" : "state", o);
   if (r.status === "REFUSED") {
-    if (r.code === "TARGET_ABSENT" || r.code === "SUBJECT_ABSENT")
+    if (
+      r.code === "TARGET_ABSENT" ||
+      r.code === "SUBJECT_ABSENT" ||
+      r.code === "TEXT_NOT_PUBLISHED"
+    )
       throw new EfsFault("INVARIANT", "a topic statement has no target or subject to prove");
     return { kind: "efs.topicStatementPlan", status: "REFUSED", code: r.code, basis: r.basis };
   }
@@ -682,6 +819,7 @@ async function statementPlan(
       : { other: c.other as { words: readonly string[]; id: TopicId } }),
     remove,
     before: c.before,
+    ...(c.releasesPointer ? { releasesPointer: c.releasesPointer } : {}),
     newTopics: c.newTopics,
     records: c.records,
     typedLabels: c.typedLabels,
@@ -768,6 +906,18 @@ async function plan(
   // its creator.
   const value = spec.purpose === "setting" || spec.purpose === "property" ? spec.value : undefined;
   const position = lower(positionKey(purpose, subjectId, role));
+  // A literal takes back the writer's own pointer D(key) in the same save (PM working ruling 2026-12-12): its head is
+  // read in the same batch, at the same basis, and released when it is bound.
+  const decided =
+    (spec.purpose === "property" || spec.purpose === "setting") && verb === "state"
+      ? spec.decided
+      : undefined;
+  const positionD = decided ? lower(positionKey(purpose, subjectId, decided)) : undefined;
+  // planDecidedBy: the poll's text choices' text/1 records, each proven to exist (or published in this save).
+  const choiceTexts =
+    spec.purpose === "property" && spec.texts
+      ? [...new Set(spec.texts.texts)].map((x) => ({ text: x, id: lower(textRecordId(t, x)) }))
+      : [];
   // The typed forms this save keeps (PM ruling B): both ends' words typed other than they are stored. Not for a
   // removal, and never over the statement itself (a label the caller asks for at a word's und: the caller's text).
   const typedLabels =
@@ -803,6 +953,7 @@ async function plan(
       ...(textId ? [lower(textId)] : []),
       ...(value?.proof === "record" ? [lower(value.thing)] : []),
       ...(thing?.proof === "record" ? [lower(thing.thing)] : []),
+      ...choiceTexts.map((x) => x.id),
     ]),
   ] as Hex[];
 
@@ -822,6 +973,7 @@ async function plan(
     snapshot?: Snapshot;
     created?: boolean;
     subjectCreated?: boolean;
+    pointer?: { head: RawHead; snapshot?: Snapshot };
     typedSeen: TypedLabelSeen;
   }>(
     efs._internal.pool,
@@ -849,6 +1001,14 @@ async function plan(
       // A property about a file: its creation, read in the same batch.
       const wi =
         thing?.proof === "subject" ? calls.push(subjectInfoCall(efs, thing.thing)) - 1 : -1;
+      // The writer's pointer D(key), and its guard snapshot, in the same batch.
+      const di = positionD
+        ? calls.push(
+            callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [d.ledger, [me], positionD]),
+          ) - 1
+        : -1;
+      const dsi =
+        positionD && guard.on ? calls.push(headSnapshotsCall(d, [me], [positionD])) - 1 : -1;
       ctx.requests += calls.length;
       const outs = await callsAt(s, basis.blockHash, calls);
       const present = new Set<string>();
@@ -919,6 +1079,41 @@ async function plan(
         if (!cr.ok) return cr;
         subjectCreated = cr.value !== null;
       }
+      let pointer: { head: RawHead; snapshot?: Snapshot } | undefined;
+      if (di >= 0) {
+        const hd = decoded<[number, unknown, number, readonly RawHead[]]>(
+          ledgerViewsAbi,
+          "headsAt",
+          outs[di],
+        );
+        if (!hd.ok) return hd;
+        if (!headsAtServed(hd.value[0])) return badReply(`headsAt (status ${hd.value[0]})`);
+        const p = hd.value[3][0];
+        if (!p || hd.value[3].length !== 1) return badReply("headsAt (one head per Lens author)");
+        if (!headConsistent(p.state, p.revision))
+          return badReply("headsAt (a state its revision contradicts)");
+        const ph: RawHead = {
+          state: Number(p.state),
+          revision: BigInt(p.revision),
+          admission: BigInt(p.admission),
+          target: lower(p.target),
+          targetKind: Number(p.targetKind),
+        };
+        pointer = { head: ph };
+        if (dsi >= 0) {
+          const sn = decodeHeadSnapshots(outs[dsi], 1);
+          if (!sn.ok) return sn;
+          const v = consistentSnapshot(
+            ph,
+            purpose,
+            decided as Hex,
+            sn.value.snapshots[0] as Hex,
+            sn.value.targets[0] as Hex,
+          );
+          if (!v.ok) return v;
+          pointer.snapshot = v.value;
+        }
+      }
       // The writer's own und label at each typed word's page, at the same block.
       const typedSeen = await readTypedLabels(s, basis, ctx, me, typedLabels, guard.on);
       if (!typedSeen.ok) return typedSeen;
@@ -929,6 +1124,7 @@ async function plan(
           head,
           typedSeen: typedSeen.value,
           ...(snapshot ? { snapshot } : {}),
+          ...(pointer ? { pointer } : {}),
           ...(created !== undefined ? { created } : {}),
           ...(subjectCreated !== undefined ? { subjectCreated } : {}),
         },
@@ -937,7 +1133,8 @@ async function plan(
     o,
   );
   if (!r.ok) return { status: "UNKNOWN", reason: r.reason, basis };
-  const { present, head, snapshot, created, subjectCreated, typedSeen } = r.value;
+  const { present, head, snapshot, created, subjectCreated, typedSeen, pointer } = r.value;
+  const pointerBound = pointer !== undefined && headState(pointer.head.state) === "BOUND";
   const state = headState(head.state);
   const before = state === "BOUND" || state === "MASKED" ? { state, target: head.target } : null;
   const refused = (
@@ -966,10 +1163,14 @@ async function plan(
     )
   )
     return refused("TARGET_ABSENT");
+  const missingTexts = choiceTexts.filter((x) => !present.has(x.id)).map((x) => x.text);
+  if (missingTexts.length && spec.purpose === "property" && !spec.texts?.publish)
+    return { status: "REFUSED", code: "TEXT_NOT_PUBLISHED", missing: missingTexts, basis };
   if (verb === "block" && state === "MASKED") return refused("UNCHANGED");
   const target = textId ?? value?.thing ?? otherId;
-  if (verb === "state" && state === "BOUND" && head.target === lower(target as Hex))
-    return refused("UNCHANGED");
+  // Your value already: unchanged, unless your pointer still hands the key to a poll (then only the pointer goes).
+  const sameValue = verb === "state" && state === "BOUND" && head.target === lower(target as Hex);
+  if (sameValue && !pointerBound) return refused("UNCHANGED");
 
   // ---- registration (not for a removal: a statement you made was about registered topics)
   const registration: PlannedAction[] = [];
@@ -993,6 +1194,11 @@ async function plan(
   let records = registration.length;
   if (textId && !present.has(lower(textId))) {
     const a = textRecordAction(t, (spec as { text: string }).text);
+    actions.push({ action: a.action, body: a.body, shape: "text/1" });
+    records++;
+  }
+  for (const x of missingTexts) {
+    const a = textRecordAction(t, x);
     actions.push({ action: a.action, body: a.body, shape: "text/1" });
     records++;
   }
@@ -1038,7 +1244,7 @@ async function plan(
             : `restore${P}`;
   if (guard.on && !snapshot)
     throw new EfsFault("INVARIANT", "a head this plan writes was not read for its guard");
-  const main: PlannedAction = {
+  const own: PlannedAction = {
     action: statement,
     body: "0x",
     firstStatement: first,
@@ -1048,6 +1254,37 @@ async function plan(
       ? { guard: [guardHead(me, position, snapshot, writtenTerm(statement.kind, head))] }
       : {}),
   };
+  // The pointer's release, kept in one publication with the literal (group 0; typed forms take 1 on).
+  let release: PlannedAction | undefined;
+  if (pointerBound && pointer) {
+    if (guard.on && !pointer.snapshot)
+      throw new EfsFault("INVARIANT", "a pointer this plan releases was not read for its guard");
+    const rel = releaseAction(purpose, subjectId, decided as Hex, pointer.head.revision);
+    release = {
+      action: rel,
+      body: "0x",
+      bindRow: "releaseProperty",
+      firstStatement: false,
+      ...(pointer.snapshot
+        ? {
+            guard: [
+              guardHead(
+                me,
+                positionD as Hex,
+                pointer.snapshot,
+                writtenTerm(rel.kind, pointer.head),
+              ),
+            ],
+          }
+        : {}),
+    };
+  }
+  const main = sameValue && release ? release : own;
+  if (release && main !== release) {
+    release.group = 0;
+    own.group = 0;
+    actions.push(release);
+  }
   actions.push(main);
   // The typed forms, after the statement: each its text record (when new) and its bind, in one publication.
   const kept = typedLabelActions(t, me, typedLabels, typedSeen, {
@@ -1123,6 +1360,10 @@ async function plan(
             : spec.purpose === "same"
               ? `${subjectText} is the same as ${otherText}`
               : `${subjectText} is narrower than ${otherText}`;
+  const releaseText = release
+    ? `${sameValue ? " (your value already)" : ""}, and take back your pointer to a poll`
+    : "";
+  const releaseArgs: Record<string, string> = release ? { releases: decided as Hex } : {};
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
     const finishes = part.actions.includes(main);
@@ -1137,11 +1378,12 @@ async function plan(
               name: spec.key,
               action: remove ? "release" : verb === "block" ? "block" : "publish",
               ...(verb === "state" ? { target: target as Hex } : {}),
+              ...releaseArgs,
               part: String(k + 1),
               parts: String(total),
               stage: "finish",
             },
-            text,
+            text: `${text}${releaseText}`,
           }
         : finishes && spec.purpose === "property" && label === undefined
           ? {
@@ -1152,11 +1394,12 @@ async function plan(
                 name: spec.key,
                 remove: String(remove),
                 ...(remove ? {} : { target: target as Hex }),
+                ...releaseArgs,
                 part: String(k + 1),
                 parts: String(total),
                 stage: "finish",
               },
-              text,
+              text: `${text}${releaseText}`,
             }
           : finishes && spec.purpose !== "setting"
             ? {
@@ -1167,11 +1410,12 @@ async function plan(
                     ? { lang: label as string }
                     : { other: otherId as Hex }),
                   remove: String(remove),
+                  ...releaseArgs,
                   part: String(k + 1),
                   parts: String(total),
                   stage: "finish",
                 },
-                text,
+                text: `${text}${releaseText}`,
               }
             : {
                 code: "tags.register",
@@ -1216,6 +1460,9 @@ async function plan(
         }
       : {}),
     before,
+    ...(release && pointer
+      ? { releasesPointer: { keyId: decided as Hex, target: pointer.head.target } }
+      : {}),
     newTopics,
     records,
     typedLabels: kept.review,
