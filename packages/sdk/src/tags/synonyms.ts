@@ -209,7 +209,7 @@ async function topicLists(ctx: Ctx, s: Session, basis: Basis): Promise<Step<Topi
   if (lower(live.value) !== index || lower(bitmap.value) !== bitmapStore)
     return {
       ok: false,
-      retryElsewhere: false,
+      retryElsewhere: true,
       reason: reason(
         "UNSUPPORTED_PROFILE",
         "never",
