@@ -8,6 +8,7 @@
 //
 // On-chain twin: a contract can do all of it (EXTCODEHASH against the same hashes, then generationsHead() on the log;
 // BiomapperGate also answers currentScope()). TypeScript only: the default scope for the test gate, a convention.
+import { sendAt } from "../../chain/basis.js";
 import type { Basis } from "../../chain/pool.js";
 import { onEndpoint } from "../../chain/pool.js";
 import type { Efs } from "../../client.js";
@@ -120,7 +121,9 @@ export async function pollScopeFor(
     side.pool,
     async (s) => {
       requests++;
-      const [out] = await s.send([
+      // Guarded (chain/basis.ts sendAt): Frontier answers eth_getCode "0x" at a block it does not hold, which would
+      // read as "no code there".
+      const [out] = await sendAt(s, basis, [
         {
           method: "eth_getCode",
           params: [at, { blockHash: basis.blockHash, requireCanonical: true }],

@@ -61,16 +61,7 @@ import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { scanOf } from "./filenames.js";
-import {
-  budgetOf,
-  canRead,
-  leftOf,
-  meterOf,
-  pinOf,
-  prunedState,
-  staleStep,
-  withPin,
-} from "./paging.js";
+import { budgetOf, canRead, goneAt, leftOf, meterOf, pinOf, staleStep, withPin } from "./paging.js";
 import { badReply, callOf, decoded, READ_IDS } from "./plan.js";
 import {
   bounds,
@@ -652,14 +643,13 @@ export async function topicItemsMerged(
         listCalls += plan.length;
         const outs = await callsAt(
           s,
-          basis.blockHash,
+          basis,
           plan.map((p) => p.call),
         );
         for (const [k, p] of plan.entries()) {
           const out = outs[k];
           const { x, i, at } = p;
-          if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
-            return staleStep();
+          if (cursor?.basis && goneAt(out)) return staleStep();
           if (
             out &&
             !out.ok &&
@@ -902,7 +892,7 @@ async function viewedHidden(
     ctx.requests += ask.length;
     const counts = await callsAt(
       s,
-      basis.blockHash,
+      basis,
       positions.map((p) => callOf(lookup, topicLookupReaderAbi, "authorCount", [p, EMPTY_BASIS])),
     );
     nobody = counts.map((c) => {
@@ -931,7 +921,7 @@ async function viewedHidden(
   ctx.requests += asked.length;
   const heads = await callsAt(
     s,
-    basis.blockHash,
+    basis,
     asked.map(({ i }, k) =>
       callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
         d.ledger,
@@ -1126,7 +1116,7 @@ async function registered(
     efs._internal.pool,
     async (s) => {
       requests += 1;
-      const [out] = await callsAt(s, pin.basis.blockHash, [
+      const [out] = await callsAt(s, pin.basis, [
         callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, ids as Hex[]]),
       ]);
       const rec = decoded<[readonly number[], readonly unknown[]]>(ledgerViewsAbi, "records", out);

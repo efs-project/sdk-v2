@@ -610,7 +610,7 @@ export async function positionsAt(
           } as never),
         };
         ctx.requests += 1;
-        const [out] = await callsAt(s, basis.blockHash, [call]);
+        const [out] = await callsAt(s, basis, [call]);
         if (
           out &&
           !out.ok &&
@@ -728,7 +728,7 @@ export async function positionsAt(
         const high = BigInt(observed.admissionHighWater);
         const reads = scopes.map((sc) => callOf(index, indexAbi, "coverage", [scopeFamily, sc]));
         ctx.requests += reads.length;
-        const out = await callsIn(s, basis.blockHash, reads);
+        const out = await callsIn(s, basis, reads);
         indexVouches = true;
         for (const x of out) {
           const c = decoded<readonly [number, bigint, bigint, number]>(indexAbi, "coverage", x);

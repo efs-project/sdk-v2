@@ -14,6 +14,7 @@
 // generationsListItem(g).nextPtr != 0). Every generation but the current one has a successor, and a pointer that was
 // never a generation reads as all zeros.
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
+import { sendAt } from "../../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../../chain/pool.js";
 import type { RpcOutcome } from "../../chain/rpc.js";
 import { type CallOpts, type Reason, reason } from "../../core/errors.js";
@@ -241,7 +242,9 @@ export async function readLabel(
             ]
           : []),
       ];
-      const outs = await s.send(reqs);
+      // Guarded (chain/basis.ts sendAt): Frontier answers eth_getCode "0x" at a block it does not hold, which would
+      // read as "no code there".
+      const outs = await sendAt(s, basis, reqs);
       let i = 0;
       const gh = codeHash(outs[i++]);
       if (!gh.ok) return gh;

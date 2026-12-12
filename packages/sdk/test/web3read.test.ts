@@ -10,6 +10,7 @@ import { createEfs } from "../src/client.ts";
 import type { Hex, RecordId, SubjectId } from "../src/core/hex.ts";
 import { type OpenedFile, readBytes } from "../src/files/bytes.ts";
 import { unverifiedChunks } from "../src/files/unverified.ts";
+import { held } from "./held.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -28,6 +29,7 @@ function hostile(chunkBytes: number, statusCode = 200) {
   let calls = 0;
   const answer = (req: { id: number; method: string; params: unknown[] }) => {
     if (req.method === "eth_chainId") return `0x${deployment.chainId.toString(16)}`;
+    if (req.method === "eth_getBlockByHash") return held(req.params, 0x10); // the pin guard
     if (req.method === "eth_getBlockByNumber")
       return {
         number: "0x10",

@@ -11,6 +11,7 @@ import { createEfs } from "../src/client.ts";
 import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { lookupAt } from "../src/files/folders.ts";
 import { ledgerViewsAbi } from "../src/generated/abis.ts";
+import { held } from "./held.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -62,7 +63,12 @@ function session(status: number, selectedIndex: number, heads: Head[]): Session 
   return {
     port: { label: "unit", send: async () => [] },
     chainId: 31337,
-    send: async (rs: readonly unknown[]) => rs.map(() => ({ ok: true as const, result })),
+    send: async (rs: readonly { method: string; params: unknown[] }[]) =>
+      rs.map((r) => ({
+        ok: true as const,
+        // the pin guard's entry: the basis block, held
+        result: r.method === "eth_getBlockByHash" ? held(r.params, 1n) : result,
+      })),
     request: async () => ({ ok: true as const, result: "0x" }),
   } as unknown as Session;
 }

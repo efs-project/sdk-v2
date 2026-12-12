@@ -265,7 +265,7 @@ async function walkAt(
   ctx.requests += places.length;
   const outs = await callsIn(
     s,
-    basis.blockHash,
+    basis,
     places.map((p) =>
       callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
         d.ledger,
@@ -406,7 +406,7 @@ async function resolveWho(
 ): Promise<Step<PrincipalId[]>> {
   const probes = whos.flatMap((w) => ("address" in w ? [w.address] : []));
   ctx.requests += probes.length;
-  const outs = probes.length ? await callsIn(s, basis.blockHash, probes.map(principalProbe)) : [];
+  const outs = probes.length ? await callsIn(s, basis, probes.map(principalProbe)) : [];
   const got = new Map<string, PrincipalId>();
   for (const [k, a] of probes.entries()) {
     const p = decodePrincipal(ctx.efs, a, outs[k]);

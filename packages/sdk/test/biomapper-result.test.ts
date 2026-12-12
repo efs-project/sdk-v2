@@ -11,6 +11,7 @@ import { createEfs } from "../src/client.ts";
 import type { Hex } from "../src/core/hex.ts";
 import { gatedPollAbi, type OpenedPoll, pollResult } from "../src/integrations/biomapper/index.ts";
 import { winnerOf } from "../src/integrations/biomapper/result.ts";
+import { held } from "./held.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -57,10 +58,15 @@ function clientAnswering(id: Hex, counts: bigint[], total: bigint) {
     functionName: "tally",
     result: [id, counts, total],
   });
-  const one = (m: { id: number; method: string }) => ({
+  const one = (m: { id: number; method: string; params: unknown[] }) => ({
     jsonrpc: "2.0",
     id: m.id,
-    result: m.method === "eth_chainId" ? `0x${deployment.chainId.toString(16)}` : tally,
+    result:
+      m.method === "eth_chainId"
+        ? `0x${deployment.chainId.toString(16)}`
+        : m.method === "eth_getBlockByHash"
+          ? held(m.params, BASIS.blockNumber)
+          : tally,
   });
   return createEfs({
     rpcs: ["http://127.0.0.1:9/"],

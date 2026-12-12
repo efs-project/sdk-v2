@@ -1010,7 +1010,7 @@ async function plan(
       const dsi =
         positionD && guard.on ? calls.push(headSnapshotsCall(d, [me], [positionD])) - 1 : -1;
       ctx.requests += calls.length;
-      const outs = await callsAt(s, basis.blockHash, calls);
+      const outs = await callsAt(s, basis, calls);
       const present = new Set<string>();
       for (const c of chunks) {
         const rec = decoded<[readonly number[], readonly unknown[]]>(

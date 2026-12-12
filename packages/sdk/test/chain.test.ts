@@ -9,6 +9,7 @@ import {
   type RpcPort,
 } from "../src/chain/rpc.ts";
 import { callsIn } from "../src/tags/filenames.ts";
+import { held } from "./held.ts";
 
 /** A fake port: `chain` is its chain id; `fail` makes every non-chainId call a transport failure. */
 function fakePort(label: string, chain: number, fail = false): RpcPort & { calls: string[] } {
@@ -356,9 +357,12 @@ describe("names reads take their batch size from the transport (PM 2026-12-08)",
     return {
       port,
       chainId: 1,
-      send: async (rs: readonly unknown[]) => {
+      send: async (rs: readonly { method: string; params: unknown[] }[]) => {
         sizes.push(rs.length);
-        return rs.map(() => ({ ok: true as const, result: "0x" }));
+        return rs.map((r) => ({
+          ok: true as const,
+          result: r.method === "eth_getBlockByHash" ? held(r.params, 0) : "0x",
+        }));
       },
       request: async () => ({ ok: true as const, result: "0x" }),
     } as unknown as Session;
@@ -372,16 +376,16 @@ describe("names reads take their batch size from the transport (PM 2026-12-08)",
     expect(httpPort("https://node.example", { maxBatch: 7 }).maxBatch).toBe(7);
   });
 
-  it("callsIn sends one request per transport batch, each with its own timeout", async () => {
+  it("callsIn sends one request per transport batch (its calls and the pin guard's entry), each with its own timeout", async () => {
     const sizes: number[] = [];
     const out = await callsIn(session(3, sizes), HASH, calls(7));
-    expect(sizes).toEqual([3, 3, 1]);
+    expect(sizes).toEqual([3, 3, 3, 2]); // 2 calls + the guard, …, 1 call + the guard
     expect(out).toHaveLength(7);
   });
 
-  it("a port with no batch (an EIP-1193 provider) goes 40 at a time, the HTTP default", async () => {
+  it("a port with no batch (an EIP-1193 provider) goes 40 calls at a time, the HTTP default, each with the guard", async () => {
     const sizes: number[] = [];
     await callsIn(session(undefined, sizes), HASH, calls(95));
-    expect(sizes).toEqual([40, 40, 15]);
+    expect(sizes).toEqual([41, 41, 16]);
   });
 });

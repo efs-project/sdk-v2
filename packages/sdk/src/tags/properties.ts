@@ -170,7 +170,7 @@ export async function headsOf(
   ctx.requests += cells.length;
   const outs = await callsIn(
     s,
-    basis.blockHash,
+    basis,
     cells.map((c) =>
       callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
         d.ledger,

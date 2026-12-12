@@ -7,16 +7,17 @@ import { describe, expect, it } from "vitest";
 import { ESTIMATE_TIMEOUT_MS, estimate } from "../src/actions/send.ts";
 import { createPool, onEndpoint, type Step } from "../src/chain/pool.ts";
 import { type FetchLike, httpPort } from "../src/chain/rpc.ts";
+import { BASIS, methodsOf, replies } from "./estimate-head.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** An endpoint on chain 1 that answers everything but eth_chainId after `slowMs`. */
 function slow(slowMs: number): FetchLike {
   return async (_url, init) => {
-    const req = JSON.parse(init.body as string) as { id: number; method: string };
-    if (req.method !== "eth_chainId") await sleep(slowMs);
-    const result =
-      req.method === "eth_chainId" ? "0x1" : req.method === "eth_estimateGas" ? "0x5208" : "0x2a";
-    const text = JSON.stringify({ jsonrpc: "2.0", id: req.id, result });
+    if (!methodsOf(init.body as string).includes("eth_chainId")) await sleep(slowMs);
+    const text = replies(init.body as string, (req) => ({
+      result:
+        req.method === "eth_chainId" ? "0x1" : req.method === "eth_estimateGas" ? "0x5208" : "0x2a",
+    }));
     return {
       ok: true,
       status: 200,
@@ -30,6 +31,7 @@ const plan = {
   account: "0x00000000000000000000000000000000000000a1",
   ledger: "0x00000000000000000000000000000000000000b2",
   calldata: "0x",
+  basis: BASIS,
 } as unknown as Parameters<typeof estimate>[1];
 
 describe("eth_estimateGas waits longer than a read", () => {

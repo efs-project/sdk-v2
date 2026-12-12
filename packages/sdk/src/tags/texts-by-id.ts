@@ -333,7 +333,7 @@ export async function textsOf(
       // 1. each record: its body checked against its id, and a text/1 body against text/1's grammar
       const c1 = unique.map((id) => recordCall(d, id));
       requests += c1.length;
-      const o1 = await batched(s, basis.blockHash, c1);
+      const o1 = await batched(s, basis, c1);
       const answers = new Map<string, TextOf>();
       const texts = new Map<string, { text: string; firstAdmission: bigint }>();
       for (const [i, id] of unique.entries()) {
@@ -352,7 +352,7 @@ export async function textsOf(
         callOf(d.readers.ledgerReads, "admission", [d.ledger, f.admission]),
       );
       requests += c2.length;
-      const o2 = await batched(s, basis.blockHash, c2);
+      const o2 = await batched(s, basis, c2);
       const pubOf = new Map<string, bigint>();
       for (const [i, f] of firsts.entries()) {
         const got = decodeFirstPublish(f.id, f.admission, o2[i]);
@@ -363,7 +363,7 @@ export async function textsOf(
       const pubs = [...new Set(pubOf.values())];
       const c3 = pubs.map((p) => callOf(d.readers.ledgerReads, "evidence", [d.ledger, p]));
       requests += c3.length;
-      const o3 = await batched(s, basis.blockHash, c3);
+      const o3 = await batched(s, basis, c3);
       const ev = new Map<bigint, FirstPublication>();
       for (const [i, p] of pubs.entries()) {
         const got = decodePublication(p, basis.blockNumber, o3[i]);

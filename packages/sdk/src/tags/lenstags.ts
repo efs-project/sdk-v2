@@ -35,7 +35,7 @@ import { PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import { budgetOf, canRead, leftOf, meterOf, prunedState, staleStep } from "./paging.js";
+import { budgetOf, canRead, goneAt, leftOf, meterOf, staleStep } from "./paging.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import {
   checkTopicCursor,
@@ -263,11 +263,10 @@ export async function lensTagsOf(
         if (meter && rowCost > 0)
           limit = Math.max(1, Math.min(limit, Math.floor((leftOf(meter, ctx) - 1) / rowCost)));
         ctx.requests += 1;
-        const [out] = await callsIn(s, basis.blockHash, [
+        const [out] = await callsIn(s, basis, [
           callOf(lookup, topicLookupReaderAbi, "about", [asked, sample, EMPTY_BASIS, next, limit]),
         ]);
-        if (cursor?.basis && out && !out.ok && out.kind === "rpc" && prunedState(out.message))
-          return staleStep();
+        if (cursor?.basis && goneAt(out)) return staleStep();
         // The node's own refusal (out of gas, most likely): the same call with half the bounds, a few times. A reply
         // that fails a check below, or a throttle (429, -32005), is the endpoint's: it fails over, never retried smaller.
         if (
@@ -313,7 +312,7 @@ export async function lensTagsOf(
           lensList.length > 0
             ? await callsIn(
                 s,
-                basis.blockHash,
+                basis,
                 raw.map((p) =>
                   callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
                     d.ledger,

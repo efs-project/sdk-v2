@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { estimate, rpcGasCapOf } from "../src/actions/send.ts";
 import { createPool } from "../src/chain/pool.ts";
 import { type FetchLike, httpPort } from "../src/chain/rpc.ts";
+import { BASIS, methodsOf, replies } from "./estimate-head.ts";
 
 type Answer =
   | { result: unknown }
@@ -17,10 +18,11 @@ type Answer =
 /** An endpoint on chain 1 whose eth_estimateGas answer is `est`. */
 function endpoint(url: string, est: Answer) {
   const fetch: FetchLike = async (_url, init) => {
-    const req = JSON.parse(init.body as string) as { id: number; method: string };
-    if (req.method === "eth_estimateGas" && est === "down") throw new TypeError("fetch failed");
-    const body = req.method === "eth_chainId" ? { result: "0x1" } : (est as object);
-    const text = JSON.stringify({ jsonrpc: "2.0", id: req.id, ...body });
+    if (methodsOf(init.body as string).includes("eth_estimateGas") && est === "down")
+      throw new TypeError("fetch failed");
+    const text = replies(init.body as string, (req) =>
+      req.method === "eth_chainId" ? { result: "0x1" } : (est as object),
+    );
     return {
       ok: true,
       status: 200,
@@ -36,6 +38,7 @@ const plan = {
   account: "0x00000000000000000000000000000000000000a1",
   ledger: "0x00000000000000000000000000000000000000b2",
   calldata: "0x",
+  basis: BASIS,
 } as unknown as Parameters<typeof estimate>[1];
 const chain = { txGasCap: 16_777_216n, blockGasLimit: 60_000_000n };
 const run = (...ports: ReturnType<typeof endpoint>[]) =>

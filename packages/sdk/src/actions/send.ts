@@ -3,6 +3,7 @@
 // signs and the SDK broadcasts. Either way the journal records SUBMISSION_POSSIBLE before the call that might
 // broadcast; a lost response is AMBIGUOUS and is settled by reconcile, never by sending again.
 import { decodeErrorResult, keccak256 } from "viem";
+import { sendAtHead } from "../chain/basis.js";
 import {
   type Attempt,
   NOT_REACHED,
@@ -523,11 +524,30 @@ export async function estimate(
   const r = await onEndpoint<Estimate>(
     efs._internal.pool,
     async (s) => {
-      const out = await s.request(
-        "eth_estimateGas",
-        [{ from: plan.account, to: plan.ledger, data: plan.calldata }],
-        { timeoutMs: Math.max(efs._internal.pool.timeoutMs, ESTIMATE_TIMEOUT_MS) },
+      // The estimate gate (chain/basis.ts sendAtHead): the endpoint's head, read in the same batch before the estimate
+      // (one backend behind a balancer answers both), must be at the plan's basis or later and not below the read
+      // floor; behind, the batch is sent again after the pin step's waits, then this estimate is not used (the next
+      // endpoint, or no estimate and nothing sent). No block tag on the estimate: it judges at that head.
+      const pool = efs._internal.pool;
+      const at = await sendAtHead(
+        s,
+        plan.basis,
+        () => pool.floor.need("latest"),
+        [
+          {
+            method: "eth_estimateGas",
+            params: [{ from: plan.account, to: plan.ledger, data: plan.calldata }],
+          },
+        ],
+        { timeoutMs: Math.max(pool.timeoutMs, ESTIMATE_TIMEOUT_MS) },
       );
+      if ("refused" in at) return { ok: false, retryElsewhere: true, reason: at.refused };
+      const est = at.outs[0];
+      const out: RpcOutcome = est ?? {
+        ok: false,
+        kind: "transport",
+        reason: reason("RPC_UNAVAILABLE", "transient", "no answer to eth_estimateGas"),
+      };
       if (out.ok) {
         // Only a quantity: "" is not 0 gas, and "0x" never throws out of the pool. Else the next endpoint.
         const gas = quantityOf(out.result);
@@ -697,8 +717,10 @@ const noticesField = (n: readonly Reason[]): { notices?: readonly Reason[] } =>
  * ceiling instead, never less, and says so (TIP_OVER_CEILING); a tip up to it is used as asked. Fees whose
  * maxFeePerGas would not fit one word (over 2^256 - 1) are a fault, whatever the ceiling. A fault tries the next
  * endpoint.
+ *
+ * @internal Exported only for tools/send-check.mjs, which signs with these exact fees; no entry point re-exports it.
  */
-function feesFrom(
+export function feesFrom(
   efs: Efs,
   block: RpcOutcome | undefined,
   tip: RpcOutcome | undefined,
