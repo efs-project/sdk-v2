@@ -132,11 +132,12 @@ export function countSide(
         `${what}: the reader is for chain ${reader.chainId}, the poll is counted on chain ${chainId}`,
       );
   }
-  if (chainId === efs.deployment.chainId)
+  if (chainId === efs.deployment.chainId) {
+    const fixedFee = efs.deployment.chain?.fixedBaseFee !== undefined;
     return {
       chainId,
       pool: efs._internal.pool,
-      fixedFeeAt: () => efs.deployment.chain?.fixedBaseFee !== undefined,
+      fixedFeeAt: () => fixedFee,
       other: false,
       async latest(o) {
         const pin = await efs.at("latest", o);
@@ -150,6 +151,7 @@ export function countSide(
         return { ok: true, basis: pin.basis, evidence: pin.evidence };
       },
     };
+  }
   if (!reader) return null;
   const pool = pools.get(reader) as Pool;
   return {

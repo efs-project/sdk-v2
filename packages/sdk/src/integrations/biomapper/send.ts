@@ -100,10 +100,12 @@ function outcomeOf(txHash: Hex, receipt: Receipt): PlainSendOutcome | null {
 export async function sendPlainCall(
   efs: Efs,
   wallet: Eip1193Like,
-  plan: PlainCall,
+  input: PlainCall,
   entry: string,
   o: PlainSendOpts = {},
 ): Promise<PlainSendOutcome> {
+  // All fields are primitives. Keep this call unchanged across the wallet's asynchronous checks.
+  const plan = { ...input };
   const side = sideOf(efs, plan.chainId, o.count, entry);
   let chainId: number;
   let accounts: string[];

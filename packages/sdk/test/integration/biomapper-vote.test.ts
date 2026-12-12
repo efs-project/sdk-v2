@@ -5,7 +5,7 @@
 // (anvil_impersonateAccount: no key). Accounts 152 to 156 of anvil's public mnemonic, 880 to 884 for text-only
 // choices, 885 for the size edge, and 970 and 971 for an efs-poll/2 poll.
 import { readFileSync } from "node:fs";
-import { encodeFunctionData, keccak256, toHex } from "viem";
+import { decodeFunctionData, encodeFunctionData, getAddress, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -279,6 +279,41 @@ describe("a counter poll behind the test gate", () => {
     expect(plan.status === "UNKNOWN" && plan.reason.detail).toMatch(/head is behind the plan/);
     const est = batches.find((b) => b.includes("eth_estimateGas"));
     expect(est?.[0]).toBe("eth_getBlockByNumber");
+  });
+
+  it("a noncanonical /1 keeps the original subject, label, target and destination across awaits", async () => {
+    const legacy = {
+      ...poll,
+      count: { ...poll.count, scope: keccak256(toHex(`legacy-${runTag}`)) },
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(legacy, null, 2));
+    const { file } = await published(wc, "legacy.json", bytes);
+    const r = await openPoll(efs, file, { lens: { principals: [wc.principal] } });
+    if (r.status !== "PRESENT") throw new Error(r.status);
+    // A legacy JSON spelling cannot be reconstructed. Protect the SDK's read, not the app's copy.
+    const original = r.poll.poll.choices[0];
+    if (!original) throw new Error("missing first label");
+    expect(Reflect.set(original, "label", "Edited")).toBe(false);
+    await allow(legacy.count.scope, V2);
+    const copy = structuredClone(r.poll);
+    if (copy.poll.format !== "efs-poll/1" || copy.poll.count.kind !== "counter")
+      throw new Error("legacy ballot");
+    const dawn = copy.poll.choices[0];
+    const dusk = choices[1]?.target;
+    if (!dawn || !dusk) throw new Error("missing choice");
+    const pending = planVote(efs, { account: V2, poll: copy, choice: 0 });
+    dawn.label = "Wrong";
+    dawn.target = dusk;
+    copy.poll.question = "Later";
+    const result = await pending;
+    if (result.status !== "PLANNED") throw new Error(result.status);
+    expect(result.review.choice).toEqual({ index: 0, label: "Dawn", target: choices[0]?.target });
+    expect(result.review.question).toBe(legacy.question);
+    expect(result.plan.to).toBe(COUNTER);
+    expect(decodeFunctionData({ abi: gatedPollAbi, data: result.plan.data })).toMatchObject({
+      functionName: "vote",
+      args: [{ subject: keccak256(bytes) }, 0],
+    });
   });
 
   it("not let in: NOT_ELIGIBLE before anything is signed; the result says so for the voter", async () => {
@@ -588,19 +623,117 @@ describe("efs-poll/2: a poll deciding a setting opens, counts and votes as /1 do
     await allow(poll2.count.scope, A1);
     const day = { index: 0, label: "Name", value: { kind: "text", text: "day" } };
     const night = { index: 1, label: "Name", value: { kind: "text", text: "night" } };
+    const copy = structuredClone(p);
+    if (copy.poll.format !== "efs-poll/2" || !copy.poll.choices[0])
+      throw new Error(copy.poll.format);
+    const options = { tipCeiling: 0n };
+    const voting = planVote(efs, { account: A1, poll: copy, choice: 0 }, options);
+    copy.poll.choices[0].value = { kind: "text", text: "night" };
+    copy.poll.question = "Changed";
+    copy.gate.label = "CUSTOM";
+    copy.pollId = keccak256(toHex("different tally"));
+    options.tipCeiling = 1_000_000_000n;
+    const planned = await voting;
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    expect.soft(planned.review).toMatchObject({
+      question: poll2.question,
+      choice: day,
+      text: expect.stringContaining("day"),
+      pollId: p.pollId,
+      gate: { label: "TEST" },
+      fee: { maxPriorityFeePerGas: 0n },
+    });
+    expect
+      .soft(planned.plan)
+      .toMatchObject({ to: COUNTER, pollId: p.pollId, maxPriorityFeePerGas: 0n });
+    expect(decodeFunctionData({ abi: gatedPollAbi, data: planned.plan.data })).toMatchObject({
+      functionName: "vote",
+      args: [{ subject: p.subject, author: p.author, gate: getAddress(TEST_GATE) }, 0],
+    });
     const first = await vote(p, A1, 0);
     if (first.status !== "PLANNED" || first.sent.status !== "COMMITTED")
       throw new Error(first.status);
     expect(first.review.choice).toEqual(day);
     expect(first.review.text).toContain("day");
-    const change = await planVote(efs, { account: A1, poll: p, choice: 1 });
+    const changing = structuredClone(p);
+    if (changing.poll.format !== "efs-poll/2" || !changing.poll.choices[0])
+      throw new Error(changing.poll.format);
+    const next = planVote(efs, { account: A1, poll: changing, choice: 1 });
+    const undo = planRetract(efs, { account: A1, poll: changing });
+    changing.poll.choices[0].value = { kind: "text", text: "moved" };
+    const change = await next;
     if (change.status !== "PLANNED") throw new Error(change.status);
-    expect(change.review).toMatchObject({ choice: night, previous: day });
-    expect(change.review.text).toMatch(/day.*night/);
-    const back = await planRetract(efs, { account: A1, poll: p });
+    const v = changing.poll.choices[1]?.value;
+    if (v?.kind !== "text") throw new Error("missing text");
+    v.text = "late";
+    changing.gate.address = V2;
+    expect
+      .soft(change.review)
+      .toMatchObject({ choice: night, previous: day, gate: { address: TEST_GATE } });
+    expect.soft(change.review.text).toMatch(/day.*night/);
+    const back = await undo;
     if (back.status !== "PLANNED") throw new Error(back.status);
-    expect(back.review.previous).toEqual(day);
-    expect(back.review.text).toContain("day");
+    expect.soft(back.review.previous).toEqual(day);
+    expect.soft(back.review.text).toContain("day");
+  });
+
+  it("estimates the originally selected counter even if the form changes meanwhile", async () => {
+    const p = structuredClone(
+      await opened(
+        w4,
+        { ...poll2, effect: { ...poll2.effect, round: newPollRound() } },
+        "fixed-counter.json",
+      ),
+    );
+    await allow(poll2.count.scope, A1);
+    if (p.poll.count.kind !== "counter") throw new Error(p.poll.count.kind);
+    const voting = planVote(efs, { account: A1, poll: p, choice: 0 });
+    p.poll.count.counter = V3;
+    expect(await voting).toMatchObject({
+      status: "PLANNED",
+      plan: { to: COUNTER },
+      review: { counter: COUNTER },
+    });
+  });
+
+  it("refuses an already edited /2 ballot or tally id before planning a vote or retract", async () => {
+    const p = await opened(w4, poll2, "edited.json");
+    const edited = structuredClone(p);
+    if (edited.poll.format !== "efs-poll/2" || !edited.poll.choices[0])
+      throw new Error(edited.poll.format);
+    edited.poll.choices[0].value = { kind: "text", text: "forged" };
+    for (const changed of [
+      edited,
+      { ...p, file: { ...p.file, sha256: keccak256(toHex("different file")) } },
+      { ...p, pollId: keccak256(toHex("different tally")) },
+    ]) {
+      await expect(planVote(efs, { account: A1, poll: changed, choice: 0 })).rejects.toMatchObject({
+        code: "MISUSE",
+      });
+      await expect(planRetract(efs, { account: A1, poll: changed })).rejects.toMatchObject({
+        code: "MISUSE",
+      });
+    }
+  });
+
+  it("holds the fee policy from the start of a vote estimate", async () => {
+    const p = await opened(
+      w4,
+      { ...poll2, effect: { ...poll2.effect, round: newPollRound() } },
+      "fixed-fee.json",
+    );
+    await allow(poll2.count.scope, A1);
+    const client = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const chain = client.deployment.chain;
+    if (!chain) throw new Error("expected a chain profile");
+    const fixed = chain.fixedBaseFee !== undefined;
+    const pending = planVote(client, { account: A1, poll: p, choice: 0 });
+    if (fixed) delete chain.fixedBaseFee;
+    else chain.fixedBaseFee = 1n;
+    expect(await pending).toMatchObject({
+      status: "PLANNED",
+      review: { fee: { fixedFee: fixed } },
+    });
   });
 
   it("the readable fields changed under the old head (values swapped): INVALID, never a poll", async () => {

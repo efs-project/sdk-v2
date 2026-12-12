@@ -129,6 +129,31 @@ const hungUp = () => {
 };
 
 describe("sendPlainCall: the one send both biomapper calls share", () => {
+  it("sendVote keeps the reviewed destination, data and fees across wallet checks", async () => {
+    const { efs } = endpoint();
+    const w = wallet();
+    const plan = { ...votePlan };
+    const sending = sendVote(efs, w, plan);
+    plan.to = VOTER;
+    plan.data = "0x";
+    plan.gas = 1n;
+    plan.maxFeePerGas = 2n;
+    plan.maxPriorityFeePerGas = 1n;
+    expect(await sending).toMatchObject({ status: "COMMITTED" });
+    expect(w.sent).toMatchObject([
+      [
+        {
+          from: VOTER,
+          to: TO,
+          data: "0xabcdef01",
+          gas: "0xd200",
+          maxFeePerGas: "0xb2d05e00",
+          maxPriorityFeePerGas: "0x3b9aca00",
+        },
+      ],
+    ]);
+  });
+
   it("COMMITTED: the receipt's block and gas, the hash lowercased; the wallet asked for exactly the plan's call", async () => {
     const { efs, reads } = endpoint([MINED]);
     const w = wallet();

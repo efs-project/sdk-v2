@@ -25,6 +25,7 @@ import {
   resolveRevision,
 } from "../../files/bytes.js";
 import type { PollSelection } from "../../tags/decided.js";
+import { deepFreeze } from "./chains.js";
 import { type CountChain, type CountReader, countChainOf, countSide } from "./count.js";
 import { checkDecision } from "./decision-check.js";
 import { type GateLabel, readLabel } from "./label.js";
@@ -366,16 +367,18 @@ async function openFor(
   return {
     kind,
     status: "PRESENT",
-    poll: {
+    // The SDK's parsed ballot is evidence, not a form. In particular a /1 subject
+    // hashes the original file, whose JSON spelling cannot be reconstructed.
+    poll: Object.freeze({
       file,
-      poll,
+      poll: deepFreeze(poll),
       author,
       subject: parsed.subject,
       pollId,
-      gate: { ...seen.gate, ...label },
-      ...(seen.counter ? { counter: seen.counter } : {}),
-      countChain: countChainOf(poll.count.chainId),
-    },
+      gate: Object.freeze({ ...seen.gate, ...label }),
+      ...(seen.counter ? { counter: Object.freeze({ ...seen.counter }) } : {}),
+      countChain: Object.freeze(countChainOf(poll.count.chainId)),
+    }),
     basis,
     ...(countBasis ? { countBasis } : {}),
     evidence,
