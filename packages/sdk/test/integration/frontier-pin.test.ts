@@ -11,7 +11,9 @@
 //   (e) planPublication's basis block is the guard's own entry, in the batch it vouches for (nonceOf, executionSet,
 //       acceptanceProfileOf): a balancer whose batch backend does not hold the basis is refused, never signed from;
 //   (f) the estimate gate: a backend whose head (read in the estimate's own batch) is behind the plan passes the
-//       estimate, which is not used: nothing is sent. The same save through an honest endpoint is sent.
+//       estimate, which is not used: nothing is sent. The same save through an honest endpoint is sent;
+//   (g) a try the guard discarded (and sent again) never marks the read's calls as failed (openObject's FILE fallback);
+//   (h) nor counts in its `requests`, nor does the head read that decided the wait.
 // The node's answers are rewritten at the transport, as the other paging tests do. Accounts 930 and 931 of anvil's
 // public development mnemonic (used by no other test file); every name is run-unique.
 import { readFileSync } from "node:fs";
@@ -25,7 +27,7 @@ import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
 import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { EveryoneCursor } from "../../src/files/everyone.ts";
-import type { FolderRef } from "../../src/files/folders.ts";
+import { type FolderRef, openObject } from "../../src/files/folders.ts";
 import { readText } from "../../src/files/read.ts";
 import { ledgerAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
@@ -35,7 +37,10 @@ import { topicTypesOf } from "../../src/tags/topics.ts";
 import { rewrittenReplies } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as { ledger: Address };
+const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
+  ledger: Address;
+  seed: { files: { name: string; subjectId: RecordId }[] };
+};
 const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
 const MNEMONIC = "test test test test test test test test test test test junk";
 const accounts = [930, 931].map((i) => mnemonicToAccount(MNEMONIC, { addressIndex: i }));
@@ -180,6 +185,80 @@ describe("(e) planPublication: the basis block rides in the batch it vouches for
   });
 });
 
+describe("(e) planPublication signs only from a basis block that agrees with itself", () => {
+  it("the guard's block carries another timestamp than the basis read: refused, never signed", async () => {
+    const account = accounts[1] as (typeof accounts)[number];
+    const w = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account },
+      journal: memoryJournal(),
+    });
+    const t = await planTag(efs, w, {
+      topic: [`${RUN}-ts`],
+      targets: [{ kind: "address", address: `0x${"d8".repeat(20)}` as Address }],
+    });
+    if (t.status !== "PLANNED") throw new Error(t.status);
+    const input = { ...(t.parts[0] as (typeof t.parts)[number]), account: account.address };
+    const nonceOf = toFunctionSelector("nonceOf(bytes32)");
+    // The batch that carries nonceOf: its guard names the basis block (hash and number) with a timestamp 60 s earlier
+    // (behind, so the clock-skew bound does not catch it: only the comparison with the basis's own timestamp does).
+    const skewed: FetchLike = async (url, init) => {
+      const body = JSON.parse(init.body ?? "null");
+      const res = await fetch(url, init as RequestInit);
+      if (!Array.isArray(body)) return res as never;
+      const reqs = body as Req[];
+      if (
+        !reqs.some(
+          (r) =>
+            r.method === "eth_call" &&
+            String((r.params[0] as { data?: string }).data).startsWith(nonceOf),
+        )
+      )
+        return res as never;
+      const json = (await res.json()) as { id: number; result?: { timestamp?: string } }[];
+      for (const o of json)
+        if (reqs.find((x) => x.id === o.id)?.method === "eth_getBlockByHash" && o.result?.timestamp)
+          o.result = {
+            ...o.result,
+            timestamp: `0x${(BigInt(o.result.timestamp) - 60n).toString(16)}`,
+          };
+      return new Response(JSON.stringify(json), { status: 200 }) as never;
+    };
+    const client = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: skewed });
+    const r = await planPublication(client, input);
+    const text = JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? `${v}` : v));
+    expect(r.status, text).toBe("UNKNOWN");
+    expect((r as { reason?: { detail?: string } }).reason?.detail, text).toMatch(/timestamp/);
+    // the same plan through an honest endpoint is PLANNED
+    expect((await planPublication(efs, input)).status).toBe("PLANNED");
+  });
+});
+
+describe("(i) a pin at a block off the canonical chain (Geth answers eth_getBlockByHash for a side-chain block)", () => {
+  it("the pin's calls ask requireCanonical: a side-chain pin is refused, never VERIFIED from side-chain state", async () => {
+    const at: unknown[] = [];
+    // Geth: eth_getBlockByHash answers a side-chain block as any other (so the guard passes); a call at that hash
+    // with requireCanonical is refused, one without it is answered from the side chain's state (here, the node's).
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: rewrittenReplies((method, params) => {
+        if (!["eth_call", "eth_getStorageAt", "eth_getCode"].includes(method)) return undefined;
+        const b = params[params.length - 1] as { blockHash?: string; requireCanonical?: boolean };
+        if (typeof b !== "object" || !b?.blockHash) return undefined;
+        at.push(b);
+        return b.requireCanonical
+          ? { error: { code: -32000, message: `hash ${b.blockHash} is not currently canonical` } }
+          : undefined;
+      }),
+    });
+    const pin = await client.pin();
+    const text = JSON.stringify(pin, (_k, v) => (typeof v === "bigint" ? `${v}` : v));
+    expect(at.length, text).toBeGreaterThan(0);
+    expect(pin.status, text).toBe("UNKNOWN");
+    for (const b of at) expect(b).toMatchObject({ requireCanonical: true });
+  });
+});
+
 describe("(f) the estimate gate: a backend behind the plan is never estimated from", () => {
   it("the estimate's batch sees a head below the plan's basis: no estimate, nothing sent; honest, it is sent", async () => {
     const account = accounts[1] as (typeof accounts)[number];
@@ -227,6 +306,114 @@ describe("(f) the estimate gate: a backend behind the plan is never estimated fr
     });
     if (again.status !== "PLANNED") throw new Error(again.status);
     expect((await honest.runSequence(again.parts as never)).state).toBe("COMPLETE");
+  });
+});
+
+type Req = { id: number; method: string; params: unknown[] };
+/**
+ * A node a moment behind its own mapping, once: the first guarded batch of calls after the pin (the n-th guarded call
+ * batch without the pin's eth_getStorageAt, n = `at`) is answered with the guard null and every call failing; the
+ * next lone eth_getBlockByNumber("latest") names that pin (it is the node's newest head), so the guard waits and sends
+ * the batch again. `resend` may rewrite the calls of that next try. `log` gets every request's methods, in order.
+ */
+function discardingOnce(
+  at: number,
+  resend: (result: unknown) => unknown = (r) => r,
+  log: string[][] = [],
+): FetchLike {
+  let n = 0;
+  let pinBlock: unknown;
+  let state: "before" | "discarded" | "head" | "done" = "before";
+  return async (url, init) => {
+    const body = JSON.parse(init.body ?? "null");
+    const reqs = (Array.isArray(body) ? body : [body]) as Req[];
+    log.push(reqs.map((r) => r.method));
+    const res = await fetch(url, init as RequestInit);
+    const json = (await res.json()) as { id: number; result?: unknown; error?: unknown }[] | object;
+    const outs = (Array.isArray(json) ? json : [json]) as {
+      id: number;
+      result?: unknown;
+      error?: unknown;
+    }[];
+    const of = (o: { id: number }) => reqs.find((r) => r.id === o.id);
+    const guardedCalls =
+      reqs[0]?.method === "eth_getBlockByHash" &&
+      reqs.some((r) => r.method === "eth_call") &&
+      !reqs.some((r) => r.method === "eth_getStorageAt");
+    if (guardedCalls) n++;
+    if (guardedCalls && state === "before" && n === at) {
+      state = "discarded";
+      for (const o of outs) {
+        if (of(o)?.method === "eth_getBlockByHash") {
+          pinBlock = o.result;
+          o.result = null;
+        } else {
+          delete o.result;
+          o.error = { code: -32000, message: "unavailable" };
+        }
+      }
+    } else if (
+      state === "discarded" &&
+      reqs.length === 1 &&
+      reqs[0]?.method === "eth_getBlockByNumber" &&
+      reqs[0]?.params[0] === "latest"
+    ) {
+      state = "head";
+      for (const o of outs) o.result = pinBlock;
+    } else if (state === "head" && guardedCalls) {
+      state = "done";
+      for (const o of outs) if (of(o)?.method === "eth_call") o.result = resend(o.result);
+    }
+    return new Response(JSON.stringify(Array.isArray(json) ? outs : outs[0]), {
+      status: 200,
+    }) as never;
+  };
+}
+
+describe("(g) a try the guard discarded never marks the read's calls as failed", () => {
+  it("openObject: calls that failed in a discarded try, then a reply that fails validation: the FILE kind is dropped", async () => {
+    const readme = deployment.seed.files.find((f) => f.name === "readme.txt") as {
+      subjectId: RecordId;
+    };
+    const log: string[][] = [];
+    // The kind batch (record, subject, HEAD) answers; openSelected's first batch is discarded once, then answers with
+    // replies that do not decode (an endpoint that fails validation here is not consistent: its kind is not kept).
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: discardingOnce(2, () => "0x1234", log),
+    });
+    const r = await openObject(client, readme.subjectId);
+    const text = JSON.stringify(r, (_k, v) => (typeof v === "bigint" ? `${v}` : v));
+    // the double did its part: a discarded try, the head read naming the pin, the resend
+    expect(
+      log.filter((m) => m[0] === "eth_getBlockByHash" && !m.includes("eth_getStorageAt")).length,
+      text,
+    ).toBeGreaterThanOrEqual(3);
+    expect(r.status, text).toBe("UNKNOWN");
+  });
+});
+
+describe("(h) a read's requests count what the read used: no discarded try, no wait's head read", () => {
+  it("recordsOfType, its first batch discarded once: requests as on the normal path", async () => {
+    const log: string[][] = [];
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: discardingOnce(1, undefined, log),
+    });
+    const page = await recordsOfType(client, topicTypesOf(client.deployment).path, { limit: 3 });
+    expect(["PRESENT", "ABSENT_PROVEN"]).toContain(page.status);
+    const guarded = log.filter((b) => b[0] === "eth_getBlockByHash" && b.includes("eth_call"));
+    const fresh = guarded.some((b) => b.includes("eth_getStorageAt"));
+    const calls = guarded.filter((b) => !b.includes("eth_getStorageAt"));
+    expect(calls.length).toBeGreaterThanOrEqual(2); // the discarded try and its resend, at least
+    // every call batch but the discarded first try (the same calls as its resend), each call one request
+    const used = calls
+      .slice(1)
+      .flat()
+      .filter((m) => m === "eth_call").length;
+    expect(page.evidence.requests).toBe((fresh ? 2 : 1) + used);
   });
 });
 

@@ -227,7 +227,9 @@ export type ReasonCode =
   | "NOT_YET_DECIDABLE"
   /**
    * Every endpoint offered a block older than one this client has already read (or than the read's `atLeast`), and
-   * none caught up within the short wait: UNKNOWN rather than an older read. Retry; see `floor` and `served`.
+   * none caught up within the short wait: UNKNOWN rather than an older read. Retry; see `floor` and `served`. Also a
+   * gas estimate refused by the estimate gate: the endpoint's head, read in the estimate's own batch, was below the
+   * plan's basis or the read floor (`floor`: the block it needed; `served`: the head it had).
    */
   | "BEHIND"
   /**

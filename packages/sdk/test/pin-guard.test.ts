@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CallRequest,
   callsAt,
+  observed,
   PIN_WAITS_MS,
   type PinRef,
   readsIn,
@@ -368,6 +369,40 @@ describe("the pin step: a node a moment behind its own mapping (the pin is its n
     const r = await onEndpoint(poolOf(node.fetch, honest().fetch), read(HEAD.hash));
     expect(r.ok && r.endpoint).toBe("node1");
     expect(node.reads()).toHaveLength(PIN_WAITS_MS.length + 1);
+  });
+
+  it("an observer (observed) is told what sendAt returned, once: never the discarded try, its resend's twin, or the head read", async () => {
+    const node = lagging(1);
+    const told: { methods: string[]; ok: boolean[] }[] = [];
+    let calls = 0;
+    const r = await onEndpoint(poolOf(node.fetch), (s) =>
+      read(HEAD.hash, [CALL, CALL])(
+        observed(
+          observed(s, (rq) => {
+            calls += readsIn(rq);
+          }),
+          (rq, outs) => told.push({ methods: rq.map((x) => x.method), ok: outs.map((o) => o.ok) }),
+        ),
+      ),
+    );
+    expect(r.ok).toBe(true);
+    expect(node.reads()).toHaveLength(2); // the discarded try and its resend were both sent
+    expect(told).toEqual([{ methods: ["eth_call", "eth_call"], ok: [true, true] }]);
+    expect(calls).toBe(2); // both observers, nested: the two calls the read used
+  });
+
+  it("…and a refused batch is told once, as the refusal sendAt returned", async () => {
+    const node = lagging(Number.POSITIVE_INFINITY);
+    const told: string[][] = [];
+    await onEndpoint(poolOf(node.fetch), (s) =>
+      read(HEAD.hash)(
+        observed(s, (_rq, outs) =>
+          told.push(outs.map((o) => (o.ok ? "ok" : `${o.kind}:${o.reason.code}`))),
+        ),
+      ),
+    );
+    expect(node.reads()).toHaveLength(PIN_WAITS_MS.length + 1);
+    expect(told).toEqual([["transport:PIN_NOT_HELD"]]);
   });
 
   it("the caller's abort ends a wait at once", async () => {

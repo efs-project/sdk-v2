@@ -7,13 +7,24 @@
 // sent (the send path's integration test, test/integration/frontier-pin.test.ts (f)).
 import { describe, expect, it } from "vitest";
 import { ESTIMATE_TIMEOUT_MS, estimate } from "../src/actions/send.ts";
+import { PIN_WAITS_MS } from "../src/chain/basis.ts";
 import { createPool } from "../src/chain/pool.ts";
 import { type FetchLike, httpPort } from "../src/chain/rpc.ts";
 import { BASIS, HEAD, HEAD_HASH, methodsOf, replies } from "./estimate-head.ts";
 
 type Sent = { methods: string[]; params: unknown[][] };
-/** An endpoint whose estimate batch sees `head` (and whose lone eth_getBlockByNumber, if any, sees `lone`). */
-function endpoint(url: string, head: object | null, sent: Sent[] = [], lone: object = HEAD) {
+/**
+ * An endpoint whose estimate batch sees `head` (a function: the head for the n-th estimate batch, from 1), whose lone
+ * eth_getBlockByNumber, if any, sees `lone`, and whose eth_estimateGas answers `est` (default 21000).
+ */
+function endpoint(
+  url: string,
+  head: object | null | ((n: number) => object | null),
+  sent: Sent[] = [],
+  lone: object = HEAD,
+  est: object = { result: "0x5208" },
+) {
+  let batches = 0;
   const fetch: FetchLike = async (_url, init) => {
     const body = init.body as string;
     const parsed = JSON.parse(body);
@@ -24,10 +35,16 @@ function endpoint(url: string, head: object | null, sent: Sent[] = [], lone: obj
       ),
     });
     const batch = Array.isArray(parsed);
+    if (batch) batches++;
     const text = replies(
       body,
-      (req) => ({ result: req.method === "eth_chainId" ? "0x1" : "0x5208" }),
-      batch ? head : lone,
+      (req) =>
+        req.method === "eth_chainId"
+          ? { result: "0x1" }
+          : req.method === "eth_estimateGas"
+            ? est
+            : { result: "0x5208" },
+      batch ? (typeof head === "function" ? head(batches) : head) : lone,
     );
     return {
       ok: true,
@@ -47,7 +64,13 @@ const plan = {
 } as unknown as Parameters<typeof estimate>[1];
 const efsOf = (...ports: ReturnType<typeof endpoint>[]) => {
   const pool = createPool(1, ports, 200);
-  return { pool, efs: { _internal: { pool } } as unknown as Parameters<typeof estimate>[0] };
+  return {
+    pool,
+    efs: {
+      _internal: { pool },
+      deployment: { chain: { txGasCap: 16_777_216n, blockGasLimit: 60_000_000n } },
+    } as unknown as Parameters<typeof estimate>[0],
+  };
 };
 const block = (n: bigint, hash = `0x${n.toString(16).padStart(64, "c")}`) => ({
   number: `0x${n.toString(16)}`,
@@ -73,8 +96,9 @@ describe("the estimate gate", () => {
     }
   });
 
-  it("a lagging backend (estimate succeeds, head below the basis): refused, no estimate", async () => {
-    const { efs } = efsOf(endpoint("https://behind.test", block(15n)));
+  it("a lagging backend (estimate succeeds, head below the basis): BEHIND after the waits, no estimate", async () => {
+    const sent: Sent[] = [];
+    const { efs } = efsOf(endpoint("https://behind.test", block(15n), sent));
     const r = await estimate(efs, plan);
     expect(r).not.toHaveProperty("gas");
     expect("unknown" in r && r.unknown).toMatch(
@@ -84,9 +108,43 @@ describe("the estimate gate", () => {
       {
         endpoint: "https://behind.test",
         outcome: "FAILED",
-        reason: { code: "RPC_ERROR", retry: "transient" },
+        reason: {
+          code: "BEHIND",
+          retry: "transient",
+          floor: { blockNumber: 16n },
+          served: [{ endpoint: "https://behind.test", blockNumber: 15n }],
+        },
       },
     ]);
+    // the first batch and one more per PIN_WAITS_MS wait, then refused
+    expect(sent.filter((x) => x.methods.includes("eth_estimateGas"))).toHaveLength(
+      1 + PIN_WAITS_MS.length,
+    );
+  });
+
+  it("one endpoint behind once, then current (one balancer, two backends): waits, then that estimate", async () => {
+    const sent: Sent[] = [];
+    const { efs } = efsOf(endpoint("https://lb.test", (n) => (n === 1 ? block(15n) : HEAD), sent));
+    const r = await estimate(efs, plan);
+    expect(r).toMatchObject({ gas: 21_000n });
+    expect(r.attempts.map((a) => [a.endpoint, a.outcome])).toEqual([["https://lb.test", "OK"]]);
+    expect(sent.filter((x) => x.methods.includes("eth_estimateGas"))).toHaveLength(2);
+  });
+
+  it("gated on one endpoint, capped on the other: the cap is kept (BEHIND never counts as an answer)", async () => {
+    for (const lagging of [block(15n), block(16n, `0x${"f0".repeat(32)}`)]) {
+      const r = await estimate(
+        efsOf(
+          endpoint("https://behind.test", lagging),
+          endpoint("https://capped.test", HEAD, [], HEAD, {
+            error: { code: -32003, message: "out of gas: gas required exceeds: 50000000" },
+          }),
+        ).efs,
+        plan,
+      );
+      expect(r, JSON.stringify(lagging)).toMatchObject({ rpcGasCap: 50_000_000n });
+      expect("unknown" in r && r.unknown).toMatch(/capped\.test caps eth_estimateGas at 50000000/);
+    }
   });
 
   it("a balancer (a lone head read sees a high head; the estimate's batch is behind): refused", async () => {
@@ -117,12 +175,15 @@ describe("the estimate gate", () => {
     expect("unknown" in r && r.unknown).toMatch(/below the read floor 30/);
   });
 
-  it("another block at the basis height (a fork): refused", async () => {
-    const { efs } = efsOf(endpoint("https://fork.test", block(16n, `0x${"f0".repeat(32)}`)));
+  it("another block at the basis height (a fork): BASIS_STALE, refused at once (no wait)", async () => {
+    const sent: Sent[] = [];
+    const { efs } = efsOf(endpoint("https://fork.test", block(16n, `0x${"f0".repeat(32)}`), sent));
     const r = await estimate(efs, plan);
     expect("unknown" in r && r.unknown).toMatch(
       /at the plan's basis height 16 .* not the basis .*another fork/,
     );
+    expect(r.attempts).toMatchObject([{ reason: { code: "BASIS_STALE", retry: "transient" } }]);
+    expect(sent.filter((x) => x.methods.includes("eth_estimateGas"))).toHaveLength(1);
     expect(HEAD_HASH).not.toBe(`0x${"f0".repeat(32)}`);
   });
 

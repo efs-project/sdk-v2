@@ -237,7 +237,10 @@ export async function pinDeployment(
       `efs-pin/1:${d.chainId}:${d.ledger}:${d.realmId}:${s.port.label}:${b.hash}`.toLowerCase();
     const seen = memory?.get(key);
     if (seen) return { ok: true, value: { ...seen, basis: withReorg(seen.basis), mismatches: [] } };
-    const at = { blockHash: block.value.hash };
+    // requireCanonical (EIP-1898): Geth answers eth_getBlockByHash for a side-chain block too, so the guard alone
+    // passes a pin that was reorged out; asked canonical, Geth refuses the calls (PM review of #63, C7). Frontier
+    // ignores the flag; there the guard's null is what refuses an unmapped or off-chain hash.
+    const at = { blockHash: block.value.hash, requireCanonical: true };
     const describeCall = encodeFunctionData({
       abi: ledgerReadsAbi,
       functionName: "describe",

@@ -14,9 +14,8 @@
 // every author in the Lens with an entry at that name (in Lens order, each with when it was first placed), so an app
 // can show them as a list instead and order them as it likes.
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
-import { type CallRequest, callsAt } from "../chain/basis.js";
+import { type CallRequest, callsAt, observed } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
-import type { RpcOutcome } from "../chain/rpc.js";
 import {
   checkLensSize,
   checkViewLensAt,
@@ -2451,21 +2450,17 @@ export type ObjectOpen =
       evidence: Evidence;
     };
 
-/** A session that notes whether any call it carried failed at the transport (unreachable or a JSON-RPC error). */
+/**
+ * A session that notes whether any call it carried failed at the transport (unreachable or a JSON-RPC error): only
+ * outcomes a read was given (chain/basis.ts observed), never those of a try the pin guard discarded and sent again
+ * (PM review of #63, C4: that try's failures would make a later validation failure look like a transport one).
+ */
 function watchCalls(s: Session): { session: Session; callFailed: () => boolean } {
   let failedCall = false;
-  const note = (o: RpcOutcome) => {
-    if (!o.ok) failedCall = true;
-    return o;
-  };
   return {
-    session: {
-      port: s.port,
-      chainId: s.chainId,
-      ...(s.signal ? { signal: s.signal } : {}),
-      send: async (requests) => (await s.send(requests)).map(note),
-      request: async (method, params) => note(await s.request(method, params)),
-    },
+    session: observed(s, (_rq, outs) => {
+      if (outs.some((o) => !o.ok)) failedCall = true;
+    }),
     callFailed: () => failedCall,
   };
 }

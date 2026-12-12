@@ -276,6 +276,20 @@ export async function planPublication(
           retryElsewhere: true,
           reason: reason("RPC_ERROR", "transient", "the basis block carries no timestamp"),
         };
+      // One block hash has one timestamp. The basis carries the one its own read saw (the pin step, perhaps another
+      // request and another backend): a guard entry that names the same block with another is no answer about this
+      // block, so nothing in its batch is signed from (PM review of #63, C5). A basis recorded before 0.1 carried a
+      // timestamp has none to compare; the clock-skew bound below still limits how far ahead it can sign.
+      if (basis.timestamp !== undefined && timestamp !== basis.timestamp)
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason(
+            "RPC_ERROR",
+            "transient",
+            `this endpoint's eth_getBlockByHash gives the basis block timestamp ${timestamp}, not ${basis.timestamp} as the basis read it`,
+          ),
+        };
       let nonce: bigint;
       let profile: Hex;
       let live: Hex;

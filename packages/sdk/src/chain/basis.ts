@@ -152,31 +152,183 @@ async function guarded(
   pin: { blockHash: Hex; blockNumber?: bigint },
   piece: readonly RpcRequest[],
 ): Promise<{ outs: RpcOutcome[]; block: unknown } | { refused: RpcOutcome }> {
+  // Sent under every observer (observed, below): each is told what this returns, once, never a discarded try's answers
+  // or the wait's head read.
+  const { raw, tell } = unobserved(s);
   const entry: Guarded = {
     method: "eth_getBlockByHash",
     params: [pin.blockHash, false],
     [GUARD]: true,
   };
+  const refuse = (r: Reason) => {
+    const refused = refusal(r);
+    tell(
+      piece,
+      piece.map(() => refused),
+    );
+    return { refused };
+  };
   for (let sent = 0; ; sent++) {
-    const [g, ...outs] = await s.send([entry, ...piece]);
+    const [g, ...outs] = await raw.send([entry, ...piece]);
     const v = verdict(g, pin);
-    if (v === null) return { outs, block: g?.ok ? g.result : undefined };
+    if (v === null) {
+      tell(piece, outs);
+      return { outs, block: g?.ok ? g.result : undefined };
+    }
     const wait = PIN_WAITS_MS[sent];
     if (!v.absent || wait === undefined)
-      return {
-        refused: refusal(
-          v.absent && sent > 0
-            ? notHeld(
-                pin.blockHash,
-                `it is this endpoint's newest head, still not held after ${sent + 1} tries`,
-              )
-            : v.reason,
-        ),
-      };
+      return refuse(
+        v.absent && sent > 0
+          ? notHeld(
+              pin.blockHash,
+              `it is this endpoint's newest head, still not held after ${sent + 1} tries`,
+            )
+          : v.reason,
+      );
     // Absent. Wait only when the pin is this endpoint's own newest head (a node a moment behind its own mapping, which
     // eth_getBlockByNumber reads past); any other absent pin is not this endpoint's, and the next endpoint is asked.
-    const head = await getBlock(s, "latest");
-    if (!head.ok || head.value.hash !== pin.blockHash) return { refused: refusal(v.reason) };
+    const head = await getBlock(raw, "latest");
+    if (!head.ok || head.value.hash !== pin.blockHash) return refuse(v.reason);
+    await pause(wait, s.signal);
+  }
+}
+
+/** What an observer is told: the requests a read sent and the outcomes it was given for them. */
+export type Seen = (requests: readonly RpcRequest[], outs: readonly RpcOutcome[]) => void;
+const OBSERVED: unique symbol = Symbol("efs.observed");
+type Link = { inner: Session; seen: Seen };
+
+/**
+ * @internal A session that tells `seen` what each read on it sent and was answered: a plain send or request as it
+ * returns, and a guarded batch (sendAt) only as sendAt returns it, once. A try the guard discarded, its resends and
+ * the head it read to decide a wait are never told, so a count of reads or a "did a call fail" flag is about the
+ * answers the read used (PM review of #63, C4 and C6). Observers nest; a copy of the session made by spreading it is
+ * a plain session again (the link is not enumerable), whose sends each observer sees as they are made.
+ */
+export function observed(s: Session, seen: Seen): Session {
+  const o: Session = {
+    port: s.port,
+    chainId: s.chainId,
+    ...(s.signal ? { signal: s.signal } : {}),
+    send: async (requests, t) => {
+      const outs = await s.send(requests, t);
+      seen(requests, outs);
+      return outs;
+    },
+    request: async (method, params, t) => {
+      const out = await s.request(method, params, t);
+      seen([{ method, params }], [out]);
+      return out;
+    },
+  };
+  Object.defineProperty(o, OBSERVED, { value: { inner: s, seen } satisfies Link });
+  return o;
+}
+
+/** The session under every observer of `s`, and a call that tells each of them (innermost first). */
+function unobserved(s: Session): { raw: Session; tell: Seen } {
+  const seen: Seen[] = [];
+  let raw = s;
+  for (
+    let l = (raw as { [OBSERVED]?: Link })[OBSERVED];
+    l;
+    l = (raw as { [OBSERVED]?: Link })[OBSERVED]
+  ) {
+    seen.unshift(l.seen);
+    raw = l.inner;
+  }
+  return {
+    raw,
+    tell: (requests, outs) => {
+      for (const f of seen) f(requests, outs);
+    },
+  };
+}
+
+/**
+ * The estimate gate (PM 2026-12-11, and the review of #63): why the answers in a batch sent with the endpoint's head
+ * FIRST (eth_getBlockByNumber("latest"), the head eth_estimateGas judges at) must not be used for a plan at `basis`.
+ * A backend behind the plan simulates it on older state and can pass a plan the chain's head refuses; the send then
+ * burns gas (an early revert, up to about 250 eHMND on Humanode). `floor` is the read floor of the pool the plan was
+ * read through (for a vote, the count chain's pool). Null when the head is at or above the basis and the floor and,
+ * at the basis height, is the basis itself. Else, with `behind` when waiting may help:
+ *   BEHIND (behind: true): a head below the basis or the floor, with the floor and the head served (as a read's BEHIND);
+ *   BASIS_STALE: another block at the basis height (another fork); waiting is no help, the next endpoint may be;
+ *   the head read's own failure, or RPC_ERROR for an answer that is no block.
+ * BEHIND and BASIS_STALE are in NOT_REACHED (chain/pool.ts): a gated endpoint never counts as one that answered, so
+ * it hides no other endpoint's gas cap (send.ts estimate's roll-up).
+ */
+export function headRefusal(
+  head: RpcOutcome | undefined,
+  basis: { blockNumber: bigint; blockHash: Hex },
+  floor: { blockNumber: bigint } | undefined,
+  endpoint: string,
+): { reason: Reason; behind: boolean } | null {
+  if (!head?.ok)
+    return {
+      reason:
+        head?.reason ?? reason("RPC_UNAVAILABLE", "transient", "no head read with the estimate"),
+      behind: false,
+    };
+  const h = blockId(head.result);
+  if (!h)
+    return {
+      reason: reason("RPC_ERROR", "transient", "the head read with the estimate is no block"),
+      behind: false,
+    };
+  const need =
+    floor && floor.blockNumber > basis.blockNumber ? floor.blockNumber : basis.blockNumber;
+  if (h.number < need)
+    return {
+      reason: {
+        ...reason(
+          "BEHIND",
+          "transient",
+          `this endpoint's head is behind the plan: block ${h.number}, below ${need === basis.blockNumber ? "the plan's basis" : "the read floor"} ${need}; its estimate would judge older state`,
+        ),
+        floor: { blockNumber: need },
+        served: [{ endpoint, blockNumber: h.number }],
+      },
+      behind: true,
+    };
+  if (h.number === basis.blockNumber && h.hash !== lower(basis.blockHash))
+    return {
+      reason: reason(
+        "BASIS_STALE",
+        "transient",
+        `this endpoint's head at the plan's basis height ${h.number} is ${h.hash}, not the basis ${lower(basis.blockHash)}: another fork`,
+      ),
+      behind: false,
+    };
+  return null;
+}
+
+/**
+ * Send `requests` (an estimate and what prices it) with the endpoint's head first, in ONE batch, and judge that head
+ * (headRefusal). A head behind is sent again after each PIN_WAITS_MS wait, the pin step's bound and for its reason:
+ * one endpoint that balances over backends (Testnet 5's shape) can serve the basis from one and the estimate from
+ * another a block behind, which is current a moment later; a valid save then ends sent, not NOT_SENT. Never unbounded.
+ * Returns the head's block and the answers to `requests`, or the refusal (the read moves to the next endpoint).
+ */
+export async function sendAtHead(
+  s: Session,
+  basis: { blockNumber: bigint; blockHash: Hex },
+  floor: () => { blockNumber: bigint } | undefined,
+  requests: readonly RpcRequest[],
+  o?: { timeoutMs: number },
+): Promise<{ head: unknown; outs: RpcOutcome[] } | { refused: Reason }> {
+  const { raw, tell } = unobserved(s);
+  const all = [{ method: "eth_getBlockByNumber", params: ["latest", false] }, ...requests];
+  for (let sent = 0; ; sent++) {
+    const answers = await raw.send(all, o);
+    const no = headRefusal(answers[0], basis, floor(), s.port.label);
+    const wait = PIN_WAITS_MS[sent];
+    if (no === null || !no.behind || wait === undefined) {
+      tell(all, answers);
+      if (no) return { refused: no.reason };
+      const [head, ...outs] = answers;
+      return { head: head?.ok ? head.result : undefined, outs };
+    }
     await pause(wait, s.signal);
   }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The estimate gate's head in unit doubles: estimate() sends eth_getBlockByNumber("latest") and eth_estimateGas in one
 // batch, and uses the estimate only when that head is at or above the plan's basis (actions/send.ts
-// estimateHeadRefusal). A double answers the head as `HEAD`, the block a plan built with `BASIS` was planned at.
+// estimate, and chain/basis.ts headRefusal). A double answers the head as `HEAD`, the block a plan built with `BASIS` was planned at.
 import type { Hex } from "../src/core/hex.ts";
 
 export const HEAD_HASH = `0x${"4e".repeat(32)}` as Hex;

@@ -691,15 +691,20 @@ export type ReasonCode =
 **The pin guard.** Every batch of calls at a block hash carries one more entry, an eth_getBlockByHash of the pin,
 first, in the same HTTP batch; unless it names the pin, nothing in the batch is used and the read moves to the next
 endpoint (`PIN_NOT_HELD` when none holds it; a node whose newest head is the pin is asked again at the same pin first,
-3 sends over 1.5 s). It is not a read of EFS: it never counts against a read's `budget` or its evidence's `requests`.
-Recorded RPC transcripts carry it. See LIMITATIONS.md, "The pin guard".
+3 sends over 1.5 s). It is not a read of EFS: it never counts against a read's `budget` or its evidence's `requests`,
+and neither does a try it discarded and sent again, nor the head read that decided that wait. An endpoint that refuses
+eth_getBlockByHash (a method allowlist) fails every pinned read, by design. The deployment pin's own calls also ask
+`requireCanonical`. Recorded RPC transcripts carry it. See LIMITATIONS.md, "The pin guard".
 
-**The estimate gate.** A send's gas estimate is one batch: eth_getBlockByNumber("latest") first, then eth_estimateGas
-(no block tag: it judges at that endpoint's head). The estimate is used only when that head is at or above the plan's
-basis and the read floor, and is the basis itself at the basis height; else the endpoint is passed over (RPC_ERROR,
-transient, "this endpoint's head is behind the plan"), and with none left there is no estimate and nothing is sent.
-The head read is not counted anywhere and is in every send's recorded transcript. See LIMITATIONS.md, "The estimate
-gate".
+**The estimate gate.** Every gas estimate the SDK takes (a save's send, `planVote` / `planRetract`, `planTestAllow`)
+is one batch: eth_getBlockByNumber("latest") first, then eth_estimateGas (no block tag: it judges at that endpoint's
+head). The estimate is used only when that head is at or above the plan's basis and the read floor of the pool the plan
+was read through (for a vote, the count chain's), and is the basis itself at the basis height. A head behind is sent
+again after the pin step's waits (3 sends over 1.5 s), then passed over (`BEHIND`, transient, "this endpoint's head is
+behind the plan"); another block at the basis height is passed over at once (`BASIS_STALE`). Neither counts as an
+endpoint that answered, so neither hides another endpoint's gas cap (`rpcGasCap`). With none left there is no
+estimate and nothing is sent. The head read is not counted anywhere and is in every send's recorded transcript. See
+LIMITATIONS.md, "The estimate gate".
 
 `retry` says what can move a stopped operation forward. **transient:** try the same thing again (for a save,
 Continue). **after-reconcile:** settle from the ledger first, then try again. **after-replan:** this plan cannot go

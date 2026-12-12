@@ -126,8 +126,10 @@ depend on anything in this repository yet.
 - **A fixed-fee notice can be lost.** FIXED_FEE_CHANGED (the chain's base fee is not the document's) rides on a send's
   progress; when the wallet then rejects the request, the result carries the rejection and the notice is dropped. A
   follow-up (PM ruling, 2026-12-04).
-- **A "fixed" base fee is never a constant.** Humanode's fixed base fee is a runtime parameter, and it has moved: a
-  Testnet 5 transaction at block 8,367,467 paid 10,000 gwei, against 715,000 gwei now (×71.5). A send signs with the
+- **A "fixed" base fee is never a constant.** Humanode's fixed base fee is a runtime parameter, and it has moved both
+  ways: a Testnet 5 transaction at block 8,367,467 paid 10,000 gwei; it then rose to 4,300,000 gwei and came down to
+  715,000 gwei now (10,000 → 4,300,000 → 715,000 in autumn 2026: actions/send.ts `feesOf`, and the contracts dev's
+  probe of 2026-12-04 in test/fixed-fee.test.ts). A send signs with the
   node's own `baseFeePerGas` from the latest block, read at send time (actions/send.ts `feesFrom`). The deployment
   document's `chain.fixedBaseFee` only adds the FIXED_FEE_CHANGED notice when the block's differs, and decides "don't
   double the base fee for headroom" (a vote's reader decides it with integrations/biomapper/count.ts `fixedFeeAt`,
@@ -200,6 +202,14 @@ depend on anything in this repository yet.
   - **A transport that cannot batch gets it as a separate request.** An EIP-1193 provider (no batch: the entry is asked
     alongside the calls) and an endpoint with `maxBatch: 1` (the entry goes just before each call) catch an endpoint
     that does not hold the pin at all, not a balancer that sends the entry and the calls to different backends.
+  - **An endpoint that refuses eth_getBlockByHash fails every pinned read, by design.** A method allowlist that
+    leaves it out (some hosted endpoints allow a fixed list) refuses the guard's entry, so every batch at a block hash
+    is refused (the entry's error) and no read the SDK pins to a block answers there; give the client another
+    endpoint. tools/conformance.mjs names the check: "eth_getBlockByHash at the pin".
+  - **A try the guard discarded is not the read's.** When the guard waits and sends a batch again, the read's
+    `requests` and its "did a call fail" checks see only the answers sendAt returned, once: not the discarded try,
+    not the head read that decided the wait (chain/basis.ts `observed`; files/siblings.ts, records/lists.ts and the
+    object link's fallback in files/folders.ts use it).
   - **Pruned state can pass the guard on Frontier.** Frontier's eth_getBlockByHash reads the block from state, so at
     pruned state it answers null (PIN_NOT_HELD; at a cursor's block, BASIS_STALE) unless the block is still in its LRU
     block cache, which answers without touching state (fc-rpc cache/mod.rs). A listing's pin is asked for in every
@@ -208,8 +218,10 @@ depend on anything in this repository yet.
     (the cold pin's ERC-1967 slot, the Biomapper label, scope and test-gate code reads) read at a fresh basis taken
     just before, far inside any pruning window, never at an old cursor's block. Reading eth_getCode by number is just
     as silent, so the SDK does not switch to numbers.
-  - **`requireCanonical` is not relied on.** The SDK still sends it (EIP-1898), and Geth-family nodes honour it; on
-    Frontier the guard stands in for it, since a non-canonical hash answers null. The SDK's own canonical checks are the
+  - **`requireCanonical` is not relied on.** The SDK still sends it (EIP-1898) on every call at a block hash, the
+    deployment pin's own calls included, and Geth-family nodes honour it: Geth answers eth_getBlockByHash for a
+    side-chain block too, so there the flag, not the guard, refuses a pin that was reorged out. On Frontier the guard
+    stands in for it, since a non-canonical hash answers null. The SDK's own canonical checks are the
     pin's `atLeast` check (`reorgedSince`: the endpoint's block at that height against the hash asked for), which a
     reconcile and a paged read's cursor use, and a cursor's probe. They check a block before a read, on that endpoint's
     word; none makes a batch's calls atomic with the check. (`stillCanonical` in chain/basis.ts is the same check by
@@ -217,11 +229,18 @@ depend on anything in this repository yet.
 - **The estimate gate: a send is estimated only by an endpoint whose head has reached the plan** (PM 2026-12-11, the
   seed's lying-node audit row 12). eth_estimateGas judges at its endpoint's head; a backend behind the plan (a lagging
   node behind a balancer) simulates it on older state, can pass a plan the head refuses, and the send then burns gas
-  (an early revert, up to about 250 eHMND on Humanode). So `estimate` (actions/send.ts) sends
-  eth_getBlockByNumber("latest") and eth_estimateGas in one batch, the head first, and `estimateHeadRefusal` refuses
-  the estimate (RPC_ERROR, transient: the next endpoint; with none, no estimate and nothing sent) when that head is
-  below the plan's basis block or the read floor, is another block at the basis height, or is no block. What it leaves
-  open:
+  (an early revert, up to about 250 eHMND on Humanode). So every estimate the SDK takes sends
+  eth_getBlockByNumber("latest") and eth_estimateGas in one batch, the head first (chain/basis.ts `sendAtHead`, judged
+  by `headRefusal`). The gated paths, which are every eth_estimateGas the SDK sends: a save's send (actions/send.ts
+  `estimate`), a vote and a retract (integrations/biomapper/vote.ts `planVote` / `planRetract`), and the test gate's
+  allow (integrations/biomapper/testing/allow.ts `planTestAllow`). The estimate is refused when that head is below the
+  plan's basis block or the read floor of the pool the plan was read through (a vote's: the count chain's pool, not
+  the files pool), is another block at the basis height, or is no block. A head behind is sent again after the pin
+  step's waits (`PIN_WAITS_MS`, 3 sends over 1.5 s: one endpoint balancing over backends a block apart, Testnet 5's
+  shape, is current a moment later), then refused BEHIND; a fork at the basis height is refused at once, BASIS_STALE.
+  Both are transient and move to the next endpoint; with none, there is no estimate and nothing is sent. Neither counts
+  as an endpoint that answered (both are in NOT_REACHED), so a gated endpoint never hides another one's gas cap
+  (`rpcGasCap`). What it leaves open:
   - **A head above the basis on another fork is not caught.** Only a head AT the basis height is compared with the
     basis; checking a higher head's ancestry would need one more entry (eth_getBlockByNumber at the basis height). The
     ledger's own checks (the plan's CAS, the read-set guard, the nonce) still refuse such a plan on chain.

@@ -10,7 +10,7 @@
 // the same choice reverts, its fee spent). Nothing is retried on its own.
 import { decodeErrorResult, decodeFunctionResult, encodeFunctionData } from "viem";
 import { feesOf, TIP_CEILING } from "../../actions/send.js";
-import { callsAt } from "../../chain/basis.js";
+import { callsAt, sendAtHead } from "../../chain/basis.js";
 import { type Basis, onEndpoint } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
@@ -273,11 +273,15 @@ async function planCall(
           }),
         },
       ]);
-      const [est, block, tip] = await s.send([
+      // The estimate gate (chain/basis.ts sendAtHead, PM review of #63): the count chain's head first in the
+      // estimate's batch, at or above the plan's basis and the count pool's read floor, else (after the pin step's
+      // waits) this estimate is not used. Its base fee prices the plan.
+      const at = await sendAtHead(s, basis, () => side.pool.floor.need("latest"), [
         { method: "eth_estimateGas", params: [{ from, to: count.counter, data }] },
-        { method: "eth_getBlockByNumber", params: ["latest", false] },
         { method: "eth_maxPriorityFeePerGas", params: [] },
       ]);
+      if ("refused" in at) return { ok: false as const, retryElsewhere: true, reason: at.refused };
+      const [est, tip] = at.outs;
       if (!prior?.ok)
         return {
           ok: false as const,
@@ -320,8 +324,7 @@ async function planCall(
         };
       }
       const estimate = quantityOf(est.result);
-      const head = block?.ok ? (block.result as { baseFeePerGas?: unknown } | null) : null;
-      const baseFee = quantityOf(head?.baseFeePerGas);
+      const baseFee = quantityOf((at.head as { baseFeePerGas?: unknown } | null)?.baseFeePerGas);
       if (estimate === undefined || baseFee === undefined)
         return {
           ok: false as const,
