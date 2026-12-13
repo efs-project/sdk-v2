@@ -282,6 +282,7 @@ export function partsHashOf(parts: readonly SequencePart[]): Hex {
           total: p.total ?? null,
           // only when present: a part without a guard hashes exactly as before the guard (older journals resume)
           ...(p.guard ? { guard: p.guard } : {}),
+          ...(p.unpinAt ? { unpinAt: p.unpinAt } : {}),
         })),
       ),
     ),
@@ -1066,6 +1067,10 @@ export function sequenceOps(d: Deps) {
           attempt.plan.bodies.map(lower).join(",") !== part.bodies.map(lower).join(",") ||
           (part.deadline !== undefined && attempt.plan.deadline !== part.deadline) ||
           toJson(attempt.plan.effects) !== toJson(part.effects) ||
+          (part.unpinAt &&
+            (part.unpinAt.scope !== journalScope(attempt.plan) ||
+              part.unpinAt.principal !== attempt.plan.principal ||
+              part.unpinAt.nonce !== attempt.plan.nonce)) ||
           !sameGuard(attempt.plan.guard, resolved.value.guard)
         )
           throw new EfsFault(
@@ -1402,6 +1407,7 @@ export function sequenceOps(d: Deps) {
             ...(p.total !== undefined ? { total: p.total } : {}),
             ...(validUnits(p) ? { units: p.units } : {}),
             ...(p.guard?.length ? { guard: p.guard } : {}),
+            ...(p.unpinAt ? { unpinAt: p.unpinAt } : {}),
           })),
           state: "NOT_STARTED",
           history: [{ state: "NOT_STARTED", at: Date.now() }],
@@ -1518,7 +1524,7 @@ function validUnits(p: { actions: readonly unknown[]; units?: readonly PartUnit[
  * figures (they are not known per piece). Null when the part can't be cut: no valid units, or a single unit.
  */
 export function resplit(part: SequencePart, pieces: number): SequencePart[] | null {
-  if (!validUnits(part)) return null;
+  if (part.unpinAt || !validUnits(part)) return null;
   // Older planners supplied cut points even between an automatic mark and
   // its dependent placement. Never turn an intact legacy save into that split.
   if (
@@ -1584,6 +1590,7 @@ const partInput = (p: SequencePart): SequencePartInput => ({
   ...(p.gas !== undefined ? { gas: p.gas } : {}),
   ...(p.total !== undefined ? { total: p.total } : {}),
   ...(p.guard?.length ? { guard: p.guard } : {}),
+  ...(p.unpinAt ? { unpinAt: p.unpinAt } : {}),
 });
 
 /**

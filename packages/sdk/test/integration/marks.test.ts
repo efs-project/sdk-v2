@@ -7,11 +7,15 @@ import { pad, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { headSnapshotHash } from "../../src/actions/guard.ts";
-import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { createWriter, lockKey, memoryJournal } from "../../src/actions/index.ts";
+import { journalScope } from "../../src/actions/journal.ts";
+import { partsHashOf } from "../../src/actions/sequence.ts";
 import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
+import { planCreateFile } from "../../src/files/entries.ts";
+import { readPath } from "../../src/files/read.ts";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../../src/generated/abis.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
 import {
@@ -247,6 +251,156 @@ describe("planNewFolder (fixture)", () => {
 });
 
 describe("planFolderMark (fixture)", () => {
+  it("won't release an empty folder after the author's other device saves the first file inside", async () => {
+    const path = ["mkrace", "notes"];
+    await run(wk, planNewFolder(efs, wk, { path }));
+    const p = planned(await planFolderMark(efs, wk, { path, act: "unmark" }));
+    expect(p.review).toMatchObject({ dataInside: false, unpin: "RELEASED" });
+    const first = p.parts[0];
+    if (!first) throw new Error("missing release");
+    const before = await wk.planActions(first);
+    if (before.status !== "PLANNED") throw new Error(before.status);
+
+    const other = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: kim },
+      journal: memoryJournal(),
+    });
+    const folder = { kind: "path" as const, words: path };
+    const content = new TextEncoder().encode("first");
+    const file = await planCreateFile(efs, other, { folder, name: "first.txt", content });
+    if (file.status !== "PLANNED") throw new Error(file.status);
+    expect(file.parts.flatMap((x) => x.actions).some((a) => a.purpose === SUBFOLDER)).toBe(false);
+    expect((await other.runSequence(file.parts)).state).toBe("COMPLETE");
+    const read = await readPath(efs, "first.txt", { from: folder, lens: { principals: [K] } });
+    expect(read).toMatchObject({
+      status: "VERIFIED",
+      bytes: content,
+    });
+
+    const reason = { code: "STALE", retry: "after-replan" };
+    const stopped = await wk.runSequence(p.parts);
+    expect(stopped).toMatchObject({ state: "NOT_STARTED", reason });
+    expect(await wk.resume(stopped.sequenceId)).toMatchObject({ state: "NOT_STARTED", reason });
+    expect(await wk.planActions({ ...first, nonce: before.plan.nonce })).toMatchObject({
+      status: "REFUSED",
+      reason,
+    });
+    expect((await shown(["mkrace"])).get("notes")).toMatchObject({ pinned: true });
+    const reviewed = await run(wk, planFolderMark(efs, wk, { path, act: "unmark" }));
+    expect(reviewed.unpin).toBe("KEPT_DATA_INSIDE");
+    expect((await shown(["mkrace"])).get("notes")).toMatchObject({ pinned: false });
+  });
+
+  it("won't change the reviewed author or allocate a later sequence nonce to an unpin", async () => {
+    const path = ["mkbatch"];
+    await run(wk, planNewFolder(efs, wk, { path }));
+    const p = planned(await planFolderMark(efs, wk, { path, act: "unmark" }));
+    const part = p.parts[0];
+    if (!part) throw new Error("missing release");
+    const stale = { status: "REFUSED", reason: { code: "STALE", retry: "after-replan" } };
+    expect(await wk.planSequence([part, part])).toMatchObject({ ...stale, at: 1 });
+    const unpinAt = part.unpinAt;
+    if (!unpinAt) throw new Error("missing unpin constraint");
+    expect(
+      await wk.planActions({ ...part, unpinAt: { ...unpinAt, principal: wl.principal } }),
+    ).toMatchObject(stale);
+  });
+
+  it("won't reuse an empty-folder decision on a reseeded deployment at the same nonce", async () => {
+    const path = ["mkscope"];
+    await run(wk, planNewFolder(efs, wk, { path }));
+    const p = planned(await planFolderMark(efs, wk, { path, act: "unmark" }));
+    const part = p.parts[0];
+    if (!part?.unpinAt) throw new Error("missing unpin constraint");
+    const scope = journalScope({ ...efs.deployment, genesisBlockHash: ZERO_WORD });
+    const unpinAt = { ...part.unpinAt, scope };
+    expect(await wk.planActions({ ...part, unpinAt })).toMatchObject({
+      status: "REFUSED",
+      reason: { code: "STALE", retry: "after-replan" },
+    });
+  });
+
+  it("won't send a legacy release even if already planned with the current nonce", async () => {
+    const path = ["mkplan"];
+    await run(wk, planNewFolder(efs, wk, { path }));
+    const p = planned(await planFolderMark(efs, wk, { path, act: "unmark" }));
+    const part = p.parts[0];
+    if (!part) throw new Error("missing release");
+    const current = await wk.planActions(part);
+    if (current.status !== "PLANNED") throw new Error(current.status);
+    const effects = part.effects.map((e) => {
+      const { act: _, ...args } = e.args;
+      return { ...e, args };
+    });
+    const legacy = { ...current.plan, effects };
+    await expect(wk.run(legacy)).rejects.toMatchObject({ code: "RECORD_DAMAGED" });
+    expect(await journal.get(legacy.id)).toBeUndefined();
+    expect((await wk.run(current.plan)).reconcile?.outcome).toBe("COMMITTED");
+  });
+
+  it("an older pending folder release can be reconciled but needs fresh review before resume", async () => {
+    const path = ["mkold"];
+    await run(wk, planNewFolder(efs, wk, { path }));
+    const p = planned(await planFolderMark(efs, wk, { path, act: "unmark" }));
+    const parts = p.parts.map(({ unpinAt: _, ...part }) => ({
+      ...part,
+      effects: part.effects.map((e) => {
+        const { act: _, ...args } = e.args;
+        return { ...e, args, text: "Unhide /mkold" };
+      }),
+    }));
+    const { chainId, realmId, ledger } = efs.deployment;
+    const sequenceId = id(path);
+    await journal.putSequence({
+      schema: "efs-sdk-sequence/1",
+      sequenceId,
+      lock: lockKey({ ...efs.deployment, account: wk.account }),
+      chainId,
+      realmId,
+      ledger,
+      account: wk.account,
+      parts,
+      partsHash: partsHashOf(parts),
+      state: "NOT_STARTED",
+      history: [],
+    });
+    expect((await wk.reconcileSequence(sequenceId)).state).toBe("NOT_STARTED");
+    await expect(wk.resume(sequenceId)).rejects.toMatchObject({
+      code: "RECORD_DAMAGED",
+      mayHaveSent: false,
+    });
+  });
+
+  it("a funds retry must match the reviewed unpin nonce, including after journal reload", async () => {
+    const path = ["mkfunds"];
+    await run(wk, planNewFolder(efs, wk, { path }));
+    const p = planned(await planFolderMark(efs, wk, { path, act: "unmark" }));
+    await rpc("anvil_setBalance", [kim.address, "0x1"]);
+    const stopped = await wk
+      .runSequence(p.parts, { settleMs: 0 })
+      .finally(() => rpc("anvil_setBalance", [kim.address, "0x56bc75e2d63100000"]));
+    expect(stopped).toMatchObject({ state: "IN_FLIGHT", reason: { code: "INSUFFICIENT_FUNDS" } });
+    const saved = await journal.getSequence(stopped.sequenceId);
+    const part = saved?.parts[0];
+    if (!saved || !part?.unpinAt) throw new Error("missing unpin constraint");
+    const { nonce } = part.unpinAt;
+    const parts = [{ ...part, unpinAt: { ...part.unpinAt, nonce: nonce + 1n } }];
+    const damaged = { code: "RECORD_DAMAGED", mayHaveSent: false };
+    await journal.putSequence({ ...saved, parts });
+    await expect(wk.resume(saved.sequenceId)).rejects.toMatchObject(damaged);
+    await journal.putSequence({ ...saved, parts, partsHash: partsHashOf(parts) });
+    await expect(wk.resume(saved.sequenceId)).rejects.toMatchObject(damaged);
+    const changed = [{ ...part, unpinAt: { ...part.unpinAt, principal: wl.principal } }];
+    await journal.putSequence({ ...saved, parts: changed, partsHash: partsHashOf(changed) });
+    await expect(wk.resume(saved.sequenceId)).rejects.toMatchObject(damaged);
+    const scope = journalScope({ ...efs.deployment, genesisBlockHash: ZERO_WORD });
+    const other = [{ ...part, unpinAt: { ...part.unpinAt, scope } }];
+    await journal.putSequence({ ...saved, parts: other, partsHash: partsHashOf(other) });
+    await expect(wk.resume(saved.sequenceId)).rejects.toMatchObject(damaged);
+    await journal.putSequence(saved);
+    expect((await wk.resume(saved.sequenceId)).state).toBe("COMPLETE");
+  });
+
   it("unmark: an empty pinned folder is released; the cascade is not run", async () => {
     await run(wk, planNewFolder(efs, wk, { path: ["mkempty"] }));
     const r = await run(wk, planFolderMark(efs, wk, { path: ["mkempty"], act: "unmark" }));

@@ -7,8 +7,16 @@ import { callsAndBlockAt } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, reason } from "../core/errors.js";
-import { type Address, type Hex, isAddress, lower, quantityOf } from "../core/hex.js";
+import {
+  type Address,
+  type Hex,
+  isAddress,
+  lower,
+  type PrincipalId,
+  quantityOf,
+} from "../core/hex.js";
 import { ingressAbi, ledgerAbi } from "../generated/abis.js";
+import { ACTION, PURPOSES } from "../generated/constants.js";
 import { keyPrincipal, nativeIntentDigest } from "../protocol/keys.js";
 import {
   EMPTY_GUARD,
@@ -18,6 +26,7 @@ import {
   hasNativeGuard,
   type PartGuardHead,
 } from "./guard.js";
+import { journalScope } from "./journal.js";
 import { scheduleCheck } from "./schedule.js";
 import type { ActionData, EffectView, Plan, PlanResult } from "./types.js";
 
@@ -54,6 +63,8 @@ export interface PlanInput {
    * first part's nonce + i. Default: the principal's next nonce at the basis.
    */
   nonce?: bigint;
+  /** An empty-folder Unpin may release only at the deployment, principal and nonce that supplied its counts. */
+  unpinAt?: { scope: string; principal: PrincipalId; nonce: bigint };
   /**
    * The planner's estimate of this publication (batchGasOf: intrinsic and calldata included), and with an amsterdam
    * model its whole gas (state gas included). With both, the plan carries them as `plannedGas`.
@@ -69,6 +80,23 @@ export interface PlanInput {
   guard?: readonly PartGuardHead[];
 }
 
+/** @internal Older explicit releases did not distinguish Unpin from Unhide. Never infer it from display text. */
+export function missingUnpinReview(
+  input: Pick<PlanInput, "actions" | "effects" | "unpinAt">,
+  stage: "input" | "planned" = "input",
+): boolean {
+  return (
+    // A current Plan already binds the checked principal and nonce; only inputs carry unpinAt.
+    input.effects.some(
+      (e) =>
+        e.code === "folders.mark" &&
+        e.args["act"] !== "unhide" &&
+        (e.args["act"] !== "unmark" || (stage === "input" && !input.unpinAt)),
+    ) &&
+    input.actions.some((a) => a.kind === ACTION.RELEASE && lower(a.purpose) === PURPOSES.childMark)
+  );
+}
+
 /**
  * @internal Re-derive a plan's calldata and digest from its own fields and this deployment, before any wallet is
  * asked: a plan read back from the journal (resume, a resend after a funds refusal) or handed in by an app is signed
@@ -78,6 +106,7 @@ export interface PlanInput {
 export function checkPlan(efs: Efs, plan: Plan): void {
   const d = efs.deployment;
   const wrong: string[] = [];
+  if (missingUnpinReview(plan, "planned")) wrong.push("legacy folder release; review again");
   if (plan.chainId !== d.chainId) wrong.push("chain id");
   if (lower(plan.ledger) !== lower(d.ledger)) wrong.push("ledger");
   if (lower(plan.realmId) !== lower(d.realmId)) wrong.push("realm");
@@ -137,6 +166,24 @@ export async function planPublication(
   o: CallOpts = {},
 ): Promise<PlanResult> {
   const d = efs.deployment;
+  const unpinAt = input.unpinAt && { ...input.unpinAt };
+  if (missingUnpinReview(input))
+    return {
+      kind: "efs.planResult",
+      status: "REFUSED",
+      reason: reason("STALE", "after-replan", "review this folder release again before signing"),
+    };
+  if (
+    unpinAt &&
+    (input.actions.length !== 1 ||
+      input.actions[0]?.kind !== ACTION.RELEASE ||
+      lower(input.actions[0].purpose) !== PURPOSES.childMark)
+  )
+    return {
+      kind: "efs.planResult",
+      status: "REFUSED",
+      reason: reason("INVALID", "never", "an unpin needs exactly one folder mark release"),
+    };
   if (input.actions.length === 0)
     return {
       kind: "efs.planResult",
@@ -374,18 +421,36 @@ export async function planPublication(
         };
       return {
         ok: true,
-        value: { nonce: input.nonce ?? nonce, profile: lower(profile), start: timestamp },
+        value: { nonce, profile: lower(profile), start: timestamp },
       };
     },
     o,
   );
   if (!r.ok) return { kind: "efs.planResult", status: "UNKNOWN", reason: r.reason };
+  // Don't rebase an emptiness decision, even onto a later nonce allocated by an atomic batch.
+  const nonce = input.nonce ?? r.value.nonce;
+  if (
+    unpinAt &&
+    (unpinAt.scope !== journalScope(d) ||
+      unpinAt.principal !== principal ||
+      unpinAt.nonce !== r.value.nonce ||
+      unpinAt.nonce !== nonce)
+  )
+    return {
+      kind: "efs.planResult",
+      status: "REFUSED",
+      reason: reason(
+        "STALE",
+        "after-replan",
+        "the deployment, author or nonce changed; review the folder again",
+      ),
+    };
   const deadline = r.value.start + BigInt(input.deadlineSeconds ?? 900);
   const hash = actionsHash(input.actions);
   const digest = nativeIntentDigest({
     realmId: d.realmId,
     principal,
-    nonce: r.value.nonce,
+    nonce,
     deadline,
     expectedExecutionSet: executionSet,
     expectedAcceptanceProfile: r.value.profile,
@@ -393,7 +458,7 @@ export async function planPublication(
     actionsHash: hash,
   });
   const ctx = {
-    nonce: r.value.nonce,
+    nonce,
     deadline,
     expectedExecutionSet: executionSet,
     expectedAcceptanceProfile: r.value.profile,
@@ -414,7 +479,7 @@ export async function planPublication(
     ...(d.genesisBlockHash ? { genesisBlockHash: d.genesisBlockHash } : {}),
     principal,
     account,
-    nonce: r.value.nonce,
+    nonce,
     deadline,
     executionSet,
     acceptanceProfile: r.value.profile,

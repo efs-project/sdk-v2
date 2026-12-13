@@ -6,6 +6,7 @@ import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
 import type { PartGuardHead } from "./guard.js";
+import type { PlanInput } from "./plan.js";
 import type { ActionData, EffectView, Plan } from "./types.js";
 
 export type AttemptStage =
@@ -196,6 +197,8 @@ export interface SequencePart {
    * from the earlier publication before signing. A re-split piece carries its own actions' heads only.
    */
   guard?: readonly PartGuardHead[];
+  /** The deployment, principal and nonce reviewed with the empty-folder counts, never refreshed on resume. */
+  unpinAt?: NonNullable<PlanInput["unpinAt"]>;
   /** The planner's estimate of the part in an atomic batch (batchGasOf), and its whole gas on amsterdam. */
   gas?: number;
   total?: number;

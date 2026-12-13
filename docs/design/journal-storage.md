@@ -100,9 +100,10 @@ no `onProgress`, or resumed in another process, still has them; they are cleared
 its attempt never went out, and a part without the field (written before it) has none. They are per attempt, so
 `partsHash` never covers them. COMPLETE and ABANDONED are closed, so `openSequences` never returns them.
 
-`partsHash` covers each part's actions, bodies, effects, units, gas figures, split depth and deadline window (never the
-per-attempt fields), set at `runSequence` and at a re-split. Resume refuses parts that don't hash to it (RECORD_DAMAGED,
-nothing sent); a record without it (written before 0.1) resumes as before. It detects a corrupted or version-skewed
+`partsHash` covers each part's actions, bodies, effects, units, gas figures, split depth, deadline window, guard and
+Unpin's `unpinAt` (never the per-attempt fields), set at `runSequence` and at a re-split. Resume refuses parts that
+don't hash to it (RECORD_DAMAGED, nothing sent). A pending folder release that predates the distinction between
+Unpin and Unhide can still be reconciled but must be reviewed again. The hash detects a corrupted or version-skewed
 record; it is no secret, so it can't stop a party who can write the journal.
 
 ## Browser and worker storage (`indexedDbJournal`)

@@ -14,13 +14,18 @@ import { keyPrincipal, positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { headSnapshotHash, type PartGuardHead, usesFolderMarks } from "./guard.js";
 import type { SequencePart, SequenceRecord } from "./journal.js";
-import { actionsHash } from "./plan.js";
+import { actionsHash, missingUnpinReview } from "./plan.js";
 
 /** Old create/link journals could cut a walk without carrying its dependencies.
  * Reconciliation remains available; don't resume those placements automatically. */
 export function checkWalkVersion({ parts, partsHash }: SequenceRecord): void {
   let legacyMark = false;
   for (const part of parts) {
+    if (!part.committed && (missingUnpinReview(part) || (part.unpinAt && partsHash === undefined)))
+      throw new EfsFault(
+        "RECORD_DAMAGED",
+        "this save cannot verify the folder release; reconcile and review it again",
+      );
     if (
       partsHash === undefined &&
       (part.guard?.some((h) => h.afterMark) ||

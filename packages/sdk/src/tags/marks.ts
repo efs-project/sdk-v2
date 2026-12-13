@@ -14,6 +14,7 @@
 // a Lens reader, which gives no revision for a released head (a BIND from it fails E_CAS). A head state this SDK does
 // not know stops the plan. Each statement is priced by the row the contracts' vectors name (`pricing`), from the head.
 import type { GuardMode } from "../actions/guard.js";
+import { journalScope } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
@@ -40,8 +41,8 @@ import {
   writtenTerm,
 } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
-import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { PURPOSES } from "../generated/constants.js";
+import { ledgerAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
+import { ACTION, PURPOSES } from "../generated/constants.js";
 import { foldLoaded, foldReady } from "../names/fold.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
@@ -250,6 +251,7 @@ async function plan(
     heads: Map<number, Head>;
     snapshots: Map<number, Snapshot>;
     live: (bigint | null)[];
+    nonce: bigint | undefined;
     typedSeen: TypedLabelSeen;
   };
   const r = await onEndpoint<Seen>(
@@ -298,6 +300,9 @@ async function plan(
                 ) - 1,
             )
           : [];
+      // A new entry need not touch the mark. Bind a release to the author's nonce at the counts' exact pin.
+      const nonceIdx =
+        act === "unmark" ? calls.push(callOf(d.ledger, ledgerAbi, "nonceOf", [me])) - 1 : undefined;
       ctx.requests += calls.length;
       const outs = await callsAt(s, basis, calls);
       const present = new Set<string>();
@@ -386,10 +391,19 @@ async function plan(
           return badReply("entryCount (more live entries than entries)");
         live.push(st === "PRESENT" && Number(cov) === 3 ? BigInt(n) : null);
       }
+      let nonce: bigint | undefined;
+      if (nonceIdx !== undefined) {
+        const n = decoded<[bigint, bigint]>(ledgerAbi, "nonceOf", outs[nonceIdx]);
+        if (!n.ok) return n;
+        nonce = n.value[0];
+      }
       // The writer's own und label at each typed word's page, at the same block.
       const typedSeen = await readTypedLabels(s, basis, ctx, me, typedLabels, guard.on);
       if (!typedSeen.ok) return typedSeen;
-      return { ok: true, value: { present, heads, snapshots, live, typedSeen: typedSeen.value } };
+      return {
+        ok: true,
+        value: { present, heads, snapshots, live, nonce, typedSeen: typedSeen.value },
+      };
     },
     o,
   );
@@ -593,6 +607,7 @@ async function plan(
                 code: "folders.mark",
                 args: {
                   walk: "explicit",
+                  ...(a.action.kind === ACTION.RELEASE ? { act } : {}),
                   parent: a.action.subject,
                   child: a.action.role,
                   kind: String(a.action.kind),
@@ -616,6 +631,9 @@ async function plan(
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects,
+      ...(act === "unmark" && statements[0]?.after === null && seen.nonce !== undefined
+        ? { unpinAt: { scope: journalScope(d), principal: me, nonce: seen.nonce } }
+        : {}),
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
       ...batchGasOf(part),

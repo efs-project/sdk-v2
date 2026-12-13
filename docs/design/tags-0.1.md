@@ -943,6 +943,10 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
   change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
   `cascade: "not run"`. REFUSED `NOT_STATED` without a yes of yours, `UNCHANGED` when s is already the number.
+  Adding data need not change the mark. Only the Unpin RELEASE carries `unpinAt`: the deployment scope, author and
+  ledger nonce at the block of the counts. A different deployment or author, or any intervening publication by the author
+  (even elsewhere) requires a fresh review: planning refuses `STALE`, retry `after-replan`, even with the head guard
+  off. Once planned, the ledger checks the nonce. An Unhide RELEASE does not depend on the counts.
 - **notThis** (Hide, §7.6): UNBIND strength 0 (number −1), registering the path if needed; it may be said of a folder
   never marked. **unhide**: a RELEASE of your own "not this" (REFUSED `NOT_STATED` without one).
 - **Pricing**, from the head written (§8): a first statement of either sign `bindPropertyFresh` (first); a change of
