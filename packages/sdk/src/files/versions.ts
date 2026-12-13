@@ -325,18 +325,18 @@ export async function fileVersions(
   // The decision's everyone read continues as openFile's of the same file does: one cursor serves both.
   const query = everyoneQuery(efs.deployment, "file", [subject], split);
   // Without the token a budget is ignored (PM ruling c); a cursor never belongs.
-  if (!split.everyone && o.everyone?.cursor !== undefined)
+  const decisionCursor = o.everyone?.cursor;
+  if (!split.everyone && decisionCursor !== undefined)
     throw misuse("fileVersions: `everyone.cursor` reads on under a Lens ending with everyone");
   const budget = split.everyone ? everyoneBudget(o.everyone?.budget, "fileVersions") : 0;
-  const pickCursor =
-    split.everyone && o.everyone?.cursor !== undefined
-      ? checkCursor(o.everyone.cursor, query, "fileVersions")
-      : undefined;
+  const checked = checkCursor(decisionCursor, query, "fileVersions");
   const limit = o.limit ?? MAX_VERSIONS_PAGE;
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_VERSIONS_PAGE)
     throw misuse(`limit must be 1 to ${MAX_VERSIONS_PAGE}`);
   const includeRemoved = o.includeRemoved === true;
-  const c = o.cursor;
+  // The public list has its own unsealed cursor, all scalar fields.
+  const supplied = o.cursor;
+  const c = supplied && { ...supplied };
   if (
     c &&
     (c.kind !== "efs.fileVersionsCursor" ||
@@ -348,7 +348,7 @@ export async function fileVersions(
   )
     throw misuse("this cursor is for another file, Lens or includeRemoved setting");
 
-  const pin = await everyoneBasis(efs, pickCursor, o);
+  const pin = await everyoneBasis(efs, checked, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (!pin.ok)
     return {
@@ -357,7 +357,7 @@ export async function fileVersions(
       reason: pin.reason,
       evidence: pin.evidence,
     };
-  const basis = pin.basis;
+  const { basis, cursor: pickCursor } = pin;
   const d = efs.deployment;
   const position = positionKey(PURPOSES.head, subject, ZERO_WORD);
   const family = d.index.headAuthorsFamily;

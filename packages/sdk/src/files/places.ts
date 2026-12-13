@@ -21,7 +21,7 @@ import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import type { Hex } from "../core/hex.js";
 import type { PlaceLink, PlaceRef } from "../names/links.js";
 import type { Evidence } from "./bytes.js";
-import { cursorRefused, seal, sealed } from "./cursor-seal.js";
+import { cursorRefused, seal, sealed, snapshotCursor } from "./cursor-seal.js";
 import {
   DEFAULT_EVERYONE_BUDGET,
   type EveryoneCursor,
@@ -111,7 +111,7 @@ export async function openPlaceLink(
     throw misuse(
       "openPlaceLink: link is a PlaceLink with a place, a name or both (parseLink with paths: true)",
     );
-  const { lens: lensInput, budget: asked, cursor, ...call } = o;
+  const { lens: lensInput, budget: asked, cursor: supplied, ...call } = o;
   const split = splitLens(lensArg(efs, lensInput));
   const budget = split.everyone ? everyoneBudget(asked, "openPlaceLink") : DEFAULT_EVERYONE_BUDGET;
   const listed = { principals: split.authors };
@@ -121,6 +121,9 @@ export async function openPlaceLink(
     [link.place ?? null, link.name ?? null],
     split,
   );
+  // Either continuation may wait for the listed name (and the pick for the sub-path) before it is consumed.
+  const cursor = snapshotCursor(supplied);
+  if (cursor === null) return { kind: "efs.placeOpen", status: "UNKNOWN", reason: cursorRefused() };
   const placeCursor = (cursor as PlaceCursor | undefined)?.kind === "efs.placeCursor";
   if (cursor !== undefined && !placeCursor && !split.everyone)
     throw misuse("openPlaceLink: a cursor continues an everyone read");

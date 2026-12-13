@@ -206,15 +206,17 @@ export async function listRemoved(
   const walk = historyBudget(o);
   const author = lower(input.author) as PrincipalId;
   const query = queryOf(efs, subject, author);
+  const supplied = o.cursor;
+  const cursor = supplied && { ...supplied };
   if (
-    o.cursor &&
-    (o.cursor.v !== 1 ||
-      o.cursor.query !== query ||
-      !/^[0-9]+$/.test(o.cursor.from) ||
-      (o.cursor.after !== undefined && !/^[0-9]+$/.test(o.cursor.after)))
+    cursor &&
+    (cursor.v !== 1 ||
+      cursor.query !== query ||
+      !/^[0-9]+$/.test(cursor.from) ||
+      (cursor.after !== undefined && !/^[0-9]+$/.test(cursor.after)))
   )
     throw misuse("this cursor continues another listing (another folder or author)");
-  const from = o.cursor ? BigInt(o.cursor.from) : 0n;
+  const from = cursor ? BigInt(cursor.from) : 0n;
   const d = efs.deployment;
   const pin = await efs.at("latest", o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
@@ -324,7 +326,7 @@ export async function listRemoved(
       const ordinals = [...slice.value];
       if (!strictlyIncreasing(ordinals)) return bad("scopeSlice (entries out of order)");
       // Past the page before: an entry served again would be listed twice.
-      const after = o.cursor?.after;
+      const after = cursor?.after;
       if (
         after !== undefined &&
         ordinals.length > 0 &&
@@ -470,13 +472,13 @@ export async function listRemoved(
                 "the index does not vouch for this scope list yet",
               ),
             }
-          : !o.cursor && !more && indexComplete
+          : !cursor && !more && indexComplete
             ? { state: "COMPLETE" }
             : {
                 state: "PARTIAL",
-                why: more ? "MORE_PAGES" : o.cursor ? "RESUMED" : "INDEX_PARTIAL",
+                why: more ? "MORE_PAGES" : cursor ? "RESUMED" : "INDEX_PARTIAL",
               };
-      if (rows.length === 0 && coverage.state !== "COMPLETE" && !more && !o.cursor)
+      if (rows.length === 0 && coverage.state !== "COMPLETE" && !more && !cursor)
         return {
           ok: true,
           value: {
@@ -498,11 +500,7 @@ export async function listRemoved(
           rows,
           coverage,
           ...(more ? { next: end } : {}),
-          ...(last !== undefined
-            ? { last }
-            : o.cursor?.after
-              ? { last: BigInt(o.cursor.after) }
-              : {}),
+          ...(last !== undefined ? { last } : cursor?.after ? { last: BigInt(cursor.after) } : {}),
         },
       };
     },
@@ -566,7 +564,8 @@ export function historyBudget(o: HistoryWalkOpts): {
   if (!Number.isInteger(budget) || budget < 1 || budget > MAX_HISTORY_VERSIONS)
     throw misuse(`historyVersions is a whole number from 1 to ${MAX_HISTORY_VERSIONS}`);
   const from = new Map<string, HistoryResume>();
-  for (const r of o.historyResume ?? []) {
+  for (const supplied of o.historyResume ?? []) {
+    const r = supplied && { ...supplied, head: { ...supplied.head } };
     const ok =
       r &&
       r.v === 1 &&

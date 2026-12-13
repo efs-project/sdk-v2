@@ -133,11 +133,14 @@ describe("openPlaceLink: listed name, listed sub-path, everyone's name, then the
     expect(r.reason.next.kind).toBe("efs.placeCursor");
     calls.length = 0;
     listCursors.length = 0;
-    await openPlaceLink(efs, both, {
+    const resume = structuredClone(r.reason.next);
+    const pending = openPlaceLink(efs, both, {
       lens: [A, EVERYONE],
       budget: 64,
-      cursor: r.reason.next as never,
+      cursor: resume as never,
     });
+    (resume.list as { continuation: string }).continuation = "0xff";
+    await pending;
     expect(listCursors[0]).toEqual(r.reason.next.list); // step 2 reads on from where it stopped
     // Changed, it is refused before any read.
     calls.length = 0;

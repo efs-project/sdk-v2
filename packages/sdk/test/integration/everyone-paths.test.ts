@@ -21,6 +21,7 @@ import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import type { EveryoneCursor } from "../../src/files/everyone.ts";
 import {
   type FolderRef,
+  listFolder,
   lookupEntry,
   openObject,
   openPath,
@@ -30,6 +31,7 @@ import {
 import { openPlaceLink } from "../../src/files/places.ts";
 import { readPath } from "../../src/files/read.ts";
 import { fileVersions } from "../../src/files/versions.ts";
+import { walkFolder } from "../../src/files/walk.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { planHeadRelease, planLoneHide } from "../../src/testing/index.ts";
 
@@ -119,6 +121,94 @@ beforeAll(async () => {
     PrincipalId,
   ];
   L = { principals: [A, EVERYONE] };
+});
+
+describe("private continuation progress", () => {
+  const folder: PathRef = { kind: "path", words: [`${RUN}-gallery`] };
+  const entry = { folder, name: "cover.md" };
+  beforeAll(async () => {
+    await fileIn(wb, folder, entry.name, "B's cover");
+    await fileIn(wc, folder, entry.name, "C's cover");
+  });
+
+  it("a verified lookup cannot become a proven absence while the pin is pending", async () => {
+    const first = await lookupEntry(efs, entry, { lens: L, budget: 1 });
+    if (first.status !== "UNKNOWN" || first.reason.code !== "UNFINISHED")
+      throw new Error(first.status);
+    const cursor = (first.reason as unknown as { next: EveryoneCursor }).next;
+    const control = await lookupEntry(efs, entry, { lens: L, cursor });
+    expect(control).toMatchObject({ status: "PRESENT", selected: { author: C } });
+    await expect(
+      lookupEntry(efs, { ...entry, name: "other" }, { lens: L, cursor }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
+    if (!cursor.state.name) throw new Error("expected a name pick");
+    const pending = lookupEntry(efs, entry, { lens: L, cursor });
+    cursor.state.name.done = true;
+    cursor.state.name.live = 0;
+    expect(await lookupEntry(efs, entry, { lens: L, cursor })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "CURSOR_REFUSED" },
+      evidence: { requests: 0 },
+    });
+    expect(await pending).toMatchObject({
+      status: "PRESENT",
+      selected: { author: C },
+      basis: control.basis,
+    });
+  });
+
+  it("an uncloneable cursor is refused, not trusted or silently restarted", async () => {
+    const first = await lookupEntry(efs, entry, { lens: L, budget: 1 });
+    if (first.status !== "UNKNOWN" || first.reason.code !== "UNFINISHED")
+      throw new Error(first.status);
+    const cursor = (first.reason as unknown as { next: EveryoneCursor }).next;
+    expect(await lookupEntry(efs, entry, { lens: L, cursor: new Proxy(cursor, {}) })).toMatchObject(
+      {
+        status: "UNKNOWN",
+        reason: { code: "CURSOR_REFUSED" },
+        evidence: { requests: 0 },
+      },
+    );
+  });
+
+  it("a verified Everyone listing cannot finish empty when its caller marks it done", async () => {
+    const first = await listFolder(efs, folder, { lens: L, budget: 1 });
+    if (first.status !== "PRESENT" || !first.next?.everyone) throw new Error(first.status);
+    const opts = { lens: L, cursor: first.next };
+    const control = await listFolder(efs, folder, opts);
+    expect(control).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: entry.name, author: C }],
+      coverage: { state: "COMPLETE" },
+    });
+    const pending = listFolder(efs, folder, opts);
+    first.next.everyone.done = true;
+    expect(await listFolder(efs, folder, opts)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "CURSOR_REFUSED" },
+      evidence: { requests: 0 },
+    });
+    expect(await pending).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: entry.name, author: C }],
+      basis: first.basis,
+      coverage: { state: "COMPLETE" },
+    });
+  });
+
+  it("walkFolder keeps its own next page even if the caller edits the yielded page", async () => {
+    const walk = walkFolder(efs, folder, { lens: L });
+    const first = await walk.next();
+    if (first.done || first.value.status !== "PRESENT" || !first.value.next?.everyone)
+      throw new Error("expected the listed tier");
+    first.value.next.everyone.done = true;
+    first.value.basis.blockNumber += 1000n;
+    expect((await walk.next()).value).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: entry.name, author: C }],
+    });
+    expect((await walk.next()).done).toBe(true);
+  });
 });
 
 describe("a file at a name: the newest save from anyone", () => {
@@ -453,6 +543,21 @@ describe("folder links on a shared path", () => {
       by: "name",
       fromEveryone: true,
       entry: { selected: { author: B, target: { subject: bNotes.subject } } },
+    });
+  });
+
+  it("keeps the step 3 pick while reading the listed authors' name and sub-path", async () => {
+    const link = placeLink("notes");
+    const first = await openPlaceLink(efs, link, { lens: L, budget: 1 });
+    if (first.status !== "UNKNOWN" || first.reason.code !== "UNFINISHED")
+      throw new Error(first.status);
+    const cursor = (first.reason as unknown as { next: EveryoneCursor }).next;
+    const pending = openPlaceLink(efs, link, { lens: L, cursor });
+    cursor.basis.blockNumber = "0";
+    expect(await pending).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+      entry: { selected: { author: B } },
     });
   });
 

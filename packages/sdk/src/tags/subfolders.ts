@@ -40,7 +40,7 @@ import {
 import { utf8Encode } from "../core/platform.js";
 import type { LiveDeployment } from "../deployment/pin.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
-import { cursorRefused, seal, sealed } from "../files/cursor-seal.js";
+import { cursorRefused, seal, sealed, snapshotCursor } from "../files/cursor-seal.js";
 import { basisOfCursor, type CursorBasis, everyoneBudget, pinAt } from "../files/everyone.js";
 import type { Budget, EveryoneListState } from "../files/everyone-list.js";
 import {
@@ -653,6 +653,7 @@ export async function subFolders(
   parent: SubfolderParent,
   o: SubfoldersOpts = {},
 ): Promise<SubfoldersPage> {
+  const c = snapshotCursor(o.cursor);
   {
     const ready = foldReady(o.fold, parent);
     if (ready) await ready;
@@ -678,7 +679,6 @@ export async function subFolders(
   const tokenRead = split.everyone && groups.some((g) => g !== "hidden");
   const principals: Hex[] = split.authors;
   const query = subfoldersQuery(efs, id, lensKey(split), groups);
-  const c = o.cursor;
   if (c && (c.v !== 1 || c.query !== query))
     throw misuse("this cursor belongs to another listing (chain, parent, Lens or groups)");
   const others = groups.filter((g) => g !== "marked");
@@ -692,7 +692,7 @@ export async function subFolders(
       why: "NO_CHILD_LIST_AT_ROOT",
     };
   // A cursor of a listing through the token is sealed: changed, or another client's, it is refused before any read.
-  if (tokenRead && c && (!sealed(efs, c) || !c.at))
+  if (c === null || (tokenRead && c && (!sealed(efs, c) || !c.at)))
     return {
       kind: "efs.subfoldersPage",
       status: "UNKNOWN",

@@ -24,6 +24,7 @@ import {
   type FolderCursor,
   type FolderRef,
   listFolder,
+  openObject,
   openPath,
   resolvePath,
 } from "../../src/files/folders.ts";
@@ -119,6 +120,40 @@ beforeAll(async () => {
 }, 300_000);
 
 describe("a paged path read through everyone", () => {
+  for (const [name, read] of Object.entries(reads))
+    it(`${name} holds the walk and its verified block through preliminary reads`, async () => {
+      const cursor = nextOf(await read(efs, 1));
+      if (!cursor?.walk) throw new Error("expected an unfinished path");
+      const origin = BigInt(cursor.basis.blockNumber);
+      const pending = read(efs, 100, cursor);
+      cursor.basis.blockNumber = "0";
+      cursor.walk.chain.length = 0;
+      const result = await pending;
+      const path = "path" in result ? result.path : result;
+      expect(path).toMatchObject({
+        status: "PRESENT",
+        basis: { blockNumber: origin },
+        chain: [{ author: A }, { author: wb.principal }],
+      });
+    });
+
+  it("the file readers share a decision cursor but not the caller's mutable block", async () => {
+    const cursor = nextOf(await openFile(efs, DOC, { lens: L, budget: 1 }));
+    if (!cursor) throw new Error("expected an unfinished file");
+    const basis = { blockNumber: BigInt(cursor.basis.blockNumber) };
+    const pending = Promise.all([
+      openObject(efs, DOC.subject, { lens: L, cursor }),
+      openFile(efs, DOC, { lens: L, cursor }),
+      fileVersions(efs, DOC, { lens: L, everyone: { cursor } }),
+    ]);
+    cursor.basis.blockNumber = "0";
+    expect(await pending).toMatchObject([
+      { status: "FILE", basis, open: { status: "PRESENT" } },
+      { status: "PRESENT", basis, file: { author: wb.principal } },
+      { status: "PRESENT", basis, decision: { kind: "version", author: wb.principal } },
+    ]);
+  });
+
   it("(a) a write between two pages: the read is its first call's block, whole; a fresh read sees the write", async () => {
     const whole = await readText(efs, [`${RUN}-p`, "doc"], { lens: L });
     expect(whole).toMatchObject({ status: "VERIFIED", text: "B's doc\n", fromEveryone: true });

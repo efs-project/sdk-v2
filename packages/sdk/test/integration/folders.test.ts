@@ -16,6 +16,7 @@ import {
   openPath,
   resolvePath,
 } from "../../src/files/folders.ts";
+import { listFolderAll, walkFolder } from "../../src/files/walk.ts";
 import { acceptSuggestedLens, link, parseLink, suggestLens } from "../../src/names/links.ts";
 
 type SeedFile = { name: string; subjectId: SubjectId; headRecordId: RecordId };
@@ -144,6 +145,22 @@ describe("folder reads (fixture)", () => {
     await expect(listFolder(otherChain, docs, { limit: 1, cursor })).rejects.toThrow(
       /another listing/,
     );
+  });
+
+  it("a caller cannot manufacture a repeated page while the walk awaits its next rows", async () => {
+    const first = await listFolder(efs, docs, { limit: 1 });
+    if (first.status !== "PRESENT" || !first.next) throw new Error(first.status);
+    const opts = { limit: 1, cursor: first.next };
+    const second = await listFolder(efs, docs, opts);
+    if (second.status !== "PRESENT" || !second.next) throw new Error(second.status);
+    const walk = walkFolder(efs, docs, opts);
+    const pending = walk.next();
+    const gathered = listFolderAll(efs, docs, { ...opts, maxRows: 1 });
+    opts.cursor.continuation = second.next.continuation;
+    const expected = { status: "PRESENT", rows: second.rows };
+    expect((await pending).value).toMatchObject(expected);
+    expect(await gathered).toMatchObject(expected);
+    await walk.return();
   });
 
   it("looks up one name: the Lens's choice and every candidate, or a proven absence", async () => {

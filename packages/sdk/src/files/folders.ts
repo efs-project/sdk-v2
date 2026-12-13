@@ -71,7 +71,7 @@ import {
   type ReadOpts,
   type RevisionOpen,
 } from "./bytes.js";
-import { cursorRefused, seal, sealed } from "./cursor-seal.js";
+import { cursorRefused, seal, sealed, snapshotCursor } from "./cursor-seal.js";
 import {
   basisOfCursor,
   type CursorBasis,
@@ -950,6 +950,26 @@ export async function listFolder(
   folder: ParentRef,
   o: ListFolderOpts = {},
 ): Promise<FolderPage> {
+  const { cursor, ...read } = o;
+  return listFolderPage(efs, folder, read, snapshotCursor(cursor));
+}
+
+/** @internal The same page and retries for a walk that already owns its progress. Always check the seal. */
+export async function listFolderPage(
+  efs: Efs,
+  folder: ParentRef,
+  read: Omit<ListFolderOpts, "cursor">,
+  cursor: FolderCursor | undefined | null,
+): Promise<FolderPage> {
+  if (cursor === null)
+    return {
+      kind: "efs.folderPage",
+      status: "UNKNOWN",
+      folder: checkParent(folder),
+      reason: cursorRefused(),
+      evidence: NONE,
+    };
+  const o: ListFolderOpts = cursor === undefined ? read : { ...read, cursor };
   // BASIS_STALE means the readers saw the chain move between calls: read the page again at a fresh basis, a bounded
   // number of times. A cursor the page reader itself refuses as stale is the caller's to restart; one refused only
   // by a follow-up read is still good, so that page is read again too.
@@ -2178,13 +2198,10 @@ export async function lookupEntry(
     split,
   );
   const budget = split.everyone ? everyoneBudget(o.budget, "lookupEntry") : 0;
-  const cursor =
-    split.everyone && o.cursor !== undefined
-      ? checkCursor(o.cursor, query, "lookupEntry")
-      : undefined;
-  if (!split.everyone && o.cursor !== undefined)
+  const supplied = o.cursor;
+  if (!split.everyone && supplied !== undefined)
     throw misuse("lookupEntry: a cursor continues an everyone read (a Lens ending with everyone)");
-  const pin = await everyoneBasis(efs, cursor, o);
+  const pin = await everyoneBasis(efs, checkCursor(supplied, query, "lookupEntry"), o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (!pin.ok)
     return {
@@ -2194,7 +2211,7 @@ export async function lookupEntry(
       reason: pin.reason,
       evidence: pin.evidence,
     };
-  const basis = pin.basis;
+  const { basis, cursor } = pin;
   const r = await onEndpoint<Looked>(
     efs._internal.pool,
     async (s) => {
@@ -2302,13 +2319,11 @@ export async function resolvePath(
     [parentSubject(efs, from), segments, o.folder === true],
     split,
   );
-  if (!split.everyone && o.cursor !== undefined)
+  const supplied = o.cursor;
+  if (!split.everyone && supplied !== undefined)
     throw misuse("resolvePath: a cursor continues an everyone read (a Lens ending with everyone)");
   const budget = split.everyone ? everyoneBudget(o.budget, "resolvePath") : 0;
-  const cursor =
-    split.everyone && o.cursor !== undefined
-      ? checkCursor(o.cursor, query, "resolvePath")
-      : undefined;
+  const checked = checkCursor(supplied, query, "resolvePath");
   const principals = split.authors;
   if (o.maxSegments !== undefined && segments.length > o.maxSegments)
     return {
@@ -2335,11 +2350,11 @@ export async function resolvePath(
       };
     names.push(c.bytes);
   }
-  const pin = await everyoneBasis(efs, cursor, o);
+  const pin = await everyoneBasis(efs, checked, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (!pin.ok)
     return { kind: "efs.path", status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
-  const basis = pin.basis;
+  const { basis, cursor } = pin;
   const resume = cursor?.walk as
     | { segment: number; folder: ParentRef; chain: PathStep[] }
     | undefined;
@@ -2615,18 +2630,15 @@ export async function openObject(
   checkLensSize(efs, split.authors.length);
   // A file under everyone continues as openFile's read of the same file does: one cursor serves both.
   const query = everyoneQuery(efs.deployment, "file", [target], split);
-  if (!split.everyone && o.cursor !== undefined)
+  const supplied = o.cursor;
+  if (!split.everyone && supplied !== undefined)
     throw misuse("openObject: a cursor continues an everyone read (a Lens ending with everyone)");
   const budget = split.everyone ? everyoneBudget(o.budget, "openObject") : 0;
-  const cursor =
-    split.everyone && o.cursor !== undefined
-      ? checkCursor(o.cursor, query, "openObject")
-      : undefined;
-  const pin = await everyoneBasis(efs, cursor, o);
+  const pin = await everyoneBasis(efs, checkCursor(supplied, query, "openObject"), o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (!pin.ok)
     return { kind: "efs.object", status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
-  const basis = pin.basis;
+  const { basis, cursor } = pin;
   const lens = lensArg(efs, o.lens);
   type Kind =
     | { kind: "folder"; owner: PrincipalId }
@@ -2902,6 +2914,13 @@ export async function openPath(
   // The home or folder the link starts from is read with the call's own options; the walk's budget and cursor are
   // resolvePath's.
   const { budget: _b, cursor: _c, folder: _f, maxSegments: _m, ...call } = read;
+  // Capture the continuation before openHome/openObject; resolvePath still checks its query under the final Lens.
+  if (read.cursor !== undefined) {
+    const cursor = snapshotCursor(read.cursor);
+    if (cursor === null)
+      return { kind: "efs.path", status: "UNKNOWN", reason: cursorRefused(), evidence: NONE };
+    read.cursor = cursor;
+  }
   if (link.kind === "home" && given) {
     // The caller's Lens: no owner to read. resolvePath checks the home itself at its first name.
     const lens = given;

@@ -142,6 +142,21 @@ beforeAll(async () => {
 }, 300_000);
 
 describe("subFolders through everyone", () => {
+  it("resumes the verified marks tier even when the caller edits its progress", async () => {
+    const lens = L();
+    const first = await subFolders(efs, [R], { lens });
+    if (first.status !== "PRESENT" || !first.next?.everyone) throw new Error(first.status);
+    // The fullwidth S folds to the same place, but on a cold client the fold data loads before the query check.
+    const options = { lens, cursor: first.next };
+    const pending = subFolders(efs, [`Ｓ${R.slice(1)}`], options);
+    options.cursor = { ...first.next, query: ZERO_WORD };
+    first.next.everyone.done = true;
+    const page = await pending;
+    if (page.status !== "PRESENT") throw new Error(page.status);
+    expect(page.basis).toEqual(first.basis);
+    expect(page.rows.map((row) => row.word).sort()).toEqual(["c2", "c4"]);
+  });
+
   it.each([{ scanStatus: 1 }, { scanStatus: 5 }, { selectedSoFar: 0n }])(
     "rejects a contradictory mark scan before picking a child: %o",
     async (delta) => {

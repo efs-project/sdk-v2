@@ -73,7 +73,7 @@ import {
   headsAtServed,
   strictlyIncreasing,
 } from "../protocol/status.js";
-import { cursorRefused, seal, sealed } from "./cursor-seal.js";
+import { cursorRefused, seal, sealed, snapshotCursor } from "./cursor-seal.js";
 
 /** A head's state, as the ledger keeps it (protocol/status.ts HEAD_STATES). */
 export type HeadState = "UNSET" | "BOUND" | "MASKED" | "RELEASED";
@@ -848,19 +848,26 @@ export const everyoneQuery = (
     ),
   );
 
-/** @internal A cursor checked against its read (MISUSE for another read or a cursor that isn't one). */
-export function checkCursor(c: unknown, query: Hex, what: string): EveryoneCursor {
-  const x = c as EveryoneCursor | null;
+/** @internal Private cursor checked against its read (MISUSE for another read; null is refused by everyoneBasis). */
+export function checkCursor(
+  c: unknown,
+  query: Hex,
+  what: string,
+): EveryoneCursor | null | undefined {
+  if (c === undefined) return undefined;
+  const invalid = () =>
+    misuse(`${what}: cursor is not an everyone cursor (an UNFINISHED answer's next)`);
+  if (c === null || typeof c !== "object") throw invalid();
+  const x = snapshotCursor(c as EveryoneCursor);
+  if (x === null) return null;
   if (
-    x === null ||
-    typeof x !== "object" ||
     x.kind !== "efs.everyoneCursor" ||
     x.v !== 1 ||
     typeof x.basis?.blockHash !== "string" ||
     !/^\d+$/.test(String(x.basis?.blockNumber)) ||
     typeof x.state !== "object"
   )
-    throw misuse(`${what}: cursor is not an everyone cursor (an UNFINISHED answer's next)`);
+    throw invalid();
   if (x.query !== query)
     throw misuse(`${what}: this cursor continues another read (another place, name, file or Lens)`);
   return x;
@@ -931,12 +938,13 @@ type Pinned =
  */
 export async function everyoneBasis(
   efs: Efs,
-  cursor: EveryoneCursor | undefined,
+  cursor: EveryoneCursor | null | undefined,
   o: CallOpts,
-): Promise<Pinned> {
-  if (cursor && !sealed(efs, cursor))
+): Promise<Pinned & { cursor?: EveryoneCursor }> {
+  if (cursor === null || (cursor && !sealed(efs, cursor)))
     return { ok: false, reason: cursorRefused(), evidence: { attempts: [], requests: 0 } };
-  return pinAt(efs, cursor?.basis, o);
+  const pin = await pinAt(efs, cursor?.basis, o);
+  return pin.ok && cursor ? { ...pin, cursor } : pin;
 }
 
 const stale = (detail: string): Reason =>

@@ -13,7 +13,7 @@ import { bytesToHex } from "viem";
 import type { Efs } from "../client.js";
 import { type Reason, reason } from "../core/errors.js";
 import type { Hex } from "../core/hex.js";
-import { utf8Encode } from "../core/platform.js";
+import { clone, utf8Encode } from "../core/platform.js";
 
 // Keyed by the client's internals, which every copy of one client shares.
 const keys = new WeakMap<object, Uint8Array>();
@@ -72,6 +72,19 @@ export const cursorRefused = (): Reason =>
     "after-replan",
     "this cursor was changed, or made by another client: read again from the start",
   );
+
+/**
+ * @internal Capture just the plain continuation data before the first await. Check the seal on this copy and
+ * keep using it: the caller can reuse the original while the block is being checked. A failed copy is refused
+ * (null), never confused with a fresh read (undefined). Copying alone does not authenticate an unsealed cursor.
+ */
+export function snapshotCursor<C>(cursor: C): C | null {
+  try {
+    return cursor === undefined ? cursor : clone(cursor);
+  } catch {
+    return null;
+  }
+}
 
 /** @internal Whether `c` is a cursor this client sealed, unchanged. */
 export function sealed(efs: Pick<Efs, "_internal">, c: unknown): boolean {

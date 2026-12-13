@@ -230,6 +230,20 @@ describe("fileVersions (fixture)", () => {
     ]);
   });
 
+  it("holds the public page position while the decision is being read", async () => {
+    const ref = { kind: "file" as const, subject: file };
+    const lens = lensOf(C);
+    const first = await fileVersions(efs, ref, { lens, limit: 4 });
+    if (first.status !== "PRESENT" || first.public.status !== "PRESENT" || !first.public.next)
+      throw new Error(first.status);
+    const pending = fileVersions(efs, ref, { lens, cursor: first.public.next });
+    first.public.next.before = 0;
+    expect(await pending).toMatchObject({
+      status: "PRESENT",
+      public: { status: "PRESENT", rows: [pub(A)] },
+    });
+  });
+
   it("a list that moved between pages is `changed` and scans on, past the early stop", async () => {
     const first = await fileVersions(
       efs,

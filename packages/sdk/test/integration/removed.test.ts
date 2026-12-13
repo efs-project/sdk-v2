@@ -177,6 +177,19 @@ describe("listRemoved (fixture)", () => {
     expect(names.sort()).toEqual(["gone.txt", "hidden.txt", "p1.txt", "p2.txt", "p3.txt"]);
   });
 
+  it("keeps the checked removed-page boundary after the caller changes it", async () => {
+    const input = { folder, author: me };
+    const first = await listRemoved(efs, input, { limit: 2 });
+    if (first.status !== "PRESENT" || !first.next) throw new Error(first.status);
+    const opts = { cursor: first.next };
+    const pending = listRemoved(efs, input, opts);
+    opts.cursor.after = "18446744073709551615";
+    expect(await pending).toMatchObject({
+      status: "PRESENT",
+      coverage: { state: "PARTIAL", why: "RESUMED" },
+    });
+  });
+
   it("an author with nothing removed here: an empty COMPLETE page, the only empty page there is", async () => {
     const stranger = `0x${"0".repeat(24)}${"34".repeat(20)}` as PrincipalId;
     expect(await listRemoved(efs, { folder, author: stranger })).toMatchObject({
@@ -410,6 +423,17 @@ describe("removed entries under the tag release's rules (fixture)", () => {
       ),
     );
     expect(resumed.rows.find((x) => x.name === "deeper.txt")).toEqual(known);
+    const resume = structuredClone(row.resume as HistoryResume);
+    const pending = listRemoved(
+      efs,
+      { folder, author: me },
+      {
+        historyVersions: 8,
+        historyResume: [resume],
+      },
+    );
+    resume.head.prevAdmission = "0";
+    expect(present(await pending).rows.find((x) => x.name === "deeper.txt")).toEqual(known);
     // ... and a resume point that is too short stops again, further on
     const again = present(
       await listRemoved(

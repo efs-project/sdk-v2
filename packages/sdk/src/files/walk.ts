@@ -4,14 +4,16 @@
 import type { Basis } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { misuse, type Reason, reason } from "../core/errors.js";
+import { clone } from "../core/platform.js";
 import type { Evidence } from "./bytes.js";
+import { snapshotCursor } from "./cursor-seal.js";
 import {
   type FolderCoverage,
   type FolderCursor,
   type FolderPage,
   type FolderRow,
   type ListFolderOpts,
-  listFolder,
+  listFolderPage,
   MAX_LIST_LIMIT,
   type ParentRef,
 } from "./folders.js";
@@ -25,10 +27,11 @@ export const MAX_FOLDER_ALL_ROWS = 10_000;
 const MAX_PAGES = 1_000;
 
 /** A PRESENT page whose `next` is the cursor it was read from: read on from it, the walk would never move. */
-const repeatsCursor = (page: FolderPage, cursor: FolderCursor | undefined): boolean =>
+const repeatsCursor = (page: FolderPage, cursor: FolderCursor | undefined | null): boolean =>
   page.status === "PRESENT" &&
   page.next !== undefined &&
   cursor !== undefined &&
+  cursor !== null &&
   // Only listFolder's own next selects sealed comparison. It checked the incoming Everyone seal;
   // the queue can advance while the listed-authors continuation stays "0x".
   (page.next.seal !== undefined
@@ -113,14 +116,10 @@ export async function* walkFolder(
   folder: ParentRef,
   o: ListFolderOpts = {},
 ): AsyncGenerator<FolderPage, void, undefined> {
-  let cursor = o.cursor;
-  let atLeast = o.atLeast;
+  const { cursor: supplied, ...read } = o;
+  let cursor = snapshotCursor(supplied);
   for (;;) {
-    const page = await listFolder(efs, folder, {
-      ...o,
-      ...(cursor ? { cursor } : {}),
-      ...(atLeast ? { atLeast } : {}),
-    });
+    const page = await listFolderPage(efs, folder, read, cursor);
     if (page.status === "PRESENT" && repeatsCursor(page, cursor)) {
       yield {
         kind: "efs.folderPage",
@@ -132,10 +131,14 @@ export async function* walkFolder(
       };
       return;
     }
+    if (page.status !== "PRESENT" || !page.next) {
+      yield page;
+      return;
+    }
+    // Yielding gives the caller the whole page, including its nested progress and basis.
+    cursor = clone(page.next);
+    read.atLeast = { blockNumber: page.basis.blockNumber };
     yield page;
-    if (page.status !== "PRESENT" || !page.next) return;
-    cursor = page.next;
-    atLeast = { blockNumber: page.basis.blockNumber };
   }
 }
 
@@ -158,7 +161,7 @@ export async function listFolderAll(
   folder: ParentRef,
   o: ListFolderAllOpts = {},
 ): Promise<FolderAll> {
-  const { maxRows: max = 1_000, ...list } = o;
+  const { maxRows: max = 1_000, cursor: supplied, ...list } = o;
   if (!Number.isInteger(max) || max < 1 || max > MAX_FOLDER_ALL_ROWS)
     throw misuse(`maxRows is a whole number from 1 to ${MAX_FOLDER_ALL_ROWS}`);
   const perPage = list.limit ?? 50;
@@ -169,18 +172,13 @@ export async function listFolderAll(
   const attempts: Evidence["attempts"][number][] = [];
   let requests = 0;
   const coverages: FolderCoverage[] = [];
-  let cursor = list.cursor;
-  let atLeast = list.atLeast;
+  let cursor = snapshotCursor(supplied);
   let first: Extract<FolderPage, { status: "PRESENT" }> | undefined;
   let last: Extract<FolderPage, { status: "PRESENT" }> | undefined;
   let failed: Reason | undefined;
   for (let pages = 0; pages < MAX_PAGES && rows.length < max; pages++) {
-    const page = await listFolder(efs, folder, {
-      ...list,
-      limit: Math.min(perPage, max - rows.length),
-      ...(cursor ? { cursor } : {}),
-      ...(atLeast ? { atLeast } : {}),
-    });
+    list.limit = Math.min(perPage, max - rows.length);
+    const page = await listFolderPage(efs, folder, list, cursor);
     attempts.push(...page.evidence.attempts);
     requests += page.evidence.requests;
     if (page.status !== "PRESENT") {
@@ -219,7 +217,7 @@ export async function listFolderAll(
     coverages.push(page.coverage);
     cursor = page.next;
     if (!cursor) break;
-    atLeast = { blockNumber: page.basis.blockNumber };
+    list.atLeast = { blockNumber: page.basis.blockNumber };
   }
   // The loop ran at least once and its first page was PRESENT.
   const one = first as NonNullable<typeof first>;

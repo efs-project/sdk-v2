@@ -691,12 +691,11 @@ async function openEveryone(
 ): Promise<OpenResult> {
   const query = everyoneQuery(efs.deployment, "file", [lower(subject)], split);
   const budget = everyoneBudget(o.budget, "openFile");
-  const cursor = o.cursor !== undefined ? checkCursor(o.cursor, query, "openFile") : undefined;
-  const pin = await everyoneBasis(efs, cursor, o);
+  const pin = await everyoneBasis(efs, checkCursor(o.cursor, query, "openFile"), o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (!pin.ok)
     return { kind: "efs.open", status: "UNKNOWN", reason: pin.reason, evidence: pin.evidence };
-  const basis = pin.basis;
+  const { basis, cursor } = pin;
   const r = await onEndpoint<EveryoneOpen>(
     efs._internal.pool,
     (s) => fileThroughEveryone(ctx, s, basis, subject, split, budget, query, cursor),
