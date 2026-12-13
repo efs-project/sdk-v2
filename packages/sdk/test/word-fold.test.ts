@@ -249,8 +249,13 @@ describe.each(DERIVATIONS)("with %s", (_name, DATA) => {
       expect(refused.length).toBe(118);
     });
 
-    it("passes a lone surrogate through, for the chain's grammar to refuse", () => {
-      expect(fold("a\uD800")).toBe("a\uD800");
+    it.each([0xd800, 0xdfff])("refuses lone surrogate %i at its typed code point index", (cp) => {
+      expect(ruled.foldWord(`😀${String.fromCharCode(cp)}`)).toEqual({
+        ok: false,
+        rule: "surrogate",
+        index: 1,
+        codePoint: cp,
+      });
     });
 
     it("isFolded: a word is its own fold", () => {

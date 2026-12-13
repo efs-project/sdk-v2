@@ -23,8 +23,8 @@
 // The rule, for a typed word (docs/design/fold-evaluation, `pre` and `full` in analyze.py; tags-0.1 §2; emoji-ids §3;
 // the reference is contracts tools/unicode/word-fold.mjs, without the white-space step):
 //   1. find whole flags as typed, before removing or mapping any character;
-//   2. apply neverAction outside flags. Remove ignored characters. For old data refusing a character
-//      NFKC_CF would change, refuse at its original scalar index; leave unchanged ones to checkWord;
+//   2. refuse unpaired surrogates. Apply neverAction outside flags. Remove ignored characters. For old data
+//      refusing a scalar NFKC_CF would change, refuse at its original index; leave unchanged scalars to checkWord;
 //   3. trim White_Space, then collapse mixed runs of White_Space and underscores to one underscore.
 //      A run of underscores alone stays intact. Removed characters cannot split a run or hide its ends.
 //   4. toNFKC_Casefold with the exceptions: each scalar is mapped through NFKC_CF, except an emoji of `emojiKept`, a
@@ -73,7 +73,7 @@ const NEVER = {
   tagCharacters: "tag-character",
 } as const;
 export type NeverGroup = keyof typeof NEVER;
-/** Why the ruled fold refuses a word: a character of a refusing `never` group that the mapping would change (step 2). */
+/** A lone surrogate or a character of a refusing `never` group that the mapping would change (step 2). */
 export type WordFoldRefusal = (typeof NEVER)[NeverGroup];
 
 type Ranges = [number, number][];
@@ -434,7 +434,7 @@ export function loadFoldData(raw: unknown): FoldTables {
 
 const UNDERSCORE = 0x5f;
 
-/** The code points of a string. A lone surrogate stays one code point (the chain's grammar refuses it later). */
+/** The code points of a string. A lone surrogate stays one code point so foldWord can report its position. */
 function codePoints(s: string): number[] {
   const out: number[] = [];
   for (let i = 0; i < s.length; i++) {
@@ -549,6 +549,8 @@ export function createWordFold(t: FoldTables): WordFold {
     const inFlag = flagTags(cps);
     const kept: number[] = [];
     for (const [index, c] of cps.entries()) {
+      // Removing an intervening character could otherwise join two lone surrogates into a new scalar.
+      if (isSurrogate(c)) return { ok: false, rule: NEVER.surrogates, index, codePoint: c };
       if (!inFlag.has(index)) {
         const n = find(t.neverActions, c);
         if (n?.remove) continue;

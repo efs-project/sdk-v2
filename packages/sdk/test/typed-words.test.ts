@@ -104,6 +104,28 @@ describe("foldTyped: fold, and refuse only text that cannot be a word (rule and 
 });
 
 describe("planners fold and say so (ruling A)", () => {
+  it("refuses a split surrogate pair before ZWSP removal can form a topic word", async () => {
+    await loadWordFold();
+    const typed = "\uD83D\u200B\uDE00";
+    expect(thrown(() => placeOf(T, [typed], undefined, true))).toMatchObject(
+      misuse({ rule: "surrogate", typed, char: { in: "typed", index: 0, codePoint: 0xd83d } }),
+    );
+  });
+  it("refuses a split surrogate pair before ZWSP removal can form a named key", async () => {
+    await loadWordFold();
+    expect(namedKeyForm("\uD83D\u200B\uDE00")).toEqual({
+      ok: false,
+      code: "NOT_A_WORD",
+      rule: "surrogate",
+      segment: 0,
+    });
+  });
+  it("keeps a valid surrogate pair in both a topic and a named key", async () => {
+    await loadWordFold();
+    const typed = "\uD83D\uDE00";
+    expect(placeOf(T, [typed], undefined, true).words).toEqual(["😀"]);
+    expect(namedKeyForm(typed)).toMatchObject({ ok: true, name: "😀" });
+  });
   it.each([
     ["\u200b a", "a"],
     ["a \u200b b", "a_b"],
