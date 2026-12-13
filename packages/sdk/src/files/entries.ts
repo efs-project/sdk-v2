@@ -787,6 +787,8 @@ interface Unit {
   finishes: boolean;
   /** Skipped mark positions the final entry bind depends on. */
   reads?: readonly Hex[];
+  /** This placement relies on these newly marked levels, including shared prefixes. */
+  afterMarks?: readonly Hex[];
 }
 
 type MarkLevel = { position: Hex; parent: Hex; child: Hex; words: readonly string[] };
@@ -829,7 +831,8 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
   const take = (p: Place, seen: Seen, registration: PlannedAction[]) => {
     const units: Unit[] = [];
     const reads: Hex[] = [];
-    if (p.parent.kind !== "path") return { units, reads };
+    const afterMarks: Hex[] = [];
+    if (p.parent.kind !== "path") return { units, reads, afterMarks };
     const words = p.parent.words;
     if (registration.length)
       units.push({
@@ -844,7 +847,8 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
     for (const l of paths.get(p.folder) ?? []) {
       const h = seen.marks.get(l.position) as RawHead;
       const step = walkLevel(h, l.child);
-      if (step !== "mark" && guarded) reads.push(l.position);
+      if (step === "mark") afterMarks.push(l.position);
+      else if (guarded) reads.push(l.position);
       if (done.has(l.position)) continue;
       done.add(l.position);
       const child = { words: l.words, id: l.child };
@@ -872,6 +876,7 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
         effect: (_, part, parts) => ({
           code: "folders.mark",
           args: {
+            walk: "1",
             parent: l.parent,
             child: l.child,
             kind: String(action.kind),
@@ -882,7 +887,7 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
         }),
       });
     }
-    return { units, reads };
+    return { units, reads, afterMarks };
   };
   return { levels: [...levels.values()], take, review: { marks, hiddenAbove, unguarded } };
 }
@@ -909,11 +914,11 @@ async function toParts<R extends FolderReviewBase>(
   if (guarded)
     units = units.map((u) => {
       const actions = u.actions.map((a) => withGuard(a, me, guarded));
-      if (u.reads?.length) {
+      if (u.reads?.length || u.afterMarks?.length) {
         const last = actions[actions.length - 1];
         if (!last?.guard) throw new EfsFault("INVARIANT", "missing guarded entry bind");
         const heads = [...last.guard];
-        for (const pos of u.reads) {
+        for (const pos of u.reads ?? []) {
           const group = dependents.get(pos);
           if (group) group.push(last);
           else {
@@ -922,6 +927,15 @@ async function toParts<R extends FolderReviewBase>(
             heads.push(guardHead(me, pos, g, readTerm(g.head)));
             dependents.set(pos, [last]);
           }
+        }
+        for (const position of u.afterMarks ?? []) {
+          heads.push({
+            principal: me,
+            position,
+            expected: ZERO_WORD,
+            term: "twoWords",
+            afterMark: true,
+          });
         }
         last.guard = heads;
       }
@@ -949,6 +963,31 @@ async function toParts<R extends FolderReviewBase>(
   // A read shared by several links must protect every one. Never accept a split
   // across it, including a later journal re-split (no cut points for that part).
   const indivisible = new Set<number>();
+  // A re-cut must never separate the writes that let us omit a post-mark guard,
+  // or drop a shared guard from another placement. Unprotected writers may only
+  // rely on a new mark when they also write it in this same publication.
+  for (const [i, part] of split.parts.entries()) {
+    const written = new Set<Hex>();
+    for (const a of part.actions) {
+      const x = a.action;
+      if (x.kind === ACTION.BIND && x.purpose === SUBFOLDER) {
+        written.add(positionKey(x.purpose, x.subject, x.role));
+      }
+      const unit = units[owner.get(a) as number] as Unit;
+      if (!unit.afterMarks?.length || a !== unit.actions.at(-1)) continue;
+      if (!guarded && unit.afterMarks.some((pos) => !written.has(pos)))
+        return {
+          kind: "efs.folderPlan",
+          status: "TOO_LARGE",
+          reason: reason(
+            "LIMIT_EXCEEDED",
+            "after-replan",
+            "mark the folder first or enable read guards before splitting this save",
+          ),
+        };
+      indivisible.add(i);
+    }
+  }
   if (dependents.size) {
     const at = new Map<PlannedAction, number>();
     split.parts.forEach((part, i) => {
@@ -1242,7 +1281,7 @@ export async function planCreateFile(
     const units: Unit[] = [
       ...built.records.map((a) => ({ effect, actions: [a], finishes: false })),
       ...path.units,
-      { effect, actions: finish, finishes: true, reads: path.reads },
+      { effect, actions: finish, finishes: true, reads: path.reads, afterMarks: path.afterMarks },
     ];
     const published =
       built.records.length +
@@ -2943,6 +2982,7 @@ export async function planLinkEntries(
       units.push(...path.units);
       units.push({
         reads: path.reads,
+        afterMarks: path.afterMarks,
         effect: (stage, part, parts) => ({
           code: "files.link",
           args: { ...args, part: String(part), parts: String(parts), stage },

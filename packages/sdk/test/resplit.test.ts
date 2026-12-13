@@ -45,6 +45,15 @@ function tagPart(reg: number, stmts: number): SequencePart {
 }
 
 describe("resplit", () => {
+  it("does not split an older automatic mark from its placement on retry", () => {
+    const p = tagPart(0, 2);
+    const units = ["folders.mark", "files.create"].map((code) => ({
+      actions: 1,
+      effect: { code, args: {} },
+    }));
+    expect(resplit({ ...p, units, effects: units.map((u) => u.effect) }, 2)).toBeNull();
+  });
+
   it("keeps every folders.register effect, even beside a placement or another registration", () => {
     const p = tagPart(0, 4);
     const units: PartUnit[] = (p.units ?? []).map((u, i) => ({

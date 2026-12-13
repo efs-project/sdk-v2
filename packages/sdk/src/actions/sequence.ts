@@ -25,7 +25,7 @@ import {
 } from "../core/errors.js";
 import { type Address, type Hex, isWord, lower } from "../core/hex.js";
 import { toJson } from "../core/json.js";
-import { setTimer, utf8Encode } from "../core/platform.js";
+import { clone, setTimer, utf8Encode } from "../core/platform.js";
 import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
 import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
@@ -44,6 +44,7 @@ import {
   scopedJournal,
   storedNotices,
 } from "./journal.js";
+import { checkWalkVersion, resolveMarkGuard } from "./mark-guard.js";
 import { actionsHash, type PlanInput } from "./plan.js";
 import { noteReceipt, readReceipts, waitForReceipt } from "./receipt.js";
 import { reconcileAttempt } from "./reconcile.js";
@@ -1044,6 +1045,7 @@ export function sequenceOps(d: Deps) {
       );
     let r = await reconcileParts(r0, o, 0);
     committedSince(o, r0, r);
+    if (r.state !== "COMPLETE" && r.state !== "ABANDONED") checkWalkVersion(r);
     const a = d.authorizer;
     // A part in flight because its send was refused for funds goes again as the same plan (the person's click: only
     // resume reaches here with an attempt already made), through sendPlan's lock, twin guard and estimate; if the
@@ -1055,6 +1057,8 @@ export function sequenceOps(d: Deps) {
         if (part.committed || !part.planId) continue;
         const attempt = await journal.get(part.planId);
         if (!attempt || !fundsResendable(attempt)) continue;
+        const resolved = await resolveMarkGuard(efs, r, i, o);
+        if (!resolved.ok) return progress(r, { reason: resolved.reason });
         // The stored plan goes again only if it is this part's publication, the plan this part recorded (its deadline)
         // with this part's effects; sendPlan then re-derives its calldata.
         if (
@@ -1062,7 +1066,7 @@ export function sequenceOps(d: Deps) {
           attempt.plan.bodies.map(lower).join(",") !== part.bodies.map(lower).join(",") ||
           (part.deadline !== undefined && attempt.plan.deadline !== part.deadline) ||
           toJson(attempt.plan.effects) !== toJson(part.effects) ||
-          !sameGuard(attempt.plan.guard, part.guard)
+          !sameGuard(attempt.plan.guard, resolved.value.guard)
         )
           throw new EfsFault(
             "RECORD_DAMAGED",
@@ -1272,8 +1276,9 @@ export function sequenceOps(d: Deps) {
     const sendOne = async (
       i: number,
     ): Promise<{ done: boolean; reason?: Reason; again?: boolean; resplit?: boolean }> => {
-      const part = r.parts[i] as SequencePart;
-      const planned = await d.plan(partInput(part), o);
+      const resolved = await resolveMarkGuard(efs, r, i, o);
+      if (!resolved.ok) return { done: false, reason: resolved.reason };
+      const planned = await d.plan(partInput(resolved.value), o);
       if (planned.status !== "PLANNED") return { done: false, reason: planned.reason };
       const parts = r.parts.map((p) => ({ ...p }));
       (parts[i] as SequencePart).planId = planned.plan.id;
@@ -1377,7 +1382,9 @@ export function sequenceOps(d: Deps) {
           r: randomHex(),
           parts,
         });
-        const r: SequenceRecord = {
+        // Snapshot the reviewed data before returning control to a journal or
+        // progress callback. The caller may reuse or clear the planner's arrays.
+        const r = clone<SequenceRecord>({
           schema: "efs-sdk-sequence/1",
           sequenceId: keccak256(utf8Encode(seed)),
           lock: d.lock,
@@ -1398,9 +1405,9 @@ export function sequenceOps(d: Deps) {
           })),
           state: "NOT_STARTED",
           history: [{ state: "NOT_STARTED", at: Date.now() }],
-        };
+        });
         r.partsHash = partsHashOf(r.parts);
-        const effect = sequenceEffect(parts);
+        const effect = sequenceEffect(r.parts);
         if (effect) r.effect = effect;
         await journal.putSequence(r);
         stored = r.sequenceId;
@@ -1512,6 +1519,13 @@ function validUnits(p: { actions: readonly unknown[]; units?: readonly PartUnit[
  */
 export function resplit(part: SequencePart, pieces: number): SequencePart[] | null {
   if (!validUnits(part)) return null;
+  // Older planners supplied cut points even between an automatic mark and
+  // its dependent placement. Never turn an intact legacy save into that split.
+  if (
+    part.effects.some((e) => e.code === "folders.mark") &&
+    part.effects.some((e) => e.code === "files.create" || e.code === "files.link")
+  )
+    return null;
   const units = part.units as readonly PartUnit[];
   const k = Math.min(Math.max(2, Math.floor(pieces)), units.length);
   if (k < 2) return null;

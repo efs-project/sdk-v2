@@ -666,6 +666,7 @@ async function plan(
               (a): EffectView => ({
                 code: "folders.mark",
                 args: {
+                  walk: "explicit",
                   parent: a.action.subject,
                   child: a.action.role,
                   kind: String(a.action.kind),

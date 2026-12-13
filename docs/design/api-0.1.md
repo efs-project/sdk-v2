@@ -2607,8 +2607,16 @@ the extra `folders.register` and `folders.mark` effects, prompts and gas before 
 written once. When guarded, skipped levels are checked with their dependent entry. Links sharing a skipped level
 must fit in one publication, which cannot be re-split; on `TOO_LARGE`, plan smaller batches.
 
-Parts are not atomic together. Earlier registrations or marks can remain after a stop, and a later hide can
-prevent navigation even if the entry commits. Reconcile and resume the journaled sequence before retrying;
+An automatic mark in the same publication as its placement uses the ordinary write guard. Across
+publications, the placement checks the exact mark written by this save, including its admission ordinal.
+Use `runSequence` / `resume`: a part carrying `afterMark` is a template, not a standalone plan. Its approval
+is separate and needs the earlier publication's evidence; the original template stays in the journal.
+A competing hide or release makes the placement stale, even if another device then marks the level again.
+Without read guards a new mark and its dependent placement must fit together. Older split saves without
+these checks may need reconciliation and a new plan. No change to direct, unlisted low-level writes.
+
+Parts are not atomic together. Earlier registrations or marks can remain after a stop, and a hide after the
+entry commits can prevent navigation. Reconcile and resume the journaled sequence before retrying;
 if stale, check the current entry and marks, then replan only outstanding work. Don't create a new file to repair
 navigation. A committed entry remains directly addressable, and removing it does not clean up its ancestors.
 

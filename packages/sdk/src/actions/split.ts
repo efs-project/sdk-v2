@@ -36,11 +36,12 @@
 // maxReadSetPrincipals, m ≤ maxReadSetPositions, n·m ≤ maxReadCount. A publication is cut by whichever binds first,
 // the grid or gas, and never so that its guarded heads stop forming one grid (every principal at every position).
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, hexToBytes } from "../core/hex.js";
+import { type Hex, hexToBytes, ZERO_WORD } from "../core/hex.js";
 import { utf8DecodeStrict } from "../core/platform.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ACTION, PURPOSES, TOPICS } from "../generated/constants.js";
 import { GAS_LATER_ROWS, GAS_LISTS, GAS_PLANNING, GAS_SCHEDULES } from "../generated/gas.js";
+import { positionKey } from "../protocol/keys.js";
 import {
   type GuardHead,
   type GuardLimits,
@@ -892,9 +893,46 @@ export function firstUseGas(actions: readonly PlannedAction[], m: GasConstants):
   );
 }
 
-/** The guarded heads a list of actions carries, in order. */
-const guardHeadsOf = (actions: readonly PlannedAction[]): GuardHead[] =>
-  actions.flatMap((a) => a.guard ?? []);
+/** One grid for pricing, cut decisions and the journal. Within a publication the
+ * mark's original CAS and guard protect the placement. After a cut, read that
+ * mark's new head once, even if two placements depend on the same ancestor. */
+export function guardHeadsOf(actions: readonly PlannedAction[]): PartGuardHead[] {
+  const heads: PartGuardHead[] = [];
+  const prior = new Map<string, PartGuardHead>();
+  for (const [action, a] of actions.entries()) {
+    for (const h of a.guard ?? []) {
+      const key = `${h.principal.toLowerCase()}:${h.position.toLowerCase()}`;
+      if (h.afterMark) {
+        if (
+          h.term !== "twoWords" ||
+          h.expected !== ZERO_WORD ||
+          a.action.kind !== ACTION.BIND ||
+          a.action.purpose !== PURPOSES.folder
+        )
+          throw new EfsFault("INVARIANT", "unexpected folder mark dependency");
+        const prev = prior.get(key);
+        if (prev) {
+          if (prev.afterMark) continue;
+          const mark = actions[prev.action]?.action;
+          if (
+            mark?.kind !== ACTION.BIND ||
+            mark.purpose !== PURPOSES.childMark ||
+            mark.role !== mark.target ||
+            positionKey(mark.purpose, mark.subject, mark.role) !== h.position ||
+            (prev.term !== "written" && prev.term !== "writtenUnread")
+          )
+            throw new EfsFault("INVARIANT", "expected an earlier guarded mark of this child");
+          continue;
+        }
+      }
+      // Ordinary duplicates remain in the output for the grid's invariant check.
+      const head = { ...h, action };
+      heads.push(head);
+      prior.set(key, head);
+    }
+  }
+  return heads;
+}
 
 /**
  * The shape of the read set `actions` carry, or null when they carry none. Heads that form no grid are a planner's
@@ -1405,6 +1443,15 @@ export function packBatches(
   let gas = 0;
   let all = 0;
   parts.forEach((p, i) => {
+    // A later placement needs the actual admission ordinal before it can be signed.
+    if (p.guard?.some((h) => h.afterMark)) {
+      if (batch.length) out.push(batch);
+      out.push([i]);
+      batch = [];
+      gas = 0;
+      all = 0;
+      return;
+    }
     const pg = partGas(p, g.model, g.typeNames);
     const pa = total ? partGas(p, total) : 0;
     const fits =

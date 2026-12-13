@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { resplit, type SequencePartInput } from "../../src/actions/sequence.ts";
+import { partsHashOf, resplit, type SequencePartInput } from "../../src/actions/sequence.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import {
@@ -28,13 +28,13 @@ import {
   type RootRef,
   readPath,
 } from "../../src/files/index.ts";
-import { ledgerViewsAbi } from "../../src/generated/abis.ts";
+import { ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { ACTION, PURPOSES } from "../../src/generated/constants.ts";
 import { parseLink } from "../../src/names/links.ts";
 import { keyPrincipal, positionKey } from "../../src/protocol/keys.ts";
 import { placesUp } from "../../src/tags/config.ts";
 import { fileNames, planNewFolder, subFolders } from "../../src/tags/index.ts";
-import { markAction, planFolderMark } from "../../src/tags/marks.ts";
+import { markAction, notThisAction, planFolderMark, unmarkAction } from "../../src/tags/marks.ts";
 import { topicChildren } from "../../src/tags/read.ts";
 import { ROOT_PLACE } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
@@ -413,6 +413,274 @@ describe("a shared path as a place for named entries", () => {
     expect(await lookupEntry(efs, { folder, name: "later" }, { lens: both })).toMatchObject({
       status: "ABSENT_PROVEN",
     });
+  });
+
+  const throughFirstMark = async (parts: SequencePartInput[], beforeEntry = false) => {
+    const mark = beforeEntry
+      ? parts.length - 2
+      : parts.findIndex((x) => x.actions.some((a) => a.purpose === PURPOSES.childMark));
+    expect(mark).toBeGreaterThanOrEqual(0);
+    expect(mark).toBeLessThan(parts.length - 1);
+    // Stop on the actual commit. A zero settle timeout can still see an
+    // instantly mined part and continue before the next test action.
+    const ctl = new AbortController();
+    const fault = await wa
+      .runSequence(parts, {
+        signal: ctl.signal,
+        onProgress: (_, e) => {
+          if (e.kind === "committed" && e.index === mark) ctl.abort();
+        },
+      })
+      .catch((e: unknown) => e);
+    expect(fault).toMatchObject({ code: "ABORTED", mayHaveSent: true });
+    const { sequenceId } = fault as { sequenceId: Hex };
+    expect(await wa.reconcileSequence(sequenceId)).toMatchObject({
+      state: "PARTIAL",
+      committed: mark + 1,
+    });
+    return sequenceId;
+  };
+
+  const interrupted = async (word: string, beforeEntry = false) => {
+    const words = Array.from({ length: 5 }, (_, i) => `${word}-${i}`);
+    const input = { folder: path(...words), name: `${word}.txt`, content: text(word), lens: both };
+    const p = await planCreateFile(efs, wa, input, { txGasCap: 4_000_000n });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    return {
+      sequenceId: await throughFirstMark(p.parts, beforeEntry),
+      p,
+      input,
+      root: idOf(words[0] as string),
+    };
+  };
+
+  it.each(["hide", "release"])(
+    "refuses the entry when a second device changes an earlier mark: %s",
+    async (choice) => {
+      const { sequenceId, root, input } = await interrupted(`sp-${choice}`);
+      const other = await createWriter(efs, {
+        authorizer: { kind: "local", profile: "direct", account: alice },
+        journal: memoryJournal(),
+      });
+      const change = await other.planActions({
+        actions: [(choice === "hide" ? notThisAction : unmarkAction)(ROOT_PLACE, root, 1n)],
+        bodies: ["0x"],
+        effects: [],
+      });
+      if (change.status !== "PLANNED") throw new Error(change.status);
+      expect((await other.run(change.plan)).reconcile?.outcome).toBe("COMMITTED");
+      expect(await wa.resume(sequenceId)).toMatchObject({
+        state: "PARTIAL",
+        reason: { code: "STALE" },
+      });
+      expect(await lookupEntry(efs, input, { lens: both })).toMatchObject({
+        status: "ABSENT_PROVEN",
+      });
+      const roots = await subFolders(efs, [], { lens: both });
+      if (roots.status !== "PRESENT") throw new Error(roots.status);
+      expect(roots.rows.map((x) => x.word)).not.toContain(input.folder.words[0]);
+    },
+  );
+
+  it("protects a common prefix already published for another link in the same sequence", async () => {
+    const file = await planCreateFile(efs, wa, {
+      folder: { kind: "root" },
+      name: "sp-links",
+      content: text("links"),
+    });
+    if (file.status !== "PLANNED") throw new Error(file.status);
+    expect((await wa.runSequence(file.parts)).state).toBe("COMPLETE");
+    const first = { folder: path("sp-prefix"), name: "first", target: file.review.file };
+    const last = {
+      folder: path("sp-prefix", "sp-a", "sp-z", "sp-sub"),
+      name: "second",
+      target: file.review.file,
+    };
+    const p = await planLinkEntries(
+      efs,
+      wa,
+      { entries: [first, last], lens: both },
+      { txGasCap: 4_000_000n },
+    );
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    const id = await throughFirstMark(p.parts);
+    expect(await lookupEntry(efs, first, { lens: both })).toMatchObject({ status: "PRESENT" });
+    await run(wa, planFolderMark(efs, wa, { path: ["sp-prefix"], act: "notThis" }));
+    expect(await wa.resume(id)).toMatchObject({ state: "PARTIAL", reason: { code: "STALE" } });
+    // This publication would also have registered the parent. An unregistered
+    // parent is not a registered folder with an absent entry.
+    expect(await lookupEntry(efs, last, { lens: both })).toMatchObject({
+      status: "INVALID",
+      reason: { code: "NO_RECORD" },
+    });
+  });
+
+  it("requires producer evidence before planning the entry and can retry with a sound endpoint", async () => {
+    const { sequenceId, p } = await interrupted("sp-proof");
+    const last = p.parts.at(-1) as SequencePartInput;
+    const dishonest = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      ledgerReadsAbi,
+      "evidence",
+      ([s, ev]) => [s, { ...(ev as object), actionsHash: idOf("unrelated") }],
+    );
+    const retry = await createWriter(dishonest, {
+      authorizer: { kind: "local", profile: "direct", account: alice },
+      journal,
+    });
+    expect(await retry.resume(sequenceId)).toMatchObject({ state: "PARTIAL" });
+    expect((await wa.planActions(last)).status).not.toBe("PLANNED");
+    expect((await wa.planSequence(p.parts)).status).not.toBe("PLANNED");
+    expect((await wa.resume(sequenceId)).state).toBe("COMPLETE");
+  });
+
+  it("checks the original template and the attempted guard before retrying a funds refusal", async () => {
+    const { sequenceId, p } = await interrupted("sp-funds", true);
+    await rpc("anvil_setBalance", [alice.address, "0x1"]);
+    try {
+      expect(await wa.resume(sequenceId, { settleMs: 0 })).toMatchObject({
+        state: "IN_FLIGHT",
+        reason: { code: "INSUFFICIENT_FUNDS" },
+      });
+    } finally {
+      await rpc("anvil_setBalance", [alice.address, "0x56bc75e2d63100000"]);
+    }
+    const original = await journal.getSequence(sequenceId);
+    if (!original) throw new Error("missing sequence");
+    expect(partsHashOf(original.parts)).toBe(partsHashOf(p.parts));
+    const changed = original.parts.map((x) => ({
+      ...x,
+      ...(x.guard ? { guard: x.guard.filter((h) => !h.afterMark) } : {}),
+    }));
+    await journal.putSequence({ ...original, parts: changed });
+    await expect(wa.resume(sequenceId)).rejects.toMatchObject({
+      code: "RECORD_DAMAGED",
+      mayHaveSent: false,
+    });
+    await journal.putSequence(original);
+    const dishonest = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      ledgerReadsAbi,
+      "evidence",
+      ([s, ev]) => [s, { ...(ev as object), firstAdmission: 1n }],
+    );
+    const retry = await createWriter(dishonest, {
+      authorizer: { kind: "local", profile: "direct", account: alice },
+      journal,
+    });
+    await expect(retry.resume(sequenceId)).rejects.toMatchObject({
+      code: "RECORD_DAMAGED",
+      mayHaveSent: false,
+    });
+    expect((await wa.resume(sequenceId)).state).toBe("COMPLETE");
+  });
+
+  it("still composes an explicit mark and an unrelated placement", async () => {
+    const mark = await planNewFolder(efs, wa, { path: ["sp-explicit"] });
+    const file = await planCreateFile(efs, wa, {
+      folder: { kind: "root" },
+      name: "separate",
+      content: text("separate"),
+    });
+    if (mark.status !== "PLANNED" || file.status !== "PLANNED") throw new Error("expected plans");
+    expect((await wa.runSequence([...mark.parts, ...file.parts])).state).toBe("COMPLETE");
+  });
+
+  it("keeps the reviewed guard when the caller clears its input after the first commit", async () => {
+    const p = await planCreateFile(
+      efs,
+      wa,
+      {
+        folder: path(...Array.from({ length: 5 }, (_, i) => `sp-local-${i}`)),
+        name: "local",
+        content: text("local"),
+      },
+      { txGasCap: 4_000_000n },
+    );
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    const reviewed = partsHashOf(p.parts);
+    const last = p.parts.at(-1)?.guard;
+    expect(last?.some((h) => h.afterMark)).toBe(true);
+    const sent = await wa.runSequence(p.parts, {
+      onProgress: (_, e) => {
+        if (e.kind === "committed" && e.index === 0 && last)
+          Array.prototype.splice.call(last, 0, last.length);
+      },
+    });
+    expect(last).toHaveLength(0);
+    expect(sent.state).toBe("COMPLETE");
+    const saved = await journal.getSequence(sent.sequenceId);
+    if (!saved) throw new Error("missing journal");
+    expect(partsHashOf(saved.parts)).toBe(reviewed);
+  });
+
+  it("does not mistake a damaged new walk for a journal from before parts hashes", async () => {
+    const { sequenceId } = await interrupted("sp-hashless");
+    const original = await journal.getSequence(sequenceId);
+    if (!original) throw new Error("missing sequence");
+    const { partsHash: _, ...saved } = original;
+    const parts = saved.parts.map((p) => ({
+      ...p,
+      ...(p.guard ? { guard: p.guard.filter((h) => !h.afterMark) } : {}),
+    }));
+    await journal.putSequence({ ...saved, parts });
+    await expect(wa.resume(sequenceId)).rejects.toMatchObject({
+      code: "RECORD_DAMAGED",
+      mayHaveSent: false,
+    });
+  });
+
+  it("will not finish a pre-fix split with a missing walk guard, even with its original hash", async () => {
+    const { sequenceId, input } = await interrupted("sp-legacy");
+    const original = await journal.getSequence(sequenceId);
+    if (!original) throw new Error("missing sequence");
+    const parts = original.parts.map((x) => ({
+      ...x,
+      ...(x.guard ? { guard: x.guard.filter((h) => !h.afterMark) } : {}),
+      effects: x.effects.map((e) => {
+        const { walk: _, ...args } = e.args;
+        return { ...e, args };
+      }),
+    }));
+    await journal.putSequence({ ...original, parts, partsHash: partsHashOf(parts) });
+    await expect(wa.resume(sequenceId)).rejects.toMatchObject({
+      code: "RECORD_DAMAGED",
+      mayHaveSent: false,
+    });
+    expect(await lookupEntry(efs, input, { lens: both })).toMatchObject({
+      status: "ABSENT_PROVEN",
+    });
+  });
+
+  it("doesn't cut an automatic mark away from its entry on a journal re-split", async () => {
+    const p = await planCreateFile(efs, wa, {
+      folder: path("sp-recut"),
+      name: "recut",
+      content: text("recut"),
+      lens: both,
+    });
+    if (p.status !== "PLANNED" || !p.parts[0]) throw new Error(p.status);
+    expect(p.parts).toHaveLength(1);
+    expect(resplit(p.parts[0], 3)).toBeNull();
+  });
+
+  it("refuses a guardless split between a new mark and the entry", async () => {
+    const folder = path(...Array.from({ length: 5 }, (_, i) => `sp-bare-${i}`));
+    expect(
+      await planCreateFile(
+        efs,
+        { principal: A, guard: "never" },
+        {
+          folder,
+          name: "bare",
+          content: text("bare"),
+          lens: both,
+        },
+        { txGasCap: 4_000_000n },
+      ),
+    ).toMatchObject({ status: "TOO_LARGE", reason: { code: "LIMIT_EXCEEDED" } });
   });
 
   it("guards every link destination across a re-split; shared reads stay with both links", async () => {

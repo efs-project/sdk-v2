@@ -192,8 +192,8 @@ export interface SequencePart {
   deadlineSeconds?: number;
   /**
    * The part's read-set guard (PlanInput.guard): each head its actions write or were decided from, with the expected
-   * snapshot computed when the save was planned and the index of its action. Each plan of this part signs these heads'
-   * guard; a re-split piece carries its own actions' heads only.
+   * snapshot computed when the save was planned and the index of its action. An afterMark template is resolved
+   * from the earlier publication before signing. A re-split piece carries its own actions' heads only.
    */
   guard?: readonly PartGuardHead[];
   /** The planner's estimate of the part in an atomic batch (batchGasOf), and its whole gas on amsterdam. */

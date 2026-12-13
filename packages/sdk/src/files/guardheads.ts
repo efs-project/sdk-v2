@@ -22,7 +22,6 @@ import {
   guardingOn,
   hasNativeGuard,
   headSnapshotHash,
-  type PartGuardHead,
 } from "../actions/guard.js";
 import { decodeRevert } from "../actions/send.js";
 import type { PlannedAction } from "../actions/split.js";
@@ -203,9 +202,7 @@ export const guardHead = (
   term: GuardTerm,
 ): GuardHead => ({ principal, position: lower(position), expected: s.expected, term });
 
-/** A split part's guarded heads, each tied to its action's index in the part (SequencePart.guard). */
-export const partGuardOf = (actions: readonly PlannedAction[]): PartGuardHead[] =>
-  actions.flatMap((a, action) => (a.guard ?? []).map((h) => ({ ...h, action })));
+export { guardHeadsOf as partGuardOf } from "../actions/split.js";
 
 /**
  * Whether this writer's plans are guarded (WriterConfig.guard), or why it can't plan: from the Realm's capabilities as

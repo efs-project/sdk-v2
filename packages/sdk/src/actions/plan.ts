@@ -193,6 +193,11 @@ export async function planPublication(
       )
     )
       return refused("INVALID", "a guarded head names an action this publication doesn't have");
+    if (heads.some((h) => h.afterMark))
+      return refused(
+        "INVALID",
+        "this part needs its earlier folder marks: use runSequence or resume",
+      );
     const grid = guardGrid(heads);
     if (!grid.ok)
       return refused(

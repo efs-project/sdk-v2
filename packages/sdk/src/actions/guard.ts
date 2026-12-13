@@ -35,6 +35,9 @@ export interface GuardHead {
    */
   expected: Hex;
   term: GuardTerm;
+  /** Journal template only: this read depends on a CHILD_MARK made earlier in the save.
+   * Resolve its post-write snapshot from the admitted publication before encoding. */
+  afterMark?: true;
 }
 
 /**
@@ -202,6 +205,8 @@ export const EMPTY_GUARD: Hex = "0x";
  */
 export function encodeGuard(heads: readonly GuardHead[]): Hex {
   if (heads.length === 0) return EMPTY_GUARD;
+  if (heads.some((h) => h.afterMark))
+    throw new EfsFault("INVARIANT", "a saved folder mark has not been resolved");
   const g = guardGrid(heads);
   if (!g.ok)
     throw new EfsFault(

@@ -14,14 +14,17 @@ import {
   type GasModel,
   modelGas,
   type PlannedAction,
+  packBatches,
   publicationGas,
   ruleGas,
   splitPublications,
 } from "../src/actions/split.ts";
 import { ACTION, type ActionData } from "../src/actions/types.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../src/core/hex.ts";
+import { partGuardOf } from "../src/files/guardheads.ts";
 import { PURPOSES } from "../src/generated/constants.ts";
 import { GAS_PLANNING, GAS_SCHEDULES } from "../src/generated/gas.ts";
+import { positionKey } from "../src/protocol/keys.ts";
 
 const word = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 const P = (n: number) => word(0xa0 + n) as PrincipalId;
@@ -195,6 +198,55 @@ describe("a guarded publication's gas", () => {
 });
 
 describe("the splitter keeps each guarded publication one grid within the read-set limits", () => {
+  it("charges each carried mark once per publication, isolates its approval and respects grid caps", () => {
+    const mark = {
+      ...blank,
+      kind: ACTION.BIND,
+      purpose: PURPOSES.childMark,
+      role: word(1),
+      target: word(1),
+    };
+    const position = positionKey(mark.purpose, mark.subject, mark.role);
+    const own = { ...head(1, 1), position };
+    const producer: PlannedAction = { action: mark, body: "0x", guard: [own] };
+    const deferred: GuardHead = { ...own, term: "twoWords", afterMark: true };
+    const link = (i: number): PlannedAction => ({
+      action: { ...blank, kind: ACTION.BIND, role: word(i), target: word(10) },
+      body: "0x",
+      group: i,
+      guard: [head(1, i), deferred],
+    });
+    const links = [link(2), link(3)];
+    expect(partGuardOf([producer, ...links])).toHaveLength(3);
+    expect(partGuardOf(links)).toHaveLength(3);
+    expect(publicationGas(links, PRAGUE)).toBe(
+      publicationGas(
+        [
+          { ...link(2), guard: [head(1, 2), { ...own, term: "twoWords" }] },
+          { ...link(3), guard: [head(1, 3)] },
+        ],
+        PRAGUE,
+      ),
+    );
+    const gas = { model: PRAGUE, txGasCap: CAP };
+    const tight = splitPublications([producer, ...links], {
+      ...gas,
+      limits: { ...LIMITS, maxReadCount: 2 },
+    });
+    if (!tight.ok) throw new Error(tight.reason.detail);
+    expect(tight.parts.map((x) => partGuardOf(x.actions).length)).toEqual([2, 2]);
+    const part = { actions: [blank], bodies: ["0x" as Hex], gas: 100 };
+    expect(
+      packBatches([part, { ...part, guard: [{ ...deferred, action: 0 }] }, part, part], gas),
+    ).toEqual([[0], [1], [2, 3]]);
+    expect(() =>
+      splitPublications([{ ...producer, action: { ...mark, target: word(2) } }, ...links], {
+        ...gas,
+        limits: LIMITS,
+      }),
+    ).toThrow();
+  });
+
   it("cuts by the grid where it binds before gas (a smaller maxReadCount), never by gas alone", () => {
     const list = Array.from({ length: 10 }, (_, i) => mask(i, [head(1, i)]));
     const all = splitPublications(list, { model: PRAGUE, limits: LIMITS, txGasCap: CAP });
