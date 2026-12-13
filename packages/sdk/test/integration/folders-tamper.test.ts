@@ -8,10 +8,11 @@ import { mnemonicToAccount } from "viem/accounts";
 import { describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs, EVERYONE } from "../../src/client.ts";
+import { createEfs, EVERYONE, type EveryoneUnfinished } from "../../src/client.ts";
 import type { Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planRemoveEntries } from "../../src/files/entries.ts";
 import {
+  type FolderCursor,
   type FolderRef,
   listFolder,
   lookupEntry,
@@ -320,21 +321,32 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
   it("a frontier at admissions alone cannot vouch for the Everyone join", async () => {
     const lens = { principals: [deployment.root.principalId, EVERYONE] };
     const efs = efsWith({
-      [LIST]: editPage((p) => ({
-        ...p,
-        scopesComplete: false,
-        completeFromOrigin: false,
-        listingCoverage: 2,
-      })),
+      [LIST]: editPage((p) =>
+        p.startsAtOrigin
+          ? { ...p, scopesComplete: false, completeFromOrigin: false, listingCoverage: 2 }
+          : p,
+      ),
     });
-    const first = await listFolder(efs, docs, { lens });
-    if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
-    const last = await listFolder(efs, docs, { lens, cursor: first.next });
-    expect(last).toMatchObject({
-      status: "PRESENT",
-      coverage: { state: "PARTIAL", why: "INDEX_PARTIAL" },
-    });
-    expect(last.status === "PRESENT" && last.next).toBeUndefined();
+    // Split the four seed rows even in isolation. Other suites can add many public names to this root.
+    // Later healthy pages must not repair the missing coverage of the first one.
+    let cursor: FolderCursor | undefined;
+    for (let i = 0; i < 200; i++) {
+      const page = await listFolder(efs, docs, { lens, limit: 2, ...(cursor ? { cursor } : {}) });
+      if (page.status === "UNKNOWN" && page.reason.code === "UNFINISHED") {
+        cursor = (page.reason as EveryoneUnfinished<FolderCursor>).next;
+        expect(cursor).toBeDefined();
+        continue;
+      }
+      if (page.status !== "PRESENT") throw new Error(page.reason.code);
+      if (!page.next) {
+        expect(i).toBeGreaterThanOrEqual(2);
+        expect(page.coverage).toEqual({ state: "PARTIAL", why: "INDEX_PARTIAL" });
+        return;
+      }
+      expect(page.coverage).toEqual({ state: "PARTIAL", why: "MORE_PAGES" });
+      cursor = page.next;
+    }
+    throw new Error("the Everyone listing never ended");
   });
 
   it("a fresh scan the index can't vouch for is PARTIAL INDEX_PARTIAL, never 'the listing ended'", async () => {
