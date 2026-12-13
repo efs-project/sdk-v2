@@ -3,8 +3,8 @@
 // entries. `/sp-cars/sp-tesla/readme.txt` is the FOLDER binding (the id of /sp-cars/sp-tesla, keccak("readme.txt")) → the
 // file, admitted when the topic was registered STRICTLY BEFORE the bind, an earlier action of the same publication
 // included. So every folder planner takes a path where it takes a folder or a home, and registers each missing word
-// page and path record first, root first, in the same publication. Nobody owns a path: anyone may enter a name there
-// and the Lens decides whose entries show. A path's sub-paths are not rows of its listing (topicChildren lists them).
+// page and path record root first, possibly in earlier publications. Nobody owns a path: anyone may enter a name
+// there and the Lens decides whose entries show. Visible sub-paths come from subFolders, not the placement listing.
 // Anvil's public development mnemonic (indexes 160, 161, 164 and 165, used by no other test file).
 import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
@@ -19,6 +19,7 @@ import {
   planLinkEntries,
   planMoveEntries,
   planRemoveEntries,
+  planRestoreEntries,
   planUnhideEntries,
 } from "../../src/files/entries.ts";
 import { listFolder, lookupEntry, type PathRef, resolvePath } from "../../src/files/folders.ts";
@@ -380,6 +381,118 @@ describe("a shared path as a place for named entries", () => {
     );
   });
 
+  async function changeFirstMark(root: Hex, choice: string) {
+    const other = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: alice },
+      journal: memoryJournal(),
+    });
+    const change = await other.planActions({
+      actions: [(choice === "hide" ? notThisAction : unmarkAction)(ROOT_PLACE, root, 1n)],
+      bodies: ["0x"],
+      effects: [],
+    });
+    if (change.status !== "PLANNED") throw new Error(change.status);
+    expect((await other.run(change.plan)).reconcile?.outcome).toBe("COMMITTED");
+  }
+
+  async function checkDiscovery(top: string, name: string, target: object) {
+    const visitor = keyPrincipal(mnemonicToAccount(MNEMONIC, { addressIndex: 165 }).address);
+    for (const principals of [[A], [B, A], [visitor]]) {
+      const o = { lens: { principals } };
+      const root = await subFolders(efs, [], o);
+      const children = await subFolders(efs, [top], o);
+      if (root.status !== "PRESENT" || children.status !== "PRESENT")
+        throw new Error(`${root.status} / ${children.status}`);
+      const entry = await lookupEntry(efs, { folder: path(top, "nested"), name }, o);
+      const visible = principals.includes(A);
+      expect.soft(root.rows.some((r) => r.word === top && r.author === A)).toBe(visible);
+      expect.soft(children.rows.some((r) => r.word === "nested" && r.author === A)).toBe(visible);
+      if (visible)
+        expect(entry).toMatchObject({ status: "PRESENT", selected: { author: A, target } });
+      else expect(entry.status).toBe("ABSENT_PROVEN");
+    }
+  }
+
+  it("discovers a move and rename from root without repairing the source", async () => {
+    const from = { folder: path("sp-left-behind"), name: "moved" };
+    const saved = await planCreateFile(efs, wa, { ...from, content: text("move") });
+    if (saved.status !== "PLANNED") throw new Error(saved.status);
+    expect((await wa.runSequence(saved.parts)).state).toBe("COMPLETE");
+    await changeFirstMark(idOf(...from.folder.words), "release");
+    const top = "sp-moved";
+    const folder = path(top, "nested");
+    const moved = await run(wa, planMoveEntries(efs, wa, { moves: [{ from, to: { folder } }] }));
+    await checkDiscovery(top, from.name, saved.review.file);
+    expect(moved.review).toMatchObject({
+      marks: [{ child: { words: [top] } }, { child: { words: folder.words } }],
+    });
+    await changeFirstMark(idOf(top), "release");
+    const renamed = await run(
+      wa,
+      planMoveEntries(efs, wa, {
+        moves: [{ from: { folder, name: from.name }, to: { name: "renamed" } }],
+      }),
+    );
+    expect(renamed.review).toMatchObject({ marks: [{ child: { words: [top] }, first: false }] });
+    await checkDiscovery(top, "renamed", saved.review.file);
+  });
+
+  it("discovers a restored entry above an already-marked level after releasing its ancestor", async () => {
+    const top = "sp-restored";
+    const entry = { folder: path(top, "nested"), name: "back" };
+    const saved = await planCreateFile(efs, wa, { ...entry, content: text("restore") });
+    if (saved.status !== "PLANNED") throw new Error(saved.status);
+    expect((await wa.runSequence(saved.parts)).state).toBe("COMPLETE");
+    await run(wa, planRemoveEntries(efs, wa, { entries: [entry] }));
+    await changeFirstMark(idOf(top), "release");
+    const restored = await run(wa, planRestoreEntries(efs, wa, { entries: [entry] }));
+    await checkDiscovery(top, entry.name, saved.review.file);
+    expect(restored.review).toMatchObject({
+      marks: [{ child: { words: [top] }, first: false, after: 0 }],
+    });
+  });
+
+  it("discovers the placement of an owned Directory but never marks the Directory", async () => {
+    const top = "sp-owned";
+    const name = "owned";
+    const p = await planCreateFolder(efs, wa, { folder: path(top, "nested"), name });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    await checkDiscovery(top, name, p.review.created);
+    expect(p.review).toMatchObject({
+      marks: [{ child: { words: [top] } }, { child: { words: [top, "nested"] } }],
+    });
+    for (const folder of [
+      p.review.created,
+      { kind: "root" as const },
+      { kind: "home" as const, address: alice.address },
+    ]) {
+      const child = await planCreateFolder(efs, wa, { folder, name: "inside" });
+      expect(child).toMatchObject({ status: "PLANNED", review: { marks: [], hiddenAbove: [] } });
+    }
+  });
+
+  it("keeps an explicit pin and hide when creating and restoring an owned Directory", async () => {
+    const top = "sp-dir-pin";
+    const folder = path(top, "hidden");
+    const name = "private";
+    await run(wa, planNewFolder(efs, wa, { path: [top] }));
+    await run(wa, planFolderMark(efs, wa, { path: folder.words, act: "notThis" }));
+    const made = await run(wa, planCreateFolder(efs, wa, { folder, name }));
+    const entry = { folder, name, via: { from: folder, segments: [] } };
+    await run(wa, planRemoveEntries(efs, wa, { entries: [entry] }));
+    const restored = await run(wa, planRestoreEntries(efs, wa, { entries: [entry] }));
+    for (const p of [made, restored])
+      expect(p.review).toMatchObject({ marks: [], hiddenAbove: [{ words: folder.words }] });
+    const roots = await subFolders(efs, [], { lens: both });
+    if (roots.status !== "PRESENT") throw new Error(roots.status);
+    expect(roots.rows.find((r) => r.word === top)).toMatchObject({ pinned: true });
+    expect(await subFolders(efs, [top], { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+  });
+
   it("preserves pin bits and hides, restores a released level, and discloses unguarded reliance", async () => {
     const words = ["sp-pin", "sp-rel", "sp-no"];
     const folder = path(...words);
@@ -489,7 +602,11 @@ describe("a shared path as a place for named entries", () => {
     });
   });
 
-  const throughFirstMark = async (parts: SequencePartInput[], beforeEntry = false) => {
+  const throughFirstMark = async (
+    parts: SequencePartInput[],
+    beforeEntry = false,
+    committed?: number[],
+  ) => {
     const mark = beforeEntry
       ? parts.length - 2
       : parts.findIndex((x) => x.actions.some((a) => a.purpose === PURPOSES.childMark));
@@ -502,7 +619,9 @@ describe("a shared path as a place for named entries", () => {
       .runSequence(parts, {
         signal: ctl.signal,
         onProgress: (_, e) => {
-          if (e.kind === "committed" && e.index === mark) ctl.abort();
+          if (e.kind !== "committed") return;
+          committed?.push(e.index);
+          if (e.index === mark) ctl.abort();
         },
       })
       .catch((e: unknown) => e);
@@ -532,17 +651,7 @@ describe("a shared path as a place for named entries", () => {
     "refuses the entry when a second device changes an earlier mark: %s",
     async (choice) => {
       const { sequenceId, root, input } = await interrupted(`sp-${choice}`);
-      const other = await createWriter(efs, {
-        authorizer: { kind: "local", profile: "direct", account: alice },
-        journal: memoryJournal(),
-      });
-      const change = await other.planActions({
-        actions: [(choice === "hide" ? notThisAction : unmarkAction)(ROOT_PLACE, root, 1n)],
-        bodies: ["0x"],
-        effects: [],
-      });
-      if (change.status !== "PLANNED") throw new Error(change.status);
-      expect((await other.run(change.plan)).reconcile?.outcome).toBe("COMMITTED");
+      await changeFirstMark(root, choice);
       expect(await wa.resume(sequenceId)).toMatchObject({
         state: "PARTIAL",
         reason: { code: "STALE" },
@@ -555,6 +664,68 @@ describe("a shared path as a place for named entries", () => {
       expect(roots.rows.map((x) => x.word)).not.toContain(input.folder.words[0]);
     },
   );
+
+  it.each(["hide", "release"])(
+    "keeps the source when a later move loses the first move's shared prefix: %s",
+    async (choice) => {
+      const top = `sp-move-${choice}`;
+      const first = { folder: { kind: "root" as const }, name: `${top}-first` };
+      const last = { ...first, name: `${top}-last` };
+      for (const source of [first, last])
+        await run(wa, planCreateFile(efs, wa, { ...source, content: text(source.name) }));
+      const folder = path(top, "branch", "stem", "twig", "leaf");
+      const input = {
+        moves: [
+          { from: first, to: { folder: path(top) } },
+          { from: last, to: { folder, name: "renamed-on-move" } },
+        ],
+        lens: both,
+      };
+      const cap = { txGasCap: 4_000_000n };
+      const p = await planMoveEntries(efs, wa, input, cap);
+      if (p.status !== "PLANNED") throw new Error(p.status);
+      const id = await throughFirstMark(p.parts);
+      expect(
+        await lookupEntry(efs, { folder: path(top), name: first.name }, { lens: both }),
+      ).toMatchObject({ status: "PRESENT" });
+      expect(
+        p.parts.flatMap((part) => part.actions).filter((a) => a.purpose === PURPOSES.childMark),
+      ).toHaveLength(5);
+      const end = p.parts.at(-1);
+      expect(end?.actions.filter((a) => a.purpose === PURPOSES.folder)).toMatchObject([
+        { kind: ACTION.RELEASE },
+        { kind: ACTION.BIND },
+      ]);
+      expect(end?.guard).toContainEqual(
+        expect.objectContaining({
+          position: positionKey(PURPOSES.childMark, ROOT_PLACE, idOf(top)),
+          afterMark: true,
+        }),
+      );
+      await changeFirstMark(idOf(top), choice);
+      expect(await wa.resume(id)).toMatchObject({ state: "PARTIAL", reason: { code: "STALE" } });
+      expect(await lookupEntry(efs, last, { lens: both })).toMatchObject({ status: "PRESENT" });
+      expect(
+        await lookupEntry(efs, { folder, name: "renamed-on-move" }, { lens: both }),
+      ).toMatchObject({ status: "ABSENT_PROVEN" });
+    },
+  );
+
+  it("rejects a guardless cut between destination marks and a move", async () => {
+    const from = { folder: { kind: "root" as const }, name: "sp-bare-move" };
+    await run(wa, planCreateFile(efs, wa, { ...from, content: text("bare") }));
+    // The marks alone fill one publication, before the two inseparable move statements.
+    const depth = efs.deployment.limits.maxBindsPerPublication;
+    const folder = path(...Array.from({ length: depth }, (_, i) => `sp-bare-move-${i}`));
+    expect(
+      await planMoveEntries(
+        efs,
+        { principal: A, guard: "never" },
+        { moves: [{ from, to: { folder } }] },
+        { txGasCap: 4_000_000n },
+      ),
+    ).toMatchObject({ status: "TOO_LARGE", reason: { code: "LIMIT_EXCEEDED" } });
+  });
 
   it("protects a common prefix already published for another link in the same sequence", async () => {
     const file = await planCreateFile(efs, wa, {
@@ -1062,11 +1233,10 @@ describe("a shared path as a place for named entries", () => {
     if (p.status !== "PLANNED") throw new Error(p.status);
     expect(p.parts.length).toBeGreaterThan(1);
     expect(p.review.marks).toHaveLength(40);
-    const started = await wa.runSequence(p.parts, { settleMs: 0 });
-    expect(started.state).toBe("IN_FLIGHT");
     const committed: number[] = [];
+    const id = await throughFirstMark(p.parts, false, committed);
     const resume = () =>
-      wa.resume(started.sequenceId, {
+      wa.resume(id, {
         onProgress: (_, e) => {
           if (e.kind === "committed") committed.push(e.index);
         },

@@ -960,7 +960,7 @@ async function toParts<R extends FolderReviewBase>(
     firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
   });
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
-  // A read shared by several links must protect every one. Never accept a split
+  // A read shared by several placements must protect every one. Never accept a split
   // across it, including a later journal re-split (no cut points for that part).
   const indivisible = new Set<number>();
   // A re-cut must never separate the writes that let us omit a post-mark guard,
@@ -1003,7 +1003,7 @@ async function toParts<R extends FolderReviewBase>(
           reason: reason(
             "LIMIT_EXCEEDED",
             "after-replan",
-            "links sharing a folder read must fit one publication: plan smaller batches",
+            "placements sharing a folder read must fit one publication: plan smaller batches",
           ),
         };
       indivisible.add(part);
@@ -1330,7 +1330,7 @@ export interface CreateFolderInput {
   /** The folder record's salt (default: 32 random bytes, never zero); its id is recordId(files-directory/1, (writer, salt)). */
   salt?: Hex;
 }
-export interface CreateFolderReview extends FolderReviewBase, LensView {
+export interface CreateFolderReview extends FolderReviewBase, LensView, PlacementReview {
   kind: "efs.createFolderReview";
   /** The parent. */
   folder: ParentRef;
@@ -1339,7 +1339,7 @@ export interface CreateFolderReview extends FolderReviewBase, LensView {
   created: FolderRef & { owner: PrincipalId };
 }
 
-/** Plan a new, empty folder `name` in `folder`. One publication; the name rules are planCreateFile's. */
+/** Plan a new, empty folder `name` in `folder`. Its shared path may take earlier parts, as for planCreateFile. */
 export async function planCreateFolder(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
@@ -1356,6 +1356,7 @@ export async function planCreateFolder(
   const directory = lower(recordId(types.directory, dirBody)) as RecordId;
   const nameId = nameRecord(types, place);
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
+    const walk = placementWalk(efs, [place], guard.on);
     const r = await readSeen(
       ctx,
       s,
@@ -1365,7 +1366,7 @@ export async function planCreateFolder(
       [place],
       [...parentIds(efs, [place]), nameId, directory],
       [],
-      { snapshots: guard.on },
+      { snapshots: guard.on, walk: walk.levels },
     );
     if (!r.ok) return r;
     const seen = r.value;
@@ -1380,8 +1381,8 @@ export async function planCreateFolder(
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const row = folderBindRow(st.mine, true);
     const reg = registrations(efs, seen.records).take(place);
+    const path = walk.take(place, seen, reg);
     const actions: PlannedAction[] = [
-      ...reg,
       publish(types.directory, dirBody, "files-directory/1", 1),
       ...(nameExists ? [] : [publish(types.name, place.nameBytes, NAME_PROFILE, 1)]),
       plain(
@@ -1402,7 +1403,10 @@ export async function planCreateFolder(
     ];
     const args = effectArgs(place, { directory });
     const units: Unit[] = [
+      ...path.units,
       {
+        reads: path.reads,
+        afterMarks: path.afterMarks,
         effect: (stage, part, parts) => ({
           code: "files.createFolder",
           args: { ...args, part: String(part), parts: String(parts), stage },
@@ -1422,6 +1426,7 @@ export async function planCreateFolder(
           (base) => ({
             kind: "efs.createFolderReview",
             ...base,
+            ...walk.review,
             folder: entryOf(place).folder,
             name: place.name,
             created: { kind: "folder", directory, owner: me },
@@ -1558,15 +1563,16 @@ export interface MoveReviewItem extends LensView {
   /** What this Lens shows at the old place afterwards: the next author's entry there, or nothing (null). */
   shownAfter: { author: PrincipalId } | null;
 }
-export interface MoveReview extends FolderReviewBase {
+export interface MoveReview extends FolderReviewBase, PlacementReview {
   kind: "efs.moveReview";
   moves: readonly MoveReviewItem[];
 }
 
 /**
  * Plan moves and renames of your own entries: each one RELEASEs the old place (the Lens falls through to the next
- * author there) and BINDs the new one, atomically in one publication. Links to the file or folder keep working; a
- * path through the old name answers ABSENT_PROVEN there. A batch plans every move or none (REFUSED lists each).
+ * author there) and BINDs the new one, atomically in one publication. Registration and automatic marks for the
+ * destination may take earlier publications. Links to the file or folder keep working. A batch plans every move
+ * or none (REFUSED lists each).
  */
 export async function planMoveEntries(
   efs: Efs,
@@ -1598,8 +1604,14 @@ export async function planMoveEntries(
     ...new Set(moves.flatMap((m) => [...parentIds(efs, [m.to]), nameRecord(types, m.to)])),
   ];
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
+    const walk = placementWalk(
+      efs,
+      moves.map((m) => m.to),
+      guard.on,
+    );
     const r = await readSeen(ctx, s, basis, me, principals, places, ids, [], {
       snapshots: guard.on,
+      walk: walk.levels,
     });
     if (!r.ok) return r;
     const seen = r.value;
@@ -1651,8 +1663,9 @@ export async function planMoveEntries(
       const row = folderBindRow(to.mine, target.kind === "folder");
       const registers = reg.take(m.to);
       records += registers.length;
+      const path = walk.take(m.to, seen, registers);
+      units.push(...path.units);
       const actions: PlannedAction[] = [
-        ...registers,
         ...(needName ? [publish(types.name, m.to.nameBytes, NAME_PROFILE, group)] : []),
         plain(
           {
@@ -1687,6 +1700,8 @@ export async function planMoveEntries(
         target: lower(from.mine.target),
       });
       units.push({
+        reads: path.reads,
+        afterMarks: path.afterMarks,
         effect: (stage, part, parts) => ({
           code: "files.move",
           args: { ...args, part: String(part), parts: String(parts), stage },
@@ -1717,7 +1732,7 @@ export async function planMoveEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.moveReview", ...base, moves: items }),
+          (base) => ({ kind: "efs.moveReview", ...base, ...walk.review, moves: items }),
           me,
           basis,
           records,
@@ -2658,7 +2673,7 @@ export interface RestoreReviewItem extends LensView {
    */
   alsoPlaced: number | null;
 }
-export interface RestoreReview extends FolderReviewBase {
+export interface RestoreReview extends FolderReviewBase, PlacementReview {
   kind: "efs.restoreReview";
   entries: readonly RestoreReviewItem[];
 }
@@ -2666,6 +2681,7 @@ export interface RestoreReview extends FolderReviewBase {
 /**
  * Plan putting your removed entries back (released or hidden), each to the target it had before. If another
  * author's entry now shows at that name, the review says so (shownInstead): yours is restored beside it.
+ * Automatic marks for the restored entry's shared path may take earlier publications; hidden levels stay hidden.
  */
 export async function planRestoreEntries(
   efs: Efs,
@@ -2674,7 +2690,7 @@ export async function planRestoreEntries(
   o: RestoreEntriesOpts = {},
 ): Promise<FolderPlanResult<RestoreReview>> {
   if (!input.entries?.length) throw misuse("planRestoreEntries needs at least one entry");
-  const walk = historyBudget(o);
+  const budget = historyBudget(o);
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i, input.lens));
@@ -2682,7 +2698,11 @@ export async function planRestoreEntries(
     throw misuse("the same entry is listed twice");
   const vias = input.entries.map((e, i) => viaOf(e.via, i, input.lens));
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
-    const r = await readSeen(ctx, s, basis, me, principals, places, [], [], { snapshots: true });
+    const walk = placementWalk(efs, places, guard.on);
+    const r = await readSeen(ctx, s, basis, me, principals, places, [], [], {
+      snapshots: true,
+      walk: walk.levels,
+    });
     if (!r.ok) return r;
     const seen = r.value;
     const refused: EntryRefusal[] = [];
@@ -2726,7 +2746,7 @@ export async function planRestoreEntries(
           basis,
           bindingKey(me, p.position),
           st.mine,
-          walk,
+          budget,
         );
         if (!last.ok) return last;
         if (last.value.last === "NEVER_BOUND")
@@ -2771,7 +2791,12 @@ export async function planRestoreEntries(
       }
       const targetWord = target.kind === "folder" ? target.directory : target.subject;
       const args = effectArgs(p, { target: targetWord });
+      // A prior binding proves this path was already registered.
+      const path = walk.take(p, seen, []);
+      units.push(...path.units);
       units.push({
+        reads: path.reads,
+        afterMarks: path.afterMarks,
         effect: (stage, part, parts) => ({
           code: "files.restore",
           args: { ...args, part: String(part), parts: String(parts), stage },
@@ -2821,7 +2846,7 @@ export async function planRestoreEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.restoreReview", ...base, entries: items }),
+          (base) => ({ kind: "efs.restoreReview", ...base, ...walk.review, entries: items }),
           me,
           basis,
           0,
