@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "cc2411b73bd0214a3956f73ca97a534ab3e812b9",
+  "contractsCommit": "7ac91508b112055c81417c68a7d5ee5a0bd73a4c",
   "case": "bytes-policy-blocked",
   "note": "readBytes on a plain http:// location (blocked even with https allowed)",
   "result": {

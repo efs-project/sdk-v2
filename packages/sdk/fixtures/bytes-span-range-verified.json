@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "cc2411b73bd0214a3956f73ca97a534ab3e812b9",
+  "contractsCommit": "7ac91508b112055c81417c68a7d5ee5a0bd73a4c",
   "case": "bytes-span-range-verified",
   "note": "readRange 8150..8170 across a chunk boundary",
   "result": {
@@ -29,12 +29,12 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 1
+          "ms": 0
         },
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 12
+          "ms": 7
         }
       ],
       "requests": 5

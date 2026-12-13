@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: MIT
 // Who first published a record (PM 2026-12-06): a revision's publisher, which differs from `author` (whose HEAD
 // decided the view) once someone adopts another's revision (BIND(HEAD, file, 0 → their revision), no PUBLISH). The
-// chain has no one read for it: the record header's firstAdmission, then LedgerReads.admission(firstAdmission) for its
-// publication, then LedgerReads.evidence(publication) for the principal. Every call is pinned to the read's basis
-// block (callsAt), so the publisher is the one at the same block as the revision it describes, never a mixed view.
+// record's id commits to type and body, not its first publisher. Cross-check the header with LedgerViews.records,
+// the admission with the publication's evidence, and the publisher with publicationAt, all pinned to one block.
+// These checks detect inconsistent replies, not an endpoint fabricating a consistent history.
 // A periphery batch read (recordPublisher(ledger, ids[])) would make it one call: logged for a later contracts batch.
 //
 // Read fresh on every open, never cached (PM 2026-12-06 allowed a cache only once final): SDK 0.1 reads pin "latest",
 // the client's finalized floor is raised only by "finalized" pins, and the chain names no admission block without a
-// fourth chained read (LedgerViews.publication), so a cache kept to that rule would never fill.
+// further read (LedgerViews.publication), so a cache kept to that rule would never fill.
 import { callsAt } from "../chain/basis.js";
 import type { Basis, Session, Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
-import { type Hex, lower, type PrincipalId } from "../core/hex.js";
-import { ledgerReadsAbi } from "../generated/abis.js";
+import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
+import { ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
+import { ACTION } from "../generated/constants.js";
+import { contractPrincipal, keyPrincipal } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { badReply, callOf, decoded, wrongReply } from "./siblings.js";
 
@@ -25,6 +27,8 @@ export interface EvidenceRow {
   proofKind: number;
   principalKind: number;
   verifierProfile: number;
+  firstAdmission: bigint;
+  leafCount: number;
   nonce: bigint;
   deadline: bigint;
   executionSet: Hex;
@@ -39,6 +43,19 @@ export interface EvidenceRow {
   imported: boolean;
   guarded: boolean;
   retention: number;
+}
+
+// LedgerIngress: a native sender can be a key or a Realm contract; signed profile 1 always stores
+// the recovered key. Imported and unsupported proofs have no author derivation we can verify.
+function consistentPrincipal(e: EvidenceRow, origin: Hex): boolean {
+  const principal = lower(e.principalId);
+  if (principal === ZERO_WORD) return false;
+  if (e.imported) return true;
+  const native = e.proofKind === 1 && e.verifierProfile === 0;
+  const signed = e.proofKind === 2 && e.verifierProfile === 1;
+  if (!native && !signed) return true;
+  if (e.principalKind === 1) return principal === keyPrincipal(e.author);
+  return native && e.principalKind === 2 && principal === contractPrincipal(origin, e.author);
 }
 
 /**
@@ -63,7 +80,7 @@ export async function publishersAt(
 
 /**
  * @internal Each record's first publication and its evidence row, at `basis` (the reads publishersAt makes: header,
- * admission, evidence). The same rules: all of them or a failed step, never a partial answer.
+ * admission + records, evidence, publicationAt). All of them or a failed step, never a partial answer.
  */
 export async function evidenceRowsAt(
   efs: Efs,
@@ -73,21 +90,18 @@ export async function evidenceRowsAt(
   onRound: () => void = () => {},
 ): Promise<Step<{ publication: bigint; row: EvidenceRow }[]>> {
   const d = efs.deployment;
-  const out: ({ publication: bigint; row: EvidenceRow } | undefined)[] = records.map(
-    () => undefined,
-  );
-  const todo = records.map((r, i) => ({ ...r, i }));
-  if (todo.length === 0) return { ok: true, value: [] };
-  const at = basis.blockHash;
+  if (records.length === 0) return { ok: true, value: [] };
 
   // 1. The first admission, where the caller has none (a body from the verified record cache carries no header).
-  const firsts: bigint[] = todo.map((r) => r.firstAdmission ?? -1n);
-  const unknown = todo.map((r, k) => ({ id: r.id, k })).filter((r) => (firsts[r.k] as bigint) < 0n);
+  const firsts = records.map((r) => r.firstAdmission ?? 0n);
+  const unknown = records.flatMap((r, k) =>
+    r.firstAdmission === undefined ? [{ id: r.id, k }] : [],
+  );
   if (unknown.length) {
     onRound();
     const headers = await callsAt(
       s,
-      at,
+      basis,
       unknown.map((r) =>
         callOf(d.readers.ledgerReads, ledgerReadsAbi, "recordHeader", [d.ledger, r.id]),
       ),
@@ -99,53 +113,115 @@ export async function evidenceRowsAt(
         headers[j],
       );
       if (!h.ok) return h;
-      if (chainStatus(h.value[0]) !== "PRESENT" || BigInt(h.value[1].firstAdmission) === 0n)
+      if (chainStatus(h.value[0]) !== "PRESENT")
         return wrongReply("recordHeader (a record read PRESENT at this block is not)");
       firsts[(unknown[j] as { k: number }).k] = BigInt(h.value[1].firstAdmission);
     }
   }
+  if (firsts.some((a) => a === 0n || (basis.admissions !== undefined && a > basis.admissions)))
+    return wrongReply("record: first admission outside the pinned ledger");
 
-  // 2. Each first admission's publication. It must be a PUBLISH admission of this very record.
+  // 2. A later PUBLISH can have exactly the same id. Check *first* independently of record/recordHeader,
+  // even on a cold read. Send the bounded header calls alongside the admission lookups.
+  const bound = d.limits.maxReadIds;
+  const chunks: Hex[][] = [];
+  for (let i = 0; i < records.length; i += bound)
+    chunks.push(records.slice(i, i + bound).map((r) => r.id));
   onRound();
-  const rows = await callsAt(
-    s,
-    at,
-    firsts.map((a) => callOf(d.readers.ledgerReads, ledgerReadsAbi, "admission", [d.ledger, a])),
-  );
-  const publications: bigint[] = [];
-  for (let k = 0; k < todo.length; k++) {
-    const row = decoded<[number, { kind: number; publication: bigint; a: Hex }]>(
-      ledgerReadsAbi,
-      "admission",
-      rows[k],
-    );
+  const rows = await callsAt(s, basis, [
+    ...chunks.map((ids) =>
+      callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, ids]),
+    ),
+    ...firsts.map((a) => callOf(d.readers.ledgerReads, ledgerReadsAbi, "admission", [d.ledger, a])),
+  ]);
+  for (const [k, part] of chunks.entries()) {
+    const h = decoded<
+      [number[], { firstAdmission: bigint }[], { executionSet: Hex; admissionHighWater: bigint }]
+    >(ledgerViewsAbi, "records", rows[k]);
+    if (!h.ok) return h;
+    const [statuses, headers, observed] = h.value;
+    if (statuses.length !== part.length || headers.length !== part.length)
+      return badReply("records (one status and header per id)");
+    if (
+      (basis.executionSet !== "0x" && lower(observed.executionSet) !== lower(basis.executionSet)) ||
+      (basis.admissions !== undefined && observed.admissionHighWater !== basis.admissions)
+    )
+      return wrongReply("records: disagrees with the pinned basis");
+    for (const [j, st] of statuses.entries()) {
+      if (chainStatus(st) !== "PRESENT" || headers[j]?.firstAdmission !== firsts[k * bound + j])
+        return wrongReply("records: inconsistent first admission");
+    }
+  }
+  type Admission = { kind: number; publication: bigint; a: Hex; leaf: number };
+  const admissions: Admission[] = [];
+  for (const [k, r] of records.entries()) {
+    const row = decoded<[number, Admission]>(ledgerReadsAbi, "admission", rows[chunks.length + k]);
     if (!row.ok) return row;
     const [st, rr] = row.value;
     if (
       chainStatus(st) !== "PRESENT" ||
-      (Number(rr.kind) !== 1 && Number(rr.kind) !== 2) ||
-      lower(rr.a) !== lower((todo[k] as { id: Hex }).id)
+      rr.kind !== ACTION.PUBLISH ||
+      rr.publication === 0n ||
+      lower(rr.a) !== lower(r.id)
     )
       return wrongReply("admission (a record's first admission is not its PUBLISH)");
-    publications.push(BigInt(rr.publication));
+    admissions.push(rr);
   }
 
-  // 3. Each publication's evidence: the principal that published it.
+  // 3. Check the exact leaf, including the full range against the current high water. Withdrawal
+  // does not rewrite history. The evidence's executionSet is historical, not the records() basis.
   onRound();
   const evs = await callsAt(
     s,
-    at,
-    publications.map((p) =>
-      callOf(d.readers.ledgerReads, ledgerReadsAbi, "evidence", [d.ledger, p]),
+    basis,
+    admissions.map(({ publication }) =>
+      callOf(d.readers.ledgerReads, ledgerReadsAbi, "evidence", [d.ledger, publication]),
     ),
   );
-  for (let k = 0; k < todo.length; k++) {
+  const out: { publication: bigint; row: EvidenceRow }[] = [];
+  for (const [k, { publication, leaf }] of admissions.entries()) {
     const ev = decoded<[number, EvidenceRow]>(ledgerReadsAbi, "evidence", evs[k]);
     if (!ev.ok) return ev;
-    if (chainStatus(ev.value[0]) !== "PRESENT")
-      return badReply("evidence (a publication that is not present)");
-    const r = todo[k] as { id: Hex; i: number };
-    out[r.i] = { publication: publications[k] as bigint, row: ev.value[1] };
+    const [st, e] = ev.value;
+    if (
+      chainStatus(st) !== "PRESENT" ||
+      e.firstAdmission === 0n ||
+      leaf >= e.leafCount ||
+      e.firstAdmission + BigInt(leaf) !== firsts[k] ||
+      (basis.admissions !== undefined &&
+        e.firstAdmission + BigInt(e.leafCount) - 1n > basis.admissions)
+    )
+      return wrongReply("evidence: publication does not contain this admission at its leaf");
+    if (!consistentPrincipal(e, d.realmOrigin))
+      return wrongReply("evidence: inconsistent publisher principal");
+    out.push({ publication, row: e });
   }
-  return { ok: true, value: out as { publication: bigint; row: EvidenceRow }[] };
+
+  // 4. A matching address and principal can both be wrong. Require the ledger's reverse mapping.
+  onRound();
+  const pubs = await callsAt(
+    s,
+    basis,
+    out.map(({ row }) =>
+      callOf(d.readers.ledgerReads, ledgerReadsAbi, "publicationAt", [
+        d.ledger,
+        row.principalId,
+        row.nonce,
+      ]),
+    ),
+  );
+  for (const [k, { publication, row }] of out.entries()) {
+    const pub = decoded<[number, bigint, Hex]>(ledgerReadsAbi, "publicationAt", pubs[k]);
+    if (!pub.ok) return pub;
+    const [st, named, intent] = pub.value;
+    if (
+      chainStatus(st) !== "PRESENT" ||
+      named !== publication ||
+      lower(intent) !== lower(row.intentDigest)
+    )
+      return wrongReply(
+        "publicationAt: publisher and nonce do not name this publication and intent",
+      );
+  }
+  return { ok: true, value: out };
 }

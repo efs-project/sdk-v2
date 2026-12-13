@@ -1206,11 +1206,19 @@ the read. It is not `author`, which is whose HEAD decided the view. The two diff
 revision (their HEAD names it, nothing is republished): show "A's version, chosen by B". They are equal for an
 ordinary edit and for a revert to your own revision.
 
-- **Cost:** the chain has no one read for it: the record header's first admission, then that admission's publication
-  (`LedgerReads.admission`), then its evidence (`LedgerReads.evidence`). An open adds two chained calls (three when the
-  revision's body came from the record cache), `fileVersions` and `revisionHistory` three batched calls per page
-  whatever the row count. It is read fresh every time: 0.1 reads pin `latest`, and a cache kept only once final would
-  never fill.
+- **First, not latest or live:** neither REUSE, another PUBLISH of identical content, nor withdrawal of the
+  original occurrence changes the first publisher. The record id commits to type and body, not to credit.
+  At one pinned block the SDK checks the first admission from `LedgerReads.record` or `recordHeader` against
+  `LedgerViews.records` and requires a PUBLISH of that id. It checks the admission's exact leaf in the publication's
+  range and the range against the pin, then looks up the publisher and nonce with `LedgerReads.publicationAt`:
+  both publication number and intent digest must agree. For supported non-imported proofs it also derives the
+  principal from the stored author (a key, or a Realm contract for native publications). These are consistency
+  checks on one endpoint's answers, not proof against a fabricated but internally consistent history.
+- **Cost:** a cold open adds three sequential stages: `records` alongside `LedgerReads.admission`, then
+  `LedgerReads.evidence`, then `publicationAt` (four contract calls). A cached body has no first admission, so
+  a warm open adds a preceding `recordHeader` stage. `fileVersions` and `revisionHistory` batch the same four
+  stages across the page. Each `records` call takes at most `limits.maxReadIds` ids; the transport can split
+  batches further. No occurrence scan, optional index or cross-block cache of first admissions is needed.
 - **Never a fallback:** a publisher that can't be read fails the read like any other (`UNKNOWN`, with the reason);
   the field is never dropped or copied from `author`.
 
@@ -1218,7 +1226,8 @@ ordinary edit and for a revert to your own revision.
 
 `revisionAuthorship(efs, revisions)` (PM 2026-12-08, section 8 recommendation 1) labels each revision from the
 evidence row of the publication that first published it (the publisher's, not a later adopter's), one row per revision
-in order, all at one basis in four batched round trips:
+in order, all at one basis in five stages after pinning (the four publisher stages above, then
+`LedgerReads.describe` for the domain separator):
 
 - `"signed"`: signed by the author. A signed-lane row (verifier profile 1, an EOA) kept in state, and the SDK itself
   rebuilds the Intent, checks the stored intent digest and recovers the author's key from the EIP-712 signing digest
@@ -1245,7 +1254,7 @@ links from one revision back to the file's first, newest first, every revision r
 - **One parent chain.** It is that revision's line, not the file's whole history: other authors' edits of the same base
   are siblings, not ancestors, and are not listed. `fileVersions` lists every author's version.
 - **`revisions`**: `OpenedFile`s, opened as `openFile` opens a revision link, so `author` is null (no HEAD decided
-  them); each `revisionPublisher` is who first published it, all read in one batch.
+  them); each `revisionPublisher` is who first published it, batched across the page.
 - **`coverage`**: `{ state: "COMPLETE" }` when the walk reached the first revision; `{ state: "PARTIAL", why:
   "MORE_PAGES" }` when it read `max` revisions (default 32, at most `MAX_HISTORY_PAGE`, 100: a bound per call, not on
   the history; pass `next` to continue) and there is an older one, named by `next`, a `RevisionRef` to pass back to

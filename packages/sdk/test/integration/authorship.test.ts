@@ -116,12 +116,26 @@ async function signedRow(signedAs: Address, retention: number, principalId?: Hex
   };
 }
 
-/** A client whose endpoint serves `row` (an evidence row, or a JSON-RPC error) for the native publication. */
+/** Serve a synthetic row and its matching intent lookup over the native publication. The principal, nonce
+ * and publication number still come from the real ledger. */
 const serving = (row: Row | "error") =>
   createEfs({
     rpcs: [fixture.rpcUrl],
     deployment,
     fetch: tampered({
+      [sel(ledgerReadsAbi, "publicationAt")]: (res: Hex) => {
+        const [st, publication, intent] = decodeFunctionResult({
+          abi: ledgerReadsAbi,
+          functionName: "publicationAt",
+          data: res,
+        });
+        if (row === "error" || intent !== nativeRow["intentDigest"]) return res;
+        return encodeFunctionResult({
+          abi: ledgerReadsAbi,
+          functionName: "publicationAt",
+          result: [st, publication, row["intentDigest"] as Hex],
+        });
+      },
       [sel(ledgerReadsAbi, "evidence")]: (res: Hex) => {
         const [st, e] = decodeFunctionResult({
           abi: ledgerReadsAbi,
@@ -213,10 +227,8 @@ describe("revisionAuthorship: three labels, from the publication's evidence row"
     const good = await signedRow(ann.address, 2);
     for (const lie of [
       { ...nativeRow, proofKind: 2, verifierProfile: 1, v: 27 }, // a native row called signed
-      { ...good, nonce: BigInt(good["nonce"] as bigint) + 1n }, // the stored intent digest no longer matches
-      { ...good, intentDigest: ZERO }, // likewise
+      { ...good, intentDigest: ZERO }, // both readers agree, but this digest does not match the signed intent
       { ...good, witness1: `0x${"1".repeat(64)}` }, // a different signature
-      { ...good, author: RELAYER }, // a different author than signed (and not their principal)
       { ...good, v: 29 },
       { ...good, v: Number(good["v"]) - 27 }, // yParity form: the chain takes only 27 or 28
       // The malleated twin (n - s, v flipped) recovers the same key, but the chain takes only low s.
@@ -225,11 +237,24 @@ describe("revisionAuthorship: three labels, from the publication's evidence row"
         witness1: `0x${(N - BigInt(good["witness1"] as Hex)).toString(16).padStart(64, "0")}`,
         v: Number(good["v"]) === 27 ? 28 : 27,
       },
-      // The author signed an intent naming another principal: the chain refuses it (E_SIGNATURE 3).
-      await signedRow(ann.address, 2, keyPrincipal(RELAYER)),
     ]) {
       const r = await revisionAuthorship(serving(lie), [nativeRev]);
       expect(r).toMatchObject({ rows: [{ authorship: "unknown", why: "unverified" }] });
+    }
+  });
+
+  it("contradictory publisher evidence fails the whole read before grading the signature", async () => {
+    const good = await signedRow(ann.address, 2);
+    for (const lie of [
+      { ...good, nonce: BigInt(good["nonce"] as bigint) + 1n },
+      { ...good, author: RELAYER },
+      { ...good, principalKind: 2 },
+      // A signed intent naming another principal: the chain refuses it (E_SIGNATURE 3).
+      await signedRow(ann.address, 2, keyPrincipal(RELAYER)),
+    ]) {
+      const r = await revisionAuthorship(serving(lie), [nativeRev]);
+      expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+      expect(r).not.toHaveProperty("rows");
     }
   });
 
@@ -238,6 +263,7 @@ describe("revisionAuthorship: three labels, from the publication's evidence row"
     for (const [row, why] of [
       [{ ...good, proofKind: 3 }, "verifier"],
       [{ ...good, verifierProfile: 2 }, "verifier"],
+      [{ ...nativeRow, verifierProfile: 2 }, "verifier"],
       [{ ...good, imported: true }, "imported"],
       [{ ...nativeRow, imported: true }, "imported"],
     ] as const) {

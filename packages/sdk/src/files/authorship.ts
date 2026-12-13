@@ -171,7 +171,7 @@ async function grade(
 ): Promise<{ authorship: Authorship; why?: AuthorshipWhy }> {
   if (e.imported) return { authorship: "unknown", why: "imported" };
   const kind = Number(e.proofKind);
-  if (kind === PROOF_NATIVE) return { authorship: "this-chain" };
+  if (kind === PROOF_NATIVE && e.verifierProfile === 0) return { authorship: "this-chain" };
   if (kind !== PROOF_EIP712 || Number(e.verifierProfile) !== VERIFIER_EOA)
     return { authorship: "unknown", why: "verifier" };
   if (!(await signatureHolds(efs, e, domainSeparator)))
@@ -183,8 +183,8 @@ async function grade(
 /**
  * Who stands behind each revision (PM 2026-12-08): "signed" (signed by the author, checked by the SDK from the
  * evidence row), "this-chain" (sent by the author, this chain only) or "unknown" with `why`. One basis for the whole
- * call; four batched round trips (the record headers, the admissions, the evidence rows with the ledger's domain
- * separator). A read that fails is UNKNOWN for the call: no row is ever labelled from a read that didn't answer.
+ * call; five batched stages after the pin (headers, records + admissions, evidence, publicationAt and the ledger's
+ * domain separator). A read that fails is UNKNOWN for the call: no row is ever labelled from a read that didn't answer.
  * MISUSE for no revisions or one that is not a 32-byte id.
  */
 export async function revisionAuthorship(
