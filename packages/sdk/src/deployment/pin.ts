@@ -4,7 +4,7 @@
 // nothing describe() says about code is trusted.
 import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult } from "viem";
 import { getBlock, sendAt } from "../chain/basis.js";
-import type { FloorBlock } from "../chain/floor.js";
+import { atLeastOf, waitOnBehind } from "../chain/floor.js";
 import {
   type Attempt,
   type Basis,
@@ -15,9 +15,8 @@ import {
   type Session,
   type Step,
 } from "../chain/pool.js";
-import { type CallOpts, EfsFault, type Reason, reason, throwIfAborted } from "../core/errors.js";
+import { type CallOpts, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
-import { setTimer } from "../core/platform.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { compareDescription, type Description } from "./description.js";
 import type { ParsedDeployment } from "./manifest.js";
@@ -97,48 +96,6 @@ export class PinMemory {
       this.entries.delete(this.entries.keys().next().value as string);
   }
 }
-
-/** `o.atLeast`, checked: MISUSE for anything but a non-negative block number and an optional 32-byte hash. */
-function atLeastOf(
-  o: CallOpts,
-): FloorBlock | { blockNumber: bigint; blockHash?: undefined } | undefined {
-  const a = o.atLeast;
-  if (a === undefined) return undefined;
-  if (
-    typeof a !== "object" ||
-    a === null ||
-    typeof a.blockNumber !== "bigint" ||
-    a.blockNumber < 0n
-  )
-    throw new EfsFault("MISUSE", "atLeast.blockNumber must be a bigint block number, 0 or more");
-  if (a.blockHash === undefined) return { blockNumber: a.blockNumber };
-  if (typeof a.blockHash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(a.blockHash))
-    throw new EfsFault("MISUSE", "atLeast.blockHash must be a 32-byte hex block hash");
-  return { blockNumber: a.blockNumber, blockHash: lower(a.blockHash) };
-}
-
-/** Wait `ms`, or reject with the caller's abort as soon as it fires. */
-function pause(ms: number, o: CallOpts): Promise<void> {
-  throwIfAborted(o.signal);
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      try {
-        throwIfAborted(o.signal);
-      } catch (e) {
-        reject(e);
-      }
-    };
-    o.signal?.addEventListener("abort", onAbort, { once: true });
-    setTimer(() => {
-      o.signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-  });
-}
-
-/** Poll times when every endpoint is behind, as fractions of the floor's wait (4 s: 0.5, 1, 2 and 3.5 s). */
-const POLLS = [0.125, 0.25, 0.5, 0.875];
 
 export async function pinDeployment(
   pool: Pool,
@@ -373,10 +330,10 @@ export async function pinDeployment(
     behind = [];
     r = await onEndpoint(pool, step, o);
     attempts.push(...r.attempts);
-    const at = POLLS[round];
-    if (r.ok || lastMismatch || behind.length === 0 || at === undefined || floor.behindWaitMs <= 0)
-      break;
-    await pause(started + Math.round(at * floor.behindWaitMs) - Date.now(), o);
+    if (r.ok || lastMismatch || behind.length === 0) break;
+    const wait = waitOnBehind(started, round, floor.behindWaitMs, o);
+    if (!wait) break;
+    await wait;
   }
   const evidence: Evidence = { attempts, requests };
   if (!r.ok) {

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
-// The read floor (docs/design/read-floor.md): per Efs instance and per basis policy, the highest block a VERIFIED pin
-// has served. A pin never serves a block below it: an endpoint that is behind fails over, then the pin polls for a
+// The read floor (docs/design/read-floor.md): per pool and basis policy, the highest block a pin has served.
+// A pin never serves a block below it: an endpoint that is behind fails over, then the pin polls for a
 // short while, then the read is UNKNOWN with reason BEHIND, never a quiet older read. Only a pin raises a floor (a
 // call pinned to a block hash never does). Seeds from the journal (the block a save was seen committed at) wait here
 // until a pin would read below one: then the chain's identity (its genesis block hash, read once per instance)
 // decides whether the seed is this chain's, and a seed from another chain (a reset dev chain) is ignored.
-import type { Hex } from "../core/hex.js";
+import { type CallOpts, misuse, throwIfAborted } from "../core/errors.js";
+import { type Hex, isWord, lower } from "../core/hex.js";
+import { clearTimer, setTimer } from "../core/platform.js";
 import type { BasisPolicy } from "./pool.js";
 
 /** A block a floor holds: its number and hash. */
@@ -13,6 +15,51 @@ export interface FloorBlock {
   blockNumber: bigint;
   blockHash: Hex;
 }
+
+/** Validate and copy a caller's bound before reading a chain. */
+export function atLeastOf(o: CallOpts): CallOpts["atLeast"] {
+  const a = o.atLeast;
+  if (a === undefined) return undefined;
+  const { blockNumber, blockHash } = typeof a === "object" && a !== null ? a : {};
+  if (typeof blockNumber !== "bigint" || blockNumber < 0n)
+    throw misuse("atLeast.blockNumber must be a bigint block number, 0 or more");
+  if (blockHash === undefined) return { blockNumber };
+  if (!isWord(blockHash)) throw misuse("atLeast.blockHash must be a 32-byte hex block hash");
+  return { blockNumber, blockHash: lower(blockHash) };
+}
+
+/** Poll times when every endpoint is behind, as fractions of the floor's wait (4 s: 0.5, 1, 2 and 3.5 s). */
+const POLLS = [0.125, 0.25, 0.5, 0.875];
+
+/** Wait until the next poll, or return undefined when the schedule is exhausted. */
+export function waitOnBehind(
+  started: number,
+  round: number,
+  behindWaitMs: number,
+  { signal }: CallOpts,
+): Promise<void> | undefined {
+  const at = POLLS[round];
+  if (at === undefined || behindWaitMs <= 0) return undefined;
+  throwIfAborted(signal);
+  const ms = started + Math.round(at * behindWaitMs) - Date.now();
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimer(timer);
+      try {
+        throwIfAborted(signal);
+      } catch (e) {
+        reject(e);
+      }
+    };
+    const timer = setTimer(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** The floors of one instance, per policy (efs.readFloor()). */
 export interface ReadFloors {
   latest?: FloorBlock;

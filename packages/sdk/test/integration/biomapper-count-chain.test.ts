@@ -219,10 +219,11 @@ describe("decision on a second chain", () => {
   const subject = [`two-chain-${runTag}`];
   const key = "palette";
   let p: OpenedPoll;
-  const read = (count: CountReader, allowTest = true) =>
+  const read = (count: CountReader, allowTest = true, atLeast?: { blockNumber: bigint }) =>
     effectiveProperty(efs, subject, key, {
       ...lens(),
       polls: createPollReader({ counts: [count], allowTest }),
+      ...(atLeast ? { atLeast } : {}),
     });
   beforeAll(async () => {
     const decision: PollFile2 = {
@@ -267,6 +268,17 @@ describe("decision on a second chain", () => {
       status: "unknown",
       stage: "count",
       reason: { code: "UNSUPPORTED_PROFILE" },
+    });
+  });
+  it("does not apply the files floor to openDecision's count chain", async () => {
+    const files = await efs.at("latest");
+    if (files.status !== "VERIFIED") throw new Error(files.status);
+    const countHead = BigInt((await onCount("eth_blockNumber")) as string);
+    expect(files.basis.blockNumber).toBeGreaterThan(countHead);
+    expect(await read(reader, true, files.basis)).toMatchObject({
+      status: "poll",
+      basis: { chainId: FILES_CHAIN, blockNumber: files.basis.blockNumber },
+      countBasis: { chainId: COUNT_CHAIN, blockNumber: countHead },
     });
   });
   it("uses the gate block even when the count chain advances before tally", async () => {
@@ -376,6 +388,20 @@ describe("opening a poll counted on another chain", () => {
       false,
     ])) as { hash: string };
     expect(b.hash).toBe(r.countBasis?.blockHash);
+  });
+
+  it("does not apply the files floor to openPoll's count chain", async () => {
+    const files = await efs.at("latest");
+    if (files.status !== "VERIFIED") throw new Error(files.status);
+    const countHead = BigInt((await onCount("eth_blockNumber")) as string);
+    expect(files.basis.blockNumber).toBeGreaterThan(countHead);
+    const r = await openPoll(efs, pollFile, { ...lens(), counts: [reader], atLeast: files.basis });
+    expect(r).toMatchObject({
+      status: "PRESENT",
+      basis: { chainId: FILES_CHAIN, blockNumber: files.basis.blockNumber },
+      countBasis: { chainId: COUNT_CHAIN, blockNumber: countHead },
+      poll: { gate: { label: "TEST" } },
+    });
   });
 
   it("the choices are still checked on the files chain", async () => {
@@ -550,6 +576,117 @@ describe("tally and vote on the count chain", () => {
     // a retract never calls the gate: the pinned counter's own NoVote is trusted whatever the gate is
     const back = await planRetract(efs, { account: V1, poll: r.poll }, { count: reader });
     expect(back.status).toBe("UNCHANGED");
+  });
+});
+
+describe("the count chain after a vote", () => {
+  it("refuses stale tallies and repeat vote reviews without refusing an explicit historical read", async () => {
+    const opened = await openPoll(efs, pollFile, { ...lens(), counts: [reader] });
+    if (opened.status !== "PRESENT") throw new Error(opened.status);
+    const p = opened.poll;
+    await allow(scope, V1);
+    const older = await pollResult(efs, p, { count: reader });
+    if (older.status !== "PRESENT") throw new Error(older.status);
+    expect(older.counts).toEqual([0n, 0n]);
+    const intent = { account: V1, poll: p, choice: 1 };
+    const plan = await planVote(efs, intent, { count: reader });
+    if (plan.status !== "PLANNED") throw new Error(plan.status);
+    expect(
+      (await sendVote(efs, wallet(countUrl, V1), plan.plan, { count: reader, pollMs: 20 })).status,
+    ).toBe("COMMITTED");
+
+    // An archive transport that is lagging at `older` on unpinned calls, but still serves explicit hashes.
+    // The optional estimate tag makes the node simulate against the same old state as the lagging head.
+    let lagging = false;
+    const historicalTag = toHex(older.basis.blockNumber);
+    const readerBehind = (withBackup = false) =>
+      createCountReader({
+        chainId: COUNT_CHAIN,
+        rpcs: [
+          { url: `${countUrl}/replica`, label: "replica" },
+          ...(withBackup ? [{ url: countUrl, label: "current" }] : []),
+        ],
+        fetch: async (url, init) => {
+          const body = JSON.parse(init.body ?? "null");
+          if (lagging && url.endsWith("/replica")) {
+            for (const m of Array.isArray(body) ? body : [body]) {
+              if (m.method === "eth_getBlockByNumber" && m.params[0] === "latest")
+                m.params[0] = historicalTag;
+              if (m.method === "eth_estimateGas") m.params[1] = historicalTag;
+            }
+          }
+          return fetch(countUrl, { ...(init as RequestInit), body: JSON.stringify(body) });
+        },
+      });
+    const seen = readerBehind();
+    const backup = readerBehind(true);
+    const newest = await pollResult(efs, p, { count: seen });
+    if (newest.status !== "PRESENT") throw new Error(newest.status);
+    expect(newest.counts).toEqual([0n, 1n]);
+    expect(newest.basis.blockNumber).toBe(older.basis.blockNumber + 1n);
+    expect(await pollResult(efs, p, { count: backup })).toMatchObject({
+      status: "PRESENT",
+      counts: [0n, 1n],
+      basis: { endpoint: "replica" },
+    });
+    lagging = true;
+
+    const fresh = readerBehind();
+    const failover = await pollResult(efs, p, { count: backup });
+    const [explicit, tally, repeat, reopened, historical] = await Promise.all([
+      planVote(efs, intent, { count: fresh, atLeast: newest.basis }),
+      pollResult(efs, p, { count: seen }),
+      planVote(efs, intent, { count: seen }),
+      openPoll(efs, pollFile, { ...lens(), counts: [seen] }),
+      pollResult(efs, p, { count: seen, basis: older.basis, atLeast: newest.basis }),
+    ]);
+    const behind = {
+      status: "UNKNOWN",
+      reason: {
+        code: "BEHIND",
+        retry: "transient",
+        floor: { blockNumber: newest.basis.blockNumber, blockHash: newest.basis.blockHash },
+        served: [{ endpoint: "replica", blockNumber: older.basis.blockNumber }],
+      },
+    };
+    expect.soft(failover).toMatchObject({
+      status: "PRESENT",
+      counts: [0n, 1n],
+      basis: { endpoint: "current" },
+      evidence: {
+        attempts: expect.arrayContaining([
+          {
+            endpoint: "replica",
+            outcome: "FAILED",
+            reason: expect.objectContaining({ code: "BEHIND" }),
+            ms: expect.any(Number),
+          },
+        ]),
+      },
+    });
+    expect.soft(explicit).toMatchObject(behind);
+    expect.soft(tally).toMatchObject(behind);
+    expect.soft(tally.evidence.requests).toBe(5);
+    expect.soft(tally.evidence.attempts).toHaveLength(5);
+    expect.soft(repeat).toMatchObject(behind);
+    expect.soft(reopened).toMatchObject({
+      status: "PRESENT",
+      poll: { gate: { label: "UNKNOWN", reason: behind.reason } },
+    });
+    if (reopened.status === "PRESENT") expect.soft(reopened.countBasis).toBeUndefined();
+    expect(historical).toMatchObject({ status: "PRESENT", basis: older.basis, counts: [0n, 0n] });
+    // Serving an explicit block on a fresh reader still does not teach it a latest floor.
+    expect(await pollResult(efs, p, { count: fresh, basis: newest.basis })).toMatchObject({
+      status: "PRESENT",
+      basis: newest.basis,
+      counts: [0n, 1n],
+    });
+    expect(await pollResult(efs, p, { count: fresh })).toMatchObject({
+      status: "PRESENT",
+      basis: { blockNumber: older.basis.blockNumber },
+      counts: [0n, 0n],
+    });
+    expect(await planVote(efs, intent, { count: backup })).toMatchObject({ status: "UNCHANGED" });
   });
 });
 

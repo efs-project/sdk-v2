@@ -329,10 +329,13 @@ async function openFor(
     subject: parsed.subject,
   });
   // The label's reads at one block of the count chain: the open's own on the client's chain, else that chain's latest
-  // (a failure there is a label of UNKNOWN, not a failed open: R4).
+  // (a failure there is a label of UNKNOWN, not a failed open: R4). The open's atLeast is on the files chain only.
   let countBasis: Basis | undefined;
   let seen: Awaited<ReturnType<typeof readLabel>>;
-  const at = side.other ? await side.latest(o) : { ok: true as const, basis, evidence: none };
+  const countRead = o.signal ? { signal: o.signal } : {};
+  const at = side.other
+    ? await side.latest(countRead)
+    : { ok: true as const, basis, evidence: none };
   if (at.ok) {
     countBasis = side.other ? at.basis : undefined;
     seen = await readLabel(
@@ -343,7 +346,7 @@ async function openFor(
         counter: poll.count.kind === "counter" ? poll.count.counter : undefined,
       },
       at.basis,
-      o,
+      side.other ? countRead : o,
     );
   } else
     seen = {

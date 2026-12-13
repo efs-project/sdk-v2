@@ -28,9 +28,15 @@ Within one read nothing changes: every call is already pinned to the pin's block
 
 ## Where it goes
 
-Every read and every plan pins through `efs.at` (`pinDeployment`): 29 call sites, one choke point. The floor is
+Files-chain reads and plans pin through `efs.at` (`pinDeployment`). The floor is
 checked there, on the block the pin already fetches, before the pin's describe and code-hash calls. The byte cache
 is content-addressed (immutable records), so it can't serve state from before a floor.
+
+An external Biomapper `CountReader` applies the same latest-height rule to its own endpoint pool. Its floor is
+not shared with the files chain or another reader; it has no journal seeds or receipt-based floor. Count reads and
+plans can supply a count-chain `atLeast` (including its optional hash), while `openPoll` and decision opens use
+`atLeast` only for the files chain. An explicit historical count basis remains a separate pin and cannot raise the
+latest floor. See api-0.1, "Count-chain freshness".
 
 ## 1. Monotonic reads per Efs instance
 

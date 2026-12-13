@@ -135,7 +135,7 @@ export function createPollReader(config: PollReaderConfig = {}): PollReader {
       const count =
         chainId === efs.deployment.chainId ? undefined : counts.find((c) => c.chainId === chainId);
       const tally = await pollResult(efs, opened.poll, {
-        ...callOf(o),
+        ...(o.signal ? { signal: o.signal } : {}),
         basis,
         ...(count ? { count } : {}),
       });

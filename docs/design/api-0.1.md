@@ -273,8 +273,8 @@ state from before the save, and the new tag would quietly not be there.
   - `latest` must be at or above every floor; `safe` at or above the safe and finalized floors; `finalized` at or
     above its own. A finalized read after a latest one is not held back: it asked for an older block.
   - Only a pin raises a floor. Calls pinned to a block hash (pages, bodies) never do.
-  - The check runs in `efs.at` (`pinDeployment`), the one place every read and plan gets its block. It costs no
-    request on the happy path.
+  - The files-chain check runs in `efs.at` (`pinDeployment`); a separate Biomapper `CountReader` has its own
+    latest floor (see below). Neither costs a request on the happy path.
 - **Behind:** an endpoint whose head is below the floor fails over; that costs one `eth_getBlockByNumber` and none of
   the pin's other calls. When every endpoint is behind, the pin polls within `reads.behindWaitMs` (default 4000;
   polls at 0.5, 1, 2 and 3.5 s), then answers UNKNOWN with reason `BEHIND` (`retry: "transient"`). `reason.floor`
@@ -2863,6 +2863,16 @@ Biomapper (`test/integrations-boundary.test.ts`).
   chain is then refused (NOT_SENT WALLET_MISMATCH), and the receipt is read through the reader. The opened poll,
   OTHER_CHAIN, the tally and the vote's review carry `countChain { chainId, name? }`, named from `BIOMAPPER_CHAINS`,
   so a page can say "Counted on Humanode" as a plain fact.
+- **Count-chain freshness.** An external `CountReader` remembers the latest block it pinned, independently of the
+  files chain and every other reader. A latest tally, vote plan or other read with `count` requires at least that
+  height and any higher count-chain `atLeast`. A lagging head fails over before the read; if every endpoint is
+  behind, the reader polls on the default read-floor schedule and ends UNKNOWN BEHIND. Same-height replacements
+  are allowed; `atLeast.blockHash` reports a mismatch in `basis.reorgedSince`. An explicit historical `basis`
+  pins that read separately and neither uses nor raises the latest floor. `openPoll` and a decision's files read
+  use `atLeast` on the files chain only. An open can still be PRESENT when the count chain is behind: its gate
+  label is UNKNOWN and there is no `countBasis`. These are freshness checks, not finality or proof that the RPC
+  told the truth. A vote receipt does not move this floor: use the receipt's count-chain block as `atLeast` when
+  the next count read or plan must be at or after it.
 - **Gate labels** (PM 2026-12-08, binding rules R1 to R4; contracts-v2 `pins.rule`). The SDK decides `gate.label`
   in `openPoll`, from reads in one batch at the open's block, and exports no function that labels a gate from facts
   a page supplies. R1: VERIFIED_HUMANS only when all of these hold. The chain is pinned. A counter poll's counter

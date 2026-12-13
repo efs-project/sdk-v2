@@ -7,10 +7,26 @@
 // "latest" block, so a poll's label and tally are read at one block of the count chain. The poll file, its choices and
 // its author are still read on the EFS chain, at the EFS basis: an open counted elsewhere carries both bases.
 import { getBlock } from "../../chain/basis.js";
-import { type Basis, createPool, onEndpoint, type Pool } from "../../chain/pool.js";
+import { atLeastOf, waitOnBehind } from "../../chain/floor.js";
+import {
+  type Attempt,
+  type Basis,
+  createPool,
+  onEndpoint,
+  type Pool,
+  type Session,
+  type Step,
+} from "../../chain/pool.js";
 import { type FetchLike, type RpcEndpoint, toPort } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
-import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../../core/errors.js";
+import {
+  type CallOpts,
+  EfsFault,
+  misuse,
+  type Reason,
+  reason,
+  throwIfAborted,
+} from "../../core/errors.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { biomapperChain } from "./chains.js";
 
@@ -99,7 +115,7 @@ export interface CountSide {
    * show is not trusted, and the vote is priced as on any chain whose fee moves.
    */
   fixedFeeAt(baseFee: bigint): boolean;
-  /** Another chain than the client's (then its basis is that chain's own latest block, not a pinned one). */
+  /** Another chain than the client's (then its basis is pinned to the count reader's own latest block). */
   other: boolean;
   latest(
     o: CallOpts,
@@ -159,32 +175,111 @@ export function countSide(
     pool,
     fixedFeeAt: (baseFee) => reader.fixedBaseFee !== undefined && baseFee === reader.fixedBaseFee,
     other: true,
-    async latest(o) {
-      let requests = 0;
-      const r = await onEndpoint(
-        pool,
-        async (s) => {
-          requests++;
-          return getBlock(s, "latest");
-        },
-        o,
-      );
-      const evidence: Evidence = { attempts: r.attempts, requests };
-      if (!r.ok) return { ok: false, reason: r.reason, evidence };
+    latest: (o) => latestCountBasis(pool, o),
+  };
+}
+
+/** A count reader pins a head, not an EFS deployment: only this reader's latest floor and the caller's bound apply. */
+async function latestCountBasis(pool: Pool, o: CallOpts): ReturnType<CountSide["latest"]> {
+  const { floor } = pool;
+  const atLeast = atLeastOf(o);
+  const need = () => {
+    const own = floor.need("latest");
+    return !atLeast || (own && own.blockNumber >= atLeast.blockNumber) ? own : atLeast;
+  };
+  let requests = 0;
+  const step = async (s: Session): Promise<Step<Basis>> => {
+    requests++;
+    const block = await getBlock(s, "latest");
+    if (!block.ok) return block;
+    const b = block.value;
+    const behind = (): Step<never> | null => {
+      const bound = need();
+      if (!bound || b.number >= bound.blockNumber) return null;
       return {
-        ok: true,
-        basis: {
-          chainId,
-          blockNumber: r.value.number,
-          blockHash: r.value.hash,
-          timestamp: r.value.timestamp,
-          executionSet: "0x",
-          endpoint: r.endpoint,
+        ok: false,
+        retryElsewhere: true,
+        reason: {
+          ...reason(
+            "BEHIND",
+            "transient",
+            `count-chain endpoint offered block ${b.number} below ${bound.blockNumber}`,
+          ),
+          floor: { ...bound },
+          served: [{ endpoint: s.port.label, blockNumber: b.number }],
+        },
+      };
+    };
+    const before = behind();
+    if (before) return before;
+    let reorgedSince: Basis["reorgedSince"];
+    if (atLeast?.blockHash) {
+      let hash = b.hash;
+      if (b.number !== atLeast.blockNumber) {
+        const key = `${pool.ports.indexOf(s.port)}:${b.hash}:${atLeast.blockNumber}`;
+        const seen = floor.hashAt(key);
+        if (seen) hash = seen;
+        else {
+          requests++;
+          const h = await getBlock(s, atLeast.blockNumber);
+          if (!h.ok) return h;
+          if (h.value.number !== atLeast.blockNumber)
+            return {
+              ok: false,
+              retryElsewhere: true,
+              reason: reason(
+                "RPC_ERROR",
+                "transient",
+                `count-chain endpoint returned block ${h.value.number} for height ${atLeast.blockNumber}`,
+              ),
+            };
+          hash = h.value.hash;
+          floor.rememberHash(key, hash);
+          const after = behind(); // A concurrent pin can raise the floor during the historical hash lookup.
+          if (after) return after;
+        }
+      }
+      if (hash !== atLeast.blockHash)
+        reorgedSince = { blockNumber: atLeast.blockNumber, blockHash: atLeast.blockHash };
+    }
+    throwIfAborted(s.signal);
+    const basis: Basis = {
+      chainId: pool.chainId,
+      blockNumber: b.number,
+      blockHash: b.hash,
+      timestamp: b.timestamp,
+      executionSet: "0x",
+      endpoint: s.port.label,
+      ...(reorgedSince ? { reorgedSince } : {}),
+    };
+    // Keep accepting and raising synchronous: another pin must not serve below an already accepted head.
+    floor.raise("latest", basis);
+    return { ok: true, value: basis };
+  };
+
+  const started = Date.now();
+  const attempts: Attempt[] = [];
+  for (let round = 0; ; round++) {
+    const r = await onEndpoint(pool, step, o);
+    attempts.push(...r.attempts);
+    const evidence = { attempts, requests };
+    if (r.ok) return { ok: true, basis: r.value, evidence };
+    // Poll only when all endpoints said BEHIND; don't characterize an unavailable or malformed reply as lag.
+    const other = r.attempts.findLast((a) => a.reason?.code !== "BEHIND");
+    if (other) return { ok: false, reason: other.reason ?? r.reason, evidence };
+    const wait = waitOnBehind(started, round, floor.behindWaitMs, o);
+    if (!wait)
+      return {
+        ok: false,
+        reason: {
+          ...r.reason,
+          detail: `every count-chain endpoint is behind block ${r.reason.floor?.blockNumber}; retry`,
+          served: r.attempts.flatMap((a) => a.reason?.served ?? []),
         },
         evidence,
       };
-    },
-  };
+    await wait;
+  }
 }
 
 /** @internal A basis given for a read on `side` (another read's) is on that side's chain, else MISUSE. */
