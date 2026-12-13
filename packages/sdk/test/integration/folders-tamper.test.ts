@@ -164,7 +164,7 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
   ] as const)("rejects a resumed scan that would %s before Everyone", async (_, delta) => {
     const lens = { principals: [deployment.root.principalId, EVERYONE] };
     const efs = efsWith({
-      [LIST]: editPage((p) => (p.startsAtOrigin ? p : { ...p, ...delta })),
+      [LIST]: editPage((p) => (p["startsAtOrigin"] ? p : { ...p, ...delta })),
     });
     const first = await listFolder(efs, docs, { lens, limit: 1 });
     if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");

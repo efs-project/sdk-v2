@@ -29,7 +29,11 @@ const repeatsCursor = (page: FolderPage, cursor: FolderCursor | undefined): bool
   page.status === "PRESENT" &&
   page.next !== undefined &&
   cursor !== undefined &&
-  page.next.continuation.toLowerCase() === cursor.continuation.toLowerCase();
+  // Only listFolder's own next selects sealed comparison. It checked the incoming Everyone seal;
+  // the queue can advance while the listed-authors continuation stays "0x".
+  (page.next.seal !== undefined
+    ? page.next.seal === cursor.seal
+    : page.next.continuation.toLowerCase() === cursor.continuation.toLowerCase());
 const stuck = (): Reason =>
   reason(
     "RPC_ERROR",

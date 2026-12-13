@@ -290,6 +290,8 @@ export async function everyoneTier(
     if (scanned > limit) return fault("everyone: a page read more than asked");
     if (!end && info.next.length <= 2)
       return fault("everyone: a page that is not the end gave no resume point");
+    if (!end && lower(info.next) === lower(st.next))
+      return fault("everyone: the place list repeated its resume point");
     left.n -= Math.max(scanned, 1);
     left.moved = true;
     for (const x of raw) {

@@ -11,12 +11,13 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
-import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
+import type { Address, Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planAdoptRevision } from "../../src/files/adopt.ts";
 import type { FileRef } from "../../src/files/bytes.ts";
 import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
 import {
   type FolderCursor,
+  type FolderPage,
   type FolderRef,
   type FolderRow,
   type ListFolderOpts,
@@ -24,8 +25,11 @@ import {
   lookupEntry,
 } from "../../src/files/folders.ts";
 import { findReadme } from "../../src/files/readme.ts";
+import { listFolderAll, walkFolder } from "../../src/files/walk.ts";
+import { topicEveryoneReaderAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { planHeadRelease, planLoneHide } from "../../src/testing/index.ts";
+import { sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as { ledger: Address };
@@ -148,13 +152,65 @@ beforeAll(async () => {
 });
 
 describe("listFolder through everyone", () => {
+  const visible = ["README.md", "a.txt", "b.txt", "c.txt", "y", "z"];
+
+  it("walks the sealed Everyone queue even while the listed continuation stays empty", async () => {
+    const pages: FolderPage[] = [];
+    for await (const page of walkFolder(efs, P, { lens: L, limit: 1 })) {
+      pages.push(page);
+      if (pages.length > 10) throw new Error("the walk did not end");
+    }
+    const names = pages.flatMap((page) => {
+      if (page.status !== "PRESENT") throw new Error(page.reason.code);
+      return page.rows.map((row) => row.name);
+    });
+    expect(names[0]).toBe("a.txt");
+    expect(names.sort()).toEqual(visible);
+    expect(pages.at(-1)).not.toHaveProperty("next");
+  });
+
+  it("gathers all six names through Everyone without upgrading aggregate coverage", async () => {
+    const gathered = await listFolderAll(efs, P, { lens: L, limit: 1 });
+    if (gathered.status !== "PRESENT") throw new Error(gathered.reason.code);
+    expect(gathered.reason).toBeUndefined();
+    expect(gathered.next).toBeUndefined();
+    expect(gathered.coverage).toEqual({ state: "PARTIAL", why: "RESUMED" });
+    expect(gathered.rows.map((row) => row.name).sort()).toEqual(visible);
+  });
+
+  it("rejects an Everyone place reader replaying a nonterminal page", async () => {
+    // Read one entry to get a genuine nonterminal reply. Replay it once when asked to advance.
+    let reply: Hex | undefined;
+    let calls = 0;
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: tampered({
+        [sel(topicEveryoneReaderAbi, "everyone")]: (result) => {
+          reply ??= result;
+          return ++calls === 2 ? reply : result;
+        },
+      }),
+    });
+    const lens = { principals: [EVERYONE] } as const;
+    const first = await listFolder(client, P, { lens, budget: 1 });
+    if (first.status !== "UNKNOWN" || first.reason.code !== "UNFINISHED")
+      throw new Error("expected an unfinished public pick");
+    const cursor = (first.reason as unknown as { next: FolderCursor }).next;
+    expect(cursor.everyone?.next).not.toBe("0x");
+    expect(await listFolder(client, P, { lens, cursor })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
+  });
+
   it("strangers' files appear after the listed authors' entries, marked fromEveryone", async () => {
     const { rows } = await all({ lens: L });
     const names = rows.map((r) => r.name);
     expect(names[0]).toBe("a.txt");
     expect(rows[0]).toMatchObject({ author: A, kind: "file" });
     expect(rows[0]).not.toHaveProperty("fromEveryone");
-    expect([...names].sort()).toEqual(["README.md", "a.txt", "b.txt", "c.txt", "y", "z"]); // each name once
+    expect([...names].sort()).toEqual(visible); // each name once
     expect(rows.find((r) => r.name === "b.txt")).toMatchObject({
       fromEveryone: true,
       by: "save",
