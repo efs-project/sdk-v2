@@ -5,6 +5,7 @@
 // error, and answers eth_getBlockByHash null for it; the doubles below answer as it does (source: humanode-network/
 // frontier ff7ccb16, client/rpc/src/eth/execute.rs:120 and lib.rs native_block_id/load_hash; live check in the PM's
 // shots/2026-12-11-frontier-pruned/note.md). No network: every endpoint is a fetch double.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   type CallRequest,
@@ -17,13 +18,16 @@ import {
 } from "../src/chain/basis.ts";
 import { createPool, onEndpoint, type Session, type Step } from "../src/chain/pool.ts";
 import {
+  DEFAULT_MAX_BATCH,
   type Eip1193Like,
   eip1193Port,
   type FetchLike,
   httpPort,
   type RpcOutcome,
 } from "../src/chain/rpc.ts";
+import { createEfs } from "../src/client.ts";
 import type { Hex } from "../src/core/hex.ts";
+import { publishersAt } from "../src/files/publisher.ts";
 import { prunedState } from "../src/tags/paging.ts";
 
 const word = (n: bigint): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
@@ -100,6 +104,63 @@ const poolOf = (...fetches: FetchLike[]) =>
     1,
     fetches.map((fetch, i) => httpPort(`https://node${i}.example`, { fetch, label: `node${i}` })),
   );
+
+describe("publisher reads at a pin", () => {
+  const deployment = JSON.parse(
+    readFileSync(new URL("../fixtures/rpc/deployment.json", import.meta.url), "utf8"),
+  );
+  const basis = {
+    chainId: 31337,
+    blockHash: RANDOM,
+    blockNumber: 5n,
+    executionSet: "0x",
+    endpoint: "test",
+  } as const;
+  const records = Array.from({ length: DEFAULT_MAX_BATCH + 1 }, (_, i) => ({
+    id: word(BigInt(i + 1)),
+  }));
+
+  it("rejects an oversized first admission even without an admission high water", async () => {
+    const node = honest();
+    const efs = createEfs({ deployment, rpcs: ["https://node.example"], fetch: node.fetch });
+    const result = await onEndpoint(poolOf(node.fetch), (s) =>
+      publishersAt(efs, s, basis, [{ id: RANDOM, firstAdmission: 1n << 64n }]),
+    );
+    expect(result).toMatchObject({ ok: false, reason: { code: "RPC_ERROR" } });
+    expect(node.reads()).toHaveLength(0);
+  });
+
+  it("stops header batches at the first pin refusal, even after a held batch", async () => {
+    const node = frontier({ byHash: (h, n) => (n === 1 ? { hash: h, number: 5n } : null) });
+    const efs = createEfs({ deployment, rpcs: ["https://node.example"], fetch: node.fetch });
+    const port = httpPort("https://node.example", { fetch: node.fetch, maxBatch: 2 });
+    const result = await onEndpoint(createPool(1, [port]), (s) =>
+      publishersAt(efs, s, basis, records),
+    );
+    expect(node.reads()).toHaveLength(2);
+    expect(result).toMatchObject({ ok: false, reason: { code: "PIN_NOT_HELD" } });
+  });
+
+  it("bounds unbatched provider work and stops after the refused page", async () => {
+    let calls = 0;
+    const provider: Eip1193Like = {
+      request: async ({ method }) => {
+        if (method === "eth_chainId") return "0x7a69";
+        if (method === "eth_call") {
+          calls++;
+          return word(0n);
+        }
+        return { hash: HEAD.hash, number: "0x9" };
+      },
+    };
+    const efs = createEfs({ deployment, rpcs: [{ provider }] });
+    const result = await onEndpoint(efs._internal.pool, (s) =>
+      publishersAt(efs, s, basis, records),
+    );
+    expect(result).toMatchObject({ ok: false, reason: { code: "PIN_NOT_HELD" } });
+    expect(calls).toBe(DEFAULT_MAX_BATCH);
+  });
+});
 
 describe("the pin guard: every pinned batch carries eth_getBlockByHash(pin) in the same HTTP batch", () => {
   it("an honest node: the guard goes first in the batch, the calls are answered, the guard is not among them", async () => {

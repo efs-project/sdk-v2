@@ -170,12 +170,13 @@ const SELECTORS: Hex[] = [
 ].map((d) => d.slice(0, 10) as Hex);
 
 /** A client whose pin replays the transcript and whose LedgerReads calls the table answers; it counts calls. */
-function chain(l: Ledger) {
+function chain(l: Ledger, oversized?: "admission" | "evidence", fallback = false) {
   const replay = createRpcReplay(transcript);
   const n = { ledgerCalls: 0, posts: 0 };
   const reads = lower(deployment.readers.ledgerReads);
   const views = lower(deployment.readers.ledgerViews);
-  const fetch: FetchLike = async (_url, init) => {
+  const first = "https://rpc.example.net/";
+  const fetch: FetchLike = async (url, init) => {
     n.posts++;
     const body = JSON.parse(init.body ?? "null");
     const items = (Array.isArray(body) ? body : [body]) as {
@@ -192,7 +193,21 @@ function chain(l: Ledger) {
           (lower((p?.to ?? "0x") as Hex) === reads && SELECTORS.includes((sel ?? "") as Hex)));
       if (!ours) return (replay.answer([req]) as unknown[])[0];
       n.ledgerCalls++;
-      return { jsonrpc: "2.0", id: req.id, result: reply(l, p?.data as Hex) };
+      const data = p?.data as Hex;
+      let result = reply(l, data);
+      if (
+        oversized &&
+        url === first &&
+        lower(p?.to as Hex) === reads &&
+        decodeFunctionData({ abi: ledgerReadsAbi, data }).functionName === oversized
+      ) {
+        // ABI output words (status at index 0): admission.publication = 3; evidence.nonce = 9.
+        // Corrupt the raw reply: a typed encoder rightly refuses a value above uint64.
+        const start = 2 + 64 * (oversized === "admission" ? 3 : 9);
+        result =
+          `${result.slice(0, start)}${(1n << 64n).toString(16).padStart(64, "0")}${result.slice(start + 64)}` as Hex;
+      }
+      return { jsonrpc: "2.0", id: req.id, result };
     });
     const text = JSON.stringify(Array.isArray(body) ? out : out[0]);
     return {
@@ -205,7 +220,8 @@ function chain(l: Ledger) {
       arrayBuffer: async () => utf8Encode(text).slice().buffer,
     };
   };
-  return { efs: createEfs({ rpcs: ["https://rpc.example.net/"], deployment, fetch }), n, replay };
+  const rpcs = fallback ? [first, "https://honest.example.net/"] : [first];
+  return { efs: createEfs({ rpcs, deployment, fetch }), n, replay };
 }
 const bytesHex = (s: string) => toHex(utf8Encode(s));
 const idOf = (typeId: Hex, body: Hex) =>
@@ -262,6 +278,29 @@ const misuse = async (p: () => Promise<unknown>) => {
 };
 
 describe("textsOf", () => {
+  for (const source of ["admission", "evidence"] as const) {
+    for (const fallback of [false, true]) {
+      it(`oversized uint64 in ${source}: ${fallback ? "retries an honest endpoint" : "UNKNOWN without throwing"}`, async () => {
+        const l = ledger();
+        const id = l.text("read me", pid(1), 10n, 4n);
+        const { efs, n } = chain(l, source, fallback);
+        const result = await textsOf(efs, [id]);
+        if (fallback) {
+          expect(result).toMatchObject({
+            status: "PRESENT",
+            texts: [{ id, author: pid(1), admission: 10n }],
+          });
+        } else {
+          expect(result).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+        }
+        expect(result.evidence.attempts.map((a) => a.outcome)).toContain("FAILED");
+        // No evidence or reverse call with the invalid argument. Honest attempt uses five calls.
+        expect(n.ledgerCalls).toBe((source === "admission" ? 3 : 4) + (fallback ? 5 : 0));
+        expect(result.evidence.requests).toBe(2 + n.ledgerCalls);
+      });
+    }
+  }
+
   it("answers each id in input order: TEXT (text, author, Type, admission, block), NOT_TEXT, ABSENT_PROVEN", async () => {
     const l = ledger();
     const ann = l.text("ann's comment", pid(1), 10n, 4n, 1n);

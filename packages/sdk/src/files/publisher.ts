@@ -8,15 +8,32 @@
 //
 // Read fresh for files and by-id texts, never cached (PM 2026-12-06 allowed a cache only once final).
 // Evidence names the admission block, but a "latest" pin does not establish its finality.
+import { type CallRequest, callsAndBlockAt, callsPerBatch } from "../chain/basis.js";
 import type { Basis, Session, Step } from "../chain/pool.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import { ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { ACTION } from "../generated/constants.js";
 import { contractPrincipal, keyPrincipal } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
-import { batched } from "../records/read.js";
 import { badReply, callOf, decoded, wrongReply } from "./siblings.js";
+
+// A decoded uint64 may still carry high bits. Reject those replies before encoding a dependent call.
+const MAX_U64 = (1n << 64n) - 1n;
+
+// Bound concurrency even for unbatched providers. As in sendAt, a guard refusal invalidates
+// the entire round, including earlier pages, and no later page may be sent.
+async function publisherCalls(s: Session, basis: Basis, calls: readonly CallRequest[]) {
+  const size = callsPerBatch(s);
+  const results: RpcOutcome[] = [];
+  for (let i = 0; i < calls.length; i += size) {
+    const { block, outs } = await callsAndBlockAt(s, basis, calls.slice(i, i + size));
+    if (block === undefined) return Array<RpcOutcome>(calls.length).fill(outs[0] as RpcOutcome);
+    results.push(...outs);
+  }
+  return results;
+}
 
 /** @internal One publication's evidence row as LedgerReads.evidence decodes it (contracts Views.sol `Evidence`). */
 export interface EvidenceRow {
@@ -98,7 +115,7 @@ export async function evidenceRowsAt(
   );
   if (unknown.length) {
     onRound();
-    const headers = await batched(
+    const headers = await publisherCalls(
       s,
       basis,
       unknown.map((r) =>
@@ -117,7 +134,11 @@ export async function evidenceRowsAt(
       firsts[(unknown[j] as { k: number }).k] = BigInt(h.value[1].firstAdmission);
     }
   }
-  if (firsts.some((a) => a === 0n || (basis.admissions !== undefined && a > basis.admissions)))
+  if (
+    firsts.some(
+      (a) => a <= 0n || a > MAX_U64 || (basis.admissions !== undefined && a > basis.admissions),
+    )
+  )
     return wrongReply("record: first admission outside the pinned ledger");
 
   // 2. A later PUBLISH can have exactly the same id. Check *first* independently of record/recordHeader,
@@ -127,7 +148,7 @@ export async function evidenceRowsAt(
   for (let i = 0; i < records.length; i += bound)
     chunks.push(records.slice(i, i + bound).map((r) => r.id));
   onRound();
-  const rows = await batched(s, basis, [
+  const rows = await publisherCalls(s, basis, [
     ...chunks.map((ids) =>
       callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, ids]),
     ),
@@ -157,7 +178,7 @@ export async function evidenceRowsAt(
     const row = decoded<[number, Admission]>(ledgerReadsAbi, "admission", rows[chunks.length + k]);
     if (!row.ok) return row;
     const [st, rr] = row.value;
-    if (chainStatus(st) !== "PRESENT" || rr.publication === 0n)
+    if (chainStatus(st) !== "PRESENT" || rr.publication <= 0n || rr.publication > MAX_U64)
       return wrongReply("admission: no publication");
     if (rr.kind !== ACTION.PUBLISH || lower(rr.a) !== lower(r.id))
       return wrongReply("admission: not the PUBLISH of this record");
@@ -168,7 +189,7 @@ export async function evidenceRowsAt(
   // does not rewrite history. The evidence's executionSet is historical, not the records() basis.
   const publications = [...new Set(admissions.map((a) => a.publication))];
   onRound();
-  const evs = await batched(
+  const evs = await publisherCalls(
     s,
     basis,
     publications.map((publication) =>
@@ -188,6 +209,7 @@ export async function evidenceRowsAt(
         e.firstAdmission + BigInt(e.leafCount) - 1n > basis.admissions)
     )
       return wrongReply("evidence: publication range outside the pinned ledger");
+    if (e.nonce < 0n || e.nonce > MAX_U64) return wrongReply("evidence: nonce outside uint64");
     if (e.basisBlock === 0n || e.basisBlock > basis.blockNumber)
       return wrongReply("a publication with no block, or admitted after the block read");
     if (lower(e.principalId) === ZERO_WORD) return wrongReply("evidence: no principal");
@@ -205,7 +227,7 @@ export async function evidenceRowsAt(
 
   // 4. A matching address and principal can both be wrong. Require the ledger's reverse mapping.
   onRound();
-  const pubs = await batched(
+  const pubs = await publisherCalls(
     s,
     basis,
     [...evidence.values()].map((row) =>

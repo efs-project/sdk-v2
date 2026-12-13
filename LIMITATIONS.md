@@ -28,12 +28,12 @@ depend on anything in this repository yet.
   old head, so nothing goes until the chain moves (a dev chain with no block interval: mine one). The device's clock
   only refuses and never moves a signed deadline: a clock far ahead of real time refuses early, one behind can still
   send a part that expires.
-- **`revisionPublisher` costs two chained calls an open** (PM 2026-12-06). The chain has no one read for who
-  published a record, so an open reads the first admission's publication, then its evidence (three batched calls a
-  page for `fileVersions` and `revisionHistory`), fresh each time. One performance follow-up, two ways: a periphery
-  `recordPublisher(ledger, ids[])` read for the next contracts batch would make it one call; failing that, a cache
-  kept only once final would need a fourth chained read (`LedgerViews.publication`, for the admission block) and
-  reads pinned "finalized" to ever fill. The periphery read makes the cache unnecessary.
+- **`revisionPublisher` costs three or four additional rounds per open.** With the first admission from the
+  record body read, the SDK checks `LedgerViews.records` alongside `LedgerReads.admission`, then reads `evidence`,
+  then `publicationAt`. A cached body without its header needs `recordHeader` first, as do `fileVersions` and
+  `revisionHistory` pages. Each round uses bounded batches. The evidence already includes the admission block;
+  a "latest" pin does not establish finality, so publisher credit is read fresh. A future periphery
+  `recordPublisher(ledger, ids[])` read could combine those checks.
 - **Against the v1 SDK:** [`docs/design/v1-parity.md`](docs/design/v1-parity.md) compares the two capability by
   capability (2026-12-04) and ranks what v0.1 still lacks, with sizes.
 - **The tag text rule (Q53, ruled: `efs/fold/1`).** In force since the re-vendor of contracts 06c8d97; joined emoji,
