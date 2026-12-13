@@ -5,6 +5,7 @@
 // lists such attempts (SUBMISSION_POSSIBLE or SUBMITTED, the same principal on the same account and deployment, another
 // plan id), and nonceHoldOf decides from each one's receipt as read at the send: no receipt holds ("pending"), an
 // unreadable one holds ("unchecked", fail closed), a receipt of either status lets the plan go.
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   type AttemptRecord,
@@ -13,10 +14,17 @@ import {
   memoryJournal,
   type SequenceRecord,
 } from "../src/actions/journal.ts";
-import { noteReceipt, receiptOf } from "../src/actions/receipt.ts";
+import {
+  noteReceipt,
+  readReceipts,
+  readReceiptsAt,
+  receiptOf,
+  waitForReceipt,
+} from "../src/actions/receipt.ts";
 import { nonceHoldOf, nonceInFlight, nonceReason } from "../src/actions/send.ts";
 import type { Plan } from "../src/actions/types.ts";
-import type { Hex } from "../src/core/hex.ts";
+import { createEfs } from "../src/client.ts";
+import { type Hex, ZERO_WORD } from "../src/core/hex.ts";
 import { textRecordAction } from "../src/tags/topics.ts";
 
 const T = {
@@ -293,20 +301,19 @@ describe("nonceHoldOf: a candidate past its deadline on the chain's clock", () =
 });
 
 describe("receiptOf and noteReceipt (current.receipt's report)", () => {
-  const hash = `0x${"ab".repeat(32)}`;
+  const hash: Hex = `0x${"ab".repeat(32)}`;
   it("null is none; a status, a block number and a block hash make success or reverted; else unreadable", () => {
-    expect(receiptOf(null, 5)).toEqual({ status: "none", readAt: 5 });
-    expect(receiptOf({ status: "0x1", blockNumber: "0x10", blockHash: hash })).toEqual({
+    const r = { transactionHash: hash, status: "0x1", blockNumber: "0x10", blockHash: hash };
+    expect(receiptOf(null, hash, 5)).toEqual({ status: "none", readAt: 5 });
+    expect(receiptOf(r, hash)).toEqual({
       status: "success",
       at: { blockNumber: 16n, blockHash: hash },
     });
-    expect(receiptOf({ status: "0x0", blockNumber: "0x10", blockHash: hash })?.status).toBe(
-      "reverted",
-    );
-    expect(receiptOf({ status: "0x2", blockNumber: "0x10", blockHash: hash })).toBeUndefined();
-    expect(receiptOf({ status: "0x1", blockHash: hash })).toBeUndefined();
-    expect(receiptOf({ status: "0x1", blockNumber: "0x10" })).toBeUndefined();
-    expect(receiptOf("0x")).toBeUndefined();
+    expect(receiptOf({ ...r, status: "0x0" }, hash)?.status).toBe("reverted");
+    expect(receiptOf({ ...r, status: "0x2" }, hash)).toBeUndefined();
+    expect(receiptOf({ ...r, blockNumber: undefined }, hash)).toBeUndefined();
+    expect(receiptOf({ ...r, blockHash: undefined }, hash)).toBeUndefined();
+    expect(receiptOf("0x", hash)).toBeUndefined();
   });
   it("kept only on the attempt it was read for, while it is on its way; nothing else changes", async () => {
     const tx = `0x${"77".repeat(32)}` as Hex;
@@ -325,5 +332,97 @@ describe("receiptOf and noteReceipt (current.receipt's report)", () => {
     await j.put(done);
     await noteReceipt(j, plan.id, tx, seen); // decided: left as it is
     expect(await j.get(plan.id)).toEqual(done);
+  });
+});
+
+describe("receipt reads are transaction evidence only for the requested hash", () => {
+  const first: Hex = `0x${"ab".repeat(32)}`;
+  const second: Hex = `0x${"cd".repeat(32)}`;
+  const blockHash: Hex = `0x${"ef".repeat(32)}`;
+  const reverted = { transactionHash: first, status: "0x0", blockNumber: "0x10", blockHash };
+  const matching = { ...reverted, transactionHash: `0x${"Ab".repeat(32)}` };
+  const seen = { status: "reverted", at: { blockNumber: 16n, blockHash } };
+  const efsFor = (...nodes: ((hash: unknown) => unknown)[]) =>
+    createEfs({
+      deployment: {
+        ...JSON.parse(
+          readFileSync(new URL("../fixtures/rpc/deployment.json", import.meta.url), "utf8"),
+        ),
+        chainId: 31337,
+      },
+      rpcs: nodes.map((getReceipt) => ({
+        provider: {
+          async request({ method, params }: { method: string; params?: readonly unknown[] }) {
+            if (method === "eth_chainId") return "0x7a69";
+            if (method === "eth_getBlockByNumber") return { timestamp: "0x123" };
+            if (method === "eth_getTransactionReceipt") return getReceipt(params?.[0]);
+            throw new Error(`unexpected method: ${method}`);
+          },
+        },
+      })),
+    });
+
+  it.each([
+    ["a different transaction's revert", { ...reverted, transactionHash: second }],
+    ["a missing transactionHash", { ...reverted, transactionHash: undefined }],
+    ["a malformed transactionHash", { ...reverted, transactionHash: [first] }],
+    ["an unavailable transactionHash", { ...reverted, transactionHash: ZERO_WORD }],
+    ["false", false],
+  ])("does not turn %s into a receipt or pending null", async (_, reply) => {
+    const efs = efsFor(() => reply);
+    expect(await waitForReceipt(efs, first, {}, 100)).toBeUndefined();
+    expect(await readReceipts(efs, [first])).toMatchObject({ ok: false });
+    expect(await readReceiptsAt(efs, [first])).toMatchObject({ ok: false });
+  });
+
+  it("treats actual null as pending and a matching mixed-case hash as mined", async () => {
+    expect(
+      await waitForReceipt(
+        efsFor(() => null),
+        first,
+        {},
+        100,
+      ),
+    ).toMatchObject({ status: "none" });
+    expect(
+      await waitForReceipt(
+        efsFor(() => matching),
+        first,
+        {},
+        100,
+      ),
+    ).toEqual(seen);
+  });
+
+  it("doesn't request a receipt for the zero word", async () => {
+    const reads: unknown[] = [];
+    const efs = efsFor((hash) => {
+      reads.push(hash);
+      return null;
+    });
+    expect(await waitForReceipt(efs, ZERO_WORD, {}, 100)).toBeUndefined();
+    expect(await readReceipts(efs, [ZERO_WORD])).toMatchObject({ ok: false });
+    expect(await readReceiptsAt(efs, [ZERO_WORD])).toMatchObject({ ok: false });
+    expect(reads).toEqual([]);
+    expect(await readReceiptsAt(efs, [])).toMatchObject({
+      ok: true,
+      value: { receipts: [], headTimestamp: 291n },
+    });
+  });
+
+  it("binds each position in a receipt batch and fails over on a swapped pair", async () => {
+    const bad = (hash: unknown) =>
+      hash === first ? { ...reverted, transactionHash: second } : reverted;
+    const efs = efsFor(bad, (hash) => (hash === first ? matching : null));
+    expect(await readReceipts(efs, [first, second])).toMatchObject({
+      ok: true,
+      value: [seen, { status: "none" }],
+      attempts: [{ outcome: "FAILED" }, { outcome: "OK" }],
+    });
+    expect(await readReceiptsAt(efs, [first, second])).toMatchObject({
+      ok: true,
+      value: { receipts: [seen, { status: "none" }], headTimestamp: 291n },
+      attempts: [{ outcome: "FAILED" }, { outcome: "OK" }],
+    });
   });
 });

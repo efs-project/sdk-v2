@@ -49,3 +49,8 @@ export function hexToBytes(hex: Hex): Uint8Array {
   return out;
 }
 export const ZERO_WORD: Hex = `0x${"0".repeat(64)}`;
+
+/** @internal A transaction hash, excluding the all-zero reply that means the hash is unavailable. */
+export function isTransactionHash(value: unknown): value is Hex {
+  return isWord(value) && value !== ZERO_WORD;
+}

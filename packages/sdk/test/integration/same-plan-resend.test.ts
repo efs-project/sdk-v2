@@ -246,6 +246,53 @@ describe("the same plan, sent again after a funds refusal (fixture)", () => {
     expect(await nonce()).toBe(before + 1);
   }, 120_000);
 
+  it("a wallet resend without a usable reply doesn't inherit the prior local broadcast hash", async () => {
+    const journal = memoryJournal();
+    const writer = await createWriter(efs, {
+      authorizer: { kind: "local", profile: "direct", account: local },
+      journal,
+    });
+    const planned = await writer.planActions(chunkPart());
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    expect(await writer.send(planned.plan)).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "INSUFFICIENT_FUNDS" },
+    });
+    expect((await journal.get(planned.plan.id))?.txHash).toMatch(/^0x[0-9a-f]{64}$/);
+    await topUp();
+    let sends = 0;
+    const fromWallet = await createWriter(efs, {
+      authorizer: {
+        kind: "eip1193",
+        profile: "direct",
+        account: ME,
+        provider: {
+          async request({ method }) {
+            if (method === "eth_accounts") return [ME];
+            if (method === "eth_sendTransaction") {
+              sends++;
+              return ZERO_WORD;
+            }
+            return rpc(method);
+          },
+        },
+      },
+      journal,
+    });
+    expect(await fromWallet.send(planned.plan)).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { retry: "after-reconcile" },
+    });
+    const attempt = await journal.get(planned.plan.id);
+    expect(attempt?.stage).toBe("SUBMISSION_POSSIBLE");
+    expect(attempt).not.toHaveProperty("txHash");
+    expect(await fromWallet.send(planned.plan)).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "ALREADY_ATTEMPTED" },
+    });
+    expect(sends).toBe(1);
+  });
+
   it("a local account whose raw send failed over (a transport error at A, then funds at B): never resent", async () => {
     // A may have broadcast the signed transaction before its response was lost, so B's funds answer proves nothing.
     const A = "http://endpoint-a.test/";

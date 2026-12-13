@@ -18,8 +18,10 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { sendPlansAsBatch } from "../../src/actions/batch.ts";
 import { createWriter, type Journal, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
+import { ZERO_WORD } from "../../src/core/hex.ts";
 import { planTag } from "../../src/tags/index.ts";
 import { recordingFetch } from "../../src/testing/index.ts";
+import { rewrittenReplies } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -323,6 +325,44 @@ describe("a second save while the first one's transaction waits to be mined (fix
 });
 
 describe("the earlier transaction's receipt decides the hold, and a save reports it (fixture)", () => {
+  it.each(["another transaction's revert", "a receipt without a transaction hash"])(
+    "keeps the nonce and makes no second wallet request on %s",
+    async (answer) => {
+      const wallet = holdingWallet(938);
+      const journal = memoryJournal();
+      const on = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment,
+        fetch: rewrittenReplies((method) => {
+          if (method !== "eth_getTransactionReceipt") return undefined;
+          return {
+            result: {
+              status: "0x0",
+              blockNumber: "0x1",
+              blockHash: `0x${"3a".repeat(32)}`,
+              ...(answer.startsWith("another") ? { transactionHash: `0x${"5e".repeat(32)}` } : {}),
+            },
+          };
+        }),
+      });
+      const w = await walletWriter(wallet, journal, on);
+      const one = await w.runSequence(await tagParts(w, `unbound-one-${answer.length}`), fast);
+      expect(one.state).toBe("IN_FLIGHT");
+      expect(wallet.sends()).toBe(1);
+      const two = await w.runSequence(await tagParts(w, `unbound-two-${answer.length}`), fast);
+      expect(wallet.sends()).toBe(1);
+      expect(two).toMatchObject({
+        state: "NOT_STARTED",
+        reason: {
+          code: "NONCE_IN_FLIGHT",
+          nonceHolder: { planId: one.current?.planId, why: "unchecked" },
+        },
+      });
+      expect(one.current).not.toHaveProperty("receipt");
+      expect((await journal.get(one.current?.planId as Hex))?.receipt).toBeUndefined();
+    },
+  );
+
   it("mined and REVERTED: the second goes at the same nonce at once, not after the first one's deadline; current.receipt says reverted, across a reload", async () => {
     const wallet = holdingWallet(936);
     const journal = memoryJournal();
@@ -469,6 +509,136 @@ describe("the earlier transaction's receipt decides the hold, and a save reports
     // Reads until the first that finds it (the wait), and none after: the reconcile sees the receipt kept.
     expect(found.indexOf(true)).toBe(found.length - 1);
   });
+});
+
+describe("only usable wallet claims become save submission evidence (fixture)", () => {
+  const mixed = `0x${"aB".repeat(32)}` as Hex;
+  it.each([undefined, "0x1234", [mixed], ZERO_WORD])(
+    "retains the write-ahead hold without waiting on unusable wallet reply %j",
+    async (reply) => {
+      const receipts: unknown[] = [];
+      const on = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment: {
+          ...deployment,
+          chain: { ...deployment.chain, baseFee: { fixed: "715000000000000" } },
+        },
+        fetch: rewrittenReplies((method, params) => {
+          if (method === "eth_getTransactionReceipt") receipts.push(params[0]);
+          return undefined;
+        }),
+      });
+      const address = account(939).address;
+      let sends = 0;
+      const provider = {
+        async request({ method }: { method: string }) {
+          if (method === "eth_sendTransaction") {
+            sends++;
+            return reply;
+          }
+          if (method === "eth_accounts") return [address];
+          if (method === "eth_chainId") return "0x7a69";
+          throw new Error(`unexpected wallet request: ${method}`);
+        },
+      };
+      const journal = memoryJournal();
+      const w = await createWriter(on, {
+        authorizer: { kind: "eip1193", profile: "direct", provider, account: address },
+        journal,
+      });
+
+      const save = await w.runSequence(await tagParts(w, "invalid-wallet-claim"), fast);
+      expect(save).toMatchObject({
+        state: "IN_FLIGHT",
+        current: { stage: "SUBMISSION_POSSIBLE" },
+        reason: { retry: "after-reconcile" },
+        notices: [{ code: "FIXED_FEE_CHANGED" }],
+      });
+      expect(save.current).not.toHaveProperty("txHash");
+      const prior = await journal.get(save.current?.planId as Hex);
+      if (!prior) throw new Error("no write-ahead attempt");
+      expect(prior).toMatchObject({
+        stage: "SUBMISSION_POSSIBLE",
+        notices: [{ code: "FIXED_FEE_CHANGED" }],
+      });
+      expect(prior).not.toHaveProperty("txHash");
+      expect(prior.history.some((h) => h.stage === "SUBMITTED")).toBe(false);
+      expect(await w.send(prior.plan)).toMatchObject({
+        status: "AMBIGUOUS",
+        reason: { code: "ALREADY_ATTEMPTED", retry: "after-reconcile" },
+        notices: [{ code: "FIXED_FEE_CHANGED" }],
+      });
+      expect(await w.resume(save.sequenceId, fast)).toMatchObject({ state: "IN_FLIGHT" });
+      expect(receipts).toEqual([]);
+      expect(sends).toBe(1);
+    },
+  );
+
+  it("normalizes a valid mixed-case hash and doesn't prompt again for the same plan", async () => {
+    const wallet = holdingWallet(939);
+    const journal = memoryJournal();
+    const mixedWallet = {
+      ...wallet,
+      provider: {
+        async request(args: Parameters<typeof wallet.provider.request>[0]) {
+          const result = await wallet.provider.request(args);
+          return args.method === "eth_sendTransaction" ? mixed : result;
+        },
+      },
+    };
+    const w = await walletWriter(mixedWallet, journal);
+    const saved = await w.runSequence(await tagParts(w, "mixed-wallet-claim"), fast);
+    expect(saved.current).toMatchObject({ stage: "SUBMITTED", txHash: `0x${"ab".repeat(32)}` });
+    const prior = await journal.get(saved.current?.planId as Hex);
+    if (!prior) throw new Error("no write-ahead attempt");
+    expect(await w.send(prior.plan)).toMatchObject({
+      status: "SUBMITTED",
+      txHash: saved.current?.txHash,
+    });
+    expect(wallet.sends()).toBe(1);
+  });
+
+  it.each([ZERO_WORD, "0x1234", ""] as const)(
+    "ignores a legacy stored hash %j without bypassing the hold",
+    async (legacyHash) => {
+      const wallet = holdingWallet(939);
+      const journal = memoryJournal();
+      const receipts: unknown[] = [];
+      const on = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment,
+        fetch: rewrittenReplies((method, params) => {
+          if (method === "eth_getTransactionReceipt") receipts.push(params[0]);
+          return undefined;
+        }),
+      });
+      const w = await walletWriter(wallet, journal, on);
+      const save = await w.runSequence(await tagParts(w, `legacy-${legacyHash.length}`), fast);
+      const prior = await journal.get(save.current?.planId as Hex);
+      if (!prior) throw new Error("no write-ahead attempt");
+      await journal.put({ ...prior, txHash: legacyHash as Hex });
+      receipts.length = 0;
+      expect.soft(await w.send(prior.plan)).toMatchObject({
+        status: "AMBIGUOUS",
+        reason: { code: "ALREADY_ATTEMPTED", retry: "after-reconcile" },
+      });
+      const recovered = await w.reconcileSequence(save.sequenceId, fast);
+      expect.soft(recovered.current).not.toHaveProperty("txHash");
+      expect.soft(recovered.current).not.toHaveProperty("receipt");
+      // Naming the legacy holder cannot convert its known ambiguous reply into an explicit no-answer bypass.
+      const next = await w.runSequence(await tagParts(w, `legacy-next-${legacyHash.length}`), {
+        ...fast,
+        passHold: prior.planId,
+      });
+      expect(wallet.sends()).toBe(1);
+      expect(next).toMatchObject({
+        state: "NOT_STARTED",
+        reason: { code: "NONCE_IN_FLIGHT", nonceHolder: { why: "unchecked" } },
+      });
+      expect(next.reason?.nonceHolder).not.toHaveProperty("unanswered");
+      expect(receipts).toEqual([]);
+    },
+  );
 });
 
 describe("a holder that can't take the nonce, and one the person may pass (fixture)", () => {

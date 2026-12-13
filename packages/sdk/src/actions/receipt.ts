@@ -1,22 +1,36 @@
 // SPDX-License-Identifier: MIT
 // Waiting for a receipt: bounded, and only to avoid racing reconcile. The ledger decides the outcome; a receipt is a
 // report (ReceiptSeen), kept on the attempt for a page to show, and read to decide only by the nonce rule (send.ts).
-import { onEndpoint, type PoolResult } from "../chain/pool.js";
+import { onEndpoint, type PoolResult, type Step } from "../chain/pool.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, reason } from "../core/errors.js";
-import { type Hex, isWord, quantityOf } from "../core/hex.js";
+import { type Hex, isTransactionHash, isWord, lower, quantityOf } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import type { Journal, ReceiptSeen } from "./journal.js";
 
 /**
  * @internal An eth_getTransactionReceipt result as a ReceiptSeen: null is "none" (read now), a receipt with a status of
- * 0x1 or 0x0, a block number and a block hash is "success" or "reverted" at that block. Anything else is undefined
- * (not a receipt this SDK can read).
+ * 0x1 or 0x0, a block number and a block hash is "success" or "reverted" at that block only if it names the requested
+ * transaction. Anything else is undefined (not a receipt this SDK can read for this transaction).
  */
-export function receiptOf(result: unknown, now: number = Date.now()): ReceiptSeen | undefined {
+export function receiptOf(
+  result: unknown,
+  txHash: Hex,
+  now: number = Date.now(),
+): ReceiptSeen | undefined {
   if (result === null) return { status: "none", readAt: now };
-  const r = result as { status?: unknown; blockNumber?: unknown; blockHash?: unknown } | undefined;
+  const r = result as
+    | {
+        transactionHash?: unknown;
+        status?: unknown;
+        blockNumber?: unknown;
+        blockHash?: unknown;
+      }
+    | undefined;
   if (typeof r !== "object" || !r) return undefined;
+  if (!isTransactionHash(r.transactionHash) || lower(r.transactionHash) !== lower(txHash))
+    return undefined;
   const blockNumber = quantityOf(r.blockNumber);
   if (blockNumber === undefined || !isWord(r.blockHash)) return undefined;
   const blockHash = r.blockHash.toLowerCase() as Hex;
@@ -36,6 +50,7 @@ export async function waitForReceipt(
   o: CallOpts = {},
   timeoutMs = 60_000,
 ): Promise<ReceiptSeen | undefined> {
+  if (!isTransactionHash(txHash)) return undefined;
   const started = Date.now();
   const port = efs._internal.pool.ports[0];
   if (!port) return undefined;
@@ -45,13 +60,44 @@ export async function waitForReceipt(
       timeoutMs: 5000,
       ...(o.signal ? { signal: o.signal } : {}),
     });
-    if (out?.ok && out.result) return receiptOf(out.result);
-    if (out?.ok) seen = receiptOf(null);
+    if (out?.ok) {
+      const r = receiptOf(out.result, txHash);
+      if (r?.status !== "none") return r;
+      seen = r;
+    }
     await new Promise<void>((r) => {
       setTimer(r, 250);
     });
   }
   return seen;
+}
+
+const badRead = (detail: string) => ({
+  ok: false as const,
+  retryElsewhere: true,
+  reason: reason("RPC_ERROR", "transient", detail),
+});
+
+const invalidRequest = () => ({
+  ok: false as const,
+  reason: reason("RPC_ERROR", "transient", "eth_getTransactionReceipt: unusable transaction hash"),
+  attempts: [],
+});
+
+/** Reject the whole read if any position isn't the requested transaction's receipt or an explicit null. */
+function receiptsOf(outs: readonly RpcOutcome[], hashes: readonly Hex[]): Step<ReceiptSeen[]> {
+  if (outs.length !== hashes.length) return badRead("eth_getTransactionReceipt: answers missing");
+  const now = Date.now();
+  const seen: ReceiptSeen[] = [];
+  for (const [index, hash] of hashes.entries()) {
+    const out = outs[index];
+    if (!out) return badRead("eth_getTransactionReceipt: answer missing");
+    if (!out.ok) return { ok: false, retryElsewhere: true, reason: out.reason };
+    const r = receiptOf(out.result, hash, now);
+    if (!r) return badRead("eth_getTransactionReceipt answered no matching receipt");
+    seen.push(r);
+  }
+  return { ok: true, value: seen };
 }
 
 /**
@@ -63,36 +109,14 @@ export function readReceipts(
   hashes: readonly Hex[],
   o: CallOpts = {},
 ): Promise<PoolResult<ReceiptSeen[]>> {
+  if (!hashes.every(isTransactionHash)) return Promise.resolve(invalidRequest());
   return onEndpoint(
     efs._internal.pool,
     async (s) => {
       const outs = await s.send(
         hashes.map((h) => ({ method: "eth_getTransactionReceipt", params: [h] })),
       );
-      const now = Date.now();
-      const seen: ReceiptSeen[] = [];
-      for (const out of outs) {
-        if (!out?.ok) return { ok: false, retryElsewhere: true, reason: out.reason };
-        const r = receiptOf(out.result, now);
-        if (!r)
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason(
-              "RPC_ERROR",
-              "transient",
-              "eth_getTransactionReceipt answered no receipt",
-            ),
-          };
-        seen.push(r);
-      }
-      if (seen.length !== hashes.length)
-        return {
-          ok: false,
-          retryElsewhere: true,
-          reason: reason("RPC_ERROR", "transient", "eth_getTransactionReceipt: answers missing"),
-        };
-      return { ok: true, value: seen };
+      return receiptsOf(outs, hashes);
     },
     o,
   );
@@ -108,9 +132,9 @@ export async function noteReceipt(
   txHash: Hex,
   seen: ReceiptSeen | undefined,
 ): Promise<void> {
-  if (!seen) return;
+  if (!seen || !isTransactionHash(txHash)) return;
   const r = await journal.get(planId);
-  if (!r || r.txHash?.toLowerCase() !== txHash.toLowerCase()) return;
+  if (!r || !isTransactionHash(r.txHash) || lower(r.txHash) !== lower(txHash)) return;
   if (r.stage !== "SUBMISSION_POSSIBLE" && r.stage !== "SUBMITTED") return;
   await journal.put({ ...r, receipt: { ...seen, txHash: r.txHash } });
 }
@@ -125,6 +149,7 @@ export function readReceiptsAt(
   hashes: readonly Hex[],
   o: CallOpts = {},
 ): Promise<PoolResult<{ receipts: ReceiptSeen[]; headTimestamp: bigint }>> {
+  if (!hashes.every(isTransactionHash)) return Promise.resolve(invalidRequest());
   return onEndpoint(
     efs._internal.pool,
     async (s) => {
@@ -132,26 +157,15 @@ export function readReceiptsAt(
         ...hashes.map((h) => ({ method: "eth_getTransactionReceipt", params: [h] })),
         { method: "eth_getBlockByNumber", params: ["latest", false] },
       ]);
-      const now = Date.now();
-      const bad = (detail: string) => ({
-        ok: false as const,
-        retryElsewhere: true,
-        reason: reason("RPC_ERROR", "transient", detail),
-      });
-      if (outs.length !== hashes.length + 1) return bad("the receipts read: answers missing");
-      const receipts: ReceiptSeen[] = [];
-      for (const out of outs.slice(0, hashes.length)) {
-        if (!out?.ok) return { ok: false, retryElsewhere: true, reason: out.reason };
-        const r = receiptOf(out.result, now);
-        if (!r) return bad("eth_getTransactionReceipt answered no receipt");
-        receipts.push(r);
-      }
+      if (outs.length !== hashes.length + 1) return badRead("the receipts read: answers missing");
+      const receipts = receiptsOf(outs.slice(0, hashes.length), hashes);
+      if (!receipts.ok) return receipts;
       const head = outs[hashes.length];
-      if (!head) return bad("eth_getBlockByNumber: no answer");
+      if (!head) return badRead("eth_getBlockByNumber: no answer");
       if (!head.ok) return { ok: false, retryElsewhere: true, reason: head.reason };
       const headTimestamp = quantityOf((head.result as { timestamp?: unknown } | null)?.timestamp);
-      if (headTimestamp === undefined) return bad("eth_getBlockByNumber answered no timestamp");
-      return { ok: true, value: { receipts, headTimestamp } };
+      if (headTimestamp === undefined) return badRead("eth_getBlockByNumber answered no timestamp");
+      return { ok: true, value: { receipts: receipts.value, headTimestamp } };
     },
     o,
   );

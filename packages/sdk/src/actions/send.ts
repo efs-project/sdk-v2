@@ -14,7 +14,14 @@ import {
 import { type Eip1193Like, type RpcOutcome, throttled } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
-import { type Address, type Hex, isWord, lower, quantityOf } from "../core/hex.js";
+import {
+  type Address,
+  type Hex,
+  isTransactionHash,
+  isWord,
+  lower,
+  quantityOf,
+} from "../core/hex.js";
 import { errorAbi } from "../generated/abis.js";
 import { ERROR_CATALOG } from "../generated/errors.js";
 import { planGasLimit } from "./gaslimit.js";
@@ -940,9 +947,10 @@ export async function nonceInFlight(
  * @internal The nonce rule's decision, from what was read at the send. A candidate whose deadline is behind the chain's
  * latest block (`headTimestamp`, its timestamp) holds nothing: the ledger refuses it in any later block, mined or
  * not. Otherwise a candidate holds the plan while it can still take the nonce: no receipt yet ("pending"), a receipt
- * that could not be read ("unchecked"), or no transaction hash to read one by ("unchecked", `unanswered`: the wallet
- * was asked and never answered). A receipt of either status ends its hold: "success" moved the nonce (the plan is
- * then the ledger's to refuse), "reverted" left it unspent, and that transaction is dead short of a reorg. An
+ * that could not be read or an invalid stored transaction hash ("unchecked"), or no transaction hash ("unchecked",
+ * `unanswered`: the wallet was asked and never answered). A matching receipt of either status ends its hold:
+ * "success" moved the nonce (the plan is then the ledger's to refuse), "reverted" left it unspent, and that
+ * transaction is dead short of a reorg. An
  * unanswered holder is passed only when `passHold` names it (`passed`); nothing else is ever passed. A pending holder
  * is named before an unchecked one. No head read: no deadline is applied (fail closed). A zero deadline never expires:
  * the ledger's direct path reads 0 as no deadline.
@@ -1006,14 +1014,16 @@ export async function nonceHolds(
   const hashes = [
     ...new Set(
       each.flatMap((cs) =>
-        cs.flatMap((c) => (isWord(c.record.txHash) ? [lower(c.record.txHash)] : [])),
+        cs.flatMap((c) => (isTransactionHash(c.record.txHash) ? [lower(c.record.txHash)] : [])),
       ),
     ),
   ];
   const got = await readReceiptsAt(efs, hashes, o);
   if (got.ok)
     for (const [k, h] of hashes.entries()) {
-      const c = each.flat().find((x) => isWord(x.record.txHash) && lower(x.record.txHash) === h);
+      const c = each
+        .flat()
+        .find((x) => isTransactionHash(x.record.txHash) && lower(x.record.txHash) === h);
       if (c)
         await bestEffort(
           noteReceipt(journal, c.record.planId, h, got.value.receipts[k] as ReceiptSeen),
@@ -1025,9 +1035,13 @@ export async function nonceHolds(
   return each.map((candidates) =>
     nonceHoldOf(
       candidates.map((candidate) => {
-        if (!isWord(candidate.record.txHash)) return { candidate, seen: { noHash: true as const } };
+        const { txHash } = candidate.record;
+        if (txHash === undefined) return { candidate, seen: { noHash: true as const } };
+        // An unusable legacy reply is not a pending receipt or an unanswered prompt the caller can pass.
+        if (!isTransactionHash(txHash))
+          return { candidate, seen: { unread: "its journaled transaction hash is unusable" } };
         if (!got.ok) return { candidate, seen: { unread } };
-        const k = hashes.indexOf(lower(candidate.record.txHash));
+        const k = hashes.indexOf(lower(txHash));
         return { candidate, seen: got.value.receipts[k] as ReceiptSeen };
       }),
       {
@@ -1085,8 +1099,8 @@ export async function sendPlan(
       const resending =
         prior !== undefined && fundsResendable(prior) && (await resendWindow(efs, prior.plan, o));
       if (prior && prior.stage !== "PLANNED" && prior.stage !== "NOT_SENT" && !resending) {
-        // Already SUBMITTED: the same answer, with the notices its fees were journaled with.
-        return prior.txHash && prior.stage === "SUBMITTED"
+        // Already SUBMITTED with a usable hash: the same answer, with the notices its fees were journaled with.
+        return prior.stage === "SUBMITTED" && isTransactionHash(prior.txHash)
           ? {
               kind: "efs.send",
               status: "SUBMITTED",
@@ -1106,7 +1120,7 @@ export async function sendPlan(
                   : `journal stage ${prior.stage}`,
               ),
               // It may still land with the fees it was sent with: their notices stay with it (tip-ceiling review).
-              ...(prior.stage === "SUBMISSION_POSSIBLE"
+              ...(prior.stage === "SUBMISSION_POSSIBLE" || prior.stage === "SUBMITTED"
                 ? noticesField(storedNotices(prior.notices))
                 : {}),
             };
@@ -1175,7 +1189,11 @@ export async function sendPlan(
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: noEstimate(est) };
       let record: AttemptRecord = {
         ...(resending && prior
-          ? stamp(withoutReceipt(prior), "SUBMISSION_POSSIBLE", "sent again after a funds refusal")
+          ? stamp(
+              withoutSubmissionEvidence(prior),
+              "SUBMISSION_POSSIBLE",
+              "sent again after a funds refusal",
+            )
           : {
               schema: "efs-sdk-attempt/1",
               planId: plan.id,
@@ -1234,9 +1252,20 @@ export async function sendPlan(
                 }
               : {}),
           };
-          const hash = lower(
-            String(await p.request({ method: "eth_sendTransaction", params: [tx] })) as Hex,
-          );
+          const reply = await p.request({ method: "eth_sendTransaction", params: [tx] });
+          if (!isTransactionHash(reply))
+            return {
+              kind: "efs.send",
+              status: "AMBIGUOUS",
+              planId: plan.id,
+              reason: reason(
+                "RPC_ERROR",
+                "after-reconcile",
+                "the wallet answered no transaction hash",
+              ),
+              ...noticesField(feeNotices),
+            };
+          const hash = lower(reply);
           await bestEffort(journal.put({ ...stamp(record, "SUBMITTED"), txHash: hash }));
           return {
             kind: "efs.send",
@@ -1401,10 +1430,11 @@ export async function sendPlan(
   return got === "BUSY" ? { kind: "efs.send", status: "BUSY", planId: plan.id } : got;
 }
 
-/** A record sent again is a new attempt: the receipt read for the earlier one is not its own. */
-const withoutReceipt = (r: AttemptRecord): AttemptRecord => {
-  const { receipt: _old, ...rest } = r;
-  void _old;
+/** A record sent again is a new attempt: a prior signature's hash and receipt are not its evidence. */
+const withoutSubmissionEvidence = (r: AttemptRecord): AttemptRecord => {
+  const { receipt, txHash, ...rest } = r;
+  void receipt;
+  void txHash;
   return rest;
 };
 

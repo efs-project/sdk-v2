@@ -20,7 +20,15 @@ import { onEndpoint, type PoolResult } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
 import { type AbortSignalLike, type CallOpts, type Reason, reason } from "../../core/errors.js";
-import { type Address, type Hex, isAddress, isWord, lower, quantityOf } from "../../core/hex.js";
+import {
+  type Address,
+  type Hex,
+  isAddress,
+  isTransactionHash,
+  isWord,
+  lower,
+  quantityOf,
+} from "../../core/hex.js";
 import { clearTimer, setTimer } from "../../core/platform.js";
 import { type CountReader, sideOf } from "./count.js";
 
@@ -99,7 +107,7 @@ function outcomeOf(txHash: Hex, plan: PlainCall, receipt: Receipt): PlainSendOut
   });
   const { transactionHash, from, to, blockHash } = receipt;
   if (
-    !isWord(transactionHash) ||
+    !isTransactionHash(transactionHash) ||
     lower(transactionHash) !== txHash ||
     !matchesAddress(from, plan.account) ||
     !matchesAddress(to, plan.to)
@@ -172,12 +180,12 @@ export async function sendPlainCall(
       ? { status: "NOT_SENT", reason: how.notSent }
       : { status: "AMBIGUOUS", reason: how.ambiguous };
   }
-  const txHash = typeof reply === "string" ? reply.toLowerCase() : undefined;
-  if (!isWord(txHash))
+  if (!isTransactionHash(reply))
     return {
       status: "AMBIGUOUS",
-      reason: reason("RPC_ERROR", "transient", "the wallet answered no transaction hash"),
+      reason: reason("RPC_ERROR", "after-reconcile", "the wallet answered no transaction hash"),
     };
+  const txHash = lower(reply);
   // A vote observer can return a promise despite its void signature. Neither wait for it nor lose the hash on error.
   if (onSubmitted) {
     try {

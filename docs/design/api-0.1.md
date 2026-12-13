@@ -2104,6 +2104,10 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   plan's, nothing is sent and the journal is untouched: NOT_SENT with reason WALLET_MISMATCH (`retry: "transient"`,
   `reason.wallet` = expected vs actual). Remaining parts are never sent under another account. Switch the wallet
   back, then `resume(id)`.
+- **A wallet reply without a usable hash:** a direct `eth_sendTransaction` reply is submission evidence only if
+  it is a nonzero 32-byte hex string. Missing, malformed or zero replies leave the write-ahead attempt
+  SUBMISSION_POSSIBLE with its fee notices. The send is AMBIGUOUS (`retry: "after-reconcile"`): no receipt wait,
+  and the same plan is not sent again. An unusable hash in an older SUBMITTED record is not returned as evidence.
 - **A throw is never "nothing was saved":** every fault thrown out of `runSequence` or `resume` is an `EfsFault`
   with plain properties `sequenceId?`, `mayHaveSent` and `sequenceMayHaveSent`. `mayHaveSent` means this call may have
   broadcast something: it wrote a part's write-ahead record before the throw (e.g. IndexedDB went away while the
@@ -2165,9 +2169,11 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
     ledger's to refuse (STALE). No candidate, no read (the normal send).
   - **Decided by a read at the send:** one batched request for every candidate of the plan (of every part, for a
     batch): each hashed candidate's receipt (eth_getTransactionReceipt on its `txHash`) and the latest block
-    (eth_getBlockByNumber, the chain's clock). No receipt yet holds the plan (`why: "pending"`, "still on its way"). A
-    receipt that can't be read holds it too (`why: "unchecked"`, "could not be checked": fail closed). A receipt of
-    either status ends the hold. Success: the nonce moved (a plan made before that is STALE; one made after takes the
+    (eth_getBlockByNumber, the chain's clock). Only a null receipt reply means no receipt yet (`why: "pending"`,
+    "still on its way"). A non-null reply must name the requested transaction hash, compared without case. A read
+    that lacks a usable matching reply, including a revert for another transaction, fails over to another endpoint
+    if available; if none can answer, the nonce stays held (`why: "unchecked"`, "could not be checked"). A matching
+    receipt of either status ends the hold. Success: the nonce moved (a plan made before that is STALE; one made after takes the
     next nonce). Reverted: the nonce is unspent and that transaction can't land short of a reorg, so the plan goes at
     that nonce at once, without waiting for the earlier one's deadline. Never decided from the stage alone.
   - **Past its deadline on the chain's clock:** a candidate whose deadline is behind the latest block's timestamp
@@ -2178,7 +2184,8 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
     chain ends that before its deadline. Say "Reject the earlier request in your wallet first", then offer "Send
     anyway", which sends again with `passHold: nonceHolder.planId` (SendOpts: `send`, `runSequence`, `resume` and
     the batch, which a save passes to every send). Only the attempt named, and only one with no hash, is passed: a
-    holder with a hash (pending, or one whose receipt could not be read) never is. The new attempt records it,
+    holder with a hash (pending, or one whose receipt could not be read) never is. An unusable hash stored by an older
+    SDK is unchecked and cannot be passed; no receipt is requested for it. The new attempt records a passed hold as
     `passedHold: { planId, at }`. If the earlier request is still open in the wallet and is approved later, it
     reverts or the passed one does (one nonce); that is the risk the person accepts.
   - The send is NOT_SENT, nothing is journaled and no wallet is asked (a local account signs nothing). Reason
@@ -2928,6 +2935,8 @@ Biomapper (`test/integrations-boundary.test.ts`).
   (otherwise NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the
   endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
   wallet may have sent it). It never retries.
+  - A missing, malformed or zero transaction hash is AMBIGUOUS (`retry: "after-reconcile"`) without a hash, and
+    no receipt is read. The TEST allow call uses the same rule.
   - COMMITTED and REVERTED require a mined receipt matching the wallet's hash and the planned sender and
     destination. Both return the node's `blockHash` and `blockNumber` (height alone cannot identify a block);
     COMMITTED also gives `gasUsed`. This is RPC evidence for recovery, not proof of finality. It does not advance
