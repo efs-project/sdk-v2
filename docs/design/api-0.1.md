@@ -2591,6 +2591,27 @@ is never a filter that matches nothing, which a scan from the start would report
   back is `NOT_YET_DECIDABLE`. A target is never guessed.
 
 **Writes** (each `PLANNED { parts, review }` for `runSequence` | `REFUSED { refused }` | `TOO_LARGE` | `UNKNOWN`):
+
+For `planCreateFile` and `planLinkEntries`, a destination `{ kind: "path", words }` also plans discovery.
+For example, saving in `/efs/notes/` registers missing topics, then shows `efs` at the root and `notes` in
+`efs` under the writer's own Lens. The first mark on each missing or released level has number 0, not a pin.
+Existing positives (including reserved bits) and deliberate hides stay as they are. A positive pointing elsewhere
+is repaired at its own revision with its number intact. This does not grant access or override an earlier Lens
+author. A name at the root, a home or an owned Directory does not imply a path. A low-level FOLDER bind alone
+still places a file without marking it.
+
+Both reviews now include `marks` (changes in order, as in FolderMarkReview), `hiddenAbove` (your hides, **including
+the immediate folder**) and `unguarded` (existing levels relied on without a read-set guard). The lists are empty
+when inapplicable. The entry's `visibleInLens` is about direct lookup, not reachability from the root. Show
+the extra `folders.register` and `folders.mark` effects, prompts and gas before approval. Shared prefixes are
+written once. When guarded, skipped levels are checked with their dependent entry. Links sharing a skipped level
+must fit in one publication, which cannot be re-split; on `TOO_LARGE`, plan smaller batches.
+
+Parts are not atomic together. Earlier registrations or marks can remain after a stop, and a later hide can
+prevent navigation even if the entry commits. Reconcile and resume the journaled sequence before retrying;
+if stale, check the current entry and marks, then replan only outstanding work. Don't create a new file to repair
+navigation. A committed entry remains directly addressable, and removing it does not clean up its ancestors.
+
 - `planCreateFile(efs, w, { folder, name, content, mediaType?, lens?, salt? })`: CREATE, the root revision (inline,
   or chunks under a descriptor; a declared type means a descriptor), the name record if new, BIND(HEAD), BIND(FOLDER).
 - `planCreateFolder(efs, w, { folder, name, lens?, salt? })`: PUBLISH(files-directory/1 (writer, salt)), the name

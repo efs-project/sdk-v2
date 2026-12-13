@@ -56,6 +56,8 @@ import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
 import { checkName, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, recordId, subjectId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, neverBoundHead } from "../protocol/status.js";
+import { type FolderMarkReview, markAction, markRow, walkLevel } from "../tags/marks.js";
+import { ROOT_PLACE, SUBFOLDER } from "../tags/subfolders.js";
 import {
   pathIds,
   pathRecordAction,
@@ -82,9 +84,11 @@ import {
   consistentSnapshot,
   decodeHeadSnapshots,
   type GuardedHeadOf,
+  guardHead,
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  readTerm,
   snapshotChunk,
   withGuard,
 } from "./guardheads.js";
@@ -231,6 +235,7 @@ export interface FolderReviewBase {
 
 type RawHead = {
   state: number;
+  strength: number;
   revision: bigint;
   admission: bigint;
   targetKind: number;
@@ -259,6 +264,7 @@ interface PlaceState {
 }
 interface Seen {
   places: Map<Hex, PlaceState>;
+  marks: Map<Hex, RawHead>;
   records: Map<Hex, RecordInfo>;
   /** Each folder a place is under: whether it is a files-directory/1 record, from its hash-checked record. */
   folders: Map<Hex, boolean>;
@@ -302,6 +308,7 @@ async function readSeen(
   subjects: readonly Hex[] = [],
   o: {
     snapshots?: boolean;
+    walk?: readonly MarkLevel[];
     /**
      * With `snapshots`, also your HEAD at each subject (a file this plan creates, so its HEAD bind is guarded). Default
      * true; false for a plan that writes no HEAD there (a link: its subjects only need to exist).
@@ -312,7 +319,10 @@ async function readSeen(
   const d = ctx.efs.deployment;
   const uniquePlaces = [...new Map(places.map((p) => [p.position, p])).values()];
   const ids = [...new Set(recordIds.map((x) => lower(x)))];
-  const keyChunks = chunks(uniquePlaces, READ_CHUNK);
+  // Batch each distinct child position once with the writer's other raw heads, never the Lens.
+  const levels = o.walk ?? [];
+  const own = [...uniquePlaces, ...levels];
+  const keyChunks = chunks(own, READ_CHUNK);
   const idChunks = chunks(ids, READ_CHUNK);
   // The folders the places are under, each read with LedgerReads.record (type and body hash-checked): a plan decides
   // whether its parent is a folder from verified data, never from an unchecked header.
@@ -352,7 +362,7 @@ async function readSeen(
   const headSubjects = o.subjectHeads === false ? [] : subjects;
   const headPositions = headSubjects.map((x) => lower(positionKey(PURPOSES.head, x, ZERO_WORD)));
   const snapChunks = o.snapshots
-    ? chunks([...uniquePlaces.map((p) => lower(p.position)), ...headPositions], snapshotChunk(d, 1))
+    ? chunks([...own.map((p) => lower(p.position)), ...headPositions], snapshotChunk(d, 1))
     : [];
   calls.push(...snapChunks.map((c) => headSnapshotsCall(d, [me], c)));
   if (calls.length === 0)
@@ -360,6 +370,7 @@ async function readSeen(
       ok: true,
       value: {
         places: new Map(),
+        marks: new Map(),
         records: new Map(),
         created: new Map(),
         folders: new Map(),
@@ -387,6 +398,12 @@ async function readSeen(
     if (hs.some((h) => !headConsistent(h.state, h.revision)))
       return bad("heads (a state its revision contradicts)");
     mine.push(...hs);
+  }
+  const marks = new Map<Hex, RawHead>();
+  for (const [i, l] of levels.entries()) {
+    const h = mine[uniquePlaces.length + i] as RawHead;
+    if (headState(h.state) === "UNRECOGNIZED") return bad("heads (unknown mark state)");
+    marks.set(l.position, h);
   }
   const placesOut = new Map<Hex, PlaceState>();
   for (let i = 0; i < uniquePlaces.length; i++) {
@@ -473,6 +490,12 @@ async function readSeen(
       purpose: PURPOSES.folder as Hex,
       role: p.role,
     })),
+    ...levels.map((l) => ({
+      position: l.position,
+      head: marks.get(l.position) as RawHead,
+      purpose: SUBFOLDER,
+      role: l.child,
+    })),
     ...headSubjects.map((_, i) => ({
       position: headPositions[i] as Hex,
       head: UNSET_HEAD,
@@ -487,10 +510,7 @@ async function readSeen(
     for (let j = 0; j < c.length; j++, at++) {
       const h = heads[at] as (typeof heads)[number];
       // a subject already created has a HEAD this read didn't take: the planner refuses it, and nothing is guarded
-      if (
-        h.purpose === PURPOSES.head &&
-        created.get(lower(headSubjects[at - uniquePlaces.length] as Hex))
-      )
+      if (h.purpose === PURPOSES.head && created.get(lower(headSubjects[at - own.length] as Hex)))
         continue;
       const v = consistentSnapshot(
         h.head,
@@ -503,12 +523,13 @@ async function readSeen(
       snapshots.set(h.position, { ...v.value, head: h.head });
     }
   }
-  return { ok: true, value: { places: placesOut, records, created, folders, snapshots } };
+  return { ok: true, value: { places: placesOut, marks, records, created, folders, snapshots } };
 }
 
 /** The head of a subject never stated about: UNSET at revision 0, no target (a file this plan creates). */
 const UNSET_HEAD: RawHead = {
   state: 0,
+  strength: 0,
   revision: 0n,
   admission: 0n,
   targetKind: 0,
@@ -764,6 +785,106 @@ interface Unit {
   actions: PlannedAction[];
   /** The unit's last action finishes it (the others store content only). */
   finishes: boolean;
+  /** Skipped mark positions the final entry bind depends on. */
+  reads?: readonly Hex[];
+}
+
+type MarkLevel = { position: Hex; parent: Hex; child: Hex; words: readonly string[] };
+interface PlacementReview {
+  /** Automatic statements, including the immediate folder, in publication order. */
+  marks: readonly FolderMarkReview[];
+  /** Levels left hidden by the writer, including a hidden immediate folder. */
+  hiddenAbove: readonly FolderMarkReview["child"][];
+  /** Existing marks and hides relied on without read-set protection. */
+  unguarded: readonly FolderMarkReview["child"][];
+}
+
+/** One walk per endpoint attempt. Register before marking; share prefixes across entries,
+ * but keep every entry's own dependencies even when a previous one shares a level. */
+function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
+  const levels = new Map<Hex, MarkLevel>();
+  const paths = new Map<Hex, MarkLevel[]>();
+  for (const p of places) {
+    const folder = p.parent;
+    if (folder.kind !== "path" || paths.has(p.folder)) continue;
+    let parent: Hex = ROOT_PLACE;
+    const path = pathIds(topicTypesOf(efs.deployment), folder.words).map((id, k) => {
+      const child = lower(id);
+      const level = levels.get(child) ?? {
+        parent,
+        child,
+        position: lower(positionKey(SUBFOLDER, parent, child)),
+        words: folder.words.slice(0, k + 1),
+      };
+      levels.set(child, level);
+      parent = child;
+      return level;
+    });
+    paths.set(p.folder, path);
+  }
+  const done = new Set<Hex>();
+  const marks: FolderMarkReview[] = [];
+  const hiddenAbove: FolderMarkReview["child"][] = [];
+  const unguarded: FolderMarkReview["child"][] = [];
+  const take = (p: Place, seen: Seen, registration: PlannedAction[]) => {
+    const units: Unit[] = [];
+    const reads: Hex[] = [];
+    if (p.parent.kind !== "path") return { units, reads };
+    const words = p.parent.words;
+    if (registration.length)
+      units.push({
+        actions: registration,
+        finishes: true,
+        effect: (_, part, parts) => ({
+          code: "folders.register",
+          args: { folder: p.folder, part: String(part), parts: String(parts), stage: "register" },
+          text: `Register /${words.join("/")}`,
+        }),
+      });
+    for (const l of paths.get(p.folder) ?? []) {
+      const h = seen.marks.get(l.position) as RawHead;
+      const step = walkLevel(h, l.child);
+      if (step !== "mark" && guarded) reads.push(l.position);
+      if (done.has(l.position)) continue;
+      done.add(l.position);
+      const child = { words: l.words, id: l.child };
+      if (step !== "mark") {
+        if (step === "hidden") hiddenAbove.push(child);
+        if (!guarded) unguarded.push(child);
+        continue;
+      }
+      // A mismatched yes is not a mark of this child. Repair only the target,
+      // preserving every bit; never set a pin on a fresh or released position.
+      const before = headState(h.state) === "BOUND" ? h.strength : null;
+      const after = before ?? 0;
+      const action = markAction(l.parent, l.child, h.revision, after);
+      const { row, first } = markRow(action.kind, h, { atRoot: l.parent === ROOT_PLACE });
+      marks.push({
+        parent: { words: l.words.slice(0, -1), id: l.parent },
+        child,
+        before,
+        after,
+        first,
+      });
+      units.push({
+        actions: [{ action, body: "0x", bindRow: row, firstStatement: first }],
+        finishes: true,
+        effect: (_, part, parts) => ({
+          code: "folders.mark",
+          args: {
+            parent: l.parent,
+            child: l.child,
+            kind: String(action.kind),
+            part: String(part),
+            parts: String(parts),
+          },
+          text: `${before === null ? "Show" : "Repair mark for"} /${l.words.join("/")}`,
+        }),
+      });
+    }
+    return { units, reads };
+  };
+  return { levels: [...levels.values()], take, review: { marks, hiddenAbove, unguarded } };
 }
 
 async function toParts<R extends FolderReviewBase>(
@@ -782,8 +903,30 @@ async function toParts<R extends FolderReviewBase>(
   const gas = g.gas;
   // A guarded plan guards every head it writes: each BIND, UNBIND and RELEASE carries its head's expected snapshot,
   // as readSeen computed it. A written head that was not read for its guard is the planner's error, never sent bare.
+  // A skipped level rides its dependent FOLDER bind, after withGuard attaches the written
+  // head. A grid can name a shared read only once; remember every bind requiring that grid.
+  const dependents = new Map<Hex, PlannedAction[]>();
   if (guarded)
-    units = units.map((u) => ({ ...u, actions: u.actions.map((a) => withGuard(a, me, guarded)) }));
+    units = units.map((u) => {
+      const actions = u.actions.map((a) => withGuard(a, me, guarded));
+      if (u.reads?.length) {
+        const last = actions[actions.length - 1];
+        if (!last?.guard) throw new EfsFault("INVARIANT", "missing guarded entry bind");
+        const heads = [...last.guard];
+        for (const pos of u.reads) {
+          const group = dependents.get(pos);
+          if (group) group.push(last);
+          else {
+            const g = guarded.get(pos);
+            if (!g) throw new EfsFault("INVARIANT", "missing snapshot of a skipped mark");
+            heads.push(guardHead(me, pos, g, readTerm(g.head)));
+            dependents.set(pos, [last]);
+          }
+        }
+        last.guard = heads;
+      }
+      return { ...u, actions };
+    });
   // Tag each action with its unit so the parts' effects can say what each part carries.
   const owner = new Map<PlannedAction, number>();
   const all: PlannedAction[] = [];
@@ -803,6 +946,30 @@ async function toParts<R extends FolderReviewBase>(
     firstWrite: true, // priced as a first publication: planning does not read the nonce (see planEditFile)
   });
   if (!split.ok) return { kind: "efs.folderPlan", status: "TOO_LARGE", reason: split.reason };
+  // A read shared by several links must protect every one. Never accept a split
+  // across it, including a later journal re-split (no cut points for that part).
+  const indivisible = new Set<number>();
+  if (dependents.size) {
+    const at = new Map<PlannedAction, number>();
+    split.parts.forEach((part, i) => {
+      for (const a of part.actions) at.set(a, i);
+    });
+    for (const group of dependents.values()) {
+      if (group.length < 2) continue;
+      const part = at.get(group[0] as PlannedAction) as number;
+      if (group.some((a) => at.get(a) !== part))
+        return {
+          kind: "efs.folderPlan",
+          status: "TOO_LARGE",
+          reason: reason(
+            "LIMIT_EXCEEDED",
+            "after-replan",
+            "links sharing a folder read must fit one publication: plan smaller batches",
+          ),
+        };
+      indivisible.add(part);
+    }
+  }
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
@@ -843,7 +1010,7 @@ async function toParts<R extends FolderReviewBase>(
       actions: part.actions.map((a) => a.action),
       bodies: part.actions.map((a) => a.body),
       effects: [...touched].map(([u]) => effectOf(u)),
-      units: runs,
+      ...(indivisible.has(i) ? {} : { units: runs }),
       ...(o.deadlineSeconds !== undefined ? { deadlineSeconds: o.deadlineSeconds } : {}),
       ...(heads.length ? { guard: heads } : {}),
       ...batchGasOf(part),
@@ -926,7 +1093,7 @@ export interface CreateFileInput {
   salt?: Hex;
 }
 
-export interface CreateFileReview extends FolderReviewBase, LensView {
+export interface CreateFileReview extends FolderReviewBase, LensView, PlacementReview {
   kind: "efs.createFileReview";
   folder: ParentRef;
   name: string;
@@ -991,6 +1158,7 @@ export async function planCreateFile(
   if (unverified)
     return { kind: "efs.folderPlan", status: "LOCATION_UNVERIFIED", check: unverified };
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
+    const walk = placementWalk(efs, [place], guard.on);
     const r = await readSeen(
       ctx,
       s,
@@ -1000,7 +1168,7 @@ export async function planCreateFile(
       [place],
       [...parentIds(efs, [place]), nameId],
       [file],
-      { snapshots: guard.on },
+      { snapshots: guard.on, walk: walk.levels },
     );
     if (!r.ok) return r;
     const seen = r.value;
@@ -1015,8 +1183,9 @@ export async function planCreateFile(
     if (refused.length) return { ok: true, value: async () => refusedResult(refused, basis) };
     const nameExists = (seen.records.get(nameId) as RecordInfo).present;
     const FINISH = 1;
-    const reg = registrations(efs, seen.records);
-    const finish: PlannedAction[] = reg.take(place);
+    const registration = registrations(efs, seen.records).take(place);
+    const path = walk.take(place, seen, registration);
+    const finish: PlannedAction[] = [];
     if (built.descriptor)
       finish.push(
         publish(built.descriptor.typeId, built.descriptor.body, built.descriptor.shape, FINISH),
@@ -1072,10 +1241,13 @@ export async function planCreateFile(
     });
     const units: Unit[] = [
       ...built.records.map((a) => ({ effect, actions: [a], finishes: false })),
-      { effect, actions: finish, finishes: true },
+      ...path.units,
+      { effect, actions: finish, finishes: true, reads: path.reads },
     ];
     const published =
-      built.records.length + finish.filter((a) => a.action.kind === ACTION.PUBLISH).length;
+      built.records.length +
+      registration.length +
+      finish.filter((a) => a.action.kind === ACTION.PUBLISH).length;
     return {
       ok: true,
       value: () =>
@@ -1086,6 +1258,7 @@ export async function planCreateFile(
           (base) => ({
             kind: "efs.createFileReview",
             ...base,
+            ...walk.review,
             folder: entryOf(place).folder,
             name: place.name,
             file: { kind: "file", subject: file },
@@ -2639,7 +2812,7 @@ export interface LinkReviewItem extends LensView {
    */
   alsoPlaced: number | null;
 }
-export interface LinkReview extends FolderReviewBase {
+export interface LinkReview extends FolderReviewBase, PlacementReview {
   kind: "efs.linkReview";
   entries: readonly LinkReviewItem[];
 }
@@ -2689,8 +2862,10 @@ export async function planLinkEntries(
   const ids = [...new Set(places.flatMap((p) => [...parentIds(efs, [p]), nameRecord(types, p)]))];
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     // Each target only needs to exist (a created subject): no HEAD is written, so none is guarded.
+    const walk = placementWalk(efs, places, guard.on);
     const r = await readSeen(ctx, s, basis, me, principals, places, ids, subjects, {
       snapshots: guard.on,
+      walk: walk.levels,
       subjectHeads: false,
     });
     if (!r.ok) return r;
@@ -2764,14 +2939,16 @@ export async function planLinkEntries(
       const registers = reg.take(p);
       records += registers.length;
       const args = effectArgs(p, { target: subject });
+      const path = walk.take(p, seen, registers);
+      units.push(...path.units);
       units.push({
+        reads: path.reads,
         effect: (stage, part, parts) => ({
           code: "files.link",
           args: { ...args, part: String(part), parts: String(parts), stage },
           text: `Link ${p.name} here too`,
         }),
         actions: [
-          ...registers,
           ...(needName ? [publish(types.name, p.nameBytes, NAME_PROFILE, group)] : []),
           plain(
             {
@@ -2813,7 +2990,7 @@ export async function planLinkEntries(
           efs,
           o,
           units,
-          (base) => ({ kind: "efs.linkReview", ...base, entries: items }),
+          (base) => ({ kind: "efs.linkReview", ...base, ...walk.review, entries: items }),
           me,
           basis,
           records,

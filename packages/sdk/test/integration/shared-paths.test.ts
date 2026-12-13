@@ -5,11 +5,12 @@
 // included. So every folder planner takes a path where it takes a folder or a home, and registers each missing word
 // page and path record first, root first, in the same publication. Nobody owns a path: anyone may enter a name there
 // and the Lens decides whose entries show. A path's sub-paths are not rows of its listing (topicChildren lists them).
-// Two accounts of anvil's public development mnemonic (indexes 160 and 161, used by no other test file), funded here.
+// Anvil's public development mnemonic (indexes 160, 161, 164 and 165, used by no other test file).
 import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { resplit, type SequencePartInput } from "../../src/actions/sequence.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import {
@@ -27,14 +28,18 @@ import {
   type RootRef,
   readPath,
 } from "../../src/files/index.ts";
+import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { ACTION, PURPOSES } from "../../src/generated/constants.ts";
 import { parseLink } from "../../src/names/links.ts";
-import { keyPrincipal } from "../../src/protocol/keys.ts";
+import { keyPrincipal, positionKey } from "../../src/protocol/keys.ts";
 import { placesUp } from "../../src/tags/config.ts";
 import { fileNames, planNewFolder, subFolders } from "../../src/tags/index.ts";
+import { markAction, planFolderMark } from "../../src/tags/marks.ts";
 import { topicChildren } from "../../src/tags/read.ts";
+import { ROOT_PLACE } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
+import { lyingEfs } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as { ledger: Address };
@@ -64,7 +69,10 @@ let A: PrincipalId;
 let B: PrincipalId;
 let both: { principals: PrincipalId[] };
 
-type Planned = { status: string; parts?: { actions: { kind: number; typeId: Hex }[] }[] };
+type Planned = {
+  status: string;
+  parts?: readonly { actions: readonly { kind: number; typeId: Hex }[] }[];
+};
 const run = async (writer: typeof wa, planned: Promise<unknown>) => {
   const p = (await planned) as Planned & { review?: Record<string, unknown> };
   if (p.status !== "PLANNED")
@@ -218,6 +226,252 @@ describe("the shared root", () => {
 });
 
 describe("a shared path as a place for named entries", () => {
+  it("discovers a save and a hardlink from root for A and B+A but not C", async () => {
+    // Fresh author: no seeded marks, in particular no pin at /efs from the root tests.
+    const account = mnemonicToAccount(MNEMONIC, { addressIndex: 164 });
+    await rpc("anvil_setBalance", [account.address, "0x56bc75e2d63100000"]);
+    const writer = await writerFor(account);
+    const author = writer.principal;
+    const visitor = keyPrincipal(mnemonicToAccount(MNEMONIC, { addressIndex: 165 }).address);
+    const lens = { principals: [author] };
+    const name = "first.txt";
+    const folder = path("efs", "notes");
+    const gas: bigint[] = [];
+    const send = async (parts: SequencePartInput[]) => {
+      const result = await writer.runSequence(parts);
+      expect(result).toMatchObject({ state: "COMPLETE", committed: 1 });
+      const id = (await journal.getSequence(result.sequenceId))?.parts[0]?.planId;
+      const tx = id && (await journal.get(id))?.txHash;
+      if (!tx) throw new Error("no transaction hash");
+      const receipt = (await rpc("eth_getTransactionReceipt", [tx])) as { gasUsed: Hex };
+      gas.push(BigInt(receipt.gasUsed));
+    };
+    const saved = await planCreateFile(efs, writer, { folder, name, content: text("first"), lens });
+    if (saved.status !== "PLANNED") throw new Error(saved.status);
+    await send(saved.parts);
+    const target = saved.review.file;
+    const linked = await planLinkEntries(efs, writer, {
+      entries: [{ folder: path("ethereum", "notes"), name, target }],
+      lens,
+    });
+    if (linked.status !== "PLANNED") throw new Error(linked.status);
+    await send(linked.parts);
+    for (const top of ["efs", "ethereum"]) {
+      const walk = [];
+      for (const principals of [[author], [B, author], [visitor]]) {
+        const o = { lens: { principals } };
+        const entry = await lookupEntry(efs, { folder: path(top, "notes"), name }, o);
+        if (principals.includes(author))
+          expect(entry).toMatchObject({ status: "PRESENT", selected: { author, target } });
+        else expect(entry.status).toBe("ABSENT_PROVEN");
+        const root = await subFolders(efs, { kind: "root" }, o);
+        const children = await subFolders(efs, [top], o);
+        if (root.status !== "PRESENT" || children.status !== "PRESENT")
+          throw new Error(`${root.status} / ${children.status}`);
+        walk.push([
+          root.rows.some((r) => r.word === top && r.author === author),
+          children.rows.some((r) => r.word === "notes" && r.author === author),
+        ]);
+      }
+      expect.soft(walk, top).toEqual([
+        [true, true],
+        [true, true],
+        [false, false],
+      ]);
+    }
+    const repeat = await planCreateFile(efs, writer, {
+      folder,
+      name: "other.txt",
+      content: text("other"),
+      lens,
+    });
+    if (repeat.status !== "PLANNED") throw new Error(repeat.status);
+    await send(repeat.parts);
+    for (const p of [saved, linked, repeat]) {
+      const count = p === repeat ? 0 : 2;
+      expect(p.review.marks).toHaveLength(count);
+      expect(p.review.prompts.sequential).toBe(1);
+      expect(
+        p.parts.flatMap((x) => x.effects).filter((x) => x.code === "folders.mark"),
+      ).toHaveLength(count);
+      expect(
+        p.parts.flatMap((x) => x.actions).filter((x) => x.purpose === PURPOSES.childMark),
+      ).toHaveLength(count);
+    }
+    expect(saved.review.gas.perPart[0]).toBeGreaterThan(repeat.review.gas.perPart[0] as number);
+    console.log(
+      "[shared paths, model and fixture receipt gas: save, link, repeat]",
+      [saved, linked, repeat].map((p) => p.review.gas.perPart),
+      gas,
+    );
+  });
+
+  it("preserves pin bits and hides, restores a released level, and discloses unguarded reliance", async () => {
+    const words = ["sp-pin", "sp-rel", "sp-no"];
+    const folder = path(...words);
+    await run(wa, planNewFolder(efs, wa, { path: ["sp-pin", "sp-rel"] }));
+    await run(wa, planFolderMark(efs, wa, { path: ["sp-pin", "sp-rel"], act: "unmark" }));
+    await run(wa, planFolderMark(efs, wa, { path: words, act: "notThis" }));
+    const bits = await wa.planActions({
+      actions: [markAction(ROOT_PLACE, idOf("sp-pin"), 1n, 3)],
+      bodies: ["0x"],
+      effects: [],
+    });
+    if (bits.status !== "PLANNED") throw new Error(bits.status);
+    expect((await wa.run(bits.plan)).reconcile?.outcome).toBe("COMMITTED");
+    const input = { folder, name: "hidden.txt", content: text("direct"), lens: both };
+    const bare = await planCreateFile(efs, { principal: A, guard: "never" }, input);
+    expect(bare).toMatchObject({
+      status: "PLANNED",
+      review: {
+        hiddenAbove: [{ words }],
+        unguarded: [{ words: ["sp-pin"] }, { words }],
+      },
+    });
+    const p = await planCreateFile(efs, wa, input);
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    // The validator rejects a mismatched target today. A guardless plan on that anomalous
+    // head still repairs the child at its own revision without clearing the prior number.
+    const malformed = lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, "heads", (out) => {
+      const heads = out[0] as Record<string, unknown>[];
+      return [
+        heads.map((h) => (h["target"] === idOf("sp-pin") ? { ...h, target: idOf("sp-rel") } : h)),
+        ...out.slice(1),
+      ];
+    });
+    expect(await planCreateFile(malformed, { principal: A, guard: "never" }, input)).toMatchObject({
+      status: "PLANNED",
+      review: { marks: [{ before: 3, after: 3, first: false }, { after: 0 }] },
+    });
+    expect(await planCreateFile(malformed, wa, input)).toMatchObject({ status: "UNKNOWN" });
+    expect(p.review).toMatchObject({
+      marks: [{ child: { words: ["sp-pin", "sp-rel"] }, before: null, after: 0, first: false }],
+      hiddenAbove: [{ words }],
+      unguarded: [],
+    });
+    expect(
+      p.parts.flatMap((x) => x.actions).filter((x) => x.purpose === PURPOSES.childMark),
+    ).toMatchObject([{ expectedRevision: 2n }]);
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect(await lookupEntry(efs, input, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      selected: { target: p.review.file },
+    });
+    expect(await subFolders(efs, words.slice(0, 2), { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+    const roots = await subFolders(efs, [], { lens: both });
+    if (roots.status !== "PRESENT") throw new Error(roots.status);
+    expect(roots.rows.find((r) => r.word === "sp-pin")).toMatchObject({ pinned: true, number: 3 });
+  });
+
+  it("refuses an unrecognized writer mark head even without read-set guards", async () => {
+    const liar = lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, "heads", (out) => {
+      const heads = out[0] as Record<string, unknown>[];
+      return [
+        heads.map((h, i) => (i === 1 ? { ...h, state: 4, revision: 1n } : h)),
+        ...out.slice(1),
+      ];
+    });
+    expect(
+      await planCreateFile(
+        liar,
+        { principal: A, guard: "never" },
+        {
+          folder: path("sp-unknown"),
+          name: "test",
+          content: text("x"),
+          lens: both,
+        },
+      ),
+    ).toMatchObject({ status: "UNKNOWN" });
+  });
+
+  it("does not borrow B's pin or replace A's concurrent hide with a pending walk mark", async () => {
+    const words = ["sp-other"];
+    const folder = path(...words);
+    await run(wb, planNewFolder(efs, wb, { path: words }));
+    const p = await planCreateFile(efs, wa, {
+      folder,
+      name: "later",
+      content: text("later"),
+      lens: both,
+    });
+    if (p.status !== "PLANNED" || !p.parts[0]) throw new Error(p.status);
+    expect(p.review.marks).toMatchObject([{ child: { words }, before: null, after: 0 }]);
+    expect(p.parts[0].guard?.map((h) => h.position)).toContain(
+      positionKey(PURPOSES.childMark, ROOT_PLACE, idOf(...words)),
+    );
+    await run(wa, planFolderMark(efs, wa, { path: words, act: "notThis" }));
+    const stale = await wa.planActions(p.parts[0]);
+    if (stale.status !== "PLANNED") throw new Error(stale.status);
+    expect(await wa.send(stale.plan)).toMatchObject({
+      status: "STALE",
+      revert: { error: "E_READSET_STALE" },
+    });
+    expect(await lookupEntry(efs, { folder, name: "later" }, { lens: both })).toMatchObject({
+      status: "ABSENT_PROVEN",
+    });
+  });
+
+  it("guards every link destination across a re-split; shared reads stay with both links", async () => {
+    const make = async (name: string) => {
+      const p = await planCreateFile(efs, wa, {
+        folder: { kind: "root" },
+        name,
+        content: text(name),
+        lens: both,
+      });
+      if (p.status !== "PLANNED") throw new Error(p.status);
+      expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+      return p.review.file;
+    };
+    const left = await make("sp-left");
+    const right = await make("sp-right");
+    for (const word of ["sp-left", "sp-right"])
+      await run(wa, planNewFolder(efs, wa, { path: [word] }));
+    const entries = [
+      { folder: path("sp-left"), name: "left", target: left },
+      { folder: path("sp-right"), name: "right", target: right },
+    ];
+    const links = await planLinkEntries(efs, wa, { entries, lens: both });
+    if (links.status !== "PLANNED") throw new Error(links.status);
+    const part = links.parts[0];
+    if (!part) throw new Error("no part");
+    const pieces = resplit(part, 2);
+    expect(pieces).toHaveLength(2);
+    const pos = (word: string) => positionKey(PURPOSES.childMark, ROOT_PLACE, idOf(word));
+    for (const [i, word] of ["sp-left", "sp-right"].entries()) {
+      const piece = pieces?.[i];
+      expect(piece?.guard?.map((h) => h.position)).toContain(pos(word));
+      expect(piece?.guard).toHaveLength(2);
+    }
+    const shared = await planLinkEntries(efs, wa, {
+      entries: entries.map((entry) => ({ ...entry, folder: path("sp-right") })),
+      lens: both,
+    });
+    if (shared.status !== "PLANNED" || !shared.parts[0]) throw new Error(shared.status);
+    expect(shared.parts).toHaveLength(1);
+    expect(shared.parts[0].guard).toHaveLength(3);
+    expect(resplit(shared.parts[0], 2)).toBeNull();
+    const crowded = await planLinkEntries(efs, wa, {
+      entries: Array.from({ length: efs.deployment.limits.maxBindsPerPublication + 1 }, (_, i) => ({
+        folder: path("sp-right"),
+        name: `many-${i}`,
+        target: left,
+      })),
+      lens: both,
+    });
+    expect(crowded).toMatchObject({ status: "TOO_LARGE", reason: { code: "LIMIT_EXCEEDED" } });
+    await run(wa, planFolderMark(efs, wa, { path: ["sp-right"], act: "notThis" }));
+    expect((await wa.runSequence(links.parts)).state).not.toBe("COMPLETE");
+    expect((await wa.runSequence(shared.parts)).state).not.toBe("COMPLETE");
+    expect(
+      await lookupEntry(efs, { folder: path("sp-right"), name: "right" }, { lens: both }),
+    ).toMatchObject({ status: "ABSENT_PROVEN" });
+  });
+
   it("an unregistered path lists as ABSENT_PROVEN, never as an empty folder", async () => {
     const page = await listFolder(efs, path("sp-nowhere"), { lens: both });
     expect(page.status).toBe("ABSENT_PROVEN");
@@ -335,6 +589,12 @@ describe("a shared path as a place for named entries", () => {
       t.word,
       t.path,
     ]);
+    expect(linked.review).toMatchObject({
+      marks: [
+        { child: { words: ["sp-boats"] }, after: 0 },
+        { child: { words: ["sp-boats", "sp-sail"] }, after: 0 },
+      ],
+    });
     const moved = await run(
       wa,
       planMoveEntries(efs, wa, {
@@ -398,14 +658,33 @@ describe("a shared path as a place for named entries", () => {
     // A read must never refuse a path the chain accepts (another writer's deep entry would confirm and be unreadable),
     // and the registration of a deep path may take earlier parts of its own, always before the entry.
     const deep = Array.from({ length: 40 }, (_, i) => `sp-deep-${i}`);
-    const p = await run(
-      wa,
-      planCreateFile(efs, wa, {
+    const p = await planCreateFile(efs, wa, {
+      folder: path(...deep),
+      name: "bottom.txt",
+      content: text("deep\n"),
+    });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect(p.parts.length).toBeGreaterThan(1);
+    expect(p.review.marks).toHaveLength(40);
+    const started = await wa.runSequence(p.parts, { settleMs: 0 });
+    expect(started.state).toBe("IN_FLIGHT");
+    const committed: number[] = [];
+    const resume = () =>
+      wa.resume(started.sequenceId, {
+        onProgress: (_, e) => {
+          if (e.kind === "committed") committed.push(e.index);
+        },
+      });
+    expect((await resume()).state).toBe("COMPLETE");
+    expect((await resume()).state).toBe("COMPLETE");
+    expect(committed).toEqual(p.parts.map((_, i) => i));
+    expect(
+      await planCreateFile(efs, wa, {
         folder: path(...deep),
         name: "bottom.txt",
-        content: text("deep\n"),
+        content: text("again"),
       }),
-    );
+    ).toMatchObject({ status: "REFUSED", refused: [{ code: "NAME_TAKEN_MINE" }] });
     const types = published(p).filter((x) => x === t.word || x === t.path);
     expect(types.filter((x) => x === t.word)).toHaveLength(40);
     expect(types.filter((x) => x === t.path)).toHaveLength(39);

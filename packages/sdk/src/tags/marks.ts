@@ -209,6 +209,17 @@ type Head = {
   targetKind: number;
 };
 
+/** @internal The automatic walk (§7.2): a yes counts only for this child's record.
+ * Repair any other yes at its own revision, and never promote or unhide a level. */
+export function walkLevel(h: Head, child: Hex): "hidden" | "shown" | "mark" {
+  const state = headState(h.state);
+  if (state === "UNRECOGNIZED") throw new EfsFault("INVARIANT", "a walk on an unknown head");
+  if (state === "MASKED") return "hidden";
+  return state === "BOUND" && h.targetKind === FILES.targetKind.RECORD && lower(h.target) === child
+    ? "shown"
+    : "mark";
+}
+
 /** New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. */
 export const planNewFolder = (
   efs: Efs,
@@ -468,14 +479,8 @@ async function plan(
   });
   // A yes is the author's mark of this child only when it points at the child's record (§5.2: the reader hides any
   // other yes). One that doesn't is not a mark: the writer binds it again, at its own revision (PM ruling, 2026-12-10).
-  const marks = (k: number): boolean => {
-    const a = seen.heads.get(k) as Head;
-    return (
-      headState(a.state) === "BOUND" &&
-      a.targetKind === FILES.targetKind.RECORD &&
-      a.target === (levels[k]?.child as string)
-    );
-  };
+  const marks = (k: number): boolean =>
+    walkLevel(seen.heads.get(k) as Head, levels[k]?.child as Hex) === "shown";
 
   // ---- the statements
   const statements: { k: number; action: ActionData; after: number | null }[] = [];
@@ -489,10 +494,11 @@ async function plan(
     // mark of 0; a mark → nothing; the author's own "not this" → nothing, reported. Both are relied on.
     for (let k = 0; k < X; k++) {
       const a = seen.heads.get(k) as Head;
-      if (headState(a.state) === "MASKED") {
+      const step = walkLevel(a, levels[k]?.child as Hex);
+      if (step === "hidden") {
         hiddenAbove.push({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId });
         relied.push(k);
-      } else if (marks(k)) relied.push(k);
+      } else if (step === "shown") relied.push(k);
       else
         statements.push({
           k,
