@@ -77,10 +77,10 @@ export interface SendOpts extends CallOpts {
   tipCeiling?: bigint;
   /**
    * Send even though an earlier attempt of this journal holds this plan's ledger nonce, when that attempt is the one
-   * named here (its planId) and has no transaction hash: the wallet was asked and never answered (a hidden prompt, a
-   * reload mid-prompt), so the SDK can't read whether it went out. The person's choice, after "reject the earlier
-   * request in your wallet" (NONCE_IN_FLIGHT, `nonceHolder.unanswered`). Never passes a holder with a hash (still on
-   * its way, or one whose receipt could not be read). The new attempt records it (`passedHold`). A 32-byte hex word,
+   * named here (its planId) and has no transaction hash recorded (NONCE_IN_FLIGHT, `nonceHolder.unanswered`). The
+   * wallet may already have broadcast. Check wallet activity, reconcile the earlier save and reject any still-open
+   * request before choosing to send anyway; the two attempts can compete for the nonce and one can revert at a fee.
+   * Never passes a holder with a recorded hash. The new attempt records it (`passedHold`). A 32-byte hex word,
    * else MISUSE. runSequence, resume and the batch pass it to every send.
    */
   passHold?: Hex;
@@ -906,7 +906,7 @@ export interface NonceCandidate {
 /** @internal What holds a plan back under the nonce rule: the attempt, and whether it is "pending" or "unchecked". */
 export interface NonceHold extends NonceCandidate {
   why: "pending" | "unchecked";
-  /** Unchecked because it has no transaction hash: the wallet was asked and never answered (passable by name). */
+  /** Unchecked because no transaction hash was recorded (passable by name); broadcast is unknown. */
   unanswered?: true;
   detail?: string;
 }
@@ -947,12 +947,12 @@ export async function nonceInFlight(
  * @internal The nonce rule's decision, from what was read at the send. A candidate whose deadline is behind the chain's
  * latest block (`headTimestamp`, its timestamp) holds nothing: the ledger refuses it in any later block, mined or
  * not. Otherwise a candidate holds the plan while it can still take the nonce: no receipt yet ("pending"), a receipt
- * that could not be read or an invalid stored transaction hash ("unchecked"), or no transaction hash ("unchecked",
- * `unanswered`: the wallet was asked and never answered). A matching receipt of either status ends its hold:
+ * that could not be read or an invalid stored transaction hash ("unchecked"), or no recorded transaction hash
+ * ("unchecked", `unanswered`). A matching receipt of either status ends its hold:
  * "success" moved the nonce (the plan is then the ledger's to refuse), "reverted" left it unspent, and that
- * transaction is dead short of a reorg. An
- * unanswered holder is passed only when `passHold` names it (`passed`); nothing else is ever passed. A pending holder
- * is named before an unchecked one. No head read: no deadline is applied (fail closed). A zero deadline never expires:
+ * transaction is dead short of a reorg. A holder with no recorded hash is passed only when `passHold` names it
+ * (`passed`); nothing else is ever passed. A pending holder is named before an unchecked one. No head read: no
+ * deadline is applied (fail closed). A zero deadline never expires:
  * the ledger's direct path reads 0 as no deadline.
  */
 export function nonceHoldOf(
@@ -989,7 +989,7 @@ export function nonceHoldOf(
         ...held.candidate,
         why: "unchecked",
         unanswered: true,
-        detail: "the wallet was asked and never answered (no transaction hash is journaled for it)",
+        detail: "no transaction hash was recorded",
       },
     };
   const passed = unanswered[0]?.candidate.record.planId;
@@ -1037,7 +1037,7 @@ export async function nonceHolds(
       candidates.map((candidate) => {
         const { txHash } = candidate.record;
         if (txHash === undefined) return { candidate, seen: { noHash: true as const } };
-        // An unusable legacy reply is not a pending receipt or an unanswered prompt the caller can pass.
+        // An unusable stored reply is unchecked, not pending or eligible for the hashless hold override.
         if (!isTransactionHash(txHash))
           return { candidate, seen: { unread: "its journaled transaction hash is unusable" } };
         if (!got.ok) return { candidate, seen: { unread } };
@@ -1060,7 +1060,7 @@ export const nonceReason = (held: NonceHold): Reason => ({
     held.why === "pending"
       ? `an earlier save from this account is still on its way with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}, no receipt yet): only one of the two could land, so this call sent nothing; send again once it is mined`
       : held.unanswered
-        ? `an earlier save from this account with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}) could not be checked: the wallet was asked and never answered, so it may still send it. Reject that request in your wallet first; then send again, naming it (passHold: ${held.record.planId}) to send anyway. This call sent nothing`
+        ? `an earlier save from this account with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}) could not be checked: no transaction hash was recorded. Check your wallet activity and reconcile the earlier save. Reject any still-open request in your wallet. To send anyway, name the hold (passHold: ${held.record.planId}). Sending anyway can compete with a transaction the wallet may already have broadcast and cost a fee if one reverts. This call sent nothing`
         : `an earlier save from this account with the same ledger nonce ${held.record.plan.nonce} (attempt ${held.record.planId}) could not be checked: ${held.detail ?? "no receipt read"}; this call sent nothing`,
   ),
   nonceHolder: {

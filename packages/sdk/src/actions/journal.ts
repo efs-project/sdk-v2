@@ -80,8 +80,8 @@ export interface AttemptRecord {
    */
   receipt?: ReceiptSeen & { txHash: Hex };
   /**
-   * Set when this attempt was sent past the nonce rule's hold of another attempt with no transaction hash (a wallet
-   * asked and never answered), because the caller named it (SendOpts.passHold): that attempt's planId, and when.
+   * Set when the caller named an earlier attempt with no recorded transaction hash (SendOpts.passHold) and sent past
+   * its nonce hold: that attempt's planId, and when. This does not establish whether it broadcast.
    */
   passedHold?: { planId: Hex; at: number };
   /**

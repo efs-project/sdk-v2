@@ -156,8 +156,7 @@ describe("nonceInFlight", () => {
       why: "unchecked",
     });
     expect(unchecked.detail).toMatch(/could not be checked/);
-    // No hash to read a receipt by (the wallet was asked and never answered): reject that request in the wallet
-    // first, or send anyway by naming the attempt (passHold): the person's choice, so "after-review".
+    // No hash to read a receipt by: don't assume a prompt is still open or the wallet hasn't broadcast.
     const unanswered = nonceReason({
       record: attempt(first, "SUBMISSION_POSSIBLE"),
       why: "unchecked",
@@ -167,7 +166,9 @@ describe("nonceInFlight", () => {
       retry: "after-review",
       nonceHolder: { planId: first.id, why: "unchecked", unanswered: true },
     });
-    expect(unanswered.detail).toMatch(/reject/i);
+    expect(unanswered.detail).toMatch(/check.*wallet activity.*reconcile/i);
+    expect(unanswered.detail).toMatch(/reject any still-open request/i);
+    expect(unanswered.detail).toMatch(/compete.*already.*broadcast/i);
     expect(unanswered.detail).toMatch(/passHold/);
     expect(pending.nonceHolder).not.toHaveProperty("unanswered");
   });
@@ -208,9 +209,8 @@ describe("nonceHoldOf: the receipt read at the send decides", () => {
   });
 });
 
-// A candidate with no transaction hash: the wallet was asked and never answered (a hidden prompt, a reload
-// mid-prompt). Held by default (unchecked, unanswered); the caller may send anyway by naming that exact attempt
-// (passHold), and only that one: never a holder with a hash, never one whose receipt could not be read.
+// A candidate with no recorded transaction hash. Held by default (unchecked, unanswered); the caller may send
+// anyway by naming that exact attempt (passHold), never a holder whose recorded hash cannot be checked.
 describe("nonceHoldOf: passing a hold by naming the attempt", () => {
   const noHash = { record: attempt(planOf("1", "the first save", 7n), "SUBMISSION_POSSIBLE") };
   const hashed = { record: attempt(planOf("3", "a third save", 7n), "SUBMITTED") };

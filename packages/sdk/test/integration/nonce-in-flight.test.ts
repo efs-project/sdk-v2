@@ -569,8 +569,27 @@ describe("only usable wallet claims become save submission evidence (fixture)", 
         notices: [{ code: "FIXED_FEE_CHANGED" }],
       });
       expect(await w.resume(save.sequenceId, fast)).toMatchObject({ state: "IN_FLIGHT" });
+      const next = await w.runSequence(await tagParts(w, "invalid-wallet-claim-next"), fast);
       expect(receipts).toEqual([]);
       expect(sends).toBe(1);
+      expect(next).toMatchObject({
+        state: "NOT_STARTED",
+        reason: {
+          code: "NONCE_IN_FLIGHT",
+          retry: "after-review",
+          nonceHolder: {
+            planId: prior.planId,
+            sequenceId: save.sequenceId,
+            why: "unchecked",
+            unanswered: true,
+          },
+        },
+      });
+      expect(next.reason?.detail).toMatch(/no transaction hash.*recorded/i);
+      expect(next.reason?.detail).toMatch(/check.*wallet activity.*reconcile/i);
+      expect(next.reason?.detail).toMatch(/reject any still-open request/i);
+      expect(next.reason?.detail).toMatch(/compete.*already.*broadcast/i);
+      expect(next.reason?.detail).not.toMatch(/never answered/i);
     },
   );
 

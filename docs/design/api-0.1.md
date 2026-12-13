@@ -680,7 +680,7 @@ export interface Reason {
     sequenceId?: Hex;             // its save, when the journal holds it
     nonce: bigint;                // the ledger nonce both plans carry
     why: "pending" | "unchecked"; // read at the send: no receipt yet, or its receipt could not be read
-    unanswered?: true;            // unchecked because it has no hash: the wallet was asked and never answered
+    unanswered?: true;            // no transaction hash was recorded; broadcast is unknown
   };
 }
 export interface RevertInfo {
@@ -1594,9 +1594,10 @@ export interface SendOpts extends CallOpts {
   /** The highest tip, in wei, taken from a node's eth_maxPriorityFeePerGas: default TIP_CEILING (100 gwei). A
    *  positive bigint, else MISUSE. See "Fees" under the send. */
   tipCeiling?: bigint;
-  /** Send past the nonce rule's hold of the attempt with this planId, only when it has no transaction hash (the
-   *  wallet was asked and never answered: NONCE_IN_FLIGHT with nonceHolder.unanswered). Never passes any other
-   *  holder. The new attempt records it (passedHold). A 32-byte hex word, else MISUSE. */
+  /** Send past the nonce rule's hold of the attempt with this planId, only when it has no transaction hash recorded
+   *  (NONCE_IN_FLIGHT with nonceHolder.unanswered). It may already have been broadcast. Check wallet activity and
+   *  reconcile; reject any still-open request before choosing to send anyway. The new attempt records the override
+   *  (passedHold). A 32-byte hex word, else MISUSE. */
   passHold?: Hex;
 }
 export interface RunProgress { planIndex: number; of: number; planId: Hex; stage: "SENDING" | "SUBMITTED" | "RECONCILING" | "DONE" }
@@ -2179,15 +2180,16 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   - **Past its deadline on the chain's clock:** a candidate whose deadline is behind the latest block's timestamp
     holds nothing, mined or not, hash or not: the ledger refuses it in any later block. No reconcile is needed. When
     the read fails, no deadline is applied (fail closed). The device's clock is never used.
-  - **No hash** (the wallet was asked and never answered: a hidden prompt, a reload mid-prompt): the wallet may still
-    send it, so it holds by default (`why: "unchecked"`, `unanswered: true`, `retry: "after-review"`), and nothing on
-    chain ends that before its deadline. Say "Reject the earlier request in your wallet first", then offer "Send
-    anyway", which sends again with `passHold: nonceHolder.planId` (SendOpts: `send`, `runSequence`, `resume` and
-    the batch, which a save passes to every send). Only the attempt named, and only one with no hash, is passed: a
-    holder with a hash (pending, or one whose receipt could not be read) never is. An unusable hash stored by an older
-    SDK is unchecked and cannot be passed; no receipt is requested for it. The new attempt records a passed hold as
-    `passedHold: { planId, at }`. If the earlier request is still open in the wallet and is approved later, it
-    reverts or the passed one does (one nonce); that is the risk the person accepts.
+  - **No transaction hash recorded:** the wallet may already have broadcast, even if it returned no usable hash.
+    The nonce stays held by default (`why: "unchecked"`, `unanswered: true`, `retry: "after-review"`); there is no
+    hash to check for a receipt. Ask the person to check wallet activity and reconcile the earlier save, and to
+    reject any still-open request. If they still choose "Send anyway", pass `passHold: nonceHolder.planId`
+    (SendOpts: `send`, `runSequence`, `resume` and the batch, which a save passes to every send). Only the named
+    attempt with no recorded hash is passed. A holder with a hash (pending, or one whose receipt could not be read)
+    never is. An unusable hash stored by an older SDK is unchecked and cannot be passed; no receipt is requested
+    for it. The new attempt records a passed hold as `passedHold: { planId, at }`. If the earlier transaction already
+    went out, or an open request is approved later, the two can compete for one nonce and one can revert at a fee.
+    That is the risk of overriding the hold.
   - The send is NOT_SENT, nothing is journaled and no wallet is asked (a local account signs nothing). Reason
     NONCE_IN_FLIGHT, with `nonceHolder: { planId, stage, sequenceId?, nonce, why, unanswered? }` naming the attempt.
     `retry` is "transient" (Continue once it is mined, or once the read works), or "after-review" for a candidate
