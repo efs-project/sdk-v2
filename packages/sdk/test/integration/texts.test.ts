@@ -11,7 +11,7 @@ import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { sequenceEffect } from "../../src/actions/sequence.ts";
+import { resplit, sequenceEffect } from "../../src/actions/sequence.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
 import type { Hex, PrincipalId } from "../../src/core/hex.ts";
@@ -25,6 +25,8 @@ import {
   planDeny,
   planTag,
   planTextTag,
+  ROOT_PLACE,
+  subFolders,
   type TextsPage,
   type TopicCursor,
   textAuthorsAt,
@@ -161,6 +163,96 @@ beforeAll(async () => {
 });
 
 describe("texts at a topic (fixture)", () => {
+  it("lists a zero tag and a comment by ID from root only through their authors", async () => {
+    const words = [`zero${RUN}`, `notes${RUN}`];
+    const id = pathId(T, words);
+    const parent = pathId(T, words.slice(0, 1));
+    const input = { topic: words, targets: [{ kind: "address" as const, address: sam.address }] };
+    const tag = await planTag(efs, wa, input);
+    if (tag.status !== "PLANNED") throw new Error(tag.status);
+    expect((await wa.runSequence(tag.parts)).state).toBe("COMPLETE");
+    const visible = async (principals: PrincipalId[]) => {
+      for (const [i, word] of words.entries()) {
+        const page = await subFolders(efs, words.slice(0, i), { lens: { principals } });
+        if (page.status !== "PRESENT") throw new Error(page.status);
+        expect(page.rows.some((x) => x.word === word && x.group === "marked")).toBe(
+          principals.includes(A) || principals.includes(B),
+        );
+      }
+    };
+    await visible([A]);
+    await visible([B, A]);
+    await visible([S]);
+    const marks = [
+      { parent: { id: ROOT_PLACE }, child: { id: parent }, after: 0 },
+      { parent: { id: parent }, child: { id }, after: 0 },
+    ];
+    expect(tag.review).toMatchObject({ marks, statements: [{ number: 0 }] });
+    expect(
+      await topicItems(efs, [words[0] as string], { lens: { principals: [A] } }),
+    ).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+    const text = `By id ${RUN}`;
+    const comment = await planTextTag(efs, wb, { topic: { kind: "topic", id }, text });
+    if (comment.status !== "PLANNED") throw new Error(comment.status);
+    expect(comment.review).toMatchObject({ marks, hiddenAbove: [], unguarded: [], newTopics: [] });
+    expect((await wb.runSequence(comment.parts)).state).toBe("COMPLETE");
+    await visible([B]);
+    await visible([S]);
+    expect(await textsAt(efs, words, { lens: { principals: [B, A] } })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ text }],
+    });
+    expect(await textsAt(efs, words, { lens: { principals: [S] } })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+  });
+
+  it("prices a typed post, with the new label after the indivisible text and TAG", async () => {
+    const topic = [`Typed${RUN}`, `reply${RUN}`];
+    const text = `Post with label ${RUN}`;
+    const p = await planTextTag(efs, wa, { topic, text });
+    if (p.status !== "PLANNED" || !p.parts[0]) throw new Error(p.status);
+    expect(p.review.prompts).toEqual({ sequential: 1, atomicBatch: 1 });
+    const part = p.parts[0];
+    expect(part.effects.map((e) => e.code)).toEqual([
+      "folders.mark",
+      "folders.mark",
+      "tags.tag",
+      "tags.typed",
+    ]);
+    expect(part.actions.slice(-4)).toMatchObject([
+      { typeId: T.text },
+      { purpose: PURPOSES.tag, target: textRecordId(T, text) },
+      { typeId: T.text },
+      { purpose: PURPOSES.property, target: textRecordId(T, topic[0] as string) },
+    ]);
+    expect(resplit(part, 3)).toBeNull();
+    const start = Number(await rpc("eth_blockNumber", []));
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    const used = await gasSince(start, ann.address);
+    expect(used.gas).toBeGreaterThan(0n);
+    expect(Number(used.gas)).toBeLessThanOrEqual(p.review.gas.perPart[0] as number);
+    compare("typed post plus marks:", p.review.gas.perPart[0] as number, used);
+  });
+
+  it("keeps a derived comment path discoverable without saving typed labels", async () => {
+    // Derived thread of view.poll.json at /humanode.
+    const topic = ["humanode", "talk", "view"];
+    const p = await planTextTag(efs, wa, { topic, text: `Vote ${RUN}` }, { keepTyped: false });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect(p.review.typedLabels).toEqual([]);
+    expect(p.review.marks).toHaveLength(3);
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect(await textsAt(efs, topic, { lens: { principals: [A] } })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ text: `Vote ${RUN}` }],
+    });
+  });
+
   it("posting by ID never replaces a typed label with the recovered word", async () => {
     const typed = `Title❤${RUN}`;
     const original = await planTextTag(efs, wa, { topic: [typed], text: `Original ${RUN}` });
@@ -238,10 +330,14 @@ describe("texts at a topic (fixture)", () => {
       number: 0,
       targets: [first()],
     });
-    // Re-splittable only between units: the registration run, then the text with its tag (never apart).
-    expect(plan.parts[0]?.units?.map((u) => [u.actions, u.effect.code])).toEqual([
-      [5, "tags.register"],
-      [2, "tags.tag"],
+    // No later cut can orphan the text, its tag or any mark they need.
+    const part = plan.parts[0];
+    if (!part) throw new Error("missing post");
+    expect(resplit(part, 3)).toBeNull();
+    expect(part.actions.slice(5)).toMatchObject([
+      ...THREAD.map(() => ({ purpose: PURPOSES.childMark })),
+      { typeId: T.text },
+      { purpose: PURPOSES.tag, role: first() },
     ]);
     compare("first post (3 new words):", plan.review.gas.perPart[0] as number, used);
     const page = present(await textsAt(efs, THREAD, { lens: { principals: [A] } }));

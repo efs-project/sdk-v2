@@ -12,11 +12,14 @@ import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, type GatewayConfig } from "../../src/client.ts";
 import type { RecordId, SubjectId } from "../../src/core/hex.ts";
 import { openFile, readBytes } from "../../src/files/bytes.ts";
+import { planEditFile } from "../../src/files/edit.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import type { FolderRef } from "../../src/files/folders.ts";
 import { planAddLocation } from "../../src/files/location.ts";
+import { revisionOf } from "../../src/files/refs.ts";
 import { type ServedMockBee, serveMockBee } from "../../src/node/bee.ts";
 import { uploadToSwarm } from "../../src/swarm/index.ts";
+import { subFolders } from "../../src/tags/subfolders.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
@@ -105,6 +108,61 @@ const opened = async (
 };
 
 describe("Swarm (fixture chain, mock Bees)", () => {
+  it("discovers a span and a verified external save, without re-marking on an edit", async () => {
+    const efs = client();
+    const w = await writerFor(alice, efs);
+    const lens = efs.lens.mineFirst(alice.address);
+    const bytes = text("loopback only");
+    const up = await uploadToSwarm({
+      endpoint: bee.url,
+      bytes,
+      name: "remote.txt",
+      contentType: "text/plain",
+    });
+    if (up.status !== "UPLOADED") throw new Error(up.status);
+    const content = {
+      kind: "external" as const,
+      length: up.length,
+      sha256: up.sha256,
+      locator: up.locator,
+    };
+    const check = async (word: string) => {
+      const r = await subFolders(efs, [], { lens, me: alice.address });
+      if (r.status !== "PRESENT") throw new Error(r.status);
+      expect(r.rows.find((row) => row.word === word)?.mine).toMatchObject({
+        state: "walk",
+        revision: 1n,
+      });
+    };
+    for (const [word, data] of [
+      ["span", new Uint8Array(10_000)],
+      ["external", content],
+    ] as const) {
+      const name = `swarm-${word}`;
+      const p = await planCreateFile(efs, w, {
+        folder: { kind: "path", words: [name] },
+        name,
+        content: data,
+        lens,
+      });
+      if (p.status !== "PLANNED") throw new Error(p.status);
+      expect(p.review).toMatchObject({ layout: word, marks: [{ child: { words: [name] } }] });
+      expect((await w.runSequence(p.parts)).state).toBe("COMPLETE");
+      await check(name);
+      const file = await opened(efs, p.review.file.subject, alice);
+      expect((await readBytes(efs, file)).grade).toBe("VERIFIED");
+      const edit = await planEditFile(efs, w, {
+        file: p.review.file,
+        base: revisionOf(file),
+        content: text("just an edit"),
+        lens,
+      });
+      if (edit.status !== "PLANNED") throw new Error(edit.status);
+      expect((await w.runSequence(edit.parts)).state).toBe("COMPLETE");
+      await check(name);
+    }
+  });
+
   it("an upload to the app's Bee, planned with its location read first, reads back through gateways.swarm", async () => {
     const bytes = text("a kite on Swarm\n");
     const { up, file } = await createOnSwarm(alice, "swarm-kite.txt", bytes);

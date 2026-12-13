@@ -129,6 +129,7 @@ export type {
 export { displayName, displayNameText, labelOf, NAME_SOURCE, topicName } from "./names.js";
 export { DEFAULT_TAG_BUDGET } from "./paging.js";
 export type {
+  PositiveTagPlanOpts,
   TagInput,
   TagPlace,
   TagPlanOpts,

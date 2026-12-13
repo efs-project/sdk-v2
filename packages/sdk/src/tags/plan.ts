@@ -12,7 +12,7 @@
 // A batch plans every statement or none, listing each refusal by index. Words are checked against the chain's own
 // grammar after the caller's fold (efs/fold/1 is not ruled yet): a refused word is MISUSE, never a revert.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
-import type { GuardMode } from "../actions/guard.js";
+import type { GuardHead, GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
@@ -30,18 +30,22 @@ import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault, misuse, type Reason, reason } from "../core/errors.js";
-import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
+import { type Address, type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
+import type { PinResult } from "../deployment/pin.js";
 import { type Ctx, EMPTY_BASIS, type FileRef, type RevisionRef } from "../files/bytes.js";
 import { decodeCreator, type FolderRef, subjectInfoCall } from "../files/folders.js";
 import {
   consistentSnapshot,
   decodeHeadSnapshots,
+  type GuardedHeadOf,
   guardHead,
   guardingOf,
   headSnapshotsCall,
   partGuardOf,
+  readTerm,
   type Snapshot,
   snapshotChunk,
+  withGuard,
   writtenTerm,
 } from "../files/guardheads.js";
 import { checkedGasSetup, type GasOpts } from "../files/plan.js";
@@ -49,7 +53,7 @@ import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
-import { positionKey } from "../protocol/keys.js";
+import { bindingKey, positionKey } from "../protocol/keys.js";
 import {
   chainStatus,
   headConsistent,
@@ -57,6 +61,12 @@ import {
   headsAtServed,
   neverBoundHead,
 } from "../protocol/status.js";
+import {
+  automaticMarks,
+  markKindConsistent,
+  markLevels,
+  type PlacementReview,
+} from "./mark-walk.js";
 import {
   denyAction,
   homeId,
@@ -121,6 +131,12 @@ export interface TagPlanOpts extends CallOpts, GasOpts {
   keepTyped?: boolean;
 }
 
+/** Options specific to a positive TAG, including a text post. */
+export interface PositiveTagPlanOpts extends TagPlanOpts {
+  /** Advanced: register and tag without walking or showing the topic in its parents. */
+  unlisted?: boolean;
+}
+
 export interface TagRefusal {
   index: number;
   code: /** The target names no record or created subject (and is not an address). */
@@ -145,7 +161,7 @@ export interface TagStatementReview {
   first: boolean;
 }
 
-export interface TagReview {
+export interface TagReview extends PlacementReview {
   kind: "efs.tagReview";
   author: PrincipalId;
   /**
@@ -192,6 +208,8 @@ type Mode = "tag" | "deny" | "untag";
  * a yes you already state there, whatever its number, is UNCHANGED (never a number change).
  */
 export interface TagExtra {
+  /** The verified basis at which a topic supplied by id was reconstructed. */
+  pin?: Extract<PinResult, { status: "VERIFIED" }>;
   publish?: readonly { id: Hex; action: ActionData; body: Hex; shape: string }[];
   once?: boolean;
 }
@@ -201,7 +219,7 @@ export const planTag = (
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: TagInput,
-  o: TagPlanOpts = {},
+  o: PositiveTagPlanOpts = {},
 ): Promise<TagPlanResult> => plan(efs, writer, input, "tag", o);
 /** Plan "not this" for each target at this topic (or home), with number n < 0 (default −1). */
 export const planDeny = (
@@ -378,7 +396,7 @@ export const planTagWith = (
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: TagInput,
   extra: TagExtra,
-  o: TagPlanOpts = {},
+  o: PositiveTagPlanOpts = {},
 ): Promise<TagPlanResult> => plan(efs, writer, input, "tag", o, extra);
 
 async function plan(
@@ -386,7 +404,7 @@ async function plan(
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: TagInput,
   mode: Mode,
-  o: TagPlanOpts,
+  o: PositiveTagPlanOpts,
   extra: TagExtra = {},
 ): Promise<TagPlanResult> {
   const d = efs.deployment;
@@ -429,7 +447,8 @@ async function plan(
     throw misuse("the same target is listed twice");
   const positions = things.map((x) => lower(positionKey(PURPOSES.tag, placeId, x.thing)));
 
-  const pin = await efs.at("latest", o);
+  const path = mode === "tag" && o.unlisted !== true ? markLevels(words, ids) : [];
+  const pin = extra.pin ?? (await efs.at("latest", o));
   if (pin.status !== "VERIFIED")
     return {
       kind: "efs.tagPlan",
@@ -445,6 +464,8 @@ async function plan(
     present: Set<string>;
     created: Map<number, boolean>;
     heads: RawHead[];
+    marks: Map<Hex, RawHead>;
+    markGuards: Map<Hex, GuardedHeadOf<RawHead>>;
     /** With a guard: each statement's expected snapshot of your head (guardheads.ts), by statement. */
     snapshots: Snapshot[];
     statements: bigint[];
@@ -485,6 +506,17 @@ async function plan(
             callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [d.ledger, [me], p]),
           ) - 1,
       );
+      // This writer's raw heads, including revision after release; never a Lens resolution.
+      const markIdx: { at: number; count: number }[] = [];
+      for (let k = 0, n = d.limits.maxReadIds; k < path.length; k += n) {
+        const keys = path.slice(k, k + n).map((l) => bindingKey(me, l.position));
+        markIdx.push({
+          at:
+            calls.push(callOf(d.readers.ledgerViews, ledgerViewsAbi, "heads", [d.ledger, keys])) -
+            1,
+          count: keys.length,
+        });
+      }
       const authorIdx = positions.map(
         (p) =>
           calls.push(callOf(lookup, topicLookupReaderAbi, "authorCount", [p, EMPTY_BASIS])) - 1,
@@ -514,9 +546,10 @@ async function plan(
       );
       // The guard's consistency check, in the same batch: the endpoint's own snapshots of your heads here.
       const snapIdx: { at: number; from: number; count: number }[] = [];
+      const allPositions = [...positions, ...path.map((l) => l.position)];
       if (guard.on)
-        for (let k = 0, n = snapshotChunk(d, 1); k < positions.length; k += n) {
-          const chunk = positions.slice(k, k + n);
+        for (let k = 0, n = snapshotChunk(d, 1); k < allPositions.length; k += n) {
+          const chunk = allPositions.slice(k, k + n);
           snapIdx.push({
             at: calls.push(headSnapshotsCall(d, [me], chunk)) - 1,
             from: k,
@@ -547,6 +580,8 @@ async function plan(
             };
         }
       }
+      if (extra.pin && [...ids, ...pageIds].some((id) => !present.has(id)))
+        return badReply("registered topic disagrees with its path at this block");
       const created = new Map<number, boolean>();
       for (const [i, k] of subjIdx.entries()) {
         if (k < 0) continue;
@@ -576,23 +611,42 @@ async function plan(
           target: lower(mine.target),
         });
       }
+      const marks = new Map<Hex, RawHead>();
+      for (const c of markIdx) {
+        const out = decoded<[readonly RawHead[]]>(ledgerViewsAbi, "heads", outs[c.at]);
+        if (!out.ok) return out;
+        const [mine] = out.value;
+        if (mine.length !== c.count) return badReply("heads (one per mark)");
+        for (const h of mine) {
+          if (!headConsistent(h.state, h.revision) || headState(h.state) === "UNRECOGNIZED")
+            return badReply("heads (unknown or inconsistent mark state)");
+          const level = path[marks.size];
+          if (!level || !markKindConsistent(h, level.child))
+            return badReply("heads (mark child is not a record)");
+          marks.set(level.position, h);
+        }
+      }
       // Each expected snapshot computed from the head just read (a removed TAG head stores its role, the thing), and
       // checked against the endpoint's own: never taken from it.
       const snapshots: Snapshot[] = [];
+      const markGuards = new Map<Hex, GuardedHeadOf<RawHead>>();
       for (const c of snapIdx) {
         const sn = decodeHeadSnapshots(outs[c.at], c.count);
         if (!sn.ok) return sn;
         for (let j = 0; j < c.count; j++) {
           const i = c.from + j;
+          const level = path[i - positions.length];
+          const head = (level ? marks.get(level.position) : heads[i]) as RawHead;
           const v = consistentSnapshot(
-            heads[i] as RawHead,
-            PURPOSES.tag,
-            things[i]?.thing as Hex,
+            head,
+            level ? PURPOSES.childMark : PURPOSES.tag,
+            level ? level.child : (things[i]?.thing as Hex),
             sn.value.snapshots[j] as Hex,
             sn.value.targets[j] as Hex,
           );
           if (!v.ok) return v;
-          snapshots.push(v.value);
+          if (level) markGuards.set(level.position, { ...v.value, head });
+          else snapshots.push(v.value);
         }
       }
       // Counts only price the plan: an unreadable one is priced as the dearer (new) case, never refused.
@@ -614,6 +668,8 @@ async function plan(
           present,
           created,
           heads,
+          marks,
+          markGuards,
           snapshots,
           typedSeen: typedSeen.value,
           statements: authorIdx.map((k) => counted(k, "authorCount")),
@@ -777,6 +833,38 @@ async function plan(
   }
   if (refused.length) return { kind: "efs.tagPlan", status: "REFUSED", refused, basis };
 
+  // The walk is shared by all TAGs at this place. Every dependent statement carries
+  // the full path: the splitter coalesces identical dependencies only within a part.
+  const walk = automaticMarks(guard.on);
+  const { writes, reads, afterMarks } = walk.take(path, seen.marks);
+  const marks = new Map(
+    writes.map(({ statement, effect }) => [
+      guard.on ? withGuard(statement, me, seen.markGuards) : statement,
+      effect,
+    ]),
+  );
+  if (path.length && guard.on) {
+    const markReads = reads.map((pos) => {
+      const g = seen.markGuards.get(pos);
+      if (!g) throw new EfsFault("INVARIANT", "missing snapshot of a skipped mark");
+      return guardHead(me, pos, g, readTerm(g.head));
+    });
+    const deferred = afterMarks.map(
+      (position): GuardHead => ({
+        principal: me,
+        position,
+        expected: ZERO_WORD,
+        term: "twoWords",
+        afterMark: true,
+      }),
+    );
+    for (const a of statements) {
+      if (!a.guard) throw new EfsFault("INVARIANT", "missing guarded TAG bind");
+      a.guard = [...a.guard, ...deferred];
+      a.markReads = markReads;
+    }
+  }
+
   // ---- parts
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: g.reason, basis };
@@ -792,6 +880,7 @@ async function plan(
   // Each published record sits just before its statement (one unit); the registration runs first, as ever.
   const all = [
     ...registration,
+    ...marks.keys(),
     ...statements.flatMap((a) => {
       const p = a.group === undefined ? undefined : published.find((r) => r.group === a.group);
       return p ? [p, a] : [a];
@@ -808,6 +897,24 @@ async function plan(
     firstWrite: true,
   });
   if (!split.ok) return { kind: "efs.tagPlan", status: "TOO_LARGE", reason: split.reason };
+  const tags = new Set(statements);
+  if (
+    !guard.on &&
+    marks.size &&
+    !split.parts.some(
+      (part) =>
+        part.actions.filter((a) => marks.has(a) || tags.has(a)).length === marks.size + tags.size,
+    )
+  )
+    return {
+      kind: "efs.tagPlan",
+      status: "TOO_LARGE",
+      reason: reason(
+        "LIMIT_EXCEEDED",
+        "after-replan",
+        "mark the folder first or enable read guards before splitting this tag save",
+      ),
+    };
   const maxParts = o.maxParts ?? 64;
   if (split.parts.length > maxParts)
     return {
@@ -826,8 +933,11 @@ async function plan(
   const code = mode === "tag" ? "tags.tag" : mode === "deny" ? "tags.deny" : "tags.untag";
   const total = split.parts.length;
   const parts = split.parts.map((part, k): SequencePartInput => {
-    const pubSet = new Set(published);
-    const stmts = part.actions.filter((a) => !regSet.has(a) && !pubSet.has(a) && !typedSet.has(a));
+    const stmts = part.actions.filter((a) => tags.has(a));
+    const markEffects = part.actions.flatMap((a) => {
+      const effect = marks.get(a);
+      return effect ? [effect(k + 1, total)] : [];
+    });
     const typedUnits = typedPartUnits(part.actions, typedSet, typedByPage, k + 1, total);
     const stmtEffects: EffectView[] = stmts.map((a) => ({
       code,
@@ -842,8 +952,8 @@ async function plan(
       text: `${mode === "untag" ? "Untag" : mode === "deny" ? "Not this" : "Tag"} in ${place.kind === "topic" ? `/${words.join("/")}` : place.address}`,
     }));
     const effects: EffectView[] =
-      stmtEffects.length || typedUnits.effects.length
-        ? [...stmtEffects, ...typedUnits.effects]
+      markEffects.length || stmtEffects.length || typedUnits.effects.length
+        ? [...markEffects, ...stmtEffects, ...typedUnits.effects]
         : [
             {
               code: "tags.register",
@@ -869,11 +979,12 @@ async function plan(
           text: `Register /${words.join("/")}`,
         },
       });
+    for (const effect of markEffects) units.push({ actions: 1, effect });
     // A record published here rides in its statement's unit (the record, then the statement).
     for (let j = 0; j < stmts.length; j++)
       units.push({
         actions: stmts[j]?.group !== undefined ? 2 : 1,
-        effect: effects[j] as EffectView,
+        effect: stmtEffects[j] as EffectView,
       });
     units.push(...typedUnits.units);
     const heads = partGuardOf(part.actions);
@@ -885,10 +996,8 @@ async function plan(
       ...(heads.length ? { guard: heads } : {}),
       // The planner's own pricing (rows and per-level terms) is what an atomic batch is packed by.
       ...batchGasOf(part),
-      // Registration first, then the statements: the order the actions already have.
-      ...(regCount === 0 || part.actions.slice(0, regCount).every((a) => regSet.has(a))
-        ? { units }
-        : {}),
+      // A journal cut must not orphan a TAG from its producer or a shared read.
+      ...(stmts.length && (marks.size || reads.length) ? {} : { units }),
     };
   });
   const review: TagReview = {
@@ -898,6 +1007,7 @@ async function plan(
     newTopics,
     // Every record the save publishes: the registration, and the typed forms' new text records.
     records: registration.length + kept.records,
+    ...walk.review,
     statements: reviews,
     typedLabels: kept.review,
     parts: total,

@@ -156,7 +156,12 @@ describe("a 100-word path", () => {
     // A first tag pays its per-level terms at every ancestor in one statement: at 300 new words it is over the cap.
     const words = Array.from({ length: 300 }, (_, i) => `dq-${i}`);
     const on = { topic: words, targets: [{ kind: "file", subject: file } as never] };
-    const refused = await planTag(efs, wa, on);
+    // Ordinary discovery needs all 300 mark dependencies plus the tag: it cannot fit one guard.
+    expect(await planTag(efs, wa, on)).toMatchObject({
+      status: "TOO_LARGE",
+      reason: { code: "LIMIT_EXCEEDED" },
+    });
+    const refused = await planTag(efs, wa, on, { unlisted: true });
     expect(refused).toMatchObject({ status: "TOO_LARGE", reason: { code: "OVER_TX_GAS_CAP" } });
     const m = /^~(\d+) gas \(E \d+, V \d+\); the budget is (\d+) \(cap (\d+)\)$/.exec(
       (refused as { reason: { detail: string } }).reason.detail,
@@ -166,6 +171,8 @@ describe("a 100-word path", () => {
     expect(Number(m[1])).toBeGreaterThan(Number(m[2]));
     // The same tag under a larger cap plans: the refusal was the model's gas figure against the cap, nothing else.
     const cap = (BigInt(m[3] as string) * 3n) / 2n;
-    expect(await planTag(efs, wa, on, { txGasCap: cap })).toMatchObject({ status: "PLANNED" });
+    expect(await planTag(efs, wa, on, { txGasCap: cap, unlisted: true })).toMatchObject({
+      status: "PLANNED",
+    });
   });
 });

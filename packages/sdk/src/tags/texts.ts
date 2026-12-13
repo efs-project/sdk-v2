@@ -35,8 +35,15 @@ import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import { canRead, type Meter } from "./paging.js";
-import { planTagWith, type TagPlace, type TagPlanOpts, type TagReview } from "./plan.js";
+import type { PlacementReview } from "./mark-walk.js";
+import { canRead, type Meter, withPin } from "./paging.js";
+import {
+  type PositiveTagPlanOpts,
+  planTagWith,
+  type TagExtra,
+  type TagPlace,
+  type TagReview,
+} from "./plan.js";
 import {
   type BareRow,
   bounds,
@@ -176,7 +183,7 @@ export interface TextTagInput {
   text: string | Uint8Array;
 }
 
-export interface TextTagReview {
+export interface TextTagReview extends PlacementReview {
   kind: "efs.textTagReview";
   author: PrincipalId;
   place: TagReview["place"];
@@ -215,19 +222,18 @@ export type TextTagPlanResult =
 const asRead = (w: string) => ({ ok: true as const, word: w });
 
 /**
- * Plan "this text is in this topic": one reviewed save (planTag's, one publication for a topic whose words exist or a
- * short new path) that registers the topic's missing words and path records, publishes the text/1 record when the
- * chain lacks it, and tags it there. Its effect is "tags.tag" naming the topic and the record. Refused before signing:
+ * Plan "this text is in this topic": register and mark the path as for planTag, then publish the text/1 record
+ * if missing in the same publication as its TAG. Its effect is "tags.tag" naming the topic and the record. Refused before signing:
  * TEXT_EMPTY, TEXT_TOO_LONG and TEXT_NOT_ALLOWED (the chain's codes 20 to 23, never a rule of the SDK's own);
  * ALREADY_TAGGED when you already say yes to this text there; TOPIC_ABSENT for an unregistered topic given by id.
- * Another author's same text is the same record: the save only tags it. Contract twin: EfsTopics' text record and tag
+ * Another author's same text is the same record: the save won't republish it. Contract twin: EfsTopics' text record and tag
  * builders (a contract publishes the record and binds the TAG in one call).
  */
 export async function planTextTag(
   efs: Efs,
   writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
   input: TextTagInput,
-  o: TagPlanOpts = {},
+  o: PositiveTagPlanOpts = {},
 ): Promise<TextTagPlanResult> {
   const text = input?.text;
   const bytes = textBytes(text);
@@ -260,9 +266,13 @@ export async function planTextTag(
     efs,
     writer,
     { topic: place.topic, targets: [{ kind: "record", id: record }] },
-    { publish: [{ id: record, action: rec.action, body: rec.body, shape: "text/1" }], once: true },
+    {
+      publish: [{ id: record, action: rec.action, body: rec.body, shape: "text/1" }],
+      once: true,
+      ...(place.pin ? { pin: place.pin } : {}),
+    },
     // Recovered words are not typed input, even if the caller opts in to keeping typed forms.
-    place.byId ? { ...o, fold: asRead, keepTyped: false } : o,
+    place.pin ? { ...o, fold: asRead, keepTyped: false } : o,
   );
   if (r.status === "REFUSED") {
     // The record is published by this save when absent, so TARGET_ABSENT can't be; `once` makes a yes UNCHANGED.
@@ -292,6 +302,9 @@ export async function planTextTag(
     bytes,
     publishes,
     typedLabels: r.review.typedLabels,
+    marks: r.review.marks,
+    hiddenAbove: r.review.hiddenAbove,
+    unguarded: r.review.unguarded,
     newTopics: r.review.newTopics,
     records: r.review.records + (publishes ? 1 : 0),
     parts: r.review.parts,
@@ -307,18 +320,25 @@ async function tagPlaceOf(
   p: TopicPlace,
   o: CallOpts,
 ): Promise<
-  | { ok: true; topic: TagPlace; byId: boolean }
+  | { ok: true; topic: TagPlace; pin?: TagExtra["pin"] }
   | { ok: false; absent: boolean; reason: Reason; basis?: Basis }
 > {
-  if (Array.isArray(p)) return { ok: true, topic: p, byId: false };
+  if (Array.isArray(p)) return { ok: true, topic: p };
   const q = p as { kind?: string; id?: unknown };
-  if (q?.kind === "home") return { ok: true, topic: p as TagPlace, byId: false };
+  if (q?.kind === "home") return { ok: true, topic: p as TagPlace };
   if (q?.kind !== "topic")
     throw misuse("a place is a list of words, { kind: 'topic', id } or { kind: 'home', address }");
   if (typeof q.id !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(q.id))
     throw misuse("a topic id is 32 bytes of hex");
-  const got = await topicPath(efs, q.id as Hex, o);
-  if (got.status === "PRESENT") return { ok: true, topic: got.words, byId: true };
+  const pin = await efs.at("latest", o);
+  if (pin.status !== "VERIFIED")
+    return {
+      ok: false,
+      absent: false,
+      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    };
+  const got = await topicPath(efs, q.id as Hex, withPin(o, pin.basis, pin.live));
+  if (got.status === "PRESENT") return { ok: true, topic: got.words, pin };
   return {
     ok: false,
     absent: got.status === "ABSENT_PROVEN",

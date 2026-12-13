@@ -3707,7 +3707,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `planSame` | function | Plan "this topic is the same as that one" (or, with `remove`, take yours back). |
 | `planSetting` | function | Plan a setting or a view at a place (PM 2026-12-09): publish your value for `key` at `place`, take your statement back (`release`), or block (`block`). |
 | `planTag` | const | Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). |
-| `planTextTag` | function | Plan "this text is in this topic": one reviewed save (planTag's, one publication for a topic whose words exist or a short new path) that registers the topic's missing words and path records, publishes the text/1 record when the chain lacks it, and tags it there. |
+| `planTextTag` | function | Plan "this text is in this topic": register and mark the path as for planTag, then publish the text/1 record if missing in the same publication as its TAG. |
 | `planUntag` | const | Plan taking your statements back (RELEASE): you say nothing about these targets there any more. |
 | `positionsAt` | function | A page of the positions at (purpose, subject) under a Lens. |
 | `propertiesAt` | function | A page of a subject's properties under a Lens: every key a Lens author states a value for, once, under the author who decides it (an earlier author's "no value here" hides it), with the value read back. |
@@ -3822,6 +3822,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PositionsPage` | type |  |
 | `PositionsPolicy` | type | Which author decides a position: "mask" (an earlier author's "not this" hides it) or "silence" (only a yes). |
 | `PositionTargetKind` | type | What a row's target is (FILES.targetKind): a record id, a created subject, or a padded address. |
+| `PositiveTagPlanOpts` | interface | Options specific to a positive TAG, including a text post. |
 | `PropertiesAtOpts` | interface |  |
 | `PropertiesPage` | type |  |
 | `PropertyAuthorsResult` | type |  |

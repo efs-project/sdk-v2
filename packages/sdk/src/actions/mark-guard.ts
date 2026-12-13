@@ -12,7 +12,7 @@ import { ledgerReadsAbi } from "../generated/abis.js";
 import { ACTION, PURPOSES } from "../generated/constants.js";
 import { keyPrincipal, positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
-import { headSnapshotHash, type PartGuardHead } from "./guard.js";
+import { headSnapshotHash, type PartGuardHead, usesFolderMarks } from "./guard.js";
 import type { SequencePart, SequenceRecord } from "./journal.js";
 import { actionsHash } from "./plan.js";
 
@@ -81,8 +81,7 @@ export async function resolveMarkGuard(
       h.principal !== me ||
       h.term !== "twoWords" ||
       h.expected !== ZERO_WORD ||
-      a?.kind !== ACTION.BIND ||
-      a.purpose !== PURPOSES.folder ||
+      !usesFolderMarks(a) ||
       positions.has(h.position)
     )
       throw new EfsFault("RECORD_DAMAGED", "invalid placement dependency");

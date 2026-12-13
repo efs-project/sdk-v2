@@ -65,7 +65,9 @@ import {
   planLabel,
   planSame,
   planTag,
+  planTextTag,
   planUntag,
+  ROOT_PLACE,
   topicTypesOf,
 } from "../../src/tags/index.ts";
 import { wordPageId } from "../../src/tags/topics.ts";
@@ -211,12 +213,24 @@ async function headsBefore(data: Hex): Promise<Map<Hex, Head>> {
   return out;
 }
 
-/** Every written head, plus D(K) for the literal label binds this suite signs. Never read the planner's guard. */
-function requiredHeads(actions: ReturnType<typeof execute>["actions"]): Hex[] {
+/** Written heads, literal label dependencies and the test's own path. Never read the planner's guard. */
+function requiredHeads(
+  actions: ReturnType<typeof execute>["actions"],
+  path?: readonly string[],
+): Hex[] {
   const positions = new Set<Hex>();
   for (const a of actions) {
     if (!BIND_KINDS.includes(a.kind)) continue;
     positions.add(lower(positionKey(a.purpose, a.subject, a.role)));
+    if (a.kind === ACTION.BIND && a.purpose === PURPOSES.tag && path) {
+      const ids = pathIds(topics, path);
+      expect(a.subject).toBe(ids.at(-1));
+      let parent = ROOT_PLACE;
+      for (const child of ids) {
+        positions.add(positionKey(PURPOSES.childMark, parent, child));
+        parent = child;
+      }
+    }
     if (a.kind === ACTION.BIND && a.purpose === PURPOSES.property) {
       const pointer = decidedByKey({ roleId: a.role }).id;
       positions.add(lower(positionKey(a.purpose, a.subject, pointer)));
@@ -226,9 +240,9 @@ function requiredHeads(actions: ReturnType<typeof execute>["actions"]): Hex[] {
 }
 
 /** The node's snapshot (LedgerViews.headSnapshots) of the writer's required heads, now. */
-async function snapshotsBefore(data: Hex): Promise<Map<Hex, Hex>> {
+async function snapshotsBefore(data: Hex, path?: readonly string[]): Promise<Map<Hex, Hex>> {
   const { actions } = execute(data);
-  const positions = requiredHeads(actions);
+  const positions = requiredHeads(actions, path);
   const out = new Map<Hex, Hex>();
   for (let at = 0; at < positions.length; at += 256) {
     const chunk = positions.slice(at, at + 256);
@@ -299,7 +313,10 @@ async function withdrawsBefore(data: Hex): Promise<Map<bigint, Withdrawn>> {
 }
 
 /** The impersonated account as an EIP-1193 wallet that records every request it is asked to sign. */
-function recorder(account: Address, k: { refuseSend?: number; atomic?: boolean } = {}) {
+function recorder(
+  account: Address,
+  k: { refuseSend?: number; atomic?: boolean; path?: readonly string[] } = {},
+) {
   const asked: Asked[] = [];
   const batchSizes: number[] = [];
   let sends = 0;
@@ -317,7 +334,7 @@ function recorder(account: Address, k: { refuseSend?: number; atomic?: boolean }
           to: lower(tx.to),
           from: lower(tx.from),
           pre: await headsBefore(tx.data),
-          snapshots: await snapshotsBefore(tx.data),
+          snapshots: await snapshotsBefore(tx.data, k.path),
           withdraws: await withdrawsBefore(tx.data),
           refused,
         });
@@ -341,7 +358,7 @@ function recorder(account: Address, k: { refuseSend?: number; atomic?: boolean }
             to: lower(c.to),
             from: lower(req.from),
             pre: await headsBefore(c.data),
-            snapshots: await snapshotsBefore(c.data),
+            snapshots: await snapshotsBefore(c.data, k.path),
             withdraws: await withdrawsBefore(c.data),
             refused: false,
           });
@@ -371,6 +388,8 @@ const key = (x: Did): string =>
 
 /** What the test itself named: names by role, topics' words, label languages and texts. */
 interface Known {
+  /** The exact path a positive TAG walks (absent for homes and explicit unlisted controls). */
+  path?: readonly string[];
   names: Map<Hex, string>;
   /** Every word list a save may register (each prefix's topic and each word's page). */
   words: readonly (readonly string[])[];
@@ -708,7 +727,21 @@ function explain(txs: readonly Tx[], k: Known): Did[][] {
       const a = at(i);
       if (p.used.has(i) || !BIND_KINDS.includes(a.kind)) continue;
       const strength = BigInt(a.saltOrStrength);
-      if (a.purpose === PURPOSES.tag) {
+      if (a.purpose === PURPOSES.childMark) {
+        use(i);
+        const ids = pathIds(topics, k.path ?? []);
+        const level = ids.indexOf(a.role);
+        expect(level).toBeGreaterThanOrEqual(0);
+        expect(a.kind).toBe(ACTION.BIND);
+        expect(a.target).toBe(a.role);
+        expect(a.subject).toBe(level === 0 ? ROOT_PLACE : ids[level - 1]);
+        expect(strength).toBe(0n);
+        p.did.push({
+          code: "folders.mark",
+          args: { walk: "1", parent: a.subject, child: a.role, kind: String(a.kind) },
+          stage: "",
+        });
+      } else if (a.purpose === PURPOSES.tag) {
         use(i);
         if (a.kind === ACTION.BIND) {
           expect(a.target).toBe(a.role);
@@ -814,8 +847,9 @@ function guardIsTheRequiredHeads(
   e: ReturnType<typeof execute>,
   x: Asked,
   mode: "required" | "none",
+  path?: readonly string[],
 ): void {
-  const required = requiredHeads(e.actions);
+  const required = requiredHeads(e.actions, path);
   if (mode === "none" || required.length === 0) {
     expect(e.guard).toBe("0x");
     return;
@@ -842,7 +876,7 @@ function signedIsReviewed(
     expect(x.to).toBe(lower(d.ledger));
     expect(x.from).toBe(W);
     const e = execute(x.data);
-    guardIsTheRequiredHeads(e, x, k.guard ?? "required");
+    guardIsTheRequiredHeads(e, x, k.guard ?? "required", k.path);
     return { ...e, pre: x.pre, withdraws: x.withdraws };
   });
   // Which part each request is: the same actions and bodies, in order (a refused part is asked again on resume).
@@ -907,7 +941,13 @@ const lowerAll = (a: Record<string, unknown>) =>
 
 async function run(
   parts: readonly SequencePartInput[],
-  k: { account?: Address; refuseSend?: number; atomic?: boolean; journal?: Journal } = {},
+  k: {
+    account?: Address;
+    refuseSend?: number;
+    atomic?: boolean;
+    journal?: Journal;
+    path?: readonly string[];
+  } = {},
 ) {
   const account = k.account ?? W;
   const rec = recorder(account, k);
@@ -1331,8 +1371,8 @@ describe("topics and homes: every planner, signed as reviewed", () => {
         },
       ),
     );
-    let out = await run(t.parts);
-    signedIsReviewed(t.parts, out.asked, known({ words: [deep] }));
+    let out = await run(t.parts, { path: deep });
+    signedIsReviewed(t.parts, out.asked, known({ words: [deep], path: deep }));
     expect(out.progress.state).toBe("COMPLETE");
     const n = planned(
       await planDeny(
@@ -1368,6 +1408,25 @@ describe("topics and homes: every planner, signed as reviewed", () => {
     expect(h.review.place).toMatchObject({ kind: "home" });
   });
 
+  it("signs the exact shared-path guards after a cut and again for a comment by ID", async () => {
+    const path = [`${tag}split`, "one", "two", "three", "four"];
+    const targets = [A1, A2].map((address) => ({ kind: "address" as const, address }));
+    const p = planned(
+      await planTag(efs, { principal: ME }, { topic: path, targets }, { txGasCap: 2_100_000n }),
+    );
+    expect(p.parts.length).toBeGreaterThan(1);
+    const result = await run(p.parts, { path });
+    expect(result.progress.state).toBe("COMPLETE");
+    signedIsReviewed(p.parts, result.asked, known({ words: [path], path }));
+    const topic = { kind: "topic" as const, id: pathIds(topics, path).at(-1) as Hex };
+    const text = planned(
+      await planTextTag(efs, { principal: ME }, { topic, text: `${tag} comment` }),
+    );
+    const post = await run(text.parts, { path });
+    expect(post.progress.state).toBe("COMPLETE");
+    signedIsReviewed(text.parts, post.asked, known({ words: [path], path }));
+  });
+
   it("planLabel, planSame, planBroader, and taking each back", async () => {
     const x = [tag, "x"];
     const z = [tag, "z"];
@@ -1398,7 +1457,12 @@ describe("where a part is planned again just in time", () => {
       address: `0x${(0xba7c00 + i).toString(16).padStart(40, "0")}` as Address,
     }));
     const r = planned(
-      await planTag(efs, { principal: ME }, { topic, targets }, { txGasCap: 4_500_000n }),
+      await planTag(
+        efs,
+        { principal: ME },
+        { topic, targets },
+        { txGasCap: 4_500_000n, unlisted: true },
+      ),
     );
     expect(r.parts.length).toBeGreaterThan(2);
     const { progress, asked, rec } = await run(r.parts, { atomic: true });
@@ -1442,7 +1506,9 @@ describe("where a part is planned again just in time", () => {
       kind: "address" as const,
       address: `0x${(0xc0de00 + i).toString(16).padStart(40, "0")}` as Address,
     }));
-    const t = planned(await planTag(efs, { principal: ME }, { topic: words, targets }));
+    const t = planned(
+      await planTag(efs, { principal: ME }, { topic: words, targets }, { unlisted: true }),
+    );
     // The merged part keeps every part's guarded heads, re-indexed to its actions: each piece the cut makes must
     // carry exactly its own actions' heads, never the merged part's (PM condition 2), which the oracle checks on each
     // signed request (the guard names exactly the heads it writes, at the node's snapshots).

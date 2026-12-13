@@ -13,6 +13,13 @@
 import { decodeAbiParameters, encodeAbiParameters, keccak256 } from "viem";
 import { EfsFault, type Reason, reason } from "../core/errors.js";
 import type { Hex, PrincipalId } from "../core/hex.js";
+import { ACTION, PURPOSES } from "../generated/constants.js";
+import type { ActionData } from "./types.js";
+
+/** Only a placement or a positive TAG about its own role can depend on a preceding mark. */
+export const usesFolderMarks = (a: ActionData | undefined): boolean =>
+  a?.kind === ACTION.BIND &&
+  (a.purpose === PURPOSES.folder || (a.purpose === PURPOSES.tag && a.role === a.target));
 
 /**
  * How a guarded head is priced, by what the planner read of it before the publication and whether the publication

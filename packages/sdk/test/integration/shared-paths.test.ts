@@ -35,7 +35,14 @@ import { ACTION, PURPOSES } from "../../src/generated/constants.ts";
 import { parseLink } from "../../src/names/links.ts";
 import { keyPrincipal, positionKey } from "../../src/protocol/keys.ts";
 import { placesUp } from "../../src/tags/config.ts";
-import { fileNames, planNewFolder, subFolders } from "../../src/tags/index.ts";
+import {
+  fileNames,
+  planNewFolder,
+  planTag,
+  planTextTag,
+  subFolders,
+  topicItems,
+} from "../../src/tags/index.ts";
 import { markAction, notThisAction, planFolderMark, unmarkAction } from "../../src/tags/marks.ts";
 import { topicChildren } from "../../src/tags/read.ts";
 import { ROOT_PLACE } from "../../src/tags/subfolders.ts";
@@ -575,6 +582,30 @@ describe("a shared path as a place for named entries", () => {
     ).toMatchObject({ status: "UNKNOWN" });
   });
 
+  it("never repairs a pinned child on an impossible kind with its genuine snapshot", async () => {
+    const top = "sp-pin-kind";
+    const words = [top, "leaf"];
+    await run(wa, planNewFolder(efs, wa, { path: [top] }));
+    const wrong = (fn: "heads" | "headsAt") =>
+      lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, fn, (out) => {
+        const index = fn === "heads" ? 0 : 3;
+        const rows = out[index] as Record<string, unknown>[];
+        // Neither targetKind nor strength is hashed by headSnapshots.
+        out[index] = rows.map((h) =>
+          h["target"] === idOf(top) ? { ...h, targetKind: 2, strength: 0 } : h,
+        );
+        return out;
+      });
+    const liar = wrong("heads");
+    const plans = await Promise.all([
+      planCreateFile(liar, wa, { folder: path(...words), name: "note", content: text("note") }),
+      planTag(liar, wa, { topic: words, targets: [{ kind: "address", address: bob.address }] }),
+      planTextTag(liar, wa, { topic: words, text: "test" }),
+      planNewFolder(wrong("headsAt"), wa, { path: words }),
+    ]);
+    expect(plans.map((p) => p.status)).toEqual(["UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN"]);
+  });
+
   it("does not borrow B's pin or replace A's concurrent hide with a pending walk mark", async () => {
     const words = ["sp-other"];
     const folder = path(...words);
@@ -646,6 +677,101 @@ describe("a shared path as a place for named entries", () => {
       root: idOf(words[0] as string),
     };
   };
+
+  it("protects both tag targets when the first mark is released between parts", async () => {
+    const top = "sp-tag-cut";
+    const topic = [top, "one", "two", "three", "four"];
+    const targets = [alice, bob].map(({ address }) => ({ kind: "address" as const, address }));
+    const opts = { txGasCap: 2_100_000n };
+    const p = await planTag(efs, wa, { topic, targets }, opts);
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    const id = await throughFirstMark(p.parts);
+    const dependent = p.parts.filter((part) =>
+      part.actions.some((a) => a.purpose === PURPOSES.tag),
+    );
+    expect(dependent).toHaveLength(2);
+    for (const part of dependent) {
+      expect(part.guard).toContainEqual(
+        expect.objectContaining({
+          position: positionKey(PURPOSES.childMark, ROOT_PLACE, idOf(top)),
+          afterMark: true,
+        }),
+      );
+      expect(resplit(part, 2)).toBeNull();
+    }
+    await changeFirstMark(idOf(top), "release");
+    expect(await wa.resume(id)).toMatchObject({ state: "PARTIAL", reason: { code: "STALE" } });
+    expect(await topicItems(efs, topic, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+    expect(
+      await planTag(
+        efs,
+        { principal: A, guard: "never" },
+        {
+          topic: ["sp-tag-bare", ...topic.slice(1)],
+          targets,
+        },
+        opts,
+      ),
+    ).toMatchObject({ status: "TOO_LARGE", reason: { code: "LIMIT_EXCEEDED" } });
+  });
+
+  it("checks the skipped pin on every part, including after one target committed", async () => {
+    const top = "sp-tag-skip";
+    const topic = [top, "a", "b", "c", "d"];
+    await run(wa, planNewFolder(efs, wa, { path: topic }));
+    const targets = [alice, bob].map(({ address }) => ({ kind: "address" as const, address }));
+    const p = await planTag(efs, wa, { topic, targets }, { txGasCap: 2_100_000n });
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect(p.parts).toHaveLength(2);
+    const id = await throughFirstMark(p.parts, true);
+    await changeFirstMark(idOf(top), "release");
+    expect(await wa.resume(id)).toMatchObject({ state: "PARTIAL", reason: { code: "STALE" } });
+    expect(await topicItems(efs, topic, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ thing: A }],
+    });
+  });
+
+  it("posting by ID uses one pin, preserves a pin and a hide, and restores a released ancestor", async () => {
+    const words = ["sp-tag-pin", "released", "hidden"];
+    const mid = words.slice(0, 2);
+    await run(wa, planNewFolder(efs, wa, { path: [words[0] as string] }));
+    await run(wa, planNewFolder(efs, wa, { path: mid }));
+    await run(wa, planFolderMark(efs, wa, { path: mid, act: "unmark" }));
+    await run(wa, planFolderMark(efs, wa, { path: words, act: "notThis" }));
+    const input = { topic: { kind: "topic" as const, id: idOf(...words) }, text: "still hidden" };
+    let pins = 0;
+    const at: typeof efs.at = (...args) => {
+      pins++;
+      return efs.at(...args);
+    };
+    const p = await planTextTag({ ...efs, at }, wa, input);
+    if (p.status !== "PLANNED") throw new Error(p.status);
+    expect(pins).toBe(1);
+    expect(p.review).toMatchObject({
+      marks: [{ child: { words: mid }, first: false, before: null, after: 0 }],
+      hiddenAbove: [{ words }],
+      unguarded: [],
+    });
+    expect(
+      p.parts.flatMap((part) => part.actions).filter((a) => a.purpose === PURPOSES.childMark),
+    ).toMatchObject([{ expectedRevision: 2n }]);
+    expect(await planTextTag(efs, { principal: A, guard: "never" }, input)).toMatchObject({
+      status: "PLANNED",
+      review: { unguarded: [{ words: words.slice(0, 1) }, { words }] },
+    });
+    expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+    expect(await subFolders(efs, mid, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+    const roots = await subFolders(efs, [], { lens: both });
+    if (roots.status !== "PRESENT") throw new Error(roots.status);
+    expect(roots.rows.find((r) => r.word === words[0])).toMatchObject({ pinned: true });
+  });
 
   it.each(["hide", "release"])(
     "refuses the entry when a second device changes an earlier mark: %s",

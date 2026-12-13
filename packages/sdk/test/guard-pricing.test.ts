@@ -198,6 +198,36 @@ describe("a guarded publication's gas", () => {
 });
 
 describe("the splitter keeps each guarded publication one grid within the read-set limits", () => {
+  it("shares only explicitly identical skipped mark reads on TAG binds", () => {
+    const shared: GuardHead = { ...head(1, 8), term: "twoWords", expected: word(9) };
+    const tag = (i: number): PlannedAction => ({
+      action: {
+        ...blank,
+        kind: ACTION.BIND,
+        purpose: PURPOSES.tag,
+        role: word(i),
+        target: word(i),
+      },
+      body: "0x",
+      guard: [head(1, i)],
+      markReads: [shared],
+    });
+    const t = tag(1);
+    expect(partGuardOf([t, tag(2)])).toHaveLength(3);
+    expect(partGuardOf([tag(2)])).toContainEqual({ ...shared, action: 0 });
+    for (const conflict of [
+      { markReads: [shared, shared] },
+      { markReads: [{ ...shared, expected: word(7) }] },
+      { markReads: [{ ...shared, term: "oneWord" as const }] },
+      { guard: [shared], markReads: [] },
+      { action: { ...t.action, kind: ACTION.UNBIND } },
+      { action: { ...t.action, target: word(10) } },
+    ])
+      expect(() => modelGas([t, { ...tag(2), ...conflict }], PRAGUE)).toThrow(
+        expect.objectContaining({ code: "INVARIANT" }),
+      );
+  });
+
   it("charges each carried mark once per publication, isolates its approval and respects grid caps", () => {
     const mark = {
       ...blank,

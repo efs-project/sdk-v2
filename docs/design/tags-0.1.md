@@ -342,7 +342,7 @@ Resolving a topic path is folding and hashing, never a Lens walk. Folder and hom
 ## 4. Writes
 
 ```ts
-planTag(efs, w, { topic: TopicRef | readonly string[]; targets: readonly TagTarget[]; number?: number }, opts)
+planTag(efs, w, { topic: TagPlace; targets: readonly TagTarget[]; number?: number }, opts)
 planUntag(efs, w, { topic; targets }, opts)  // back to "said nothing" (RELEASE)
 planDeny(efs, w, { topic; targets; number?: number }, opts) // a negative number (default -1)
 type TagTarget =
@@ -370,13 +370,26 @@ type TagTarget =
   with a named error, and the planners refuse it first (MISUSE). TAG allows it, and other apps' purposes are not
   judged by Files (the coming `property` purpose may hold an address value).
 - **Registration is planned automatically.** The planner reads which word pages and path records already exist (one
-  batched read). It publishes the missing ones parent first, in the same save as the first tag, with no extra prompt.
+  batched read). It publishes the missing ones parent first, in the same save as the first tag.
   A topic must be registered strictly before its tag: the index walks the path at the tag's own position in the
   order, so registrations always come ahead of the tag in a publication, or in earlier parts.
   - A deep new path may not fit one transaction. The planner then splits registration into earlier parts, and the tag
-    goes in the last part.
+    goes after the registration and any marks.
   - Registration parts are idempotent and harmless if the save is abandoned: a registered topic is just a topic.
   - A path is never shortened or skipped to make it fit. If even the split cannot fit, the plan is TOO_LARGE.
+- **Showing the path.** A positive TAG (including zero and a text post) at a topic walks every level from
+  root through the topic itself. After registration and before the TAG, the author binds each missing or
+  released CHILD_MARK at its own revision with strength 0. A wrong target is repaired without changing
+  strength. Valid marks, including pins, and the author's hides stay as they are. Neither a parent TAG nor
+  a FOLDER entry is added. Homes, denials, releases, refusals and reads make no automatic marks.
+  - `TagReview` and `TextTagReview` list writes (`marks`, each with a separate `folders.mark` effect), levels
+    left hidden (`hiddenAbove`, including the topic itself), and skipped levels relied on without guards
+    (`unguarded`). The walk can increase gas and prompts. Advanced callers may explicitly omit it with
+    `{ unlisted: true }` on `planTag` or `planTextTag` only. This does not hide or remove existing marks.
+  - Every guarded TAG publication checks the levels it uses, including the actual admitted heads of marks in
+    earlier parts. A changed level can stop a partial save: reconcile and replan. There is no rollback or
+    automatic cleanup. A guard too large to fit, or a guardless split between a new mark and its TAG, is
+    `TOO_LARGE`. Existing journals still describe the actions originally reviewed.
 - **The review** shows, in plain figures:
   - the topics the save creates (`newTopics`), and the records that registers;
   - each tag, with its topic, target, number, and the author's current stance;
@@ -925,8 +938,7 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   the folder top down (never set or released: a mark of number 0; a yes: nothing; the author's own "not this":
   nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits
   over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write; it still carries `hiddenAbove`, so the
-  caller can say why a folder that is already pinned does not show (§7.2 rule 4). The walk in the other write planners (files,
-  tags) is the next slice.
+  caller can say why a folder that is already pinned does not show (§7.2 rule 4).
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
   change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
@@ -1128,7 +1140,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   RLO escapes `<bdi>` in every engine. The stored text is never changed, and the balanced copy is never written back or
   hashed. A text cut by `fitText` can end inside an isolate (an unclosed RLI) even when the whole text was balanced, so
   balance after cutting. The SDK ships no balancing helper today.
-- **Duplicates never revert.** The same text by another author is the same record: the save only tags it
+- **Duplicates never revert.** The same text by another author is the same record: the save need not republish it
   (`publishes: false`). Your own text at the same topic again, when you already say yes there, is REFUSED
   `ALREADY_TAGGED` (a yes of any number counts; after "not this" a repost restores the yes).
 - **Fitting a text** (`fitText`): the longest prefix of a string whose UTF-8 size (as `textBytes` counts it) is at
@@ -1141,8 +1153,8 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   an RLO) and drop its closer, so show it as "Showing a stored text" says. `maxBytes` is a non-negative integer, else MISUSE; a runtime with no
   `Intl.Segmenter` is MISUSE ("needs Intl.Segmenter"), never a cut by code point. TypeScript only, and decides no
   meaning.
-- **No folder marks.** planTag writes none (folder marks have their own planners, §5.9), so a text post works on a
-  chain that keeps no marks (Testnet 5).
+- **Folder marks.** The same walk and opt-out as `planTag` (§4). A topic given by id is read back at the
+  save's own verified block. The text and TAG stay together; any typed labels follow them.
 - **The read** is topicItems' listing (§5.2: view, Lens, cursor, page laws, coverage, de-duplication; default view
   Everyone: the Lens's yeses plus the public tier, so a stranger's text shows wherever no Lens author has a stance).
   Each listed thing is then read in one batched round trip: its record (`LedgerReads.record`) and its authors. A record

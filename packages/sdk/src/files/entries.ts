@@ -56,8 +56,14 @@ import { ACTION, FILES, PURPOSES } from "../generated/constants.js";
 import { checkName, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, recordId, subjectId } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, neverBoundHead } from "../protocol/status.js";
-import { type FolderMarkReview, markAction, markRow, walkLevel } from "../tags/marks.js";
-import { ROOT_PLACE, SUBFOLDER } from "../tags/subfolders.js";
+import {
+  automaticMarks,
+  type MarkLevel,
+  markKindConsistent,
+  markLevels,
+  type PlacementReview,
+} from "../tags/mark-walk.js";
+import { SUBFOLDER } from "../tags/subfolders.js";
 import {
   pathIds,
   pathRecordAction,
@@ -403,6 +409,7 @@ async function readSeen(
   for (const [i, l] of levels.entries()) {
     const h = mine[uniquePlaces.length + i] as RawHead;
     if (headState(h.state) === "UNRECOGNIZED") return bad("heads (unknown mark state)");
+    if (!markKindConsistent(h, l.child)) return bad("heads (mark child is not a record)");
     marks.set(l.position, h);
   }
   const placesOut = new Map<Hex, PlaceState>();
@@ -791,16 +798,6 @@ interface Unit {
   afterMarks?: readonly Hex[];
 }
 
-type MarkLevel = { position: Hex; parent: Hex; child: Hex; words: readonly string[] };
-interface PlacementReview {
-  /** Automatic statements, including the immediate folder, in publication order. */
-  marks: readonly FolderMarkReview[];
-  /** Levels left hidden by the writer, including a hidden immediate folder. */
-  hiddenAbove: readonly FolderMarkReview["child"][];
-  /** Existing marks and hides relied on without read-set protection. */
-  unguarded: readonly FolderMarkReview["child"][];
-}
-
 /** One walk per endpoint attempt. Register before marking; share prefixes across entries,
  * but keep every entry's own dependencies even when a previous one shares a level. */
 function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
@@ -809,29 +806,14 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
   for (const p of places) {
     const folder = p.parent;
     if (folder.kind !== "path" || paths.has(p.folder)) continue;
-    let parent: Hex = ROOT_PLACE;
-    const path = pathIds(topicTypesOf(efs.deployment), folder.words).map((id, k) => {
-      const child = lower(id);
-      const level = levels.get(child) ?? {
-        parent,
-        child,
-        position: lower(positionKey(SUBFOLDER, parent, child)),
-        words: folder.words.slice(0, k + 1),
-      };
-      levels.set(child, level);
-      parent = child;
-      return level;
-    });
+    const path = markLevels(folder.words, pathIds(topicTypesOf(efs.deployment), folder.words));
+    for (const l of path) levels.set(l.child, l);
     paths.set(p.folder, path);
   }
-  const done = new Set<Hex>();
-  const marks: FolderMarkReview[] = [];
-  const hiddenAbove: FolderMarkReview["child"][] = [];
-  const unguarded: FolderMarkReview["child"][] = [];
+  const walk = automaticMarks(guarded);
   const take = (p: Place, seen: Seen, registration: PlannedAction[]) => {
+    const { writes, reads, afterMarks } = walk.take(paths.get(p.folder) ?? [], seen.marks);
     const units: Unit[] = [];
-    const reads: Hex[] = [];
-    const afterMarks: Hex[] = [];
     if (p.parent.kind !== "path") return { units, reads, afterMarks };
     const words = p.parent.words;
     if (registration.length)
@@ -844,52 +826,15 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
           text: `Register /${words.join("/")}`,
         }),
       });
-    for (const l of paths.get(p.folder) ?? []) {
-      const h = seen.marks.get(l.position) as RawHead;
-      const step = walkLevel(h, l.child);
-      if (step === "mark") afterMarks.push(l.position);
-      else if (guarded) reads.push(l.position);
-      if (done.has(l.position)) continue;
-      done.add(l.position);
-      const child = { words: l.words, id: l.child };
-      if (step !== "mark") {
-        if (step === "hidden") hiddenAbove.push(child);
-        if (!guarded) unguarded.push(child);
-        continue;
-      }
-      // A mismatched yes is not a mark of this child. Repair only the target,
-      // preserving every bit; never set a pin on a fresh or released position.
-      const before = headState(h.state) === "BOUND" ? h.strength : null;
-      const after = before ?? 0;
-      const action = markAction(l.parent, l.child, h.revision, after);
-      const { row, first } = markRow(action.kind, h, { atRoot: l.parent === ROOT_PLACE });
-      marks.push({
-        parent: { words: l.words.slice(0, -1), id: l.parent },
-        child,
-        before,
-        after,
-        first,
-      });
+    for (const w of writes)
       units.push({
-        actions: [{ action, body: "0x", bindRow: row, firstStatement: first }],
+        actions: [w.statement],
         finishes: true,
-        effect: (_, part, parts) => ({
-          code: "folders.mark",
-          args: {
-            walk: "1",
-            parent: l.parent,
-            child: l.child,
-            kind: String(action.kind),
-            part: String(part),
-            parts: String(parts),
-          },
-          text: `${before === null ? "Show" : "Repair mark for"} /${l.words.join("/")}`,
-        }),
+        effect: (_, part, parts) => w.effect(part, parts),
       });
-    }
     return { units, reads, afterMarks };
   };
-  return { levels: [...levels.values()], take, review: { marks, hiddenAbove, unguarded } };
+  return { levels: [...levels.values()], take, review: walk.review };
 }
 
 async function toParts<R extends FolderReviewBase>(

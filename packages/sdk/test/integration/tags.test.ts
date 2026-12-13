@@ -138,6 +138,34 @@ beforeAll(async () => {
 });
 
 describe("tags (fixture)", () => {
+  it("leaves the raw, negative, release, refused and home paths unlisted", async () => {
+    const topic = ["unlisted-tag", "child"];
+    const input = { topic, targets: [{ kind: "address" as const, address: ben.address }] };
+    const bare = await planTag(efs, wa, input, { unlisted: true });
+    if (bare.status !== "PLANNED") throw new Error(bare.status);
+    expect(bare.parts.flatMap((p) => p.actions).some((a) => a.purpose === PURPOSES.childMark)).toBe(
+      false,
+    );
+    expect((await wa.runSequence(bare.parts)).state).toBe("COMPLETE");
+    expect(await planTag(efs, wa, input)).toMatchObject({
+      status: "REFUSED",
+      refused: [{ code: "UNCHANGED" }],
+    });
+    for (const p of [
+      await planUntag(efs, wa, input),
+      await planDeny(efs, wb, input),
+      await planTag(efs, wa, { ...input, topic: { kind: "home", address: ann.address } }),
+    ]) {
+      if (p.status !== "PLANNED") throw new Error(p.status);
+      expect(p.review.marks).toEqual([]);
+      expect(
+        p.parts.flatMap((part) => part.actions).some((a) => a.purpose === PURPOSES.childMark),
+      ).toBe(false);
+    }
+    const repaired = await planTag(efs, wa, { ...input, number: 1 });
+    if (repaired.status !== "PLANNED") throw new Error(repaired.status);
+    expect(repaired.review.marks).toHaveLength(2);
+  });
   it("tags a file in a new 3-word topic: the topics are registered first, in one save, and it reads back", async () => {
     const words = ["cars", "tesla", "model_y"];
     const review = await run(
@@ -383,8 +411,15 @@ describe("tags (fixture)", () => {
     const last = p.parts[p.parts.length - 1];
     expect(last?.effects.map((e) => e.code)).toContain("tags.tag");
     expect(
-      p.parts.slice(0, -1).every((x) => x.effects.every((e) => e.code === "tags.register")),
+      p.parts
+        .slice(0, -1)
+        .every((x) =>
+          x.effects.every((e) => e.code === "tags.register" || e.code === "folders.mark"),
+        ),
     ).toBe(true);
+    expect(p.review.marks.map((m) => m.child.words)).toEqual(
+      words.map((_, k) => words.slice(0, k + 1)),
+    );
     expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
     const mine = await topicItems(efs, words, { lens: { principals: [A] } });
     expect(mine.status === "PRESENT" && mine.rows.map((r) => r.thing)).toEqual([files[0]?.subject]);
@@ -514,7 +549,11 @@ describe("tags: the review's cases (fixture)", () => {
     const g = gasPlanFor(efs.deployment);
     if (!g.ok) throw new Error(g.reason.code);
     const budget = budgetOf(g.txGasCap, g.headroom);
-    for (const part of p.parts) expect(part.gas).toBeGreaterThan(0);
+    for (const part of p.parts) {
+      expect(part.gas).toBeGreaterThan(0);
+      expect(part.guard).toHaveLength(deep.length + part.actions.length);
+      expect(part.units).toBeUndefined();
+    }
     for (const batch of packBatches(p.parts, g)) {
       const sum = batch.reduce((n, k) => n + (p.parts[k]?.gas ?? Number.POSITIVE_INFINITY), 0);
       if (batch.length > 1) expect(sum).toBeLessThanOrEqual(budget);

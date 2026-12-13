@@ -17,17 +17,16 @@ import type { GuardMode } from "../actions/guard.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
-  type BindRow,
   batchGasOf,
   type PlannedAction,
   splitPublications,
 } from "../actions/split.js";
-import { ACTION, type ActionData, type EffectView } from "../actions/types.js";
+import type { ActionData, EffectView } from "../actions/types.js";
 import { type CallRequest, callsAt } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { EfsFault, misuse, type Reason, type RevertInfo, reason } from "../core/errors.js";
-import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { type Ctx, EMPTY_BASIS } from "../files/bytes.js";
 import {
   consistentSnapshot,
@@ -42,16 +41,19 @@ import {
 } from "../files/guardheads.js";
 import { checkedGasSetup } from "../files/plan.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
-import { FILES, PURPOSES } from "../generated/constants.js";
+import { PURPOSES } from "../generated/constants.js";
 import { foldLoaded, foldReady } from "../names/fold.js";
 import { positionKey } from "../protocol/keys.js";
+import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
 import {
-  chainStatus,
-  headConsistent,
-  headState,
-  headsAtServed,
-  neverBoundHead,
-} from "../protocol/status.js";
+  type FolderMarkReview,
+  markAction,
+  markKindConsistent,
+  markRow,
+  notThisAction,
+  unmarkAction,
+  walkLevel,
+} from "./mark-walk.js";
 import {
   badReply,
   callOf,
@@ -65,7 +67,6 @@ import {
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
   pathRecordAction,
-  releaseAction,
   type TopicId,
   topicTypesOf,
   wordPageAction,
@@ -80,36 +81,14 @@ import {
   typedPartUnits,
 } from "./typedlabels.js";
 
-const word32 = (n: number): Hex => `0x${n.toString(16).padStart(64, "0")}` as Hex;
-const mark = (
-  kind: number,
-  parent: Hex,
-  child: Hex,
-  rev: bigint,
-  strength: number,
-): ActionData => ({
-  kind,
-  typeId: ZERO_WORD,
-  bodyHashOrRecordId: ZERO_WORD,
-  purpose: SUBFOLDER,
-  subject: lower(parent),
-  role: lower(child),
-  target: kind === ACTION.BIND ? lower(child) : ZERO_WORD,
-  expectedRevision: rev,
-  saltOrStrength: word32(strength),
-});
-/** A mark: `child` shows in `parent`, with this strength (bit 0: made on purpose). */
-export const markAction = (parent: Hex, child: Hex, rev: bigint, strength: number): ActionData => {
-  if (!Number.isSafeInteger(strength) || strength < 0 || strength > 0xffff)
-    throw misuse("a mark's strength is 0..65,535");
-  return mark(ACTION.BIND, parent, child, rev, strength);
-};
-/** "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). */
-export const notThisAction = (parent: Hex, child: Hex, rev: bigint): ActionData =>
-  mark(ACTION.UNBIND, parent, child, rev, 0);
-/** The author says nothing about `child` in `parent` any more (RELEASE). */
-export const unmarkAction = (parent: Hex, child: Hex, rev: bigint): ActionData =>
-  releaseAction(SUBFOLDER, parent, child, rev);
+export {
+  type FolderMarkReview,
+  markAction,
+  markRow,
+  notThisAction,
+  unmarkAction,
+  walkLevel,
+} from "./mark-walk.js";
 
 export interface FolderInput {
   /** The folder's path, one word or more (a top-level folder's parent is the root). */
@@ -117,16 +96,6 @@ export interface FolderInput {
 }
 export type FolderAct = "unmark" | "notThis" | "unhide";
 
-export interface FolderMarkReview {
-  /** The level: the folder `child` in `parent` (the root's words are []). */
-  parent: { words: readonly string[]; id: Hex };
-  child: { words: readonly string[]; id: TopicId };
-  /** The author's number there before (null: never set or released) and after (null: released). */
-  before: number | null;
-  after: number | null;
-  /** A first statement at this level: it files the author's first-statement lists. */
-  first: boolean;
-}
 export interface FolderReview {
   kind: "efs.folderReview";
   author: PrincipalId;
@@ -209,17 +178,6 @@ type Head = {
   targetKind: number;
 };
 
-/** @internal The automatic walk (§7.2): a yes counts only for this child's record.
- * Repair any other yes at its own revision, and never promote or unhide a level. */
-export function walkLevel(h: Head, child: Hex): "hidden" | "shown" | "mark" {
-  const state = headState(h.state);
-  if (state === "UNRECOGNIZED") throw new EfsFault("INVARIANT", "a walk on an unknown head");
-  if (state === "MASKED") return "hidden";
-  return state === "BOUND" && h.targetKind === FILES.targetKind.RECORD && lower(h.target) === child
-    ? "shown"
-    : "mark";
-}
-
 /** New folder (also "show this folder here"): register, mark with bit 0, walk the levels above. */
 export const planNewFolder = (
   efs: Efs,
@@ -238,40 +196,6 @@ export const planFolderMark = async (
     throw misuse('act is "unmark", "notThis" or "unhide" (a new folder or a mark: planNewFolder)');
   return plan(efs, writer, input.path, input.act, o);
 };
-
-/**
- * The row that prices a mark statement, from the head it writes (folder-marks.json `pricing`; efs-gas-model/4, a mark's
- * own rows). A first statement's row also depends on where it is: `atRoot` (the parent is the root) and `secondAuthor`
- * (another author has stated the position: TopicLookupReader.authorCount(position) > 0). Left out, each takes the
- * dearer reading: a topic parent, and no other author. Its list terms (the author's own and the shared list at the
- * parent) are left to the split, which takes them as unread when the plan gives none.
- */
-export function markRow(
-  kind: number,
-  h: Pick<Head, "state" | "targetKind">,
-  where: { atRoot?: boolean; secondAuthor?: boolean } = {},
-): {
-  row: BindRow;
-  first: boolean;
-} {
-  const st = headState(h.state);
-  if (st === "UNRECOGNIZED") throw new EfsFault("INVARIANT", "a mark priced on an unknown head");
-  if (kind === ACTION.RELEASE) return { row: "releaseMark", first: false };
-  if (st === "UNSET") {
-    const at = where.atRoot ? "Root" : "Topic";
-    const second = where.secondAuthor ? "SecondAuthor" : "";
-    return {
-      row:
-        kind === ACTION.UNBIND
-          ? (`unbindMarkLone${second}${at}` as BindRow)
-          : (`bindMark${second || "Fresh"}${at}` as BindRow),
-      first: true,
-    };
-  }
-  if (kind === ACTION.UNBIND) return { row: "unbindMark", first: false };
-  if (st === "BOUND") return { row: "bindMarkNumberChange", first: false };
-  return { row: neverBoundHead(h) ? "bindMarkAfterNo" : "restoreMark", first: false };
-}
 
 async function plan(
   efs: Efs,
@@ -421,6 +345,8 @@ async function plan(
               `a mark head in a state this SDK does not know (${mine.state})`,
             ),
           };
+        if (!markKindConsistent(mine, levels[k]?.child as Hex))
+          return badReply("headsAt (mark child is not a record)");
         heads.set(k, {
           state: Number(mine.state),
           revision: BigInt(mine.revision),

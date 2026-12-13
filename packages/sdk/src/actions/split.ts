@@ -52,6 +52,7 @@ import {
   guardGrid,
   guardOver,
   type PartGuardHead,
+  usesFolderMarks,
 } from "./guard.js";
 import type { ActionData } from "./types.js";
 
@@ -347,7 +348,7 @@ export type BindRow =
   /**
    * Folder marks (efs-gas-model/4): BIND(CHILD_MARK, parent, child → child). A first statement's row says whether the
    * parent is the root (`…Root`) or a topic (`…Topic`) and whether another author marked at that position first
-   * (`…SecondAuthor…`): see markRow in src/tags/marks.ts.
+   * (`…SecondAuthor…`): see markRow in src/tags/mark-walk.ts.
    */
   | "bindMarkFreshRoot"
   | "bindMarkFreshTopic"
@@ -540,6 +541,8 @@ export interface PlannedAction {
    * guards exactly its own actions' heads.
    */
   guard?: readonly GuardHead[];
+  /** Planner only: skipped marks shared by TAGs. One identical read per position per candidate part. */
+  markReads?: readonly GuardHead[];
 }
 
 export interface BatchLimits {
@@ -899,16 +902,12 @@ export function firstUseGas(actions: readonly PlannedAction[], m: GasConstants):
 export function guardHeadsOf(actions: readonly PlannedAction[]): PartGuardHead[] {
   const heads: PartGuardHead[] = [];
   const prior = new Map<string, PartGuardHead>();
+  const skipped = new Map<string, PartGuardHead>();
   for (const [action, a] of actions.entries()) {
     for (const h of a.guard ?? []) {
       const key = `${h.principal.toLowerCase()}:${h.position.toLowerCase()}`;
       if (h.afterMark) {
-        if (
-          h.term !== "twoWords" ||
-          h.expected !== ZERO_WORD ||
-          a.action.kind !== ACTION.BIND ||
-          a.action.purpose !== PURPOSES.folder
-        )
+        if (h.term !== "twoWords" || h.expected !== ZERO_WORD || !usesFolderMarks(a.action))
           throw new EfsFault("INVARIANT", "unexpected folder mark dependency");
         const prev = prior.get(key);
         if (prev) {
@@ -929,6 +928,27 @@ export function guardHeadsOf(actions: readonly PlannedAction[]): PartGuardHead[]
       const head = { ...h, action };
       heads.push(head);
       prior.set(key, head);
+    }
+    for (const h of a.markReads ?? []) {
+      if (
+        !usesFolderMarks(a.action) ||
+        a.action.purpose !== PURPOSES.tag ||
+        h.afterMark ||
+        (h.term !== "oneWord" && h.term !== "twoWords")
+      )
+        throw new EfsFault("INVARIANT", "unexpected skipped mark read");
+      const key = `${h.principal.toLowerCase()}:${h.position.toLowerCase()}`;
+      const prev = skipped.get(key);
+      if (prev) {
+        if (prev.action === action || prev.term !== h.term || prev.expected !== h.expected)
+          throw new EfsFault("INVARIANT", "inconsistent skipped mark read");
+        // Keep the first owner in the returned grid, but detect repeat reads by any later action.
+        skipped.set(key, { ...h, action });
+        continue;
+      }
+      const head = { ...h, action };
+      skipped.set(key, head);
+      heads.push(head);
     }
   }
   return heads;
