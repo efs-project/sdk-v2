@@ -548,13 +548,13 @@ export const checkParent = (p: ParentRef): ParentRef => {
   return { kind: "folder", directory: lower(p.directory) as RecordId };
 };
 
-/** @internal Recover a backlink parent from its lowercased subject. Only root and home need no record. */
-export const backlinkParent = (word: Hex): ParentRef =>
+/** @internal Only root and home have a recognizable subject. All others need a checked record. */
+export const fixedParent = (word: Hex): RootRef | HomeRef | null =>
   word === ROOT_PLACE
     ? { kind: "root" }
     : /^0x0{24}/.test(word) && !/^0x0{64}$/.test(word)
       ? { kind: "home", address: `0x${word.slice(26)}` as Address }
-      : { kind: "folder", directory: word as RecordId };
+      : null;
 /** @internal Where a read at a parent is, for a ViewLens's place check: a created folder can't be checked cheaply. */
 const parentAt = (p: ParentRef) =>
   p.kind === "path" ? { words: p.words } : p.kind === "home" ? { address: p.address } : undefined;

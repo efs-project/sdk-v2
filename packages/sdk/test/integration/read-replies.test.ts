@@ -145,10 +145,128 @@ describe("a headsAt status no headsAt read accepts is the endpoint's fault", () 
     const r = await fileNames(headsAtInvalid(), [{ file }]);
     expect(r).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
   });
+
+  // Both replies end with a single Head (nine ABI words); keep the real selection and status.
+  const oneHead = (fn: "headsAt" | "heads", state: number, revision: bigint) =>
+    createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: tampered({
+        [sel(ledgerViewsAbi, fn)]: (raw) =>
+          `${raw.slice(0, -9 * 64)}${toHex(state, { size: 32 }).slice(2)}${toHex(revision, { size: 32 }).slice(2)}${raw.slice(-7 * 64)}` as Hex,
+      }),
+    });
+  it.each([
+    { state: 0, revision: 0n },
+    { state: 1, revision: 0n },
+    { state: 4, revision: 1n },
+    { state: 2, revision: 2n },
+  ])("rejects a backlink with a PRESENT result but impossible head %o", async (fields) => {
+    const lie = oneHead("headsAt", fields.state, fields.revision);
+    expect(await fileNames(lie, [{ file }])).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+  });
+
+  it("does not skip a scope position with an UNSET head", async () => {
+    const lie = oneHead("heads", 0, 0n);
+    expect(
+      await listRemoved(lie, { folder: root, author: efs.lens.principalOf(me.address) }),
+    ).toMatchObject({ status: "UNKNOWN", reason: { code: "RPC_ERROR" } });
+  });
 });
 
 const stranger = `0x${"0".repeat(24)}${"ee".repeat(20)}` as Hex;
 const mine = () => efs.lens.from([me.address]);
+
+describe("canonical FOLDER replies", () => {
+  const folder = { kind: "path" as const, words: ["rr-stated"] };
+  const author = efs.lens.principalOf(me.address);
+  const files: Hex[] = [];
+  beforeAll(async () => {
+    for (const hide of [true, false]) {
+      const name = hide ? "masked" : "released";
+      const made = await run(
+        planCreateFile(efs, w, { folder, name, content: new TextEncoder().encode(name) }),
+      );
+      files.push((made.review as { file: { subject: Hex } }).file.subject);
+      await run(planRemoveEntries(efs, w, { entries: [{ folder, name }], hide }));
+    }
+  });
+
+  const names = (client: typeof efs) =>
+    fileNames(
+      client,
+      files.map((file) => ({ file })),
+      { lens: mine() },
+    );
+  const removed = (client: typeof efs) => listRemoved(client, { folder, author });
+  const fault = { status: "UNKNOWN", reason: { code: "RPC_ERROR" } };
+
+  it("accepts later masks and releases over older backlink admissions", async () => {
+    expect(await names(efs)).toMatchObject({
+      status: "PRESENT",
+      rows: [
+        { name: null, complete: true },
+        { name: null, complete: true },
+      ],
+    });
+    expect(await removed(efs)).toMatchObject({
+      status: "PRESENT",
+      rows: [
+        { state: "MASKED", last: "KNOWN" },
+        { state: "RELEASED", last: "KNOWN" },
+      ],
+    });
+  });
+
+  it.each([4, 3])("rejects status %i with a conflicting selected BOUND head", async (status) => {
+    const lie = lying(ledgerViewsAbi, "headsAt", ([st, selected, ...rest]) => [
+      st,
+      st === status ? { ...(selected as object), state: 1, target: files[0] } : selected,
+      ...rest,
+    ]);
+    expect(await names(lie)).toMatchObject(fault);
+  });
+  it("rejects a selected index on ABSENT_PROVEN", async () => {
+    const lie = lying(ledgerViewsAbi, "headsAt", ([st, selected, , ...rest]) => [
+      st,
+      selected,
+      0,
+      ...rest,
+    ]);
+    expect(await names(lie)).toMatchObject(fault);
+  });
+  it("rejects a backlink served with another binding ordinal", async () => {
+    const lie = lying(ledgerViewsAbi, "headsAt", ([st, selected, i, all, ...rest]) => {
+      const wrong = (head: object) => ({ ...head, bindingOrdinal: 999999n });
+      return [
+        st,
+        st === 4 ? wrong(selected as object) : selected,
+        i,
+        (all as object[]).map(wrong),
+        ...rest,
+      ];
+    });
+    expect(await names(lie)).toMatchObject(fault);
+  });
+
+  it.each([{ state: 1 }, { bindingOrdinal: 999999n }, { targetKind: 3 }])(
+    "rejects an impossible scope head %o",
+    async (edit) => {
+      const lie = lying(ledgerViewsAbi, "heads", ([heads, ...rest]) => [
+        (heads as object[]).map((head, i) => (i === 1 ? { ...head, ...edit } : head)),
+        ...rest,
+      ]);
+      expect(await removed(lie)).toMatchObject(fault);
+    },
+  );
+  it("rejects false absence of a registered removal parent", async () => {
+    const lie = lying(ledgerReadsAbi, "record", ([, ...rest]) => [3, ...rest]);
+    expect(await removed(lie)).toMatchObject(fault);
+  });
+});
 
 describe("the Lens reader's decider and refusals", () => {
   it("openFile: a decider outside the Lens (at the reply's own index) is not believed", async () => {
@@ -285,6 +403,14 @@ describe("topicPath: a parent below the first level is the endpoint's fault when
     expect(await topicPath(lie, child())).toMatchObject({ status: "UNKNOWN" });
   });
 
+  it("rejects false absence of the requested topic itself", async () => {
+    const lie = lying(ledgerReadsAbi, "record", ([, ...rest]) => [3, ...rest]);
+    expect(await topicPath(lie, child())).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+  });
+
   it("a path record whose body names itself as its parent: fail over (UNKNOWN), never a walk with no end", async () => {
     // The walk has no depth cap (a path can be as deep as the chain holds), so it must be hash-linked: each path
     // record's body is checked against its id as it is read. This body says "my parent is me": a loop, refused.
@@ -292,13 +418,13 @@ describe("topicPath: a parent below the first level is the endpoint's fault when
     const forChild = (calldata: string) => calldata.toLowerCase().includes(self);
     const lie = lying(
       ledgerReadsAbi,
-      "bodySlice",
-      ([st, body, ...rest]) => [st, `0x${self}${String(body).slice(66)}`, ...rest],
+      "record",
+      ([st, header, body, ...rest]) => [st, header, `0x${self}${String(body).slice(66)}`, ...rest],
       forChild,
     );
     expect(await topicPath(lie, child())).toMatchObject({
       status: "UNKNOWN",
-      reason: { code: "RPC_ERROR" },
+      reason: { code: "DIGEST_MISMATCH" },
     });
   });
 

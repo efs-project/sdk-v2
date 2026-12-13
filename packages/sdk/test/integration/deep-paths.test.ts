@@ -16,6 +16,7 @@ import { planCreateFile } from "../../src/files/entries.ts";
 import { listFolder, lookupEntry, type PathRef, resolvePath } from "../../src/files/folders.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { loadConfig, placeRefId } from "../../src/tags/config.ts";
+import { fileNames } from "../../src/tags/filenames.ts";
 import { topicName } from "../../src/tags/names.ts";
 import { planTag } from "../../src/tags/plan.ts";
 import { topicItems, topicPath } from "../../src/tags/read.ts";
@@ -93,6 +94,13 @@ describe("a 100-word path", () => {
     expect(
       await resolvePath(efs, { from: deep, segments: ["bottom.txt"] }, { lens }),
     ).toMatchObject({ status: "PRESENT", target: { kind: "file", subject: file } });
+  });
+
+  it("finds all 100 words of a backlink parent", async () => {
+    expect(await fileNames(efs, [{ file }], { lens: { principals: [A] } })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: { folder: deep, text: "bottom.txt", why: "creator" } }],
+    });
   });
 
   it("a settings read from the bottom walks all 100 levels and finds the value at the top", async () => {

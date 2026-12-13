@@ -19,6 +19,7 @@ import {
   planLinkEntries,
   planMoveEntries,
   planRemoveEntries,
+  planUnhideEntries,
 } from "../../src/files/entries.ts";
 import { listFolder, lookupEntry, type PathRef, resolvePath } from "../../src/files/folders.ts";
 import {
@@ -40,6 +41,7 @@ import { ROOT_PLACE } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
 import { lyingEfs } from "./lying.ts";
+import { tamperedCalls } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as { ledger: Address };
@@ -96,6 +98,37 @@ beforeAll(async () => {
   B = keyPrincipal(bob.address);
   both = { principals: [A, B] };
 });
+
+async function checkFileName(file: Hex, name: string, parent: PathRef) {
+  const r = await fileNames(efs, [{ file, tagger: A }], { lens: both });
+  const choice = r.status === "PRESENT" && r.rows[0]?.name;
+  if (!choice) throw new Error(r.status);
+  expect(choice).toEqual({ text: name, folder: parent, author: A, why: "creator" });
+  expect(
+    await lookupEntry(efs, { folder: choice.folder, name: choice.text }, { lens: both }),
+  ).toMatchObject({
+    status: "PRESENT",
+    selected: { target: { kind: "file", subject: file } },
+  });
+}
+
+async function checkFolderName(
+  folder: RecordId,
+  name: string,
+  parent: PathRef,
+  reader: PrincipalId,
+) {
+  const r = await folderNames(efs, [{ folder, reader }], { lens: both });
+  const choice = r.status === "PRESENT" && r.rows[0]?.name;
+  if (!choice) throw new Error(r.status);
+  expect(choice).toEqual({ text: name, parent, author: reader, why: "creator" });
+  expect(
+    await lookupEntry(efs, { folder: choice.parent, name: choice.text }, { lens: both }),
+  ).toMatchObject({
+    status: "PRESENT",
+    selected: { target: { kind: "folder", directory: folder } },
+  });
+}
 
 describe("the shared root", () => {
   const folder: RootRef = { kind: "root" };
@@ -226,6 +259,32 @@ describe("the shared root", () => {
 });
 
 describe("a shared path as a place for named entries", () => {
+  it("does not infer home ownership when the address now holds contract code", async () => {
+    const folder = { kind: "home" as const, address: alice.address.toLowerCase() as Address };
+    const d = await planCreateFolder(efs, wa, { folder, name: "sp-home-crumb", lens: both });
+    if (d.status !== "PLANNED") throw new Error(d.status);
+    expect((await wa.runSequence(d.parts)).state).toBe("COMPLETE");
+    const inputs = [{ folder: d.review.created.directory, reader: A }];
+    expect(await folderNames(efs, inputs, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: { parent: folder, why: "reader" } }],
+    });
+    // Change just the code probe to report a one-byte contract (STOP).
+    const changed = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: tamperedCalls((data) =>
+        data.startsWith(`0x73${folder.address.slice(2)}`)
+          ? `0x${"0".repeat(127)}1${"0".repeat(64)}`
+          : null,
+      ),
+    });
+    expect(await folderNames(changed, inputs, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: { parent: folder, why: "creator" } }],
+    });
+  });
+
   it("discovers a save and a hardlink from root for A and B+A but not C", async () => {
     // Fresh author: no seeded marks, in particular no pin at /efs from the root tests.
     const account = mnemonicToAccount(MNEMONIC, { addressIndex: 164 });
@@ -256,6 +315,21 @@ describe("a shared path as a place for named entries", () => {
     });
     if (linked.status !== "PLANNED") throw new Error(linked.status);
     await send(linked.parts);
+    // The older entry's topic is not owned. Its ancestors cannot affect the winning name.
+    const unavailable = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      ledgerReadsAbi,
+      "record",
+      ([, ...rest]) => [3, ...rest],
+      (data) => data.endsWith(idOf("efs").slice(2)),
+    );
+    expect(
+      await fileNames(unavailable, [{ file: target.subject, tagger: author }], { lens }),
+    ).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: { folder: path("ethereum", "notes"), why: "creator" } }],
+    });
     for (const top of ["efs", "ethereum"]) {
       const walk = [];
       for (const principals of [[author], [B, author], [visitor]]) {
@@ -741,6 +815,9 @@ describe("a shared path as a place for named entries", () => {
   });
 
   it("an unregistered path lists as ABSENT_PROVEN, never as an empty folder", async () => {
+    expect(await listRemoved(efs, { folder: path("sp-nowhere"), author: A })).toMatchObject({
+      status: "ABSENT_PROVEN",
+    });
     const page = await listFolder(efs, path("sp-nowhere"), { lens: both });
     expect(page.status).toBe("ABSENT_PROVEN");
     expect((page as { reason: { message?: string } }).reason).toMatchObject({
@@ -766,6 +843,31 @@ describe("a shared path as a place for named entries", () => {
     if (page.status !== "PRESENT") throw new Error(page.status);
     expect(page.folder).toEqual({ kind: "path", words: ["sp-cars", "sp-tesla"] });
     expect(page.rows.map((r) => [r.name, r.kind, r.author])).toEqual([["readme.txt", "file", A]]);
+    const file = (p.review as { file: { subject: Hex } }).file.subject;
+    await checkFileName(file, "readme.txt", path("sp-cars", "sp-tesla"));
+    expect(await listRemoved(efs, { folder: page.folder, author: A })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
+  });
+
+  it("does not return a path when its parent or last word page is missing", async () => {
+    const page = await listFolder(efs, path("sp-cars", "sp-tesla"), { lens: both });
+    const row = page.status === "PRESENT" ? page.rows[0] : undefined;
+    if (row?.target?.kind !== "file") throw new Error(page.status);
+    for (const word of ["sp-cars", "sp-tesla"]) {
+      const lie = lyingEfs(
+        fixture.rpcUrl,
+        deployment,
+        ledgerReadsAbi,
+        "record",
+        ([, ...rest]) => [3, ...rest],
+        (data) => data.endsWith(idOf(word).slice(2)),
+      );
+      expect(await fileNames(lie, [{ file: row.target.subject }], { lens: both })).toMatchObject({
+        status: "UNKNOWN",
+      });
+    }
   });
 
   it("a second author at the same path registers nothing, and the Lens decides whose entry shows", async () => {
@@ -821,6 +923,8 @@ describe("a shared path as a place for named entries", () => {
       { lens: both },
     );
     expect(walked).toMatchObject({ status: "PRESENT", target: { kind: "folder", owner: B } });
+    const dir = (p.review as { created: { directory: RecordId } }).created.directory;
+    await checkFolderName(dir, "photos", path("sp-cars", "sp-tesla", "sp-model-s"), B);
   });
 
   it("a move and a link into a new path each register it once, in the entry's own publication", async () => {
@@ -882,6 +986,7 @@ describe("a shared path as a place for named entries", () => {
     const sail = await listFolder(efs, path("sp-boats", "sp-sail"), { lens: both });
     if (sail.status !== "PRESENT") throw new Error(sail.status);
     expect(sail.rows.map((r) => r.name).sort()).toEqual(["again.txt", "notes.txt"]);
+    await checkFileName(file.subject, "notes.txt", path("sp-planes"));
   });
 
   it("a folder moves into a new path with `via` starting at the path itself", async () => {
@@ -902,7 +1007,7 @@ describe("a shared path as a place for named entries", () => {
       }),
     );
     expect(published(moved).filter((x) => x === t.word || x === t.path)).toEqual([t.word]);
-    const dir = (made.review as { created: { directory: Hex } }).created.directory;
+    const dir = (made.review as { created: { directory: RecordId } }).created.directory;
     const walked = await resolvePath(
       efs,
       { from: path("sp-trucks"), segments: ["drafts"] },
@@ -912,6 +1017,19 @@ describe("a shared path as a place for named entries", () => {
       status: "PRESENT",
       target: { kind: "folder", directory: dir, owner: A },
     });
+    await checkFolderName(dir, "drafts", path("sp-trucks"), A);
+  });
+
+  it("shows both released placements with the targets to restore", async () => {
+    expect(
+      await listRemoved(efs, { folder: path("sp-cars", "sp-tesla"), author: A }),
+    ).toMatchObject({
+      status: "PRESENT",
+      rows: [
+        { name: "notes.txt", state: "RELEASED", last: "KNOWN", target: { kind: "file" } },
+        { name: "drafts", state: "RELEASED", last: "KNOWN", target: { kind: "folder" } },
+      ],
+    });
   });
 
   it("a first hide at a new path registers it too (the validator judges a first mask's parent)", async () => {
@@ -920,6 +1038,16 @@ describe("a shared path as a place for named entries", () => {
       planLoneHide(efs, wb, { folder: path("sp-hidden"), name: "nothing.txt", lens: both }),
     );
     expect(published(p).filter((x) => x === t.word || x === t.path)).toEqual([t.word]);
+    const folder = path("sp-hidden");
+    expect(await listRemoved(efs, { folder, author: B })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: "nothing.txt", state: "MASKED", last: "NEVER_BOUND" }],
+    });
+    await run(wb, planUnhideEntries(efs, wb, { entries: [{ folder, name: "nothing.txt" }] }));
+    expect(await listRemoved(efs, { folder, author: B })).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+    });
   });
 
   it("a path has no depth cap, as on the chain: a 40-word path registers, binds and reads back", async () => {

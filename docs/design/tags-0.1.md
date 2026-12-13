@@ -319,7 +319,7 @@
 | `/<word>` | that word's page |
 | `/0x<40 hex>/<name>/…` | a home, then folder and file names, which keep their case (files-name/3) |
 | `/~efs/o/…`, `/~efs/v/…` | permanent object and revision links (as built) |
-| `/~efs/o/<folder>/<name>/…` | a path from a folder named by its id, the shared root included (see api-0.1) |
+| `/~efs/o/<folder>/<name>/…` | a path from a Directory by its id, including the seeded Directory, not the shared root (see api-0.1) |
 
   Trailing slashes are ignored and empty segments are refused. A folded word must pass the chain's word grammar
   (`checkWord`), so a link never names a word the chain can't hold (a bidi control, a joiner out of context, a
@@ -739,6 +739,17 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   3. the first name from the Lens;
   4. else its media type and a short id.
   Files in a topic open by permanent link.
+
+  `fileNames` returns the chosen placement's parent in `name.folder`; `folderNames` returns it in
+  `name.parent`. Both are ready for `lookupEntry` with the name and an appropriate Lens. Ownership
+  comes from a Directory's checked body or the home's principal at the read block. Neither the
+  fixed root nor a shared path has an owner. For selected paths the reader walks checked topic
+  records back to the first word, once per distinct record per endpoint attempt. A missing
+  ancestor or inconsistent head fails over, then returns UNKNOWN.
+
+  `listRemoved` distinguishes an unregistered shared path (ABSENT_PROVEN) from a registered
+  path with no removed entries. A lone hide has no target to restore (NEVER_BOUND); releasing
+  that hide removes the row. Releasing a placement leaves its last bound target in history.
 
 ### 5.6 Homes
 

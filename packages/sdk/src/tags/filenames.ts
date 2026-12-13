@@ -8,26 +8,20 @@
 // entry counts only while that author still binds this file there: the backlink list is append-only), and the name
 // record's body (its hash must be the role). Every check failing is the endpoint's fault (UNKNOWN), never "no name".
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
-import { type CallRequest, callsAt, callsPerBatch, type PinRef } from "../chain/basis.js";
-import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
-import type { RpcOutcome } from "../chain/rpc.js";
+import type { CallRequest } from "../chain/basis.js";
+import { type Basis, onEndpoint } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import { type Hex, hexToBytes, lower, type PrincipalId, type RecordId } from "../core/hex.js";
+import { type Hex, hexToBytes, lower, type PrincipalId } from "../core/hex.js";
+import { backlinkParents, currentBacklink } from "../files/backlinks.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
-import {
-  backlinkParent,
-  decodeCreator,
-  decodeParent,
-  type ParentRef,
-  parentCall,
-  subjectInfoCall,
-} from "../files/folders.js";
+import { decodeCreator, type ParentRef, subjectInfoCall } from "../files/folders.js";
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { checkName, decodeScalars, NAME_PROFILE } from "../names/name.js";
 import { positionKey, recordFromHash } from "../protocol/keys.js";
-import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../protocol/status.js";
+import { chainStatus, strictlyIncreasing } from "../protocol/status.js";
+import { callsIn } from "./path-records.js";
 import { badReply, callOf, decoded } from "./plan.js";
 
 /** The newest backlink entries read per file by default: a raisable default (`scan`). */
@@ -93,23 +87,7 @@ type Entry = {
   current?: boolean;
 };
 
-/**
- * @internal callsAt in pieces of the endpoint's own batch size (its `maxBatch` less the pin guard's entry, PM
- * 2026-12-08 and 2026-12-11), each piece one request with its own timeout, so a read of any size is never one deadline
- * for many batches. A provider with no batch (EIP-1193) goes DEFAULT_MAX_BATCH (40) at a time: a bound on concurrent
- * requests, the HTTP default (chain/basis.ts callsPerBatch).
- */
-export async function callsIn(
-  s: Session,
-  blockHash: PinRef,
-  calls: readonly CallRequest[],
-): Promise<RpcOutcome[]> {
-  const size = callsPerBatch(s); // one guarded batch each (chain/basis.ts)
-  const out: RpcOutcome[] = [];
-  for (let i = 0; i < calls.length; i += size)
-    out.push(...(await callsAt(s, blockHash, calls.slice(i, i + size))));
-  return out;
-}
+export { callsIn };
 
 /**
  * Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their
@@ -158,7 +136,7 @@ export async function fileNames(
   const r = await onEndpoint<FileNameRow[]>(
     efs._internal.pool,
     async (s) => {
-      const at = basis.blockHash;
+      const at = basis;
       // 1. The live index must be the deployment's (its family ids are that generation's); each list's head; each
       //    file's creator.
       const calls1: CallRequest[] = [
@@ -316,46 +294,25 @@ export async function fileNames(
           return badReply("positionCell (a FOLDER backlink that is not a FOLDER position)");
         e.parent = lower(parent);
         e.role = lower(role);
-        const h = decoded<[number, unknown, number, readonly { state: number; target: Hex }[]]>(
-          ledgerViewsAbi,
-          "headsAt",
+        const still = currentBacklink(
           out5[2 * k + 1],
+          ids[e.file] as Hex,
+          e.bindingOrdinal as bigint,
+          e.ordinal,
         );
-        if (!h.ok) return h;
-        if (!headsAtServed(h.value[0])) return badReply(`headsAt (status ${h.value[0]})`);
-        const mine = h.value[3][0];
-        if (!mine || h.value[3].length !== 1) return badReply("headsAt (one head)");
-        // The list is append-only: an entry counts only while its author still binds this very file there.
-        e.current = headState(Number(mine.state)) === "BOUND" && lower(mine.target) === ids[e.file];
+        if (!still.ok) return still;
+        e.current = still.value;
       }
-      // 6. The tagger's folders (their owner is the record's creator), then the chosen entries' names.
+      // 6. Check ownership before selection; recover full paths only for selected names.
       const current = entries.filter((e) => e.current);
       const taggers = files.map((f) => (f.tagger ? (lower(f.tagger) as PrincipalId) : null));
-      const folderParents = [
-        ...new Set(
-          current
-            .filter(
-              (e) =>
-                e.author === taggers[e.file] && backlinkParent(e.parent as Hex).kind === "folder",
-            )
-            .map((e) => e.parent as Hex),
-        ),
-      ];
-      const calls6 = folderParents.map((p) =>
-        parentCall(efs, { kind: "folder", directory: p as RecordId }),
-      );
-      ctx.requests += calls6.length;
-      const out6 = await callsIn(s, at, calls6);
-      const owners = new Map<Hex, PrincipalId | null>();
-      for (const [k, p] of folderParents.entries()) {
-        const pr = decodeParent(efs, { kind: "folder", directory: p as RecordId }, out6[k]);
-        if (!pr.ok) return pr;
-        owners.set(p, pr.value.status === "PRESENT" ? (pr.value.owner ?? null) : null);
-      }
-      const ownParent = (e: Entry, who: PrincipalId): boolean =>
-        backlinkParent(e.parent as Hex).kind === "home"
-          ? e.parent === who
-          : owners.get(e.parent as Hex) === who;
+      const candidates = current
+        .filter((e) => e.author === taggers[e.file])
+        .map((e) => e.parent as Hex);
+      const checked = await backlinkParents(s, basis, ctx, candidates);
+      if (!checked.ok) return checked;
+      const ownParent = (e: Entry, who: PrincipalId) =>
+        checked.value.owners.get(e.parent as Hex) === who;
       const chosen: ({ e: Entry; why: FileName["why"] } | null)[] = files.map((_, i) => {
         const mineFirst = current.filter((e) => e.file === i); // newest first already
         const tagger = taggers[i];
@@ -374,7 +331,10 @@ export async function fileNames(
         }
         return null;
       });
-      const roles = [...new Set(chosen.filter((c) => c !== null).map((c) => c.e.role as Hex))];
+      const namesToRead = chosen.filter((c) => c !== null);
+      const parents = await checked.value.resolve(namesToRead.map((c) => c.e.parent as Hex));
+      if (!parents.ok) return parents;
+      const roles = [...new Set(namesToRead.map((c) => c.e.role as Hex))];
       const calls7 = roles.map((role) =>
         callOf(d.readers.ledgerReads, ledgerReadsAbi, "bodySlice", [
           d.ledger,
@@ -410,7 +370,7 @@ export async function fileNames(
               ? {
                   text: names.get(c.e.role as Hex) as string,
                   author: c.e.author as PrincipalId,
-                  folder: backlinkParent(c.e.parent as Hex),
+                  folder: parents.value.get(c.e.parent as Hex) as ParentRef,
                   why: c.why,
                 }
               : null,

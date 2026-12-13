@@ -7,7 +7,7 @@ import { callsAt, getBlock } from "../chain/basis.js";
 import type { Session, Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import { reason } from "../core/errors.js";
-import { bytesToHex, type Hex, hexToBytes, lower } from "../core/hex.js";
+import { bytesToHex, type Hex, hexToBytes, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { recordId } from "../protocol/keys.js";
@@ -26,7 +26,14 @@ export interface LedgerRecord {
 
 type RecordOut = readonly [
   number,
-  { typeId: Hex; firstAdmission: bigint; length: number },
+  {
+    typeId: Hex;
+    firstAdmission: bigint;
+    length: number;
+    occurrences: bigint;
+    carrierKind: number;
+    word0: Hex;
+  },
   Hex,
   unknown,
 ];
@@ -226,6 +233,22 @@ export function decodeRecord(id: Hex, res: RpcOutcome | undefined): Step<LedgerR
   }
   const [st, h, body] = decoded;
   const status = chainStatus(st);
+  // LedgerReads._header returns a zero header and record() never reads a body for an absent id.
+  if (
+    status === "ABSENT_PROVEN" &&
+    (body !== "0x" ||
+      h.typeId !== ZERO_WORD ||
+      h.firstAdmission !== 0n ||
+      h.length !== 0 ||
+      h.occurrences !== 0n ||
+      h.carrierKind !== 0 ||
+      h.word0 !== ZERO_WORD)
+  )
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: reason("RPC_ERROR", "transient", "an absent record has a header or body"),
+    };
   const rec: LedgerRecord = {
     id: lower(id),
     status,

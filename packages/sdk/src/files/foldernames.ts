@@ -27,11 +27,12 @@ import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generate
 import { PURPOSES } from "../generated/constants.js";
 import { checkName, decodeScalars, NAME_PROFILE } from "../names/name.js";
 import { positionKey, recordFromHash } from "../protocol/keys.js";
-import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../protocol/status.js";
+import { chainStatus, strictlyIncreasing } from "../protocol/status.js";
 import { callsIn, scanOf } from "../tags/filenames.js";
 import { badReply, callOf, decoded } from "../tags/plan.js";
+import { backlinkParents, currentBacklink } from "./backlinks.js";
 import type { Ctx, Evidence } from "./bytes.js";
-import { backlinkParent, decodeFolderRecord, type ParentRef } from "./folders.js";
+import { decodeFolderRecord, type ParentRef } from "./folders.js";
 
 export interface FolderNameInput {
   /** The folder: its directory record id (FolderRef.directory). */
@@ -149,7 +150,7 @@ export async function folderNames(
   const r = await onEndpoint<FolderNameRow[]>(
     efs._internal.pool,
     async (s) => {
-      const at = basis.blockHash;
+      const at = basis;
       // 1. The live index must be the deployment's; each list's head; each folder's own (hash-checked) record.
       const calls1: CallRequest[] = [
         { to: d.ledger, data: encodeFunctionData({ abi: ledgerAbi, functionName: "index" }) },
@@ -304,47 +305,24 @@ export async function folderNames(
           return badReply("positionCell (a FOLDER backlink that is not a FOLDER position)");
         e.parent = lower(parent);
         e.role = lower(role);
-        const h = decoded<[number, unknown, number, readonly { state: number; target: Hex }[]]>(
-          ledgerViewsAbi,
-          "headsAt",
+        const still = currentBacklink(
           out5[2 * k + 1],
+          ids[e.folder] as Hex,
+          e.bindingOrdinal as bigint,
+          e.ordinal,
         );
-        if (!h.ok) return h;
-        if (!headsAtServed(h.value[0])) return badReply(`headsAt (status ${h.value[0]})`);
-        const mine = h.value[3][0];
-        if (!mine || h.value[3].length !== 1) return badReply("headsAt (one head)");
-        // Append-only list: an entry counts only while its author still binds this very folder there.
-        e.current =
-          headState(Number(mine.state)) === "BOUND" && lower(mine.target) === ids[e.folder];
+        if (!still.ok) return still;
+        e.current = still.value;
       }
-      // 6. The readers' own folders (their owner is the hash-checked record's creator), then the chosen names.
+      // 6. Check ownership before selection; recover full paths only for selected names.
       const current = entries.filter((e) => e.current);
-      const readerParents = [
-        ...new Set(
-          current
-            .filter(
-              (e) =>
-                e.author === readers[e.folder] && backlinkParent(e.parent as Hex).kind === "folder",
-            )
-            .map((e) => e.parent as Hex),
-        ),
-      ];
-      const out6 = await callsIn(
-        s,
-        at,
-        readerParents.map((p) => recordCall(d, p)),
-      );
-      ctx.requests += readerParents.length;
-      const owners = new Map<Hex, PrincipalId | null>();
-      for (const [k, p] of readerParents.entries()) {
-        const f = decodeFolderRecord(efs, p, out6[k]);
-        if (!f.ok) return f;
-        owners.set(p, f.value.status === "PRESENT" && f.value.directory ? f.value.owner : null);
-      }
-      const ownParent = (e: Entry, who: PrincipalId): boolean =>
-        backlinkParent(e.parent as Hex).kind === "home"
-          ? e.parent === who
-          : owners.get(e.parent as Hex) === who;
+      const candidates = current
+        .filter((e) => e.author === readers[e.folder])
+        .map((e) => e.parent as Hex);
+      const checked = await backlinkParents(s, basis, ctx, candidates);
+      if (!checked.ok) return checked;
+      const ownParent = (e: Entry, who: PrincipalId) =>
+        checked.value.owners.get(e.parent as Hex) === who;
       const chosen: ({ e: Entry; why: FolderName["why"] } | null)[] = folders.map((_, i) => {
         const here = current.filter((e) => e.folder === i); // newest first already
         const rd = readers[i];
@@ -363,7 +341,10 @@ export async function folderNames(
         }
         return null;
       });
-      const roles = [...new Set(chosen.filter((c) => c !== null).map((c) => c.e.role as Hex))];
+      const namesToRead = chosen.filter((c) => c !== null);
+      const parents = await checked.value.resolve(namesToRead.map((c) => c.e.parent as Hex));
+      if (!parents.ok) return parents;
+      const roles = [...new Set(namesToRead.map((c) => c.e.role as Hex))];
       const out7 = await callsIn(
         s,
         at,
@@ -403,7 +384,7 @@ export async function folderNames(
               ? {
                   text: names.get(c.e.role as Hex) as string,
                   author: c.e.author as PrincipalId,
-                  parent: backlinkParent(c.e.parent as Hex),
+                  parent: parents.value.get(c.e.parent as Hex) as ParentRef,
                   why: c.why,
                 }
               : null,

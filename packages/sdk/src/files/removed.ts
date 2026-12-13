@@ -22,10 +22,11 @@ import { PURPOSES } from "../generated/constants.js";
 import { decodeScalars, NAME_PROFILE } from "../names/name.js";
 import { bindingKey, positionKey, recordFromHash, scopeKey } from "../protocol/keys.js";
 import { chainStatus, headState, strictlyIncreasing } from "../protocol/status.js";
+import { type FolderHead as RawHead, statedFolderHead } from "./backlinks.js";
 import type { Ctx, Evidence } from "./bytes.js";
 import {
   checkParent,
-  decodeFolderRecord,
+  decodeParent,
   type EntryTarget,
   type FolderCoverage,
   type ParentRef,
@@ -184,15 +185,6 @@ const queryOf = (efs: Efs, folder: Hex, author: Hex): Hex =>
     ),
   );
 
-type RawHead = {
-  state: number;
-  revision: bigint;
-  admission: bigint;
-  targetKind: number;
-  prevAdmission: bigint;
-  target: Hex;
-};
-
 /**
  * List `author`'s removed entries in `folder` (released, or hidden), each with its last target, a page of their scope
  * list at a time, at one block. The index and its bitmap store must be the ones the deployment names, or nothing is
@@ -269,7 +261,7 @@ export async function listRemoved(
       const ix = decode<Hex>(ledgerAbi, "index", outs1[0]);
       const store = decode<Hex>(indexAbi, "bitmapStore", outs1[1]);
       const cov = decode<[number, bigint, bigint, number]>(indexAbi, "coverage", outs1[2]);
-      const rec = fixed ? undefined : decodeFolderRecord(efs, subject, outs1[3]);
+      const rec = fixed ? undefined : decodeParent(efs, folder, outs1[3]);
       if (!ix.ok) return ix;
       if (!store.ok) return store;
       if (!cov.ok) return cov;
@@ -297,7 +289,7 @@ export async function listRemoved(
             reason: reason("NOT_YET_DECIDABLE", "never", "no folder has this record id"),
           },
         };
-      if (folderRec && !folderRec.directory)
+      if (folderRec?.status === "NOT_A_FOLDER")
         return {
           ok: true,
           value: {
@@ -403,6 +395,8 @@ export async function listRemoved(
             };
           const hd = heads.value[0][i] as RawHead;
           const hs = headState(hd.state);
+          if (!statedFolderHead(hd, ordinals[i] as bigint))
+            return bad("heads (a scope position must have a stated head)");
           if (hs === "RELEASED" || hs === "MASKED")
             removed.push({ position, role: lower(role), head: hd });
         }

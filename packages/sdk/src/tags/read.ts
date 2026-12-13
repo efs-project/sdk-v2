@@ -48,10 +48,8 @@ import { PURPOSES } from "../generated/constants.js";
 import { GAS_READS } from "../generated/gas.js";
 import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
-import { decodeScalars } from "../names/name.js";
 import { positionKey, recordId } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
-import { callsIn } from "./filenames.js";
 import {
   budgetOf,
   canRead,
@@ -62,16 +60,9 @@ import {
   pinOf,
   staleStep,
 } from "./paging.js";
+import { callsIn, decodeWord, placeRecords, topicPathAt } from "./path-records.js";
 import { badReply, READ_IDS } from "./plan.js";
-import {
-  checkWord,
-  childId,
-  homeId,
-  pathId,
-  type TopicId,
-  topicTypesOf,
-  wordPageId,
-} from "./topics.js";
+import { childId, homeId, pathId, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
 import { foldTyped } from "./typed.js";
 
 /** A place: a topic by its words or its id, or a home (an address). */
@@ -1820,10 +1811,6 @@ async function bodies(
   }
   return { ok: true, value: res };
 }
-const decodeWord = (b: Uint8Array): string | null => {
-  const c = checkWord(b);
-  return c.ok ? (decodeScalars(b)?.text ?? null) : null;
-};
 
 /**
  * A topic's child topics, newest first, each with its own word (read from its path record and word page and checked
@@ -2005,97 +1992,18 @@ export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<To
     };
   const basis = pin.basis;
   const ctx: Ctx = { efs, requests: 0 };
-  const d = efs.deployment;
   const r = await onEndpoint<{ words: string[]; ids: TopicId[] } | null>(
     efs._internal.pool,
     async (s) => {
-      const words: string[] = [];
-      const ids: TopicId[] = [];
-      let at = lower(id);
-      for (let depth = 0; ; depth++) {
-        ctx.requests += 1;
-        const [rec] = await callsAt(s, basis, [
-          callOf(d.readers.ledgerReads, ledgerReadsAbi, "record", [d.ledger, at]),
-        ]);
-        const h = decoded<[number, { typeId: Hex }]>(ledgerReadsAbi, "record", rec);
-        if (!h.ok) return h;
-        const st = chainStatus(h.value[0]);
-        // Only the topic asked about can be absent: a parent a path record names was admitted before it.
-        if (st === "ABSENT_PROVEN" && depth === 0) return { ok: true, value: null };
-        if (st !== "PRESENT")
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason(
-              "RPC_ERROR",
-              "transient",
-              `record (${st}${depth > 0 ? ", a parent" : ""})`,
-            ),
-          };
-        const typeId = lower(h.value[1].typeId);
-        ids.unshift(at as TopicId);
-        if (typeId === t.word) {
-          const b = await bodies(s, basis, ctx, [at], 255);
-          if (!b.ok) return b;
-          const w = decodeWord(b.value[0] as Uint8Array);
-          if (w === null)
-            return {
-              ok: false,
-              retryElsewhere: true,
-              reason: reason("RPC_ERROR", "transient", "a word page breaks the grammar"),
-            };
-          words.unshift(w);
-          // The words must give back the id (each id commits to its parent and word): checked here, so an endpoint
-          // that answers another path is failed over, never believed.
-          if (pathId(t, words) !== lower(id))
-            return {
-              ok: false,
-              retryElsewhere: true,
-              reason: reason(
-                "RPC_ERROR",
-                "transient",
-                "the words do not give back this topic's id",
-              ),
-            };
-          return { ok: true, value: { words, ids } };
-        }
-        // A record that isn't a topic: the answer for the id asked about, the endpoint's fault for a parent.
-        if (typeId !== t.path) {
-          if (depth === 0) return { ok: true, value: { words: [], ids: [] } };
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason("RPC_ERROR", "transient", "a topic's parent is not a topic"),
-          };
-        }
-        const b = await bodies(s, basis, ctx, [at], 64);
-        if (!b.ok) return b;
-        const body = b.value[0] as Uint8Array;
-        // Hash-linked: the body must give back this record's id, so a parent is never invented (and never a loop).
-        if (body.length !== 64 || lower(recordId(t.path, body)) !== at)
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason(
-              "RPC_ERROR",
-              "transient",
-              "a path record's body does not give back its id",
-            ),
-          };
-        const parent = lower(bytesToHex(body.subarray(0, 32)));
-        const page = lower(bytesToHex(body.subarray(32, 64)));
-        const wb = await bodies(s, basis, ctx, [page], 255);
-        if (!wb.ok) return wb;
-        const w = decodeWord(wb.value[0] as Uint8Array);
-        if (w === null)
-          return {
-            ok: false,
-            retryElsewhere: true,
-            reason: reason("RPC_ERROR", "transient", "a word page breaks the grammar"),
-          };
-        words.unshift(w);
-        at = parent;
-      }
+      const load = placeRecords(s, basis, ctx);
+      const first = await load([lower(id)]);
+      if (!first.ok) return first;
+      const record = first.value[0];
+      if (record?.status === "ABSENT_PROVEN") return { ok: true, value: null };
+      if (record?.status !== "PRESENT") return badReply("topic record");
+      if (record.typeId !== t.word && record.typeId !== t.path)
+        return { ok: true, value: { words: [], ids: [] } };
+      return topicPathAt(load, t, record);
     },
     o,
   );
