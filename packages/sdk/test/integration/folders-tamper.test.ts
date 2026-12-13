@@ -160,6 +160,10 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
 
   it.each([
     ["skip all remaining rows", { rows: [], scanned: 0n, selectedSoFar: 1n }],
+    ["end two entries early", { rows: [], scanned: 1n, selectedSoFar: 1n }],
+    ["forget the first selection", { selectedSoFar: 3n }],
+    ["switch inventory", { inventoryPin: toHex(42, { size: 32 }) }],
+    ["shrink the inventory", { rows: [], scanned: 1n, selectedSoFar: 1n, rawTotal: 2n }],
     ["rescan an already selected row", { scanned: 4n }],
   ] as const)("rejects a resumed scan that would %s before Everyone", async (_, delta) => {
     const lens = { principals: [deployment.root.principalId, EVERYONE] };
@@ -170,7 +174,7 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
     if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
     expect(first.rows).toHaveLength(1);
     expect(first.next.continuation).not.toBe("0x");
-    // Three rows remain in the four-entry inventory. Neither zero nor four scans is possible.
+    // Three rows remain in the same four-entry inventory at this sealed block.
     expect(await listFolder(efs, docs, { lens, cursor: first.next })).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "RPC_ERROR", retry: "transient" },
@@ -235,6 +239,58 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
       expect(await listFolder(efs, docs)).toMatchObject({
         status: "UNKNOWN",
         reason: { code: "RPC_ERROR" },
+      });
+    },
+  );
+
+  it.each(["admission", "targetKind", "extra selection"])(
+    "rejects a same-target Lens attribution with a mismatched %s",
+    async (field) => {
+      const lens = {
+        principals: [toHex(5000, { size: 32 }) as PrincipalId, deployment.root.principalId],
+      };
+      const efs = efsWith({
+        [MANY]: (result) => {
+          const abi = lensReaderAbi;
+          const functionName = "resolveManyAt";
+          const [q, selections] = decodeFunctionResult({ abi, functionName, data: result });
+          const changed =
+            field === "extra selection"
+              ? [...selections, ...selections]
+              : selections.map((x) =>
+                  field === "admission"
+                    ? { ...x, admission: x.admission + 1n }
+                    : { ...x, targetKind: x.targetKind + 1 },
+                );
+          return encodeFunctionResult({ abi, functionName, result: [q, changed] });
+        },
+      });
+      expect(await listFolder(efs, docs, { lens })).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR", retry: "transient" },
+      });
+    },
+  );
+
+  it.each(["admission", "targetKind"])(
+    "rejects a same-target unnamed row that disagrees with headsAt on %s",
+    async (field) => {
+      const efs = efsWith({
+        [LIST]: editPage((p) => ({
+          ...p,
+          rows: p.rows.map((raw) => {
+            const row = raw as { admission: bigint; targetKind: number };
+            const delta =
+              field === "admission"
+                ? { admission: row.admission + 1n }
+                : { targetKind: row.targetKind + 1 };
+            return { ...row, name: "0x", rowKind: 4, ...delta };
+          }),
+        })),
+      });
+      expect(await listFolder(efs, docs, { limit: 1 })).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR", retry: "transient" },
       });
     },
   );

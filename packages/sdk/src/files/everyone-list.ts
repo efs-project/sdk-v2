@@ -48,12 +48,46 @@ import {
   versionRow,
 } from "./folders.js";
 
+/** One tier's raw inventory and progress at the sealed block. Decimal uint64s survive a JSON round trip. */
+export interface ScanTally {
+  rawTotal: string;
+  scanned: string;
+  selected: string;
+  inventoryPin?: Hex; // listDirectory only
+}
+
+/** Count before SDK filters, whiteouts, deduplication or picking. Only a pinned listing can join these counts. */
+export function advanceScan(
+  before: ScanTally | undefined,
+  page: { rawTotal: bigint; scanned: bigint; selectedSoFar: bigint; inventoryPin?: Hex },
+  rows: number,
+  end: boolean,
+): ScanTally | undefined {
+  const scanned = BigInt(before?.scanned ?? 0) + page.scanned;
+  const selected = BigInt(before?.selected ?? 0) + BigInt(rows);
+  if (
+    (before &&
+      (BigInt(before.rawTotal) !== page.rawTotal || before.inventoryPin !== page.inventoryPin)) ||
+    BigInt(rows) > page.scanned ||
+    selected !== page.selectedSoFar ||
+    (end ? scanned !== page.rawTotal : scanned >= page.rawTotal)
+  )
+    return undefined;
+  return {
+    rawTotal: String(page.rawTotal),
+    scanned: String(scanned),
+    selected: String(selected),
+    ...(page.inventoryPin ? { inventoryPin: page.inventoryPin } : {}),
+  };
+}
+
 /** Where tier 2 reads on: data in a sealed FolderCursor (`everyone`). */
 export interface EveryoneListState {
   /** The place list's continuation ("0x": its newest end). */
   next: Hex;
   /** The place list was read to its end. */
   done: boolean;
+  scan?: ScanTally;
   /** Public names read from the list and not yet listed, oldest read first; the first one's pick so far. */
   queue: { position: Hex; role: Hex }[];
   state?: WirePickState;
@@ -89,7 +123,43 @@ const fault = (detail: string): Step<never> => ({
   reason: reason("RPC_ERROR", "transient", detail),
 });
 type RawPlace = { position: Hex; topic: Hex; thing: Hex; decider: number; yes: bigint };
-type RawInfo = { q: { status: number }; scanStatus: number; scanned: bigint; next: Hex };
+export type PlaceInfo = {
+  q: { status: number };
+  scanStatus: number;
+  scanned: bigint;
+  rawTotal: bigint;
+  selectedSoFar: bigint;
+  next: Hex;
+};
+
+/** Both the names and child marks tiers use TopicEveryoneReader with equal entry and row limits. */
+export function advancePlace(
+  st: EveryoneListState,
+  info: PlaceInfo,
+  rows: number,
+  limit: number,
+): Step<number> {
+  const scanned = Number(info.scanned);
+  // TopicReaderBase: LIMIT counts entries, ROWS counts output rows; either bound here is limit.
+  const end = info.scanStatus === 1;
+  const scan = advanceScan(st.scan, info, rows, end);
+  if (
+    !scan ||
+    end !== (info.next === "0x") ||
+    (!end && info.scanStatus !== 2 && info.scanStatus !== 3 && info.scanStatus !== 4) ||
+    (info.scanStatus === 2 && scanned !== limit) ||
+    (info.scanStatus === 4 && rows !== limit) ||
+    (scanned === 0 && (!end || st.next !== "0x")) ||
+    scanned > limit
+  )
+    return fault("everyone: inconsistent scan metadata");
+  if (!end && lower(info.next) === lower(st.next))
+    return fault("everyone: the place list repeated its resume point");
+  st.scan = scan;
+  st.next = info.next;
+  st.done = end;
+  return { ok: true, value: Math.max(scanned, 1) };
+}
 
 /**
  * Tier 1's fill: each listed file row with no listed version (kind "other") takes the newest BOUND head from anyone,
@@ -100,11 +170,13 @@ export async function fillFromEveryone(
   s: Session,
   basis: Basis,
   split: LensSplit,
-  rows: readonly FolderRow[],
+  listed: readonly FolderRow[],
   from: FillState | undefined,
   left: Budget,
   withSize: boolean,
-): Promise<Step<{ done: boolean; fill: FillState }>> {
+): Promise<Step<{ done: false; fill: FillState } | { done: true; rows: FolderRow[] }>> {
+  // versionRow and pageDetails mutate the rows. A failed endpoint must not change the next attempt.
+  const rows = listed.map((row) => ({ ...row }));
   const fill: FillState = {
     found: { ...(from?.found ?? {}) },
     ...(from?.state ? { state: from.state } : {}),
@@ -158,7 +230,7 @@ export async function fillFromEveryone(
   }
   const details = await pageDetails(ctx, s, basis, filled, withSize);
   if (!details.ok) return details;
-  return { ok: true, value: { done: true, fill } };
+  return { ok: true, value: { done: true, rows } };
 }
 
 /**
@@ -261,14 +333,14 @@ export async function everyoneTier(
         retryElsewhere: true,
         reason: out ? out.reason : reason("RPC_UNAVAILABLE", "transient"),
       };
-    let info: RawInfo;
+    let info: PlaceInfo;
     let raw: readonly RawPlace[];
     try {
       [info, raw] = decodeFunctionResult({
         abi: topicEveryoneReaderAbi,
         functionName: "everyone",
         data: out.result as Hex,
-      }) as unknown as [RawInfo, RawPlace[]];
+      }) as unknown as [PlaceInfo, RawPlace[]];
     } catch {
       return fault("everyone did not decode");
     }
@@ -284,15 +356,9 @@ export async function everyoneTier(
         ),
       };
     if (q !== "PRESENT") return fault(`everyone answered ${q}`);
-    const scanned = Number(info.scanned);
-    const end = Number(info.scanStatus) === 1;
-    if (scanned < 1 && !end) return fault("everyone: a page read nothing and did not end");
-    if (scanned > limit) return fault("everyone: a page read more than asked");
-    if (!end && info.next.length <= 2)
-      return fault("everyone: a page that is not the end gave no resume point");
-    if (!end && lower(info.next) === lower(st.next))
-      return fault("everyone: the place list repeated its resume point");
-    left.n -= Math.max(scanned, 1);
+    const step = advancePlace(st, info, raw.length, limit);
+    if (!step.ok) return step;
+    left.n -= step.value;
     left.moved = true;
     for (const x of raw) {
       const position = lower(x.position);
@@ -309,8 +375,6 @@ export async function everyoneTier(
       st.seen.push(position);
       st.queue.push({ position, role: lower(x.thing) });
     }
-    st.next = end ? "0x" : info.next;
-    st.done = end;
   }
   const details = await pageDetails(ctx, s, basis, rows, o.withSize);
   if (!details.ok) return details;

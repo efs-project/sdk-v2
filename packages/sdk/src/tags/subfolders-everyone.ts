@@ -35,7 +35,12 @@ import {
   pickStateToWire,
   runPick,
 } from "../files/everyone.js";
-import type { Budget, EveryoneListState } from "../files/everyone-list.js";
+import {
+  advancePlace,
+  type Budget,
+  type EveryoneListState,
+  type PlaceInfo,
+} from "../files/everyone-list.js";
 import { topicEveryoneReaderAbi } from "../generated/abis.js";
 import { FILES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
@@ -58,7 +63,6 @@ const fault = (detail: string): Step<never> => ({
   reason: reason("RPC_ERROR", "transient", detail),
 });
 type RawPlace = { position: Hex; topic: Hex; thing: Hex; decider: number; yes: bigint };
-type RawInfo = { q: { status: number }; scanStatus: number; scanned: bigint; next: Hex };
 
 /** The newest mark at one public child, as the picker chose it: its author and that author's head. */
 export interface PickedMark {
@@ -192,14 +196,14 @@ export async function marksTier<R>(
         retryElsewhere: true,
         reason: out ? out.reason : reason("RPC_UNAVAILABLE", "transient"),
       };
-    let info: RawInfo;
+    let info: PlaceInfo;
     let raw: readonly RawPlace[];
     try {
       [info, raw] = decodeFunctionResult({
         abi: topicEveryoneReaderAbi,
         functionName: "everyone",
         data: out.result as Hex,
-      }) as unknown as [RawInfo, RawPlace[]];
+      }) as unknown as [PlaceInfo, RawPlace[]];
     } catch {
       return fault("everyone did not decode");
     }
@@ -225,13 +229,9 @@ export async function marksTier<R>(
         ),
       };
     if (q !== "PRESENT") return fault(`everyone answered ${q}`);
-    const scanned = Number(info.scanned);
-    const end = Number(info.scanStatus) === 1;
-    if (scanned < 1 && !end) return fault("everyone: a page read nothing and did not end");
-    if (scanned > limit) return fault("everyone: a page read more than asked");
-    if (!end && info.next.length <= 2)
-      return fault("everyone: a page that is not the end gave no resume point");
-    left.n -= Math.max(scanned, 1);
+    const step = advancePlace(st, info, raw.length, limit);
+    if (!step.ok) return step;
+    left.n -= step.value;
     left.moved = true;
     for (const x of raw) {
       const position = lower(x.position);
@@ -248,8 +248,6 @@ export async function marksTier<R>(
       st.seen.push(position);
       st.queue.push({ position, role: lower(x.thing) });
     }
-    st.next = end ? "0x" : info.next;
-    st.done = end;
   }
   return {
     ok: true,

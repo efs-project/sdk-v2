@@ -7,7 +7,7 @@
 // node no longer serves (at the start, or mid-read).
 // Accounts 980 to 984 of anvil's public development mnemonic (used by no other test file); every word is run-unique.
 import { readFileSync } from "node:fs";
-import { toFunctionSelector } from "viem";
+import { decodeFunctionResult, encodeFunctionResult, toFunctionSelector } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -15,6 +15,7 @@ import { ACTION, type ActionData } from "../../src/actions/types.ts";
 import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { fromJson, toJson } from "../../src/core/json.ts";
+import { topicEveryoneReaderAbi } from "../../src/generated/abis.ts";
 import {
   ROOT_PLACE,
   SUBFOLDER,
@@ -24,7 +25,7 @@ import {
   subFolders,
 } from "../../src/tags/subfolders.ts";
 import { pathId, registerPathActions, topicTypesOf } from "../../src/tags/topics.ts";
-import { rewrittenReplies } from "./tamper.ts";
+import { rewrittenReplies, sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -141,6 +142,33 @@ beforeAll(async () => {
 }, 300_000);
 
 describe("subFolders through everyone", () => {
+  it.each([{ scanStatus: 1 }, { scanStatus: 5 }, { selectedSoFar: 0n }])(
+    "rejects a contradictory mark scan before picking a child: %o",
+    async (delta) => {
+      const abi = topicEveryoneReaderAbi;
+      const functionName = "everyone";
+      const client = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment,
+        fetch: tampered({
+          [sel(abi, functionName)]: (result) => {
+            const [info, rows] = decodeFunctionResult({ abi, functionName, data: result });
+            return encodeFunctionResult({
+              abi,
+              functionName,
+              result: [{ ...info, ...delta }, rows],
+            });
+          },
+        }),
+      });
+      const lens = { principals: [EVERYONE] } as const;
+      expect(await subFolders(client, [R], { lens, budget: 1 })).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR", retry: "transient" },
+      });
+    },
+  );
+
   it("the Lens tier first, then strangers' marks where the listed author is silent, fromEveryone", async () => {
     const { rows, statuses, coverage } = await all([R], { lens: L() });
     expect(brief(rows)).toEqual(

@@ -6,6 +6,7 @@
 // with `next` when no name was final, and the pages together are the whole listing.
 // Accounts 924 to 927 of anvil's public development mnemonic (used by no other test file); names are run-unique.
 import { readFileSync } from "node:fs";
+import { decodeFunctionResult, encodeFunctionResult } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -26,7 +27,7 @@ import {
 } from "../../src/files/folders.ts";
 import { findReadme } from "../../src/files/readme.ts";
 import { listFolderAll, walkFolder } from "../../src/files/walk.ts";
-import { topicEveryoneReaderAbi } from "../../src/generated/abis.ts";
+import { ledgerReadsAbi, topicEveryoneReaderAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { planHeadRelease, planLoneHide } from "../../src/testing/index.ts";
 import { sel, tampered } from "./tamper.ts";
@@ -83,6 +84,7 @@ async function all(
 ) {
   const rows: FolderRow[] = [];
   const statuses: string[] = [];
+  let filtered = 0;
   let cursor: FolderCursor | undefined;
   for (let i = 0; i < 200; i++) {
     if (i > 0 && between) await between(i);
@@ -95,8 +97,9 @@ async function all(
     if (page.status !== "PRESENT")
       throw new Error(`${page.status}: ${page.reason.code} ${page.reason.detail ?? ""}`);
     statuses.push(page.status);
+    filtered += page.skipped.filtered;
     rows.push(...page.rows);
-    if (!page.next) return { rows, statuses, coverage: page.coverage };
+    if (!page.next) return { rows, statuses, filtered, coverage: page.coverage };
     cursor = page.next;
   }
   throw new Error("the listing never ended");
@@ -176,6 +179,32 @@ describe("listFolder through everyone", () => {
     expect(gathered.next).toBeUndefined();
     expect(gathered.coverage).toEqual({ state: "PARTIAL", why: "RESUMED" });
     expect(gathered.rows.map((row) => row.name).sort()).toEqual(visible);
+  });
+
+  it.each([
+    { scanStatus: 1 }, // the reader still supplied a continuation
+    { scanStatus: 5 },
+    { scanStatus: 1, next: "0x" as const }, // early exhaustion, even without the continuation
+    { scanStatus: 1, next: "0x" as const, scanned: 0n },
+    { selectedSoFar: 0n },
+  ])("rejects a contradictory Everyone scan before draining its queue: %o", async (delta) => {
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl],
+      deployment,
+      fetch: tampered({
+        [sel(topicEveryoneReaderAbi, "everyone")]: (result) => {
+          const abi = topicEveryoneReaderAbi;
+          const functionName = "everyone";
+          const [info, rows] = decodeFunctionResult({ abi, functionName, data: result });
+          return encodeFunctionResult({ abi, functionName, result: [{ ...info, ...delta }, rows] });
+        },
+      }),
+    });
+    const lens = { principals: [EVERYONE] } as const;
+    expect(await listFolder(client, P, { lens, budget: 1 })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
   });
 
   it("rejects an Everyone place reader replaying a nonterminal page", async () => {
@@ -309,6 +338,55 @@ describe("listFolder through everyone: one block, the fill, and a block no longe
     // Without the token, A's entry shows no version.
     const plain = await all({ lens: { principals: [A] } }, Q);
     expect(plain.rows.find((r) => r.name === "shared.txt")).toMatchObject({ kind: "other" });
+  });
+
+  it("filters the final kind after a paged version fill, counting each skipped name once", async () => {
+    const options = { lens: L, budget: 1, limit: 1 };
+    const files = await all({ ...options, kinds: ["file"] }, Q);
+    expect(files.rows.map((r) => r.name).sort()).toEqual(["q1", "q2", "q3", "shared.txt"]);
+    expect(files.rows.find((r) => r.name === "shared.txt")).toMatchObject({
+      author: A,
+      kind: "file",
+      head: { author: B, fromEveryone: true },
+    });
+    expect(files.filtered).toBe(0);
+    expect(files.coverage).toEqual({ state: "COMPLETE" });
+  });
+
+  it("does not leak a filled file into other or double-count a replayed page", async () => {
+    const other = await all({ lens: L, kinds: ["other"], budget: 1 }, Q);
+    expect(other.rows).toEqual([]);
+    expect(other.filtered).toBe(4);
+    expect(other.coverage).toEqual({ state: "COMPLETE" });
+  });
+
+  it("retries a version fill from scratch when the endpoint fails reading its size", async () => {
+    const second = "http://endpoint-b.invalid/";
+    const broken = tampered({
+      [sel(ledgerReadsAbi, "bodySlice")]: () => ({
+        error: { code: -32000, message: "size unavailable" },
+      }),
+    });
+    const client = createEfs({
+      rpcs: [fixture.rpcUrl, second],
+      deployment,
+      fetch: (url, init) => (url === second ? tampered({}) : broken)(fixture.rpcUrl, init),
+    });
+    const first = await listFolder(client, Q, { lens: L, limit: 1 });
+    if (first.status !== "PRESENT" || !first.next) throw new Error("no listed continuation");
+    const page = await listFolder(client, Q, { lens: L, cursor: first.next, withSize: true });
+    expect(page.evidence.attempts.some((a) => a.outcome === "FAILED")).toBe(true);
+    expect(page).toMatchObject({
+      status: "PRESENT",
+      rows: [
+        {
+          name: "shared.txt",
+          head: { author: B, fromEveryone: true },
+          typeId: efs.deployment.typeIds["files-root/1"],
+          size: 11n,
+        },
+      ],
+    });
   });
 
   it("a write between two paged calls changes nothing: every page reads at the first call's block", async () => {

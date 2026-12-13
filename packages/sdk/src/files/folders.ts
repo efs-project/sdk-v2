@@ -90,12 +90,14 @@ import {
   unfinished,
 } from "./everyone.js";
 import {
+  advanceScan,
   type Budget,
   type EveryoneListState,
   everyoneTier,
   type FillState,
   fillFromEveryone,
   freshEveryoneList,
+  type ScanTally,
 } from "./everyone-list.js";
 
 /**
@@ -260,6 +262,8 @@ export interface FolderCursor {
   at?: CursorBasis;
   /** Under the token: every listed-authors page so far was one the index vouched for (COMPLETE coverage). */
   vouched?: boolean;
+  /** Under the token: raw inventory and counts before the listed-authors page at `continuation`. */
+  listed?: ScanTally;
   /** Under the token: a listed-authors page's version fill, read on from here. */
   fill?: FillState;
   /**
@@ -1005,13 +1009,16 @@ async function listFolderTiers(
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   const left: Budget = { n: budget, moved: false };
   let vouched = c ? c.vouched === true : true;
-  const cursorOf = (rest: Pick<FolderCursor, "everyone" | "fill"> & { continuation?: Hex }) =>
+  const cursorOf = (
+    rest: Pick<FolderCursor, "everyone" | "fill" | "listed"> & { continuation?: Hex },
+  ) =>
     seal(efs, {
       v: 1 as const,
       query,
       continuation: rest.continuation ?? ("0x" as Hex),
       at: basisOfCursor(basis),
       vouched,
+      ...(rest.listed ? { listed: rest.listed } : {}),
       ...(rest.everyone ? { everyone: rest.everyone } : {}),
       ...(rest.fill ? { fill: rest.fill } : {}),
     }) as FolderCursor;
@@ -1031,7 +1038,7 @@ async function listFolderTiers(
     // Tier 1: the listed authors' entries, under their own query, at the listing's block.
     const inner = queryOf(efs, dir, lensKey({ authors: split.authors, everyone: false }), kinds);
     const { budget: _b, cursor: _c, ...rest } = o;
-    const out = { vouched: false };
+    const out: { vouched: boolean; scan?: ScanTally } = { vouched: false };
     const page = await listFolderOnce(
       efs,
       dir,
@@ -1040,15 +1047,26 @@ async function listFolderTiers(
         lens: { principals: split.authors },
         ...(c ? { cursor: { v: 1, query: inner, continuation: c.continuation } } : {}),
       },
-      { basis, out },
+      { basis, before: c?.listed, out },
     );
     attempts.push(...page.evidence.attempts);
     ctx.requests += page.evidence.requests;
     if (page.status !== "PRESENT") return { ...page, evidence: evidence() };
+    const scan = out.scan as ScanTally;
     vouched = vouched && out.vouched;
     const r = await onEndpoint(
       efs._internal.pool,
-      (s) => fillFromEveryone(ctx, s, basis, split, page.rows, c?.fill, left, o.withSize === true),
+      (s) =>
+        fillFromEveryone(
+          ctx,
+          s,
+          basis,
+          split,
+          page.rows,
+          c?.fill,
+          { ...left },
+          o.withSize === true,
+        ),
       o,
     );
     attempts.push(...r.attempts);
@@ -1057,19 +1075,30 @@ async function listFolderTiers(
       return {
         ...refused(
           unfinishedAt(
-            cursorOf({ continuation: c?.continuation ?? ("0x" as Hex), fill: r.value.fill }),
+            cursorOf({
+              continuation: c?.continuation ?? ("0x" as Hex),
+              fill: r.value.fill,
+              // Reread this page at the same inventory, counting it only once the fill finishes.
+              listed: c?.listed ?? { ...scan, scanned: "0", selected: "0" },
+            }),
           ),
           evidence(),
         ),
         basis,
       };
     const next = page.next
-      ? cursorOf({ continuation: page.next.continuation })
+      ? cursorOf({ continuation: page.next.continuation, listed: scan })
       : cursorOf({ everyone: freshEveryoneList() });
     // Tier 2 follows: this page is never the end.
     const coverage: FolderCoverage =
       page.coverage.state === "UNKNOWN" ? page.coverage : { state: "PARTIAL", why: "MORE_PAGES" };
-    return { ...page, coverage, next, evidence: evidence() };
+    const filled = r.value.rows;
+    const rows = kinds.length ? filled.filter((row) => kinds.includes(row.kind)) : filled;
+    const skipped = {
+      hidden: page.skipped.hidden,
+      filtered: page.skipped.filtered + page.rows.length - rows.length,
+    };
+    return { ...page, rows, skipped, coverage, next, evidence: evidence() };
   }
   // Tier 2: everyone's names where the listed authors are silent.
   const subject = parentSubject(efs, dir);
@@ -1182,7 +1211,7 @@ async function listFolderOnce(
   folder: ParentRef,
   o: ListFolderOpts,
   /** A listing under the token: read at its block, and say whether the index vouched for this page. */
-  at?: { basis: Basis; out: { vouched: boolean } },
+  at?: { basis: Basis; before: ScanTally | undefined; out: { vouched: boolean; scan?: ScanTally } },
 ): Promise<FolderPage> {
   const dir = checkParent(folder);
   const subject = parentSubject(efs, dir);
@@ -1290,6 +1319,7 @@ async function listFolderOnce(
         scanStatus: number;
         scanned: bigint;
         rawTotal: bigint;
+        inventoryPin: Hex;
         selectedSoFar: bigint;
         observedCurrent: bigint;
         scopesComplete: boolean;
@@ -1351,6 +1381,11 @@ async function listFolderOnce(
         (origin && selectedBefore !== 0n)
       )
         return fault("listDirectory returned inconsistent scan metadata");
+      if (at) {
+        const scan = advanceScan(at.before, page, page.rows.length, exhausted);
+        if (!scan) return fault("listDirectory disagrees with the sealed inventory or counts");
+        at.out.scan = scan;
+      }
       const obs = page.q.observed;
       if (
         (basis.executionSet !== "0x" && lower(obs.executionSet) !== lower(basis.executionSet)) ||
@@ -1451,6 +1486,8 @@ async function listFolderOnce(
           let sels: readonly {
             status: number;
             target: Hex;
+            targetKind: number;
+            admission: bigint;
             principalId: Hex;
             selectedIndex: number;
           }[];
@@ -1485,6 +1522,7 @@ async function listFolderOnce(
             other.phase !== obs.phase
           )
             return fault("resolveManyAt and listDirectory observed different bases");
+          if (sels.length !== named.length) return fault("resolveManyAt (one selection per name)");
           for (let i = 0; i < named.length; i++) {
             const row = named[i] as RawRow;
             const x = sels[i];
@@ -1493,6 +1531,8 @@ async function listFolderOnce(
               !x ||
               chainStatus(x.status) !== "PRESENT" ||
               lower(x.target) !== lower(row.target) ||
+              x.targetKind !== row.targetKind ||
+              x.admission !== row.admission ||
               positionKey(PURPOSES.folder, subject, keccak256(row.name)) !== lower(row.position) ||
               // the decider is the Lens's principal at the reply's own index, never anyone else
               (principals[Number(x.selectedIndex)] ?? "").toLowerCase() !== lower(x.principalId)
@@ -1547,6 +1587,7 @@ async function listFolderOnce(
           )
             return badReply("positionCell (an unnamed row that is not an entry of this folder)");
           const st = chainStatus(status);
+          const selected = all[Number(selectedIndex)];
           if (
             st !== "PRESENT" ||
             !selectionAgrees(
@@ -1554,7 +1595,10 @@ async function listFolderOnce(
               Number(selectedIndex),
               all.map((x) => headState(x.state)),
             ) ||
-            lower((all[Number(selectedIndex)] as RawHead).target) !== lower(row.target)
+            !selected ||
+            lower(selected.target) !== lower(row.target) ||
+            selected.targetKind !== row.targetKind ||
+            selected.admission !== row.admission
           )
             return {
               ok: false,
@@ -1584,7 +1628,10 @@ async function listFolderOnce(
           if (owner) row.target = { ...row.target, owner };
           else row.kind = "invalid"; // a folder entry whose record is not a folder
         }
-        if (want.size > 0 && !want.has(row.kind)) {
+        // In tier 1 a listed placement without a version can still become a file (or invalid).
+        // Only discard a row now if no fill could make it match; filter the final kinds after fill.
+        const mayFill = at && row.kind === "other" && (want.has("file") || want.has("invalid"));
+        if (want.size > 0 && !want.has(row.kind) && !mayFill) {
           filtered++;
           continue;
         }
