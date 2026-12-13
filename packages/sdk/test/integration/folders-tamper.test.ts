@@ -48,6 +48,7 @@ const efsWith = (edits: Record<Hex, Edit>) =>
 const LIST = sel(filesPageReaderAbi, "listDirectory");
 const MANY = sel(lensReaderAbi, "resolveManyAt");
 type Page = Record<string, unknown> & {
+  startsAtOrigin: boolean;
   rows: readonly unknown[];
   q: { status: number; observed: { admissionHighWater: bigint; executionSet: Hex } };
 };
