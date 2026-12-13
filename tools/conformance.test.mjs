@@ -9,6 +9,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_DIST, loadSdk, main, receiptProblems, verdict } from "./conformance.mjs";
+import { readMinedPair } from "./send-check.mjs";
 
 const built = existsSync(resolve(DEFAULT_DIST, "deployment/pin.js"));
 // In CI (the integration job, after the SDK build) a missing build is a failure, never a skip.
@@ -54,7 +55,7 @@ const transaction = () => ({
 /**
  * A chain of blocks 0..100 with finalized at 98, a transaction in block 98 unless `noTx`, Multicall3 and the Safe
  * factory with code (Multicall3 not with `noMulticall`), and a proxy whose implementation slot is set. `byHash(hash)`
- * overrides eth_getBlockByHash; `receipt` is the transaction's receipt; `heights` the fresh-connection block numbers
+ * overrides eth_getBlockByHash; `receipt` and `tx` replace their RPC replies; `heights` the fresh-connection block numbers
  * (a number: that read answers it; null: that read fails); `refuse` the methods a method allowlist answers -32601.
  */
 function node(sdk, o = {}) {
@@ -71,6 +72,7 @@ function node(sdk, o = {}) {
     const p = m.params;
     switch (m.method) {
       case "eth_getBlockByNumber":
+        if (p[0] === receipt().blockNumber && o.dropReceiptBlock) return null;
         return block(
           p[0] === "latest" ? HEAD : p[0] === "finalized" ? HEAD - 2 : Number(BigInt(p[0])),
         );
@@ -106,7 +108,7 @@ function node(sdk, o = {}) {
       case "eth_getTransactionReceipt":
         return p[0]?.toLowerCase?.() === TX && !o.noTx ? (o.receipt ?? receipt()) : null;
       case "eth_getTransactionByHash":
-        return p[0]?.toLowerCase?.() === TX && !o.noTx ? transaction() : null;
+        return p[0]?.toLowerCase?.() === TX && !o.noTx ? (o.tx ?? transaction()) : null;
       case "eth_estimateGas":
         return "0x5a3c";
       default:
@@ -116,7 +118,10 @@ function node(sdk, o = {}) {
   const fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     const out = body.map((m) =>
-      o.refuse?.includes(m.method)
+      o.refuse?.includes(m.method) ||
+      (o.refuseReceiptBlock &&
+        m.method === "eth_getBlockByNumber" &&
+        m.params[0] === receipt().blockNumber)
         ? { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: "method not allowed" } }
         : { jsonrpc: "2.0", id: m.id, result: answer(m) },
     );
@@ -370,3 +375,109 @@ test("the walk rejects a purported transaction hash that isn't a string", needsD
   assert.match(r.of("transaction and receipt"), /unusable transaction hash/);
   assert.deepEqual(transactionReads, []);
 });
+
+test("--tx checks the companion transaction hash and block identity", needsDist, async () => {
+  const sdk = await loadSdk();
+  const args = ["https://rpc.example", "--tx", TX, "--only-tx"];
+  for (const [tx, diagnostic] of [
+    [{ ...transaction(), hash: word(5) }, /tx\.hash .* is not /],
+    [{ ...transaction(), hash: undefined }, /tx\.hash absent/],
+    [{ ...transaction(), hash: [TX] }, /tx\.hash mistyped/],
+    [{ ...transaction(), hash: word(0) }, /tx\.hash mistyped/],
+    [{ ...transaction(), hash: `0X${TX.slice(2)}` }, /tx\.hash mistyped/],
+    [{ ...transaction(), blockHash: undefined }, /tx\.blockHash absent/],
+    [{ ...transaction(), blockHash: word(12) }, /tx\.blockHash .* is not /],
+  ]) {
+    const r = await run(args, node(sdk, { tx }));
+    assert.equal(r.code, 1, r.lines.join("\n"));
+    assert.match(r.of("transaction and receipt"), diagnostic);
+  }
+  const mixedTx = { ...transaction(), hash: mixed(TX), blockHash: mixed(transaction().blockHash) };
+  assert.equal((await run(args, node(sdk, { tx: mixedTx }))).code, 0);
+});
+
+test(
+  "a receipt's log must also name the transaction, even in the same block",
+  needsDist,
+  async () => {
+    const r = receipt();
+    r.logs[0].transactionHash = word(12);
+    const result = await run(
+      ["https://rpc.example", "--tx", TX, "--only-tx"],
+      node(await loadSdk(), { receipt: r }),
+    );
+    assert.equal(result.code, 1, result.lines.join("\n"));
+    assert.match(
+      result.of("transaction and receipt"),
+      /receipt\.logs\[0\]\.transactionHash .* is not /,
+    );
+  },
+);
+
+test("an explicit --tx requires a block that lists the transaction", needsDist, async () => {
+  const sdk = await loadSdk();
+  const args = ["https://rpc.example", "--tx", TX, "--only-tx"];
+  for (const [o, diagnostic] of [
+    [{ dropReceiptBlock: true }, /receipt block could not be read/],
+    [{ refuseReceiptBlock: true }, /receipt block could not be read.*method not allowed/],
+    [{ walkTx: word(5) }, /does not list/],
+  ]) {
+    const result = await run(args, node(sdk, o));
+    assert.equal(result.code, 1, result.lines.join("\n"));
+    assert.match(result.of("transaction and receipt"), diagnostic);
+  }
+});
+
+test("--tx requires lowercase 0x; the hex digits may be mixed-case", needsDist, async () => {
+  const r = await run(
+    ["https://rpc.example", "--tx", `0X${TX.slice(2)}`, "--only-tx"],
+    node(await loadSdk()),
+  );
+  assert.equal(r.code, 2, r.lines.join("\n"));
+});
+
+test(
+  "send-check exposes transaction values only from a pair matching the signed hash and receipt block",
+  needsDist,
+  async () => {
+    const sdk = await loadSdk();
+    const r = receipt();
+    delete r.effectiveGasPrice; // send-check would otherwise fall back to the companion transaction's gasPrice
+    const read = (tx) =>
+      readMinedPair(
+        {
+          async send(requests) {
+            assert.deepEqual(requests, [
+              { method: "eth_getTransactionReceipt", params: [TX] },
+              { method: "eth_getTransactionByHash", params: [TX] },
+            ]);
+            return [
+              { ok: true, result: r },
+              { ok: true, result: tx },
+            ];
+          },
+        },
+        TX,
+        sdk,
+      );
+    const data = { ...transaction(), gasPrice: "0x99" };
+    for (const tx of [
+      { ...data, hash: word(4) },
+      { ...data, hash: undefined },
+      { ...data, hash: [TX] },
+      { ...data, blockHash: undefined },
+      { ...data, blockHash: word(3) },
+    ]) {
+      const pair = await read(tx);
+      assert.match(pair.value.problem, /tx\.(hash|blockHash)/);
+      assert.ok(
+        !("tx" in pair.value),
+        "unrelated fields must not be available for mined fee reporting",
+      );
+    }
+    const matching = { ...data, hash: mixed(TX), blockHash: mixed(r.blockHash) };
+    const pair = await read(matching);
+    assert.deepEqual(pair.value.tx, matching);
+    assert.equal(pair.value.verdict.status, "success");
+  },
+);

@@ -38,6 +38,12 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  isTxHash,
+  isWord,
+  sameWord,
+  transactionIdentityProblems,
+} from "./lib/transaction-evidence.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_DIST = resolve(root, "packages/sdk/dist");
@@ -81,9 +87,6 @@ const json = (v) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toSt
 const q = (x) => (typeof x === "string" && /^0x[0-9a-f]+$/i.test(x) ? BigInt(x) : undefined);
 const isQty = (x) => typeof x === "string" && /^0x(0|[1-9a-f][0-9a-f]*)$/i.test(x);
 const isData = (x) => typeof x === "string" && /^0x([0-9a-f]{2})*$/i.test(x);
-const isWord = (x) => typeof x === "string" && /^0x[0-9a-f]{64}$/i.test(x);
-const isTxHash = (x) => isWord(x) && x.toLowerCase() !== ZERO;
-const sameWord = (a, b) => isWord(a) && isWord(b) && a.toLowerCase() === b.toLowerCase();
 const isAddress = (x) => typeof x === "string" && /^0x[0-9a-f]{40}$/i.test(x);
 const hasCode = (code) => typeof code === "string" && code !== "0x" && code !== "0x0";
 
@@ -128,14 +131,17 @@ export function receiptProblems(R, T, hash) {
           problems.push(`${at}.blockHash ${l.blockHash} is not the receipt's ${R.blockHash}`);
         field(at, l, "logIndex", isQty);
         field(at, l, "transactionIndex", isQty);
-        field(at, l, "transactionHash", isWord);
+        field(at, l, "transactionHash", isTxHash);
+        if (isTxHash(l?.transactionHash) && !sameWord(l.transactionHash, hash))
+          problems.push(`${at}.transactionHash ${l.transactionHash} is not ${hash}`);
         field(at, l, "topics", (x) => Array.isArray(x) && x.every(isWord));
         field(at, l, "data", isData);
       });
   }
-  if (!T || typeof T !== "object")
+  if (!T || typeof T !== "object" || Array.isArray(T))
     problems.push(`transaction ${T === null ? "null" : "not an object"}`);
   else {
+    problems.push(...transactionIdentityProblems(T, hash, R?.blockHash));
     field("tx", T, "type", isQty);
     const type = q(T.type);
     // the fee fields by type: legacy (0x0) and access-list (0x1) carry gasPrice; 0x2 and later the 1559 pair
@@ -144,8 +150,6 @@ export function receiptProblems(R, T, hash) {
       field("tx", T, "maxFeePerGas", isQty);
       field("tx", T, "maxPriorityFeePerGas", isQty);
     }
-    if (R && typeof R === "object" && isWord(T.blockHash) && !sameWord(T.blockHash, R.blockHash))
-      problems.push(`tx.blockHash ${T.blockHash} is not the receipt's ${R.blockHash}`);
   }
   return problems;
 }
@@ -563,9 +567,12 @@ export async function conformance(o) {
     ]);
     const R = r.result;
     const T = tr.result;
-    if (!block && isQty(R?.blockNumber))
-      block = (await batch([["eth_getBlockByNumber", [R.blockNumber, false]]]))[0].result;
     const seen = sdk.receiptOf(R, hash);
+    let blockReply;
+    if (!block && seen?.at && isQty(R?.blockNumber)) {
+      [blockReply] = await batch([["eth_getBlockByNumber", [R.blockNumber, false]]]);
+      block = blockReply.result;
+    }
     const problems = [
       ...(r.error ? [`eth_getTransactionReceipt ${json(r.error)}`] : []),
       ...(tr.error ? [`eth_getTransactionByHash ${json(tr.error)}`] : []),
@@ -573,13 +580,18 @@ export async function conformance(o) {
     ];
     if (seen?.status !== "success" && seen?.status !== "reverted")
       problems.push(`receiptOf reads ${seen?.status ?? "nothing it can use"}`);
-    if (R && block && !sameWord(block.hash, R.blockHash))
-      problems.push(`block ${q(R.blockNumber)} is ${block.hash}, not the receipt's ${R.blockHash}`);
-    if (
-      block &&
-      !(Array.isArray(block.transactions) && block.transactions.some((x) => sameWord(x, hash)))
-    )
-      problems.push(`block ${block.hash} does not list ${hash}`);
+    if (!block)
+      problems.push(
+        `receipt block could not be read${blockReply?.error ? `: ${json(blockReply.error)}` : ""}`,
+      );
+    else {
+      if (seen?.at && !sameWord(block.hash, seen.at.blockHash))
+        problems.push(
+          `block ${seen.at.blockNumber} is ${json(block.hash)}, not the receipt's ${seen.at.blockHash}`,
+        );
+      if (!(Array.isArray(block.transactions) && block.transactions.some((x) => sameWord(x, hash))))
+        problems.push(`block ${json(block.hash)} does not list ${hash}`);
+    }
     check(
       "transaction and receipt",
       problems.length === 0,

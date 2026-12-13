@@ -48,6 +48,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { transactionIdentityProblems } from "./lib/transaction-evidence.mjs";
 
 /** The client seed's LIVE_FLAG (client-v2 tools/seed/seed.ts), word for word. */
 export const LIVE_FLAG = "i-understand-this-is-a-live-network";
@@ -288,6 +289,32 @@ const dec = (v) => {
   if (typeof v !== "string" || !/^0x[0-9a-fA-F]+$/.test(v)) return undefined;
   return BigInt(v);
 };
+
+/** Read the signed transaction and its receipt together. Only expose mined transaction fields for a correlated pair. */
+export async function readMinedPair(s, txHash, sdk) {
+  const [r, t] = await s.send([
+    { method: "eth_getTransactionReceipt", params: [txHash] },
+    { method: "eth_getTransactionByHash", params: [txHash] },
+  ]);
+  const isRecord = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+  if (!r?.ok || !t?.ok || !isRecord(r.result) || !isRecord(t.result))
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: sdk.reason(
+        "RPC_ERROR",
+        "transient",
+        "the receipt or the transaction was not answered",
+      ),
+    };
+  const verdict = sdk.receiptOf(r.result, txHash);
+  const problems = verdict?.at
+    ? transactionIdentityProblems(t.result, txHash, verdict.at.blockHash)
+    : ["no readable mined receipt matches the signed transaction"];
+  return problems.length
+    ? { ok: true, value: { receipt: r.result, problem: problems.join("; ") } }
+    : { ok: true, value: { receipt: r.result, tx: t.result, verdict } };
+}
 
 async function main(argv) {
   let redact = (s) => String(s);
@@ -643,20 +670,10 @@ async function check(cli, record, out, setRedact) {
   }
   const receiptAt = Date.now();
   const mined = need(
-    await sdk.onEndpoint(pool, async (s) => {
-      const [r, t] = await s.send([
-        { method: "eth_getTransactionReceipt", params: [txHash] },
-        { method: "eth_getTransactionByHash", params: [txHash] },
-      ]);
-      const isRecord = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
-      if (!r?.ok || !t?.ok || !isRecord(r.result) || !isRecord(t.result))
-        return bad("the receipt or the transaction was not answered");
-      return { ok: true, value: { receipt: r.result, tx: t.result } };
-    }),
+    await sdk.onEndpoint(pool, (s) => readMinedPair(s, txHash, sdk)),
     "reading the mined transaction",
   );
-  const verdict = sdk.receiptOf(mined.receipt, txHash);
-  record.tx = mined.tx;
+  const { verdict } = mined;
   record.receipt = mined.receipt;
   record.verdict = verdict
     ? {
@@ -669,7 +686,8 @@ async function check(cli, record, out, setRedact) {
   record.secondsToReceipt = (receiptAt - sentAt) / 1000;
   const at = verdict?.at;
   record.final = { reached: false };
-  if (!at) throw new Error("no readable mined receipt matches the signed transaction");
+  if (mined.problem) throw new Error(mined.problem);
+  record.tx = mined.tx;
 
   const field = (o, k, fee) => {
     if (!(k in o) || o[k] === null) return "(absent)";
