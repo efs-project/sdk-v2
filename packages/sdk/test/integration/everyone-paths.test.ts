@@ -27,11 +27,14 @@ import {
   type PathRef,
   resolvePath,
 } from "../../src/files/folders.ts";
-import { openPlaceLink } from "../../src/files/places.ts";
+import { openPlaceLink, type PlaceCursor } from "../../src/files/places.ts";
 import { readPath } from "../../src/files/read.ts";
 import { fileVersions } from "../../src/files/versions.ts";
+import { filesPageReaderAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
+import { planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
 import { planHeadRelease, planLoneHide } from "../../src/testing/index.ts";
+import { lyingEfs } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as { ledger: Address };
@@ -414,6 +417,27 @@ describe("folder links: a stranger's file named like a folder", () => {
 });
 
 describe("folder links on a shared path", () => {
+  it("protects a listed child folder even with no immediate file under photos", async () => {
+    const club = { kind: "path", words: [`${RUN}-club`] } as const;
+    const photos = { kind: "path", words: [...club.words, "photos"] } as const;
+    const link = { kind: "place", place: photos, name: { parent: club, name: "photos" } } as const;
+    await fileIn(wa, { kind: "path", words: [...photos.words, "cats"] }, "cat.txt", "meow\n");
+    await fileIn(wb, club, "photos", "not a folder\n");
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({
+      status: "PLACE",
+      place: photos,
+    });
+    expect(await openPlaceLink(efs, link, { lens: L, budget: 1 })).toMatchObject({
+      status: "PLACE",
+    });
+    await run(wa, planFolderMark(efs, wa, { path: [...photos.words, "cats"], act: "notThis" }));
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({ status: "PLACE" });
+    expect(await openPlaceLink(efs, link, { lens: [EVERYONE] })).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+    });
+  });
+
   // /RUN-sp/: A's file in the sub-path /RUN-sp/photos/; B's file named "photos" at /RUN-sp/. B's file "notes" at
   // /RUN-sp/ with nothing under /RUN-sp/notes/. C's folder "pics" with a file in it, and B's file "pics" after it.
   const sp = (...w: string[]): PathRef => ({ kind: "path", words: [`${RUN}-sp`, ...w] });
@@ -431,6 +455,87 @@ describe("folder links on a shared path", () => {
     kind: "place" as const,
     place: sp(name),
     name: { parent: sp(), name },
+  });
+
+  it("honors a root pin, release and first listed mark mask independently of the name", async () => {
+    const name = `${RUN}-pin`;
+    const path = [name];
+    const link = {
+      kind: "place",
+      place: { kind: "path", words: path },
+      name: { parent: null, name },
+    } as const;
+    await run(wa, planNewFolder(efs, wa, { path }));
+    await run(
+      wb,
+      planCreateFile(efs, wb, { folder: { kind: "root" }, name, content: text("B"), lens: [B] }),
+    );
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({ status: "PLACE" });
+    await run(wa, planFolderMark(efs, wa, { path, act: "unmark" }));
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+    });
+    await run(wc, planNewFolder(efs, wc, { path }));
+    const lens = [A, C, EVERYONE] as const;
+    expect(await openPlaceLink(efs, link, { lens })).toMatchObject({ status: "PLACE" });
+    await run(wa, planFolderMark(efs, wa, { path, act: "notThis" }));
+    expect(await openPlaceLink(efs, link, { lens })).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+    });
+    await fileIn(wc, link.place, "visible", "C");
+    expect(await openPlaceLink(efs, link, { lens })).toMatchObject({ status: "PLACE" });
+  });
+
+  it("never licenses Everyone with an unvouched first or last page of hidden entries", async () => {
+    const link = placeLink("hidden");
+    await run(wc, planNewFolder(efs, wc, { path: link.place.words }));
+    const lens = [A, C, EVERYONE] as const;
+    await run(wa, planFolderMark(efs, wa, { path: link.place.words, act: "notThis" }));
+    for (const name of ["one", "two"]) {
+      await fileIn(wc, link.place, name, "C");
+      await run(wa, planLoneHide(efs, wa, { folder: link.place, name, lens: [A] }));
+    }
+    await fileIn(wb, sp(), "hidden", "B");
+    for (const first of [true, false]) {
+      const partial = lyingEfs(
+        fixture.rpcUrl,
+        deployment,
+        filesPageReaderAbi,
+        "listDirectory",
+        ([raw]) => {
+          const page = raw as { startsAtOrigin: boolean };
+          return [
+            page.startsAtOrigin === first
+              ? { ...page, scopesComplete: false, completeFromOrigin: false, listingCoverage: 2 }
+              : page,
+          ];
+        },
+      );
+      const r = await openPlaceLink(partial, link, { lens, budget: 1 });
+      expect(r).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "UNFINISHED", next: { kind: "efs.placeCursor" } },
+      });
+      if (r.status !== "UNKNOWN") throw new Error(r.status);
+      const cursor = (r.reason as unknown as { next: PlaceCursor }).next;
+      expect(await openPlaceLink(partial, link, { lens, cursor })).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "NOT_YET_DECIDABLE" },
+      });
+    }
+    let cursor: PlaceCursor | EveryoneCursor | undefined;
+    for (let i = 0; i < 30; i++) {
+      const r = await openPlaceLink(efs, link, { lens, budget: 1, ...(cursor ? { cursor } : {}) });
+      if (r.status !== "UNKNOWN" || r.reason.code !== "UNFINISHED") {
+        expect(r).toMatchObject({ status: "ENTRY", fromEveryone: true });
+        return;
+      }
+      cursor = (r.reason as unknown as { next: PlaceCursor | EveryoneCursor }).next;
+      await rpc("evm_mine", []);
+    }
+    throw new Error("tiny-budget continuation never finished");
   });
 
   it("does not take a no-slash link while the sub-path has anything under the listed authors", async () => {

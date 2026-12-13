@@ -539,11 +539,23 @@ James 2026-12-03 plus the PM's working rulings (2026-12-11, agreed with the cont
   like a folder never takes a walk or a folder's link. `HomeLink` and `PathLink` keep a trailing slash after a name as
   `trailingSlash: true` (8b), and `link` writes it back.
 - **Shared-path links** (8c): `openPlaceLink(efs, link, { lens, budget?, cursor? })` opens a `PlaceLink`. No slash:
-  the listed authors' entry at the name; else the sub-path if it shows anything under them; else everyone's entry at
-  the name; else the sub-path as it is. It answers `ENTRY` or `PLACE` with `by: "name" | "sub-path"`. A listed
-  author's MASK at the name hides the name's entry, not the place (ruling b): the sub-path still opens if it shows
-  anything under them, and otherwise the answer is the mask; never everyone's entry or step 4 after a listed mask.
-  Step 2 reads at most `budget` rows a call (64 a page); past it, UNKNOWN `UNFINISHED` with a sealed `PlaceCursor`.
+  the listed authors' exact name wins; else the sub-path if the listed authors mark it in its parent **or** show
+  an immediate named entry in it; else everyone's entry at the name (only with the token); else the sub-path as
+  it is. It answers `ENTRY` or `PLACE` with `by: "name" | "sub-path"`. A listed name MASK hides the entry, not
+  the place: either witness still opens the place; otherwise the answer is the mask, never everyone's entry or
+  the unconditional fallback. A trailing slash opens only the place.
+  - The folded path gives the child and its parent (including the shared root). One point read checks the
+    first listed BOUND or MASKED child mark. A pin or automatic mark of that child's record suffices, even
+    when empty. A mark mask suppresses lower marks, not immediate entries. Neither registration, counts,
+    tags, descendants nor anyone else's mark decide this check.
+  - Step 2 reads at most `budget` rows per call (64 per page); past it, UNKNOWN `UNFINISHED` with a sealed
+    `PlaceCursor`. Only a proven unregistered path or a scan vouched for from origin through exhaustion proves
+    no rows. A resumed scan retains its block, inventory, counts and coverage. It rechecks the listed name
+    and mark; if admissions or execution set changed, an older empty scan cannot license fallback (UNKNOWN
+    `BASIS_STALE`, restart). An empty new block alone preserves progress.
+  - The first Everyone pick starts at the listed decision's block. Its continuation keeps that block, subject
+    to a fresh listed check before each pick. If that check needs paging, the `PlaceCursor` carries the
+    pending Everyone cursor too. A cursor older than `atLeast` requires a restart.
 - **Rows say how.** A result or row the token answered carries `fromEveryone: true` and `by: "save" | "placement"`
   (`EntryLookup`, `SelectedEntry`, `PathStep`); a version from anyone carries `head.fromEveryone` and `head.author`;
   `openFile`'s PRESENT carries `fromEveryone`; `fileVersions`' decision is `{ kind: "version", fromEveryone: true,

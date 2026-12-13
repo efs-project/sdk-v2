@@ -14,7 +14,7 @@
 // can show them as a list instead and order them as it likes.
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
 import { type CallRequest, callsAt, observed } from "../chain/basis.js";
-import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import { type Basis, onEndpoint, type PoolResult, type Session, type Step } from "../chain/pool.js";
 import {
   checkLensSize,
   checkViewLensAt,
@@ -55,6 +55,7 @@ import { checkName, decodeScalars, NAME_PROFILE, type NameRule } from "../names/
 import { checkWord } from "../names/word.js";
 import { contractPrincipal, keyPrincipal, positionKey } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState } from "../protocol/status.js";
+import { markKindConsistent, walkLevel } from "../tags/mark-walk.js";
 import { staleIfPruned } from "../tags/paging.js";
 import { pathId, ROOT_PLACE, topicTypesOf } from "../tags/topics.js";
 import {
@@ -1206,11 +1207,11 @@ const NONE: Evidence = { attempts: [], requests: 0 };
 /** BASIS_STALE reasons raised after a page was served (the page can simply be read again). */
 const rereadable = new WeakSet<Reason>();
 
-async function listFolderOnce(
+export async function listFolderOnce(
   efs: Efs,
   folder: ParentRef,
   o: ListFolderOpts,
-  /** A listing under the token: read at its block, and say whether the index vouched for this page. */
+  /** A token listing or place-link scan: read at its block and report coverage before filtering. */
   at?: { basis: Basis; before: ScanTally | undefined; out: { vouched: boolean; scan?: ScanTally } },
 ): Promise<FolderPage> {
   const dir = checkParent(folder);
@@ -1766,6 +1767,81 @@ export function selectionAgrees(
   );
 }
 
+/** @internal A single listed-author decision at the link's child-mark position. The folded
+ * path proves the parent/child relationship by construction; the root isn't a Directory. */
+export async function listedChildMark(
+  efs: Efs,
+  basis: Basis,
+  path: PathRef,
+  principals: readonly PrincipalId[],
+  o: CallOpts,
+): Promise<PoolResult<boolean>> {
+  const child = parentSubject(efs, checkParent(path));
+  const parent =
+    path.words.length === 1
+      ? ROOT_PLACE
+      : parentSubject(efs, { kind: "path", words: path.words.slice(0, -1) });
+  const d = efs.deployment;
+  return onEndpoint<boolean>(
+    efs._internal.pool,
+    async (s) => {
+      const [out] = await callsAt(s, basis, [
+        {
+          to: d.readers.ledgerViews,
+          data: encodeFunctionData({
+            abi: ledgerViewsAbi,
+            functionName: "headsAt",
+            args: [d.ledger, principals, positionKey(PURPOSES.childMark, parent, child)],
+          }),
+        },
+      ]);
+      if (!out?.ok) return failed(out);
+      try {
+        const [status, selected, index, heads, observed] = decodeFunctionResult({
+          abi: ledgerViewsAbi,
+          functionName: "headsAt",
+          data: out.result as Hex,
+        });
+        const states = heads.map((h) => headState(h.state));
+        if (
+          heads.length !== principals.length ||
+          states.includes("UNRECOGNIZED") ||
+          !selectionAgrees(chainStatus(status), index, states) ||
+          (basis.executionSet !== "0x" &&
+            lower(observed.executionSet) !== lower(basis.executionSet)) ||
+          (basis.admissions !== undefined && observed.admissionHighWater !== basis.admissions) ||
+          heads.some(
+            (h) =>
+              !headConsistent(h.state, h.revision) ||
+              h.admission > observed.admissionHighWater ||
+              !markKindConsistent(h, child),
+          )
+        )
+          return badReply("headsAt (inconsistent child mark)");
+        if (chainStatus(status) === "ABSENT_PROVEN") {
+          if (selected.state !== 0) return badReply("headsAt (unexpected child mark)");
+          return { ok: true, value: false };
+        }
+        const head = heads[index];
+        if (
+          !head ||
+          head.state !== selected.state ||
+          head.target !== selected.target ||
+          head.targetKind !== selected.targetKind ||
+          head.revision !== selected.revision ||
+          head.strength !== selected.strength ||
+          head.admission !== selected.admission
+        )
+          return badReply("headsAt (selected child mark)");
+        return { ok: true, value: walkLevel(head, child) === "shown" };
+      } catch {
+        return badReply("headsAt (child mark)");
+      }
+    },
+    o,
+  );
+}
+
 /**
  * @internal Look up `name` in `folder` under the Lens, on one endpoint at the basis: the ledger's heads for every
  * Lens author (headsAt: the selection and every candidate) and, when something is selected, the page reader's row
@@ -2166,6 +2242,17 @@ export async function lookupEntry(
   entry: EntryRef,
   o: ReadOpts & EveryoneOpts = {},
 ): Promise<EntryLookup> {
+  return lookupEntryPinned(efs, entry, o);
+}
+
+/** @internal Start the Everyone pick at a place link's verified listed basis. A
+ * continuation always validates and uses its own block, never the newer guard's. */
+export async function lookupEntryPinned(
+  efs: Efs,
+  entry: EntryRef,
+  o: ReadOpts & EveryoneOpts,
+  at?: Basis,
+): Promise<EntryLookup> {
   const parent = checkParent(entry?.folder);
   const bytes = validName(entry.name);
   const split = lensOf(efs, o.lens, parent, "lookupEntry");
@@ -2184,7 +2271,10 @@ export async function lookupEntry(
       : undefined;
   if (!split.everyone && o.cursor !== undefined)
     throw misuse("lookupEntry: a cursor continues an everyone read (a Lens ending with everyone)");
-  const pin = await everyoneBasis(efs, cursor, o);
+  const pin =
+    at && !cursor
+      ? { ok: true as const, basis: at, evidence: NONE }
+      : await everyoneBasis(efs, cursor, o);
   const ctx: Ctx = { efs, requests: pin.evidence.requests };
   if (!pin.ok)
     return {
