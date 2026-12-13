@@ -7,7 +7,7 @@
  * `base` from the OpenedFile being edited), planAdoptRevision (make an existing revision, anyone's, your version of the
  * file: one HEAD bind, nothing published), and normalizeMediaType
  * (the check planning applies to a declared media type, for validating one as it is typed).
- * Folders, homes (an address as a folder parent, HomeRef) and shared paths (a registered topic, PathRef): listFolder, lookupEntry and resolvePath read one under
+ * Folders, homes, shared paths and the shared root (RootRef): listFolder, lookupEntry and resolvePath read one under
  * a Lens (walkFolder and listFolderAll read every page of a listing), always from a parent the caller names, and openHome / openPath open a home link
  * (openPlaceLink a shared-path link); a Lens ending with the everyone token reads a file at a path from anyone where the
  * Lens's authors are silent (EveryoneOpts: a budget, and a cursor to read on);
@@ -126,6 +126,7 @@ export type {
   PathResolution,
   PathStep,
   ResolvePathOpts,
+  RootRef,
   SelectedEntry,
 } from "./folders.js";
 export {

@@ -794,7 +794,7 @@ string that an app places in its route, for example after `#/files/`:
 | Link | Form | Opens | Lens |
 |---|---|---|---|
 | object | `~efs/o/0x<64 hex subject id>` | the current head of that subject (a file today; folders reuse the form) | the route default, or the given ordered principals |
-| path | `~efs/o/0x<64 hex folder id>/<name>[/<name>…]` | a folder or file by name below a folder named by its id (files-name/3, case kept). Any folder, the shared root included | the given principals, else the reader then the folder's creator (`efs.lens.place`) |
+| path | `~efs/o/0x<64 hex folder id>/<name>[/<name>…]` | a folder or file by name below a folder named by its id (files-name/3, case kept). Any Directory, the deployment's seeded Directory included | the given principals, else the reader then the folder's creator (`efs.lens.place`) |
 | revision | `~efs/v/0x<64 hex revision record id>` | exactly that revision's bytes | no |
 | home | `0x<40 hex address>[/<name>/…]` | a place under an address (parsed from `0x` or `0X` and hex of either case, as the gateway reads it; written lowercase), then folder and file names (files-name/3, case kept) | the given principals, else the reader then the address's own identity at the read (`openHome`: the key principal of a key account, a contract's Realm principal) |
 | topic | `<word>[/<word>/…]` | a topic; one word alone is that word's page. Words are folded before lookup | the route default, or the given ordered principals |
@@ -847,7 +847,7 @@ string that an app places in its route, for example after `#/files/`:
   `PlaceLink` in place of a topic or a home link. A place (`PlaceRef`) is a root path of folded words
   (`humanode/projects/`) or an address path (`0x…/notes/`). A trailing `/` means a sub-path (`place` only).
   Without one, the last segment is read as a file's name at its parent (`name`, case kept, files-name/3; a null
-  parent is the root) and, when it can also be a word, as a sub-path (`place`): a reader looks the name up first.
+  parent is the shared root, not the seeded Directory) and, when it can also be a word, as a sub-path (`place`): a reader looks the name up first.
   A last segment that is neither is the name's refusal (`bad-name`); other path words refuse as `bad-word`.
   `canonical` folds the path words and keeps the name; a place-only link ends with `/`. `link()` writes `name` when
   given, else `place`. System links (`~efs/…`) are unchanged, folder path links included. The flag needs a fold
@@ -1152,7 +1152,7 @@ trailing "/") or no names is MISUSE.
   did not succeed, as `stage` with that step's own status and result: `stage: "path"` with resolvePath's status
   (`ABSENT_PROVEN`, `MASKED`, `NOT_A_FOLDER`, `INVALID`, `UNKNOWN`) or `NOT_A_FILE` when the path ends at a folder;
   `stage: "open"` with openFile's status and `open`; `stage: "bytes"` with readBytes' grade and `read`.
-- **`from`** defaults to the Realm's root folder (`deployment.root`).
+- **`from`** defaults to the seeded Directory (`deployment.root`). Pass `from: { kind: "root" }` for the shared root.
 - **The Lens.** With no `lens`, the path is resolved and the file opened under the client's default Lens, exactly as
   resolvePath and openFile do on their own. readPath has no default of its own, so when the default changes (an
   Everyone Lens, for example), it changes there, in one place. When the file's own location fails, the other
@@ -2404,9 +2404,9 @@ A folder is a `files-directory/1` record (`FolderRef { kind: "folder", directory
 of one owner forever (never REUSE another principal's folder record: the chain refuses it). Its entries
 are FOLDER bindings, one per author: `(FOLDER, directory, keccak(name)) → target`, where the target is a file
 subject or another folder's directory record. The Lens decides which author's entry a name shows (the first author
-in Lens order with a bound entry; an earlier author's mask hides the name). Every read and planner takes the parent
-explicitly: there is no default root, and no link format names one. A path link names its starting folder by id
-(`~efs/o/<folder>/<name>/…`, opened with `openPath`), and the Realm's shared root is reached that way like any other
+in Lens order with a bound entry; an earlier author's mask hides the name). Entry planners take the parent
+explicitly. A path link names its starting folder by id
+(`~efs/o/<folder>/<name>/…`, opened with `openPath`), and the deployment's seeded Directory is reached that way like any other
 folder. `openObject(efs, id, { lens? })` says what an
 object link's id is, in one batched read: a folder record is `FOLDER { folder, owner }`, a created subject is
 `FILE { file, creator, open }` (opened under the Lens), a record of any other Type (a revision, a text, a topic)
@@ -2459,6 +2459,13 @@ it, `acceptSuggestedLens`; then it reads no owner first) or that default. An add
 takes a home as a parent (create, move to or from it, `via` from it, remove, restore, hide, unhide), and
 `listRemoved` lists a home's removed entries. In effects and reviews' `folder` words a home is its padded address.
 
+**Shared root.** Use `{ kind: "root" }` (`RootRef` in `@efs/sdk/files`) for top-level names. It always exists:
+the FOLDER subject is `ROOT_PLACE` (the Keccak-256 hash of `efs/place/root/1`), with no record, registration or owner.
+Pass the reader's Lens, not a path or home ViewLens. `listFolder(efs, { kind: "root" }, { lens })` lists named
+entries; `subFolders` at the same parent lists child marks separately. A file named `efs` and the place `/efs/`
+can coexist. With `paths: true`, `openPlaceLink` looks up a top-level name at this parent; a trailing slash
+opens only the place. No fallback to the seeded Directory: use an explicit `FolderRef` or its object link there.
+
 **Shared paths.** Wherever a folder parent is taken, a shared path is too: `{ kind: "path", words }` (`PathRef`, the
 same shape as a `PlaceRef` path; the union is `ParentRef`). It is a registered topic as a place for named entries
 (contracts 382ca33, the shared-paths release): `/cars/tesla/readme.txt` is the FOLDER binding (the id of
@@ -2474,7 +2481,7 @@ that entry's own publication, once per batch, and counts them in `review.records
 entry. A path's sub-paths are not rows of its listing. `topicChildren` lists them, but raw: every author's registered
 sub-paths, not filtered by any Lens, so it serves the no-lens (everyone) view only and is never a lens-filtered folder
 list (a sub-folder shows for a Lens once a Lens author marks it: contracts step 2). Its tags are another list
-(`topicItems`). Not in this release: a folder that is itself a shared path, a root place, words below an address, a
+(`topicItems`). Not in this release: a folder that is itself a shared path, words below an address, a
 roll-up of named entries, and gateway reads (web3:// answers 501 for a topic path). `resolvePath` may start from a
 path (`from: { kind: "path", words }`), and a move of a folder into one takes `via: { from: <the path>, segments: []
 }`.
@@ -3371,7 +3378,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `readBytes` | function | Read the whole file, verified, bounded by maxBytes. |
 | `readJson` | function | readText, then the text as JSON (JSON.parse, after the same removal of one leading byte order mark): VERIFIED with `value`, NOT_JSON (stage "decode", with the text) when it does not parse, or NOT_TEXT when it is not UTF-8. |
 | `README_NAME` | const | The name a folder's README has (a convention, not a ruling). |
-| `readPath` | function | Read a file by path in one call: resolvePath from `o.from` (default: the Realm's root folder), openFile on what the path names, then readBytes. |
+| `readPath` | function | Read a file by path in one call: resolvePath from `o.from` (default: the seeded Directory), openFile on what the path names, then readBytes. |
 | `readRange` | function | Read [offset, offset + length) of an opened file, verified. |
 | `readText` | function | readPath, then the bytes as UTF-8 text: VERIFIED with `text`, or NOT_TEXT (stage "decode", with the bytes) when they are not valid UTF-8 (never decoded with replacement characters). |
 | `resolvePath` | function | Resolve a path of names from a folder the caller names, under a Lens, at one block. |
@@ -3410,7 +3417,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `EntryCandidate` | interface | One author's live entry at a name. |
 | `EntryKind` | type | What a row is. |
 | `EntryLookup` | type |  |
-| `EntryRef` | interface | One name in one folder, home or shared path. |
+| `EntryRef` | interface | One name at one parent. |
 | `EntryRefusal` | interface | Why one entry of a plan was refused. |
 | `EntryTarget` | type | What a folder entry points at: a file (subject) or a folder (directory record). |
 | `EveryoneCursor` | interface | Where an everyone read reads on (an UNFINISHED answer's `next`): data, valid only for the same read (the same place, name or file, Lens and folder mark; MISUSE otherwise) in the client that made it. |
@@ -3471,7 +3478,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `OtherLocations` | type | What otherLocations read: the file's other locations with the list's coverage, or why the list can't be read. |
 | `OtherLocationsCoverage` | type | How much of the digest list otherLocations vouches for, in FolderCoverage's shape. |
 | `OtherLocationsOpts` | interface |  |
-| `ParentRef` | type | Where entries live: a folder (a files-directory/1 record), a home (an address) or a shared path (a topic). |
+| `ParentRef` | type | Where entries live: a folder (a files-directory/1 record), a home (an address), a shared path (a topic) or the shared root. |
 | `PathInput` | type | A path: "/a/b.txt" or "a/b.txt" (names split on "/", taken as written), or the names themselves. |
 | `PathOpen` | type |  |
 | `PathRead` | type | What readPath read: VERIFIED bytes, or the first step that did not succeed (`stage`) with that step's result. |
@@ -3500,6 +3507,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `RetrievalOpts` | interface |  |
 | `RevisionHistory` | type | What revisionHistory read: PRESENT with the revisions, newest first, or why the start revision could not be read. |
 | `RevisionRef` | interface |  |
+| `RootRef` | interface | The shared root (`/`): the fixed, ownerless parent of top-level names and child marks, not a Directory record. |
 | `SelectedEntry` | interface | The entry a Lens selects at a name (lookupEntry's `selected`, resolvePath's `entry.selected`): its row, plus which binding it is. |
 | `StreamFailure` | interface |  |
 | `StreamOpts` | interface |  |

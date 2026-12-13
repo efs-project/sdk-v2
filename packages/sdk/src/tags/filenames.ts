@@ -13,16 +13,10 @@ import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import {
-  type Address,
-  type Hex,
-  hexToBytes,
-  lower,
-  type PrincipalId,
-  type RecordId,
-} from "../core/hex.js";
+import { type Hex, hexToBytes, lower, type PrincipalId, type RecordId } from "../core/hex.js";
 import type { Ctx, Evidence } from "../files/bytes.js";
 import {
+  backlinkParent,
   decodeCreator,
   decodeParent,
   type ParentRef,
@@ -63,7 +57,7 @@ export interface FileNamesOpts extends CallOpts {
 export interface FileName {
   text: string;
   author: PrincipalId;
-  /** Where the entry is: a folder or a home. */
+  /** The parent of this entry. */
   folder: ParentRef;
   /** Which rule chose it (spec §3.7): the tagger's own, the creator's, or the first Lens author's. */
   why: "tagger" | "creator" | "lens";
@@ -116,11 +110,6 @@ export async function callsIn(
     out.push(...(await callsAt(s, blockHash, calls.slice(i, i + size))));
   return out;
 }
-const isHome = (word: Hex): boolean => /^0x0{24}/.test(word) && !/^0x0{64}$/.test(word);
-const parentRef = (word: Hex): ParentRef =>
-  isHome(word)
-    ? { kind: "home", address: `0x${word.slice(26)}` as Address }
-    : { kind: "folder", directory: word as RecordId };
 
 /**
  * Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their
@@ -345,7 +334,10 @@ export async function fileNames(
       const folderParents = [
         ...new Set(
           current
-            .filter((e) => e.author === taggers[e.file] && !isHome(e.parent as Hex))
+            .filter(
+              (e) =>
+                e.author === taggers[e.file] && backlinkParent(e.parent as Hex).kind === "folder",
+            )
             .map((e) => e.parent as Hex),
         ),
       ];
@@ -361,7 +353,9 @@ export async function fileNames(
         owners.set(p, pr.value.status === "PRESENT" ? (pr.value.owner ?? null) : null);
       }
       const ownParent = (e: Entry, who: PrincipalId): boolean =>
-        isHome(e.parent as Hex) ? e.parent === who : owners.get(e.parent as Hex) === who;
+        backlinkParent(e.parent as Hex).kind === "home"
+          ? e.parent === who
+          : owners.get(e.parent as Hex) === who;
       const chosen: ({ e: Entry; why: FileName["why"] } | null)[] = files.map((_, i) => {
         const mineFirst = current.filter((e) => e.file === i); // newest first already
         const tagger = taggers[i];
@@ -416,7 +410,7 @@ export async function fileNames(
               ? {
                   text: names.get(c.e.role as Hex) as string,
                   author: c.e.author as PrincipalId,
-                  folder: parentRef(c.e.parent as Hex),
+                  folder: backlinkParent(c.e.parent as Hex),
                   why: c.why,
                 }
               : null,

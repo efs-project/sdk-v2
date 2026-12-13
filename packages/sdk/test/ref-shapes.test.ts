@@ -9,6 +9,7 @@ import { createEfs } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Hex, PrincipalId, RecordId, SubjectId } from "../src/core/hex.ts";
 import { folderNames } from "../src/files/foldernames.ts";
+import { listingQuery } from "../src/files/folders.ts";
 import type { OpenedFile, OpenResult } from "../src/files/index.ts";
 import {
   fileChunks,
@@ -17,7 +18,9 @@ import {
   lookupEntry,
   openFile,
   openPath,
+  openPlaceLink,
   otherLocations,
+  planCreateFile,
   planEditFile,
   readBytes,
   readJson,
@@ -33,6 +36,8 @@ import { acceptSuggestedLens, link, suggestLens } from "../src/names/links.ts";
 import { fileNames } from "../src/tags/filenames.ts";
 import {
   authorCount,
+  ROOT_PLACE,
+  subFolders,
   tagAt,
   tagsOf,
   topicItemsMerged,
@@ -142,6 +147,65 @@ describe("the dogfood repros are MISUSE, before any read", () => {
     expect(await revisionHistory(efs, base)).toMatchObject({ status: "UNKNOWN" });
     expect(await otherLocations(efs, opened)).toMatchObject({ status: "UNKNOWN" });
     expect(await fileVersions(efs, fileRef)).toMatchObject({ status: "UNKNOWN" });
+  });
+});
+
+describe("the shared root is an explicit, ownerless parent", () => {
+  const root = { kind: "root" } as const;
+  it("starts a top-level shared name at the shared root even on a failed read", async () => {
+    expect(
+      await openPlaceLink(
+        efs,
+        { kind: "place", name: { parent: null, name: "efs" } },
+        { lens: [writer.principal] },
+      ),
+    ).toMatchObject({ status: "UNKNOWN", step: { entry: { folder: root } } });
+  });
+  it("never reports a complete empty root or an absent name when the RPC is unreachable", async () => {
+    expect(await listFolder(efs, root)).toMatchObject({ status: "UNKNOWN" });
+    expect(await lookupEntry(efs, { folder: root, name: "efs" })).toMatchObject({
+      status: "UNKNOWN",
+    });
+  });
+  it("cannot resume a seeded Directory cursor at the shared root", async () => {
+    const directory = efs.deployment.root.directoryRecordId as RecordId;
+    const lens = [writer.principal];
+    const query = listingQuery(efs, { kind: "folder", directory }, lens, []);
+    await misuseOf(() =>
+      listFolder(efs, root, { lens, cursor: { v: 1, query, continuation: "0x" } }),
+    );
+  });
+  it.each([
+    { kind: "root", directory: REVISION },
+    { kind: "root", address: "0x1234" },
+    { kind: "root", owner: writer.principal },
+    { kind: "root", words: [] },
+    { kind: "folder", directory: ROOT_PLACE },
+    { kind: "path", words: [] },
+  ])("rejects a disguised root: %j", async (bad) => {
+    await misuseOf(() => listFolder(efs, bad as never));
+    await misuseOf(() =>
+      planCreateFile(efs, writer, { folder: bad as never, name: "efs", content }),
+    );
+  });
+  it("does not extend a path's ViewLens up to the root, even via a shared link", async () => {
+    const lens = {
+      kind: "efs.viewLens" as const,
+      principals: [writer.principal],
+      explicit: [writer.principal],
+      added: [],
+      place: { kind: "path" as const, words: ["efs"] },
+    };
+    const link = { kind: "place" as const, name: { parent: null, name: "efs" } };
+    await misuseOf(() => listFolder(efs, root, { lens }));
+    for (const parent of [root, [], { kind: "topic", id: ROOT_PLACE }] as const) {
+      await misuseOf(() => subFolders(efs, parent, { lens }));
+      expect(await subFolders(efs, parent, { lens: lens.explicit })).toMatchObject({
+        status: "UNKNOWN",
+      });
+    }
+    await misuseOf(() => openPlaceLink(efs, link, { lens }));
+    await misuseOf(() => planCreateFile(efs, writer, { folder: root, name: "efs", content, lens }));
   });
 });
 

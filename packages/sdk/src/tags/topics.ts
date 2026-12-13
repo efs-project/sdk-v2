@@ -20,6 +20,11 @@ import { recordId } from "../protocol/keys.js";
 export type { GrammarCheck } from "../names/word.js";
 export { checkWord } from "../names/word.js";
 
+/** The root's name: `/`, the place above every one-word path. Its id is keccak256 of the name: no record leads to it. */
+export const ROOT_PLACE_WORD = "efs/place/root/1";
+/** The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. */
+export const ROOT_PLACE: Hex = keccak256(utf8Encode(ROOT_PLACE_WORD));
+
 /** A topic's id: the record id of its word page (one word) or of its path record (two or more). */
 export type TopicId = Hex & { readonly __efs?: "topic" };
 

@@ -22,14 +22,7 @@ import { onEndpoint } from "../chain/pool.js";
 import { checkLensSize, type Efs, type LensInput, lensArg, splitLens } from "../client.js";
 import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import {
-  type Address,
-  type Hex,
-  hexToBytes,
-  lower,
-  type PrincipalId,
-  type RecordId,
-} from "../core/hex.js";
+import { type Hex, hexToBytes, lower, type PrincipalId, type RecordId } from "../core/hex.js";
 import { indexAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { checkName, decodeScalars, NAME_PROFILE } from "../names/name.js";
@@ -38,7 +31,7 @@ import { chainStatus, headState, headsAtServed, strictlyIncreasing } from "../pr
 import { callsIn, scanOf } from "../tags/filenames.js";
 import { badReply, callOf, decoded } from "../tags/plan.js";
 import type { Ctx, Evidence } from "./bytes.js";
-import { decodeFolderRecord, type ParentRef } from "./folders.js";
+import { backlinkParent, decodeFolderRecord, type ParentRef } from "./folders.js";
 
 export interface FolderNameInput {
   /** The folder: its directory record id (FolderRef.directory). */
@@ -56,7 +49,7 @@ export interface FolderName {
   text: string;
   /** Whose entry it is. */
   author: PrincipalId;
-  /** The folder or home the entry is in: the next crumb up. */
+  /** The parent of this entry: the next crumb up. */
   parent: ParentRef;
   /** Which rule chose it: the reader's own, the folder's creator's, or the first Lens author's. */
   why: "reader" | "creator" | "lens";
@@ -101,11 +94,6 @@ type Entry = {
   role?: Hex;
   current?: boolean;
 };
-const isHome = (word: Hex): boolean => /^0x0{24}/.test(word) && !/^0x0{64}$/.test(word);
-const parentRef = (word: Hex): ParentRef =>
-  isHome(word)
-    ? { kind: "home", address: `0x${word.slice(26)}` as Address }
-    : { kind: "folder", directory: word as RecordId };
 
 /**
  * Names for folders by the spec §3.7 order, at one block: for each folder, the reader's own entry in their home or a
@@ -334,7 +322,10 @@ export async function folderNames(
       const readerParents = [
         ...new Set(
           current
-            .filter((e) => e.author === readers[e.folder] && !isHome(e.parent as Hex))
+            .filter(
+              (e) =>
+                e.author === readers[e.folder] && backlinkParent(e.parent as Hex).kind === "folder",
+            )
             .map((e) => e.parent as Hex),
         ),
       ];
@@ -351,7 +342,9 @@ export async function folderNames(
         owners.set(p, f.value.status === "PRESENT" && f.value.directory ? f.value.owner : null);
       }
       const ownParent = (e: Entry, who: PrincipalId): boolean =>
-        isHome(e.parent as Hex) ? e.parent === who : owners.get(e.parent as Hex) === who;
+        backlinkParent(e.parent as Hex).kind === "home"
+          ? e.parent === who
+          : owners.get(e.parent as Hex) === who;
       const chosen: ({ e: Entry; why: FolderName["why"] } | null)[] = folders.map((_, i) => {
         const here = current.filter((e) => e.folder === i); // newest first already
         const rd = readers[i];
@@ -410,7 +403,7 @@ export async function folderNames(
               ? {
                   text: names.get(c.e.role as Hex) as string,
                   author: c.e.author as PrincipalId,
-                  parent: parentRef(c.e.parent as Hex),
+                  parent: backlinkParent(c.e.parent as Hex),
                   why: c.why,
                 }
               : null,

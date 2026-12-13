@@ -37,6 +37,7 @@ import {
   lensArg,
   NO_AUTHORS,
   plannerAuthors,
+  refuseViewLens,
 } from "../client.js";
 import { encode, FORM } from "../content/codec.js";
 import { canonicalLocator } from "../content/locator.js";
@@ -584,8 +585,20 @@ function typesOf(efs: Efs): Types {
     name: pick(NAME_PROFILE),
   };
 }
-/** A place from a folder or home and a name, or MISUSE with checkName's rule. */
-function placeOf(efs: Efs, folder: ParentRef, name: string, index: number): Place {
+// No path or address view covers the shared root, including when a move or restore starts its walk there.
+function planParent(folder: ParentRef, lens: LensInput | undefined): ParentRef {
+  const parent = checkParent(folder);
+  if (parent.kind === "root") refuseViewLens(lens, "a folder planner");
+  return parent;
+}
+/** A place from a parent and a name, or MISUSE with checkName's rule. */
+function placeOf(
+  efs: Efs,
+  folder: ParentRef,
+  name: string,
+  index: number,
+  lens: LensInput | undefined,
+): Place {
   const c = checkName(name);
   if (c.status !== "VALID")
     throw misuse(`not a ${NAME_PROFILE} name: ${c.status === "INVALID" ? c.rule : c.status}`, {
@@ -595,7 +608,7 @@ function placeOf(efs: Efs, folder: ParentRef, name: string, index: number): Plac
         ? { rule: c.rule, ...(c.at !== undefined ? { at: c.at } : {}) }
         : {}),
     });
-  const parent = checkParent(folder);
+  const parent = planParent(folder, lens);
   const dir = parentSubject(efs, parent);
   const role = keccak256(c.bytes);
   return {
@@ -896,7 +909,7 @@ const effectArgs = (p: Place, extra: Record<string, string>): Record<string, str
 // ---- create a file
 
 export interface CreateFileInput {
-  /** The parent: a folder, or a home (anyone's address). There is no default: where a path starts is the caller's. */
+  /** The parent: a Directory, home, shared path or shared root. No default. */
   folder: ParentRef;
   name: string;
   content: Uint8Array | ExternalContent;
@@ -950,7 +963,7 @@ export async function planCreateFile(
   o: FolderPlanOpts = {},
 ): Promise<CreateFilePlanResult> {
   const types = typesOf(efs);
-  const place = placeOf(efs, input.folder, input.name, 0);
+  const place = placeOf(efs, input.folder, input.name, 0, input.lens);
   const mediaType = askedMediaType(input.mediaType) ?? "";
   checkContent(input.content);
   const salt = checkSalt(input.salt);
@@ -1098,7 +1111,7 @@ export async function planCreateFile(
 // ---- create a folder
 
 export interface CreateFolderInput {
-  /** The parent: a folder, or a home (anyone's address). */
+  /** The parent: a Directory, home, shared path or shared root. */
   folder: ParentRef;
   name: string;
   lens?: LensInput;
@@ -1122,7 +1135,7 @@ export async function planCreateFolder(
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<CreateFolderReview>> {
   const types = typesOf(efs);
-  const place = placeOf(efs, input.folder, input.name, 0);
+  const place = placeOf(efs, input.folder, input.name, 0, input.lens);
   const salt = checkSalt(input.salt);
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
@@ -1224,9 +1237,13 @@ export interface DestinationPath {
   segments: readonly string[];
 }
 type Via = { from: ParentRef; names: Uint8Array[] };
-const viaOf = (v: DestinationPath | undefined, index: number): Via | undefined => {
+const viaOf = (
+  v: DestinationPath | undefined,
+  index: number,
+  lens: LensInput | undefined,
+): Via | undefined => {
   if (v === undefined) return undefined;
-  const from = checkParent(v.from);
+  const from = planParent(v.from, lens);
   if (!Array.isArray(v.segments)) throw misuse("`via.segments` is a list of names", { index });
   const names = v.segments.map((n, j) => {
     const c = checkName(n);
@@ -1350,11 +1367,11 @@ export async function planMoveEntries(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const moves = input.moves.map((m, i) => {
-    const from = placeOf(efs, m.from.folder, m.from.name, i);
-    const to = placeOf(efs, m.to.folder ?? m.from.folder, m.to.name ?? m.from.name, i);
+    const from = placeOf(efs, m.from.folder, m.from.name, i, input.lens);
+    const to = placeOf(efs, m.to.folder ?? m.from.folder, m.to.name ?? m.from.name, i, input.lens);
     if (from.position === to.position)
       throw misuse("a move needs a new folder or a new name", { index: i });
-    return { from, to, via: viaOf(m.to.via, i) };
+    return { from, to, via: viaOf(m.to.via, i, input.lens) };
   });
   const sources = new Set<Hex>();
   const dests = new Set<Hex>();
@@ -1625,7 +1642,7 @@ export async function planRemoveEntries(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const hide = input.hide === true;
-  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i, input.lens));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
@@ -1718,7 +1735,7 @@ export async function planUnhideEntries(
   if (!input.entries?.length) throw misuse("planUnhideEntries needs at least one entry");
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
-  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i, input.lens));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
@@ -1860,7 +1877,7 @@ export async function planHideEntries(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i, input.lens));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
   const nameIds = [...new Set(places.map((p) => nameRecord(types, p)))];
@@ -1950,7 +1967,7 @@ export async function planOtherEntry(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const p = placeOf(efs, input.folder, input.name, 0);
+  const p = placeOf(efs, input.folder, input.name, 0, input.lens);
   const salt = checkSalt(input.salt);
   const subject = lower(subjectId(me, salt)) as SubjectId;
   const nameId = nameRecord(types, p);
@@ -2061,7 +2078,7 @@ export async function planFolderEntry(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const p = placeOf(efs, input.folder, input.name, 0);
+  const p = placeOf(efs, input.folder, input.name, 0, input.lens);
   const target = lower(input.target?.directory ?? "") as RecordId;
   if (!/^0x[0-9a-f]{64}$/.test(target))
     throw misuse("target is a folder: { kind: 'folder', directory }");
@@ -2180,7 +2197,7 @@ export async function planLoneHide(
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
   const types = typesOf(efs);
-  const p = placeOf(efs, input.folder, input.name, 0);
+  const p = placeOf(efs, input.folder, input.name, 0, input.lens);
   const nameId = nameRecord(types, p);
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(
@@ -2448,10 +2465,10 @@ export async function planRestoreEntries(
   const walk = historyBudget(o);
   const me = lower(writer.principal) as PrincipalId;
   const principals = lensPrincipals(efs, input.lens);
-  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i));
+  const places = input.entries.map((e, i) => placeOf(efs, e.folder, e.name, i, input.lens));
   if (new Set(places.map((p) => p.position)).size !== places.length)
     throw misuse("the same entry is listed twice");
-  const vias = input.entries.map((e, i) => viaOf(e.via, i));
+  const vias = input.entries.map((e, i) => viaOf(e.via, i, input.lens));
   return atOneBasis(efs, o, writer, async (ctx, s, basis, guard) => {
     const r = await readSeen(ctx, s, basis, me, principals, places, [], [], { snapshots: true });
     if (!r.ok) return r;
@@ -2659,7 +2676,7 @@ export async function planLinkEntries(
     const subject = typeof t?.subject === "string" ? lower(t.subject) : "";
     if (t?.kind !== "file" || !/^0x[0-9a-f]{64}$/.test(subject))
       throw misuse("a link's target is a file: { kind: 'file', subject }", { index: i });
-    return { place: placeOf(efs, e.folder, e.name, i), subject: subject as SubjectId };
+    return { place: placeOf(efs, e.folder, e.name, i, input.lens), subject: subject as SubjectId };
   });
   const positions = new Set<Hex>();
   for (const [i, l] of links.entries()) {

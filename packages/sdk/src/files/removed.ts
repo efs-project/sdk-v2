@@ -256,25 +256,24 @@ export async function listRemoved(
   const r = await onEndpoint<Out>(
     efs._internal.pool,
     async (s) => {
-      // 1. The index generation and its store must be the deployment's, and the folder must be a folder (a home
-      // always exists: it has no record to read).
-      const home = folder.kind === "home";
-      ctx.requests += home ? 3 : 4;
+      // 1. Check the index generation, store and parent. Homes and the shared root need no record.
+      const fixed = folder.kind === "home" || folder.kind === "root";
+      ctx.requests += fixed ? 3 : 4;
       const outs1 = await callsAt(s, basis, [
         call(d.ledger, ledgerAbi, "index"),
         call(indexAddress, indexAbi, "bitmapStore"),
         call(indexAddress, indexAbi, "coverage", [scopeFamily, scope]),
         // the folder itself, its type and body hash-checked (never an unchecked header)
-        ...(home ? [] : [recordCall(d, subject)]),
+        ...(fixed ? [] : [recordCall(d, subject)]),
       ]);
       const ix = decode<Hex>(ledgerAbi, "index", outs1[0]);
       const store = decode<Hex>(indexAbi, "bitmapStore", outs1[1]);
       const cov = decode<[number, bigint, bigint, number]>(indexAbi, "coverage", outs1[2]);
-      const rec = home
-        ? ({ ok: true, value: { status: "PRESENT", directory: true, owner: subject } } as const)
-        : decodeFolderRecord(efs, subject, outs1[3]);
-      for (const x of [ix, store, cov, rec]) if (!x.ok) return x;
-      if (!ix.ok || !store.ok || !cov.ok || !rec.ok) return bad("unreachable");
+      const rec = fixed ? undefined : decodeFolderRecord(efs, subject, outs1[3]);
+      if (!ix.ok) return ix;
+      if (!store.ok) return store;
+      if (!cov.ok) return cov;
+      if (rec && !rec.ok) return rec;
       if (lower(ix.value) !== indexAddress || lower(store.value) !== bitmapStore)
         return {
           ok: true,
@@ -288,8 +287,8 @@ export async function listRemoved(
             ),
           },
         };
-      const folderRec = rec.value;
-      if (folderRec.status === "ABSENT_PROVEN")
+      const folderRec = rec?.value;
+      if (folderRec?.status === "ABSENT_PROVEN")
         return {
           ok: true,
           value: {
@@ -298,7 +297,7 @@ export async function listRemoved(
             reason: reason("NOT_YET_DECIDABLE", "never", "no folder has this record id"),
           },
         };
-      if (!folderRec.directory)
+      if (folderRec && !folderRec.directory)
         return {
           ok: true,
           value: {

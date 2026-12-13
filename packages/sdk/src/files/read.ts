@@ -29,7 +29,7 @@ export type PathInput = string | readonly string[];
 export interface ReadPathOpts
   extends ResolvePathOpts,
     Pick<BytesOpts, "maxBytes" | "allowOrigins" | "otherLocations" | "otherLocationsScan"> {
-  /** The folder or home the path starts in (default: the Realm's root folder, from the deployment document). */
+  /** The starting parent (default: the deployment's seeded Directory). Use { kind: "root" } for the shared root. */
   from?: ParentRef;
 }
 
@@ -109,7 +109,7 @@ function namesOf(path: PathInput): string[] {
 }
 
 /**
- * Read a file by path in one call: resolvePath from `o.from` (default: the Realm's root folder), openFile on what the
+ * Read a file by path in one call: resolvePath from `o.from` (default: the seeded Directory), openFile on what the
  * path names, then readBytes. Never thrown: the answer is VERIFIED with the bytes, or the first step that did not
  * succeed as `stage` ("path", "open" or "bytes") with that step's own status and result. A path that ends at a folder
  * is NOT_A_FILE (stage "path"). A path that is not a string or a list of strings, an empty name ("a//b", a trailing

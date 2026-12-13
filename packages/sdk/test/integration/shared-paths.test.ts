@@ -10,18 +10,28 @@ import { readFileSync } from "node:fs";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
-import { createEfs } from "../../src/client.ts";
-import type { Address, Hex, PrincipalId } from "../../src/core/hex.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
+import type { Address, Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import {
   planCreateFile,
   planCreateFolder,
   planLinkEntries,
   planMoveEntries,
+  planRemoveEntries,
 } from "../../src/files/entries.ts";
 import { listFolder, lookupEntry, type PathRef, resolvePath } from "../../src/files/folders.ts";
-import { ACTION } from "../../src/generated/constants.ts";
+import {
+  folderNames,
+  listRemoved,
+  openPlaceLink,
+  type RootRef,
+  readPath,
+} from "../../src/files/index.ts";
+import { ACTION, PURPOSES } from "../../src/generated/constants.ts";
+import { parseLink } from "../../src/names/links.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
 import { placesUp } from "../../src/tags/config.ts";
+import { fileNames, planNewFolder, subFolders } from "../../src/tags/index.ts";
 import { topicChildren } from "../../src/tags/read.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
@@ -77,6 +87,134 @@ beforeAll(async () => {
   A = keyPrincipal(alice.address);
   B = keyPrincipal(bob.address);
   both = { principals: [A, B] };
+});
+
+describe("the shared root", () => {
+  const folder: RootRef = { kind: "root" };
+  const name = "efs";
+  const directory = {
+    kind: "folder" as const,
+    directory: efs.deployment.root.directoryRecordId as RecordId,
+  };
+  const link = (s: string) => {
+    const parsed = parseLink(s, { paths: true });
+    if (parsed.status !== "OK" || parsed.target.kind !== "place") throw new Error(s);
+    return parsed.target;
+  };
+
+  it("keeps the seeded Directory reachable but out of top-level shared links", async () => {
+    await run(
+      wa,
+      planCreateFile(efs, wa, { folder: directory, name, content: text("seed"), lens: both }),
+    );
+    expect(await readPath(efs, name, { lens: both })).toMatchObject({
+      status: "VERIFIED",
+      bytes: text("seed"),
+    });
+    expect(await openPlaceLink(efs, link(name), { lens: both })).toMatchObject({
+      status: "PLACE",
+      place: path(name),
+    });
+    expect(await listFolder(efs, folder, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      folder,
+      rows: [],
+      coverage: { state: "COMPLETE" },
+    });
+  });
+
+  it("binds at the native subject and keeps a same-spelled child independent across two Lens orders and a release", async () => {
+    const a = await planCreateFile(efs, wa, { folder, name, content: text("Alice"), lens: both });
+    if (a.status !== "PLANNED") throw new Error(a.status);
+    expect(a.review).toMatchObject({ folder, parts: 1, prompts: { sequential: 1 } });
+    expect(a.review.gas.perPart[0]).toBeGreaterThan(0);
+    const part = a.parts[0];
+    if (!part) throw new Error("no part");
+    expect(part.actions.find((x) => x.purpose === PURPOSES.folder)).toMatchObject({
+      kind: ACTION.BIND,
+      subject: "0x81e7cd723585d98f97fc0d866b6437b847896328a8301d77fac943899a0a96e4",
+      target: a.review.file.subject,
+    });
+    expect(part.actions.filter((x) => x.typeId === t.path || x.typeId === t.word)).toEqual([]);
+    const pl = await wa.planActions(part);
+    if (pl.status !== "PLANNED") throw new Error(pl.status);
+    const r = await wa.run(pl.plan);
+    expect(r.reconcile?.outcome).toBe("COMMITTED");
+    if (r.send.status !== "SUBMITTED") throw new Error(r.send.status);
+    const receipt = (await rpc("eth_getTransactionReceipt", [r.send.txHash])) as {
+      status: string;
+      gasUsed: Hex;
+    };
+    expect(receipt.status).toBe("0x1");
+    expect(BigInt(receipt.gasUsed)).toBeGreaterThan(0n);
+    console.log(
+      `[shared root, local fixture] model ${a.review.gas.perPart[0]}, receipt ${BigInt(receipt.gasUsed)} gas (${r.send.txHash})`,
+    );
+    await run(wa, planNewFolder(efs, wa, { path: [name] }));
+    const b = await run(
+      wb,
+      planCreateFile(efs, wb, { folder, name, content: text("Bob"), lens: both }),
+    );
+    expect(b.review).toMatchObject({ folder, shownInstead: { author: A } });
+    const fresh = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+    const ba = { principals: [B, A] };
+    expect(await listFolder(fresh, folder, { lens: both })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name, author: A, kind: "file" }],
+    });
+    expect(await lookupEntry(fresh, { folder, name }, { lens: ba })).toMatchObject({
+      status: "PRESENT",
+      selected: { author: B },
+    });
+    expect(await openPlaceLink(fresh, link(name), { lens: ba })).toMatchObject({
+      status: "ENTRY",
+      entry: { selected: { author: B } },
+    });
+    expect(await readPath(fresh, name, { from: folder, lens: both })).toMatchObject({
+      status: "VERIFIED",
+      bytes: text("Alice"),
+    });
+    expect(await openPlaceLink(fresh, link("efs/"), { lens: ba })).toMatchObject({
+      status: "PLACE",
+      place: path(name),
+    });
+    expect(
+      await fileNames(fresh, [{ file: a.review.file.subject, tagger: A }], { lens: both }),
+    ).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: { folder, text: name, why: "creator" } }],
+    });
+    await run(wb, planRemoveEntries(efs, wb, { entries: [{ folder, name }], lens: ba }));
+    expect(await listRemoved(fresh, { folder, author: B })).toMatchObject({
+      status: "PRESENT",
+      folder,
+      rows: [{ name, state: "RELEASED" }],
+    });
+    expect(await lookupEntry(fresh, { folder, name }, { lens: ba })).toMatchObject({
+      status: "PRESENT",
+      selected: { author: A },
+    });
+    expect(await subFolders(fresh, folder, { lens: ba })).toMatchObject({
+      status: "PRESENT",
+      rows: [{ word: name, author: A }],
+    });
+    expect(await lookupEntry(fresh, { folder, name }, { lens: [EVERYONE] })).toMatchObject({
+      status: "PRESENT",
+      fromEveryone: true,
+    });
+  });
+
+  it("returns root breadcrumbs without claiming a reader owns it", async () => {
+    const d = await planCreateFolder(efs, wa, { folder, name: "sp-crumb", lens: both });
+    if (d.status !== "PLANNED") throw new Error(d.status);
+    expect((await wa.runSequence(d.parts)).state).toBe("COMPLETE");
+    expect(
+      await folderNames(efs, [{ folder: d.review.created.directory, reader: A }], { lens: both }),
+    ).toMatchObject({
+      status: "PRESENT",
+      rows: [{ name: { parent: folder, text: "sp-crumb", why: "creator" } }],
+    });
+  });
 });
 
 describe("a shared path as a place for named entries", () => {

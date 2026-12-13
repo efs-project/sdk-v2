@@ -16,9 +16,9 @@
 // On chain: each step is a chain read (FilesPageReader through the Lens readers for 1 and 2; the everyone pick of
 // files/everyone.ts for 3, TypeScript only); the ORDER is TypeScript only.
 
-import { type Efs, type LensInput, lensArg, splitLens } from "../client.js";
+import { type Efs, type LensInput, lensArg, refuseViewLens, splitLens } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
-import type { Hex, PrincipalId, RecordId } from "../core/hex.js";
+import type { Hex } from "../core/hex.js";
 import type { PlaceLink, PlaceRef } from "../names/links.js";
 import type { Evidence } from "./bytes.js";
 import { cursorRefused, seal, sealed } from "./cursor-seal.js";
@@ -83,16 +83,9 @@ export type PlaceOpen =
       evidence?: Evidence;
     };
 
-/** A PlaceRef as the parent it names: a shared path, a home (an address with no words), or the Realm's root. */
-function parentOf(efs: Efs, p: PlaceRef | null): ParentRef | Reason {
-  if (p === null) {
-    const root = efs.deployment.root;
-    return {
-      kind: "folder",
-      directory: root.directoryRecordId as RecordId,
-      owner: root.principalId as PrincipalId,
-    };
-  }
+/** A PlaceRef as the parent it names: a shared path, a home (an address with no words), or the shared root. */
+function parentOf(p: PlaceRef | null): ParentRef | Reason {
+  if (p === null) return { kind: "root" };
   if (p.kind === "path") return { kind: "path", words: p.words };
   if (p.words.length === 0) return { kind: "home", address: p.address };
   // An address path with words has no id yet (tags/config.ts placeRefId): nothing to read.
@@ -135,7 +128,7 @@ export async function openPlaceLink(
     throw misuse("openPlaceLink: this cursor continues another link or Lens");
   if (placeCursor && !sealed(efs, cursor))
     return { kind: "efs.placeOpen", status: "UNKNOWN", reason: cursorRefused() };
-  const place = link.place ? parentOf(efs, link.place) : undefined;
+  const place = link.place ? parentOf(link.place) : undefined;
   const sub = (): PlaceOpen =>
     place === undefined || isReason(place)
       ? {
@@ -145,8 +138,9 @@ export async function openPlaceLink(
         }
       : { kind: "efs.placeOpen", status: "PLACE", by: "sub-path", place };
   if (!link.name) return sub();
-  const parent = parentOf(efs, link.name.parent);
+  const parent = parentOf(link.name.parent);
   if (isReason(parent)) return { kind: "efs.placeOpen", status: "UNKNOWN", reason: parent };
+  if (parent.kind === "root") refuseViewLens(lensInput, "openPlaceLink");
   const entry = { folder: parent, name: link.name.name };
   let last: EntryLookup | undefined;
   const answer = (e: EntryLookup, fromEveryone: boolean): PlaceOpen | null => {

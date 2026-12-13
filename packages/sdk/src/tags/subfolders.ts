@@ -24,6 +24,7 @@ import {
   lensArg,
   lensKey,
   noListedAuthors,
+  refuseViewLens,
   splitLens,
 } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
@@ -65,7 +66,16 @@ import {
 } from "./positions.js";
 import { placeId, type TopicPlace, topicChildren } from "./read.js";
 import { marksTier } from "./subfolders-everyone.js";
-import { checkWord, childId, type TopicId, topicTypesOf, wordPageId } from "./topics.js";
+import {
+  checkWord,
+  childId,
+  ROOT_PLACE,
+  type TopicId,
+  topicTypesOf,
+  wordPageId,
+} from "./topics.js";
+
+export { ROOT_PLACE, ROOT_PLACE_WORD } from "./topics.js";
 
 // ---- the statement (folder-marks.md §1–§3; test/vectors/folder-marks.json). Named here once.
 
@@ -73,10 +83,6 @@ import { checkWord, childId, type TopicId, topicTypesOf, wordPageId } from "./to
 export const SUBFOLDER_WORD = "efs/purpose/child-mark/1";
 /** The purpose of a folder mark: `BIND(CHILD_MARK, parent place, role = child place → child place)` (PURPOSES.childMark). */
 export const SUBFOLDER: Hex = keccak256(utf8Encode(SUBFOLDER_WORD));
-/** The root's name: `/`, the place above every one-word path. Its id is keccak256 of the name: no record leads to it. */
-export const ROOT_PLACE_WORD = "efs/place/root/1";
-/** The root's id: a constant, the same on every chain, never registered; the parent of every top-level place. */
-export const ROOT_PLACE: Hex = keccak256(utf8Encode(ROOT_PLACE_WORD));
 /** Bit 0 of a mark's number: made on purpose (New folder); clear, added by the walk on save. Other bits reserved. */
 export const PINNED_BIT = 1;
 /**
@@ -652,6 +658,7 @@ export async function subFolders(
     if (ready) await ready;
   }
   const { id, root } = parentOf(efs, parent, o.fold);
+  if (root) refuseViewLens(o.lens, "subFolders");
   const groups = o.groups ?? GROUPS;
   if (
     !Array.isArray(groups) ||
