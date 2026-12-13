@@ -38,6 +38,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { concat as concatHex, createPublicClient, createWalletClient, custom, decodeAbiParameters, decodeFunctionResult, defineChain, encodeErrorResult, encodeFunctionData, getAddress, getContractAddress, hexToString, keccak256, pad, sha256, size, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
@@ -973,6 +974,7 @@ export async function verify(o = {}) {
     docDir: o.documents === "release" ? join(root, releaseDirOf(artifactTargetOf(lease.artifacts ?? "out") ?? DEFAULT_TARGET)) : o.documents ? resolve(root, o.documents) : lease.stateDir,
     missingHint: o.documents ? "" : ` (instance ${lease.name} has not finished up: state ${lease.state})`,
     signerCapable: lease.signerCapable,
+    evidenceGrade: "local-fixture",
     // the chain's rules: the recorded snapshot, and the per-transaction gas cap actually enforced (a refused
     // transaction changes no state, so this probe is safe to repeat on a local chain)
     rules: { hardfork, feeSchedule: HARDFORKS[hardfork]?.feeSchedule, txGasCap: cap, txGasCapEnforced: cap !== null },
@@ -996,7 +998,8 @@ export async function verify(o = {}) {
  * the sample files (tools/efs-deploy.mjs --no-seed): the checks that read the sample files back are left out, and
  * the files are checked to be absent. `docName` and `expectedName` are the two documents' file names in `docDir`
  * (tools/efs-deploy.mjs verifies its manifest under a temporary name before it takes the real one). Sends nothing
- * else; every other check is a read.
+ * else; every other check is a read. `genesisPin` is the deployer's G18 receipt or proved creation block.
+ * Without it (e.g. --documents release, a different instance), no historical block hash is attested.
  *
  * The node guard (docs/design/node-guard.md). The head is read once, number N and hash H, and every state read is
  * then made at block number N, in one JSON-RPC batch with the code of the plan's CREATE2 factory at N, whose hash
@@ -1033,16 +1036,89 @@ async function pinHead(rpc, { witness, minBlock = 0, retries = GUARD_RETRIES, pa
   }
 }
 
+// Compare the consumer-facing claims with a fresh plan, never another field of the same document. Select
+// fields only where a row also carries instance history (e.g. tx hashes) or operational notes, neither of
+// which a read at a single block could reproduce. Nested values, including ordered lists, must match in full.
+function checkManifest(document, dep, plan, { planHash, typeIds, factory, physical, pair, seed, genesisPin, evidenceGrade, rules }) {
+  const fields = (path, row, want) => {
+    for (const [k, v] of Object.entries(jsonable(want))) document(`${path}.${k}`, row?.[k], v);
+  };
+  const { addresses: a, realm, owner, activation, genesisActivation, index, readers } = plan;
+  const relPath = join(relDir(plan), "release.json");
+  const releaseDigest = existsSync(relPath) ? `0x${createHash("sha256").update(readFileSync(relPath)).digest("hex")}` : null;
+  fields("deployment", dep, {
+    schema: "efs-deployment/2", releaseDigest, planHash, realmId: realm.realmId, realmOrigin: realm.realmOrigin,
+    ledger: a.ledgerProxy, registry: a.registryProxy, keysView: a.keysView, root: plan.seed.root, defaultLensPrincipals: [plan.seed.principalId],
+    layoutId: plan.layoutId, hotAbiId: plan.hotAbiId, hotAbiIdString: plan.hotAbiIdString, executionProfileId: plan.executionProfileId,
+    limits: plan.limits, limitsProfileId: realm.limitsProfileId, domainSeparator: realm.domainSeparator, noticePrincipal: activation.noticePrincipal,
+    controller: { address: a.controller, owner, pendingOwner: zeroAddress, frozen: false },
+    privilegedRoles: { controllerOwner: owner, ledgerProxyAdminOwner: a.controller, registryProxyAdminOwner: a.controller, steward: zeroAddress, noticePrincipal: activation.noticePrincipal },
+    typeIds, profile: plan.profile.map(({ descriptor, declarationSig, ...p }) => p),
+    index: { address: a.index, runtimeCodehash: index.runtimeCodehash, reads: index.reads, generation: 1, manifestHash: index.manifestHash,
+      indexObligations: realm.indexObligations, stores: { posting: a.postingStore, bitmap: a.bitmapStore }, families: index.families,
+      units: index.units, digestSpecs: index.specs, workModel: plan.workModel },
+  });
+  fields("chain", dep.chain, { target: targetOf(plan), pair });
+  document("chain.baseFee", dep.chain?.baseFee, rules.baseFee);
+  fields("rpc", dep.rpc, { chainId: plan.chainId, hardfork: rules.hardfork });
+  fields("factory", dep.factory, { address: factory.address, runtimeCodehash: factory.runtimeCodehash });
+  fields("genesis", dep.genesis, plan.genesis);
+  if (genesisPin) {
+    const { blockNumber, blockHash, txHash } = genesisPin;
+    if (!Number.isSafeInteger(blockNumber) || blockNumber <= 0 || !isSalt(blockHash) || !(txHash === null || isSalt(txHash))) {
+      fail("MANIFEST", "G18: missing or invalid creation block or transaction pin", EXIT.MISMATCH);
+    }
+    fields("genesis", dep.genesis, { blockNumber, blockHash, txHash });
+  }
+  fields("activation", dep.activation, {
+    revision: activation.revision, executionSet: activation.expectedExecutionSet, capabilities: activation.capabilities,
+    acceptedChainId: plan.chainId, dependencyRoot: activation.dependencyRoot, set: activation,
+  });
+  fields("genesisActivation", dep.genesisActivation, { revision: genesisActivation.revision, executionSet: genesisActivation.expectedExecutionSet, capabilities: genesisActivation.capabilities });
+  fields("actors", dep.actors, { owner, fixturePrincipal: owner, fixturePrincipalId: plan.seed.principalId, declarationKey: owner });
+  fields("seed", dep.seed, seedIds(plan));
+  if (evidenceGrade) {
+    document("evidenceGrade", dep.evidenceGrade, evidenceGrade);
+    const fixture = evidenceGrade === "local-fixture";
+    document("actors.deployer", dep.actors?.deployer, fixture ? undefined : owner);
+    document("seed.sampleFiles", dep.seed?.sampleFiles, fixture ? undefined : seed);
+  }
+
+  const creates = plan.steps.find((s) => s.id === "G18").creates;
+  for (const [label, c] of [["ledger", creates[2]], ["registry", creates[1]]]) {
+    document(`proxies.${label}`, dep.proxies?.[label], {
+      address: c.address, implementation: c.implementation, expectedImplementation: c.implementation,
+      proxyAdmin: c.admin, expectedProxyAdmin: c.admin, proxyAdminOwner: a.controller,
+      immutableReferences: { _admin: plan.local.proxyAdminImmutableOffsets }, initializer: c.initializer,
+    });
+  }
+  for (const [label, { address, runtimeCodehash }] of Object.entries(plan.units)) {
+    fields(`contracts.${label}`, dep.contracts?.[label], { address, runtimeCodehash });
+  }
+  fields("readers", dep.readers, {
+    ledgerReads: a.ledgerReads, ledgerViews: a.ledgerViews, readerDirectory: a.readerDirectory, keysView: a.keysView,
+    listed: Object.values(readers).map((r) => ({ kind: r.kind, kindLabel: r.kindLabel, ordinal: 0, reader: r.address,
+      codehash: r.runtimeCodehash, layoutId: plan.layoutId, physicalProfile: physical })),
+  });
+  const wiring = { ledger: a.ledgerProxy, reads: a.ledgerReads, views: a.ledgerViews, layoutId: plan.layoutId };
+  for (const [name, reader] of Object.entries(readers)) {
+    fields(`readers.${name}Reader`, dep.readers?.[`${name}Reader`], { ...reader, ...wiring });
+  }
+  fields("readers.filesPageReader", dep.readers?.filesPageReader, { nameType: typeIds["files-name/3"], rootType: typeIds["files-root/1"], childType: typeIds["files-child/1"] });
+  fields("readers.topicLookupReader", dep.readers?.topicLookupReader, { topicType: typeIds["topic/1"], wordType: typeIds["topic-word/1"] });
+  fields("readers.web3Gateway", dep.readers?.web3Gateway, { ...plan.gateway, ...wiring, seedUrl: `${plan.gateway.urlBase}~efs/o/${plan.gateway.rootDirectory}/readme.txt` });
+}
+
 async function verifyAtOneBlock({
   name, url, chainId, realmSalt, artifacts, planOptions = {}, docDir, missingHint = "", signerCapable, rules, probeTxGasCap = false, strictBlockGasLimit = true,
   gasModelPair = undefined, planFile: planFileOption = null, extraDocuments = [], rpcOptions = { forbid: UNSIGNED }, label = "efs-fixture verify", log = quiet,
-  seed = true, docName = "efs-deployment.json", expectedName = "expected.json", minBlock = 0, guard: guardOptions = {},
+  seed = true, docName = "efs-deployment.json", expectedName = "expected.json", genesisPin = null, evidenceGrade = null, minBlock = 0, guard: guardOptions = {},
 }, seen) {
   const depPath = join(docDir, docName);
   const expPath = join(docDir, expectedName);
   for (const p of [depPath, expPath]) if (!existsSync(p)) fail("NO_DOCUMENTS", `${p} is missing${missingHint}`, EXIT.NOT_FOUND);
   const dep = JSON.parse(readFileSync(depPath, "utf8"));
-  const exp = JSON.parse(readFileSync(expPath, "utf8"));
+  const publishedExpected = JSON.parse(readFileSync(expPath, "utf8"));
   if (dep.chainId !== chainId || dep.realmSalt !== realmSalt) {
     fail("DOCUMENTS_MISMATCH", `${depPath} describes chain ${dep.chainId} / salt ${dep.realmSalt}, instance ${name} runs chain ${chainId} / salt ${realmSalt}`, EXIT.MISMATCH);
   }
@@ -1084,21 +1160,27 @@ async function verifyAtOneBlock({
   if (dep.signerCapable !== undefined) eq("instance deployment.signerCapable", dep.signerCapable, unlocked > 0);
 
   // 1. the plan reproduces from the artifacts, and the published documents agree with it
-  const planHash = planDocument(plan).planHash;
-  eq("documents planHash", dep.planHash, planHash);
+  const document = (path, got, want) => {
+    checked.documents = (checked.documents ?? 0) + 1;
+    if (!isDeepStrictEqual(got, want)) failures.push(`documents ${path}: differs from the reconstructed deployment`);
+  };
+  const pristine = planDocument(plan);
+  const typeIds = Object.fromEntries(plan.profile.map((p) => [p.type, p.typeId]));
+  const exp = jsonable(expectedDocument(plan, { typeIds }));
+  document(expectedName, publishedExpected, exp);
   const planFile = planFileOption ?? join(plan.local.repoRoot, planPathOf(targetOf(plan)));
-  if (existsSync(planFile)) {
+  if (planFileOption !== null || existsSync(planFile)) {
+    if (!existsSync(planFile)) fail("NO_DOCUMENTS", `${planFile} is missing`, EXIT.NOT_FOUND);
     const onDisk = JSON.parse(readFileSync(planFile, "utf8"));
-    // the file is this plan's only when every parameter is the same (the committed one: Arachnid's factory, the fixture key)
-    if (onDisk.chainId === plan.chainId && onDisk.realmSalt === plan.realmSalt && onDisk.factory === plan.factory && onDisk.owner === plan.owner && JSON.stringify(onDisk.limits) === JSON.stringify(plan.limits)) eq(`documents ${relative(plan.local.repoRoot, planFile)}`, onDisk.planHash, planHash);
+    // Only an implicit default can belong to a different deployment.
+    if (planFileOption !== null || ["chainId", "realmSalt", "factory", "owner", "limits"].every((k) => isDeepStrictEqual(onDisk[k], pristine[k]))) {
+      document(relative(plan.local.repoRoot, planFile), onDisk, pristine);
+    }
   }
-  eq("documents ledger", dep.ledger, a.ledgerProxy);
-  eq("documents executionSet", exp.executionSet, plan.activation.expectedExecutionSet);
-  eq("documents root", dep.root, plan.seed.root);
-  if (dep.releaseDigest) {
-    const rel = readFileSync(join(REL, "release.json"));
-    eq("documents releaseDigest", dep.releaseDigest, `0x${createHash("sha256").update(rel).digest("hex")}`);
-  }
+  const pair = gasModelPair === undefined ? measuredPair(targetOf(plan), rules.feeSchedule) : gasModelPair;
+  const physical = keccak256(toHex("efs/index-layout/1:stores:inline-singleton:five-u48:live-bits-in-head"));
+  checkManifest(document, dep, plan, { planHash: pristine.planHash, typeIds, factory, physical, pair, seed, genesisPin, evidenceGrade, rules });
+  if (!strictBlockGasLimit && rules.blockGasLimit !== undefined) document("chain.blockGasLimit", dep.chain?.blockGasLimit, rules.blockGasLimit);
 
   // the documents conform to schemas/
   const docs = [
@@ -1153,6 +1235,7 @@ async function verifyAtOneBlock({
   eq("proxy ledger-admin-owner", await read(pub, a.ledgerAdmin, "ProxyAdmin", "owner"), a.controller);
   eq("proxy registry-admin-owner", await read(pub, a.registryAdmin, "ProxyAdmin", "owner"), a.controller);
   eq("controller owner", await read(pub, a.controller, "RealmController", "owner"), plan.owner);
+  eq("controller pendingOwner", await read(pub, a.controller, "RealmController", "pendingOwner"), zeroAddress);
   eq("controller admins", await read(pub, a.controller, "RealmController", "admins"), [a.ledgerAdmin, a.registryAdmin]);
   eq("controller NOTICE_TYPE", await read(pub, a.controller, "RealmController", "NOTICE_TYPE"), plan.profile.find((p) => p.type === "realm-notice/1").typeId);
   eq("registry ledger", await read(pub, a.registryProxy, "TypeRegistry", "ledger"), a.ledgerProxy);
@@ -1180,13 +1263,14 @@ async function verifyAtOneBlock({
     controllerOwner: plan.owner, steward: zeroAddress, frozen: false, phase: 0, readerDirectory: a.readerDirectory, thisFacet: a.ledgerReads, thisFacetCodehash: plan.units.LedgerReads.runtimeCodehash,
     facetVersion: 1, admissions: BigInt(counts.admissions), records: BigInt(counts.records), bindings: BigInt(counts.bindings), publications: BigInt(counts.publications),
     domainSeparator: plan.realm.domainSeparator, limitsProfileId: plan.realm.limitsProfileId, statusVocabularyId: keccak256(toHex("efs/status-vocabulary/1")),
-    revisionBlock: BigInt(dep.activation.blockNumber), revisionAdmissionHigh: 0n, registryMutations: BigInt(set.revision),
+    revisionAdmissionHigh: 0n, registryMutations: BigInt(set.revision),
     verifierProfilesRoot: pad("0x", { size: 32 }), dependencyRoot: pad("0x", { size: 32 }), noticePrincipal: pad("0x", { size: 32 }),
   };
   for (const [k, v] of Object.entries(want)) eq(`describe ${k}`, d[k], v);
+  document("activation.blockNumber", dep.activation?.blockNumber, Number(d.revisionBlock));
   for (const [k, v] of Object.entries(plan.limits)) eq(`describe limits.${k}`, d.limits[k], v);
   const descriptionFields = abiOf("LedgerReads").find((i) => i.name === "describe").outputs[0].components.map((c) => c.name);
-  const uncheckedDescribe = descriptionFields.filter((f) => !(f in want) && f !== "limits");
+  const uncheckedDescribe = descriptionFields.filter((f) => !(f in want) && f !== "limits" && f !== "revisionBlock");
 
   // 6. the execution set, recomputed offline from the live revision row's components (design §8.1)
   const live = await read(pub, a.ledgerProxy, "LedgerCore", "executionSet");
@@ -1221,13 +1305,12 @@ async function verifyAtOneBlock({
     eq(`types ${p.type}.refTypes`, await read(pub, a.registryProxy, "TypeRegistry", "refTypes", [p.typeId]), p.refTypes);
     const [k, installed] = await read(pub, a.registryProxy, "TypeRegistry", "declaration", [p.typeId]);
     eq(`types ${p.type}.declaration`, [k, installed], [plan.owner, true]);
-    eq(`types ${p.type}.published-id`, dep.typeIds[p.type], p.typeId);
   }
 
   // 9. the seed: expected.json against the hot getters
   if (!seed) {
     // the root folder alone (--no-seed): one publication by the owner; no sample file exists
-    eq("seed root record", (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [exp.root.directoryRecordId]))[0], dep.typeIds["files-directory/1"]);
+    eq("seed root record", (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [exp.root.directoryRecordId]))[0], typeIds["files-directory/1"]);
     eq("seed nonce", (await read(pub, a.ledgerProxy, "LedgerCore", "nonceOf", [exp.root.principalId]))[0], 1n);
     for (const f of exp.files) eq(`seed sample ${f.name} absent`, await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [f.subjectId]), 0n);
   } else {
@@ -1244,7 +1327,7 @@ async function verifyAtOneBlock({
     for (const [what, id] of [["root", exp.root.directoryRecordId]]) {
       eq(`seed folder ${what} is not a subject`, await read(pub, a.ledgerProxy, "LedgerCore", "subjectCreatedAt", [id]), 0n);
       const [st, hd, body] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, id]);
-      eq(`seed folder ${what} creator`, [st, hd.typeId, size(body), hd.word0], [2, dep.typeIds["files-directory/1"], 64, exp.root.principalId]);
+      eq(`seed folder ${what} creator`, [st, hd.typeId, size(body), hd.word0], [2, typeIds["files-directory/1"], 64, exp.root.principalId]);
     }
     eq("seed nonce", (await read(pub, a.ledgerProxy, "LedgerCore", "nonceOf", [exp.root.principalId]))[0], BigInt(exp.counts.publications));
     // the four files are bound at the root: its FOLDER scope holds one entry per file
@@ -1256,7 +1339,7 @@ async function verifyAtOneBlock({
   // 9a. each file's bytes from its HEAD revision: inline; the span tree re-assembled; the external locator
   if (seed) for (const f of exp.files) {
     const [st, hh, body] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, f.headRecordId]);
-    eq(`files ${f.name}.head`, [st, hh.typeId], [2, dep.typeIds["files-root/1"]]);
+    eq(`files ${f.name}.head`, [st, hh.typeId], [2, typeIds["files-root/1"]]);
     const [subject, form] = decodeAbiParameters([{ type: "bytes32" }, { type: "uint256" }], body);
     eq(`files ${f.name}.form`, [subject, form], [f.subjectId, BigInt(f.form)]);
     if (f.form === 0) {
@@ -1269,7 +1352,7 @@ async function verifyAtOneBlock({
       eq(`files ${f.name}.descriptor`, named, f.contentRecordId);
       const [cst, ch, cb] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, f.contentRecordId]);
       const w = decodeAbiParameters(Array(10).fill({ type: "uint256" }), cb);
-      eq(`files ${f.name}.content`, [cst, ch.typeId, toHex(w[0], { size: 32 }), w[2], w[4], toHex(w[5], { size: 32 })], [2, dep.typeIds["files-content/1"], f.spanRootId, f.spanCount ? 2n : 0n, BigInt(f.length), f.sha256]);
+      eq(`files ${f.name}.content`, [cst, ch.typeId, toHex(w[0], { size: 32 }), w[2], w[4], toHex(w[5], { size: 32 })], [2, typeIds["files-content/1"], f.spanRootId, f.spanCount ? 2n : 0n, BigInt(f.length), f.sha256]);
       eq(`files ${f.name}.media`, [size(cb), hexToString(`0x${cb.slice(2 + 640)}`)], [320 + size(toHex(f.media ?? "")), f.media ?? ""]);
       try {
         const t = await readTree(read, pub, plan, f.spanRootId);
@@ -1282,9 +1365,9 @@ async function verifyAtOneBlock({
       const w = decodeAbiParameters(Array(7).fill({ type: "uint256" }), xb);
       const locatorEnd = 2 + 448 + 2 * Number(w[6]);
       eq(`files ${f.name}.external media`, [size(xb) - 224 - Number(w[6]), hexToString(`0x${xb.slice(locatorEnd)}`)], [size(toHex(f.media ?? "")), f.media ?? ""]);
-      eq(`files ${f.name}.external`, [xst, xh.typeId, toHex(w[0], { size: 32 }), w[1], w[2], w[3], w[4], toHex(w[5], { size: 32 }), hexToString(`0x${xb.slice(2 + 448, locatorEnd)}`)], [2, dep.typeIds["files-external/1"], f.sentinelRecordId, 2n, 2n, 1n, BigInt(f.length), f.sha256, f.locator]);
+      eq(`files ${f.name}.external`, [xst, xh.typeId, toHex(w[0], { size: 32 }), w[1], w[2], w[3], w[4], toHex(w[5], { size: 32 }), hexToString(`0x${xb.slice(2 + 448, locatorEnd)}`)], [2, typeIds["files-external/1"], f.sentinelRecordId, 2n, 2n, 1n, BigInt(f.length), f.sha256, f.locator]);
       const [sst, sh, sb] = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, f.sentinelRecordId]);
-      eq(`files ${f.name}.sentinel`, [sst, sh.typeId, sb], [2, dep.typeIds["files-bytes/1"], sha256("0x")]);
+      eq(`files ${f.name}.sentinel`, [sst, sh.typeId, sb], [2, typeIds["files-bytes/1"], sha256("0x")]);
     }
   }
 
@@ -1293,7 +1376,7 @@ async function verifyAtOneBlock({
   if (seed) {
     const readme = exp.files[0];
     eq("keysView subjectId", await read(pub, kv, "KeysView", "subjectId", [exp.root.principalId, keccak256(toHex("readme"))]), readme.subjectId);
-    eq("keysView recordId", await read(pub, kv, "KeysView", "recordId", [dep.typeIds["files-root/1"], keccak256(exp.file.body)]), readme.headRecordId);
+    eq("keysView recordId", await read(pub, kv, "KeysView", "recordId", [typeIds["files-root/1"], keccak256(exp.file.body)]), readme.headRecordId);
     const headPos = await read(pub, kv, "KeysView", "positionKey", [keccak256(toHex("efs/purpose/head/1")), readme.subjectId, pad("0x", { size: 32 })]);
     eq("keysView bindingKey", await read(pub, kv, "KeysView", "bindingKey", [exp.root.principalId, headPos]), readme.headKey);
     eq("keysView scopeKey", await read(pub, kv, "KeysView", "scopeKey", [exp.root.principalId, keccak256(toHex("efs/purpose/folder/1")), exp.root.directoryRecordId]), exp.file.scopeKey);
@@ -1319,7 +1402,6 @@ async function verifyAtOneBlock({
     for (const [s, sched] of Object.entries(relPairs)) wmSources[`release.json gasModel.${relKey}.${s}.floor.workModel`] = sched.floor?.workModel;
     for (const [s, prof] of Object.entries(model?.profiles ?? {})) wmSources[`gas/model.json profiles.${s}.floor.workModel`] = prof.floor?.workModel;
     // the pair that prices this chain; a combination no profile measured (null) is compared with its schedule's prices
-    const pair = gasModelPair === undefined ? measuredPair(targetOf(plan), rules.feeSchedule) : gasModelPair;
     if (pair) {
       // a document written before pairs keys by schedule (release /1, gas model /2): read the pair's schedule there
       const relAt = relModel?.pairs ? pair : PAIRS[pair].schedule;
@@ -1336,7 +1418,7 @@ async function verifyAtOneBlock({
     checked.pricing = (checked.pricing ?? 0) + wmFields.length * Object.keys(wmSources).length + FLOOR_LIMIT_FIELDS.length * Object.keys(floorSources).length;
     for (const m of misses) failures.push(`pricing ${m}`);
   }
-  eq("seed root-is-directory", (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [dep.root.directoryRecordId]))[0], dep.typeIds["files-directory/1"]);
+  eq("seed root-is-directory", (await read(pub, a.ledgerProxy, "LedgerCore", "recordHeader", [exp.root.directoryRecordId]))[0], typeIds["files-directory/1"]);
 
   // 9b. the readers: immutables, the directory listing, and one page of the seeded folder
   const lensR = a.lensReader;
@@ -1345,19 +1427,17 @@ async function verifyAtOneBlock({
   eq("readers lens.VIEWS", await read(pub, lensR, "LensReader", "VIEWS"), a.ledgerViews);
   eq("readers lens.READS", await read(pub, lensR, "LensReader", "READS"), a.ledgerReads);
   eq("readers lens.layoutId", await read(pub, lensR, "LensReader", "layoutId"), plan.layoutId);
-  for (const [fn, value] of [["LEDGER", a.ledgerProxy], ["VIEWS", a.ledgerViews], ["READS", a.ledgerReads], ["LAYOUT", plan.layoutId], ["NAME_TYPE", dep.typeIds["files-name/3"]], ["ROOT_TYPE", dep.typeIds["files-root/1"]], ["CHILD_TYPE", dep.typeIds["files-child/1"]]]) {
+  for (const [fn, value] of [["LEDGER", a.ledgerProxy], ["VIEWS", a.ledgerViews], ["READS", a.ledgerReads], ["LAYOUT", plan.layoutId], ["NAME_TYPE", typeIds["files-name/3"]], ["ROOT_TYPE", typeIds["files-root/1"]], ["CHILD_TYPE", typeIds["files-child/1"]]]) {
     eq(`readers page.${fn}`, await read(pub, pageR, "FilesPageReader", fn), value);
   }
-  for (const [r, name, extra] of [[a.topicMineReader, "TopicMineReader", []], [a.topicEveryoneReader, "TopicEveryoneReader", []], [a.topicLookupReader, "TopicLookupReader", [["TOPIC_TYPE", dep.typeIds["topic/1"]], ["WORD_TYPE", dep.typeIds["topic-word/1"]]]]]) {
+  for (const [r, name, extra] of [[a.topicMineReader, "TopicMineReader", []], [a.topicEveryoneReader, "TopicEveryoneReader", []], [a.topicLookupReader, "TopicLookupReader", [["TOPIC_TYPE", typeIds["topic/1"]], ["WORD_TYPE", typeIds["topic-word/1"]]]]]) {
     for (const [fn, value] of [["LEDGER", a.ledgerProxy], ["VIEWS", a.ledgerViews], ["READS", a.ledgerReads], ["LAYOUT", plan.layoutId], ...extra]) {
       eq(`readers ${name}.${fn}`, await read(pub, r, name, fn), value);
     }
   }
-  const physical = keccak256(toHex("efs/index-layout/1:stores:inline-singleton:five-u48:live-bits-in-head"));
   for (const r of [plan.readers.lens, plan.readers.filesPage, plan.readers.topicMine, plan.readers.topicEveryone, plan.readers.topicLookup]) {
     const [readers, codehashes, layoutIds, profiles] = await read(pub, a.readerDirectory, "ReaderDirectory", "readers", [a.ledgerProxy, r.kind, 0, 16]);
     eq(`readers directory ${r.kindLabel}`, [readers, codehashes, layoutIds, profiles], [[r.address], [r.runtimeCodehash], [plan.layoutId], [physical]]);
-    eq(`readers deployment ${r.kindLabel}`, dep.readers.listed.find((x) => x.kind === r.kind)?.reader, r.address);
   }
   if (seed) {
     const [pageCall] = readCalls(plan);
@@ -1366,23 +1446,21 @@ async function verifyAtOneBlock({
     eq("readers page.rows", pg.rows.map((r) => [r.name, r.target, r.headRecord, r.rowKind]), exp.files.map((f) => [toHex(f.name), f.subjectId, f.headRecordId, 1]));
     eq("readers page.listingCoverage", pg.listingCoverage, 3); // COMPLETE
     const rec = await read(pub, a.ledgerReads, "LedgerReads", "record", [a.ledgerProxy, exp.file.rootRecordId]);
-    eq("readers record", [rec[0], rec[1].typeId, rec[1].word0, rec[2]], [2, dep.typeIds["files-root/1"], exp.file.subjectId, exp.file.body]);
+    eq("readers record", [rec[0], rec[1].typeId, rec[1].word0, rec[2]], [2, typeIds["files-root/1"], exp.file.subjectId, exp.file.body]);
   }
 
   // 9d. the web3:// gateway (ERC-5219 + ERC-7617): its immutables, then the seed read back through `request`
   const gw = a.web3Gateway;
-  eq("gateway deployment", [dep.readers.web3Gateway?.address, dep.readers.web3Gateway?.rootDirectory], [gw, exp.root.directoryRecordId]);
   eq("gateway resolveMode", await read(pub, gw, "EfsWeb3Gateway", "resolveMode"), pad(toHex("5219"), { dir: "right", size: 32 }));
   // the entry point names its content server by address and codehash; both are the plan's and the deployment's
   const gwc = a.web3Content;
-  eq("gateway content deployment", [dep.readers.web3Gateway?.content?.address, dep.readers.web3Gateway?.content?.runtimeCodehash], [gwc, plan.gateway.content.runtimeCodehash]);
   eq("gateway content codehash", keccak256(await pub.getCode({ address: gwc })), plan.gateway.content.runtimeCodehash);
   for (const [fn, value] of [["ledger", a.ledgerProxy], ["READS", a.ledgerReads], ["VIEWS", a.ledgerViews], ["PAGER", pageR], ["CONTENT", gwc], ["CONTENT_CODEHASH", plan.gateway.content.runtimeCodehash],
-    ["layoutId", plan.layoutId], ["ROOT_DIRECTORY", exp.root.directoryRecordId], ["DIRECTORY_TYPE", dep.typeIds["files-directory/1"]]]) {
+    ["layoutId", plan.layoutId], ["ROOT_DIRECTORY", exp.root.directoryRecordId], ["DIRECTORY_TYPE", typeIds["files-directory/1"]]]) {
     eq(`gateway ${fn}`, await read(pub, gw, "EfsWeb3Gateway", fn), value);
   }
-  for (const [fn, value] of [["ledger", a.ledgerProxy], ["READS", a.ledgerReads], ["layoutId", plan.layoutId], ["ROOT_TYPE", dep.typeIds["files-root/1"]], ["CHILD_TYPE", dep.typeIds["files-child/1"]],
-    ["CONTENT_TYPE", dep.typeIds["files-content/1"]], ["EXTERNAL_TYPE", dep.typeIds["files-external/1"]], ["BYTES_TYPE", dep.typeIds["files-bytes/1"]], ["SPAN_TYPE", dep.typeIds["files-span/1"]]]) {
+  for (const [fn, value] of [["ledger", a.ledgerProxy], ["READS", a.ledgerReads], ["layoutId", plan.layoutId], ["ROOT_TYPE", typeIds["files-root/1"]], ["CHILD_TYPE", typeIds["files-child/1"]],
+    ["CONTENT_TYPE", typeIds["files-content/1"]], ["EXTERNAL_TYPE", typeIds["files-external/1"]], ["BYTES_TYPE", typeIds["files-bytes/1"]], ["SPAN_TYPE", typeIds["files-span/1"]]]) {
     eq(`gateway content ${fn}`, await read(pub, gwc, "EfsWeb3Content", fn), value);
   }
   // what a web3:// client does with a URL path: split, percent-decode, call request(); the body is bytes, not UTF-8
@@ -1403,7 +1481,7 @@ async function verifyAtOneBlock({
     const one = await web3Get(`${base}/${gwReadme.name}`);
     // readme.txt is inline (no descriptor, no media type): Content-Type from the extension, no nosniff
     eq("gateway readme", [one.status, sha256(one.body), size(one.body), one.headers["content-type"], one.headers["x-efs-record"], one.headers["x-content-type-options"] ?? null], [200, gwReadme.sha256, gwReadme.length, "text/plain; charset=utf-8", gwReadme.headRecordId, null]);
-    eq("gateway readme by lens", (await web3Get(`${base}/${gwReadme.name}?lens=${dep.actors.fixturePrincipal}`)).body, one.body);
+    eq("gateway readme by lens", (await web3Get(`${base}/${gwReadme.name}?lens=${plan.owner}`)).body, one.body);
     const parts = [];
     for (let url = `${base}/${gwBig.name}`; url; ) {
       const r = await web3Get(url);
@@ -1444,7 +1522,7 @@ async function verifyAtOneBlock({
     // object that is neither a folder nor a file (the sample file's revision record) is 501, never 404, and so is a
     // revision link to a record that is not a revision (the root folder); only an id that names nothing is 404
     const nothing = keccak256(toHex("efs/fixture/no such object"));
-    eq("gateway forms", [(await web3Get(`/docs/${gwReadme.name}`)).status, (await web3Get(`/~home/${dep.actors.fixturePrincipal}/docs`)).status, (await web3Get(`/${exp.root.principalId}/docs`)).status, (await web3Get(`/~efs/o/${exp.file.rootRecordId}/`)).status, (await web3Get(`/~efs/v/${exp.root.directoryRecordId}`)).status, (await web3Get(`/~efs/o/${nothing}/`)).status, (await web3Get(`/~efs/v/${nothing}`)).status, (await web3Get("/~efs/v")).status],
+    eq("gateway forms", [(await web3Get(`/docs/${gwReadme.name}`)).status, (await web3Get(`/~home/${plan.owner}/docs`)).status, (await web3Get(`/${exp.root.principalId}/docs`)).status, (await web3Get(`/~efs/o/${exp.file.rootRecordId}/`)).status, (await web3Get(`/~efs/v/${exp.root.directoryRecordId}`)).status, (await web3Get(`/~efs/o/${nothing}/`)).status, (await web3Get(`/~efs/v/${nothing}`)).status, (await web3Get("/~efs/v")).status],
       [501, 400, 501, 501, 501, 404, 404, 400]);
     // the sample file by its object link (its creator's HEAD) and by its revision link serve the sample bytes
     const byId = await web3Get(`/~efs/o/${exp.file.subjectId}`);
@@ -1464,8 +1542,8 @@ async function verifyAtOneBlock({
       eq(`gateway big ${label}`, [got.length, size(all), sha256(all)], [gwBig.chunkCount, gwBig.length, gwBig.sha256]);
     }
   }
-  const homeDir = await web3Get(`/${dep.actors.fixturePrincipal}/`);
-  eq("gateway home", [homeDir.status, homeDir.headers["x-efs-home"], homeDir.headers["x-efs-listing"]], [200, dep.actors.fixturePrincipal.toLowerCase(), "complete"]);
+  const homeDir = await web3Get(`/${plan.owner}/`);
+  eq("gateway home", [homeDir.status, homeDir.headers["x-efs-home"], homeDir.headers["x-efs-listing"]], [200, plan.owner.toLowerCase(), "complete"]);
 
   // 10. cold pin (design §12.3): what an SDK with only release.json + efs-deployment.json does on first contact
   rpc.reset();
