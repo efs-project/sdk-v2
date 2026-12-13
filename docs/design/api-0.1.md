@@ -2904,12 +2904,18 @@ Biomapper (`test/integrations-boundary.test.ts`).
   includes `gas { estimate, limit }` (the limit is the estimate plus a fifth),
   and `fee { maxFeePerGas, maxPriorityFeePerGas, baseFee, fixedFee, expected, max }` in wei of the chain's own coin
   (HMND on Humanode). On a fixed-fee chain the base fee is not doubled.
-- **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count? })`** takes a copy of the call as supplied (pass the
+- **`sendVote(efs, wallet, plan, { waitMs?, pollMs?, count?, onSubmitted? })`** takes a copy of the call as supplied (pass the
   reviewed plan unchanged), checks the EIP-1193 wallet's chain and account
   (otherwise NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the
   endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
-  wallet may have sent it). It never retries. Votes are not journaled, so a page should not send while a vote is in
-  flight.
+  wallet may have sent it). It never retries.
+  - `onSubmitted: (txHash: Hex) => void` is captured at the start of this attempt. It receives the wallet's valid,
+    lowercased transaction hash once, before any receipt read, even after an abort. No valid hash, no notice.
+    This is **not confirmation**. The SDK ignores observer errors and does not wait for returned promises.
+  - Votes are not journaled. To guard against duplicate prompts, a browser app must first claim the count chain,
+    counter, poll ID and voter across tabs **before** calling `sendVote`. Record the hash against that same attempt
+    in `onSubmitted`. Keep unresolved attempts for reconciliation or explicit recovery, even without a hash:
+    a reload can interrupt the wallet prompt itself. The observer alone cannot prevent duplicate sends.
 - **Writing a poll** (PM 2026-12-11). Three helpers for a page that writes a poll.
   - **`pollScopeFor(efs, gate, { scope?, basis?, count? })`** gives the scope a new poll behind `gate` takes. It
     reads the gate's code hash at one block and recognises it as the label does (`KNOWN_GATES`, by chain, address

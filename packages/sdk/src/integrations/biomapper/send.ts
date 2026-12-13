@@ -20,7 +20,7 @@ import { onEndpoint, type PoolResult } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
 import { type AbortSignalLike, type CallOpts, type Reason, reason } from "../../core/errors.js";
-import { type Address, type Hex, quantityOf } from "../../core/hex.js";
+import { type Address, type Hex, isWord, quantityOf } from "../../core/hex.js";
 import { clearTimer, setTimer } from "../../core/platform.js";
 import { type CountReader, sideOf } from "./count.js";
 
@@ -103,6 +103,7 @@ export async function sendPlainCall(
   input: PlainCall,
   entry: string,
   o: PlainSendOpts = {},
+  onSubmitted?: (txHash: Hex) => void,
 ): Promise<PlainSendOutcome> {
   // All fields are primitives. Keep this call unchanged across the wallet's asynchronous checks.
   const plan = { ...input };
@@ -126,35 +127,42 @@ export async function sendPlainCall(
   }
   const mismatch = walletMismatch(plan, chainId, accounts);
   if (mismatch) return { status: "NOT_SENT", reason: mismatch };
-  let txHash: Hex;
+  let reply: unknown;
   try {
-    txHash = String(
-      await wallet.request({
-        method: "eth_sendTransaction",
-        params: [
-          {
-            from: plan.account,
-            to: plan.to,
-            data: plan.data,
-            value: "0x0",
-            gas: `0x${plan.gas.toString(16)}`,
-            maxFeePerGas: `0x${plan.maxFeePerGas.toString(16)}`,
-            maxPriorityFeePerGas: `0x${plan.maxPriorityFeePerGas.toString(16)}`,
-          },
-        ],
-      }),
-    ).toLowerCase() as Hex;
+    reply = await wallet.request({
+      method: "eth_sendTransaction",
+      params: [
+        {
+          from: plan.account,
+          to: plan.to,
+          data: plan.data,
+          value: "0x0",
+          gas: `0x${plan.gas.toString(16)}`,
+          maxFeePerGas: `0x${plan.maxFeePerGas.toString(16)}`,
+          maxPriorityFeePerGas: `0x${plan.maxPriorityFeePerGas.toString(16)}`,
+        },
+      ],
+    });
   } catch (e) {
     const how = classifyWalletError(e, "eth_sendTransaction", plan.gas);
     return "notSent" in how
       ? { status: "NOT_SENT", reason: how.notSent }
       : { status: "AMBIGUOUS", reason: how.ambiguous };
   }
-  if (!/^0x[0-9a-f]{64}$/.test(txHash))
+  const txHash = typeof reply === "string" ? reply.toLowerCase() : undefined;
+  if (!isWord(txHash))
     return {
       status: "AMBIGUOUS",
       reason: reason("RPC_ERROR", "transient", "the wallet answered no transaction hash"),
     };
+  // A vote observer can return a promise despite its void signature. Neither wait for it nor lose the hash on error.
+  if (onSubmitted) {
+    try {
+      void Promise.resolve(onSubmitted(txHash)).catch(() => {});
+    } catch {
+      // A synchronous throw cannot undo submission either.
+    }
+  }
   const deadline = Date.now() + (o.waitMs ?? 120_000);
   for (;;) {
     if (o.signal?.aborted) return { status: "SUBMITTED", txHash };

@@ -460,15 +460,24 @@ async function planCall(
  * endpoints of the plan's chain: the client's own, or `count`'s for a poll counted on another chain (MISUSE without
  * one). Checks the wallet's chain and account first: on another, NOT_SENT WALLET_MISMATCH. The signal never reaches
  * the wallet. Once the wallet has answered a hash, every result carries it: an abort or a read that throws ends the
- * wait at once, SUBMITTED with the hash.
+ * wait at once, SUBMITTED with the hash. `onSubmitted` receives that hash once, before any receipt read, even
+ * after an abort. This is not confirmation. The observer is never awaited and its errors are ignored.
  */
 export async function sendVote(
   efs: Efs,
   wallet: Eip1193Like,
   plan: VotePlan,
-  o: CallOpts & { waitMs?: number; pollMs?: number; count?: CountReader } = {},
+  o: CallOpts & {
+    waitMs?: number;
+    pollMs?: number;
+    count?: CountReader;
+    onSubmitted?: (txHash: Hex) => void;
+  } = {},
 ): Promise<VoteSendResult> {
   if (plan?.kind !== "biomapper.vote")
     throw misuse("plan must be a planned vote (planVote or planRetract)");
-  return { kind: "biomapper.voteSend", ...(await sendPlainCall(efs, wallet, plan, "sendVote", o)) };
+  return {
+    kind: "biomapper.voteSend",
+    ...(await sendPlainCall(efs, wallet, plan, "sendVote", o, o.onSubmitted)),
+  };
 }

@@ -128,6 +128,85 @@ const hungUp = () => {
   throw new Error("socket hang up");
 };
 
+describe("sendVote: the per-attempt submission notice", () => {
+  it("gives the original observer the normalized hash once, before the first receipt read", async () => {
+    const events: string[] = [];
+    const { efs } = endpoint([null, FAILED], () => events.push("read"));
+    const opts = { pollMs: 1, onSubmitted: (hash: Hex) => events.push(hash) };
+    const sending = sendVote(efs, wallet(), votePlan, opts);
+    opts.onSubmitted = () => events.push("replacement");
+    expect(await sending).toMatchObject({ status: "REVERTED", txHash: TX });
+    expect(events).toEqual([TX, "read", "read"]);
+  });
+
+  it("reports the hash even if the caller aborts while the wallet is sending", async () => {
+    const { efs, reads } = endpoint();
+    const ac = new AbortController();
+    const w = wallet({
+      send: () => {
+        ac.abort();
+        return TX;
+      },
+    });
+    const seen: Hex[] = [];
+    const result = await sendVote(efs, w, votePlan, {
+      signal: ac.signal,
+      onSubmitted: (hash) => seen.push(hash),
+    });
+    expect(seen).toEqual([TX]);
+    expect(reads).toEqual([]);
+    expect(result).toEqual({ kind: "biomapper.voteSend", status: "SUBMITTED", txHash: TX });
+  });
+
+  it.each([
+    ["throws", hungUp],
+    ["rejects", async () => hungUp()],
+    ["never settles", () => new Promise<never>(() => {})],
+  ] as const)("still settles without retrying when the observer %s", async (_, fail) => {
+    const { efs } = endpoint();
+    const w = wallet();
+    const seen: Hex[] = [];
+    const result = await sendVote(efs, w, votePlan, {
+      onSubmitted: (hash) => {
+        seen.push(hash);
+        return fail();
+      },
+    });
+    expect(seen).toEqual([TX]);
+    expect(w.sent).toHaveLength(1);
+    expect(result).toMatchObject({ status: "COMMITTED", txHash: TX });
+  });
+
+  it("does not report a missing or invalid hash, a failed send, or a test allow", async () => {
+    const { efs } = endpoint();
+    const seen: Hex[] = [];
+    const opts = { pollMs: 1, onSubmitted: (hash: Hex) => seen.push(hash) };
+    for (const send of [() => undefined, () => "0x1234", hungUp, rejected]) {
+      await sendVote(efs, wallet({ send }), votePlan, opts);
+    }
+    await sendTestAllow(efs, wallet(), allowPlan, opts);
+    expect(seen).toEqual([]);
+  });
+
+  it.each([
+    ["an array", [TX]],
+    ["an object", { toString: () => TX }],
+  ] as const)("never converts %s into a transaction hash", async (_, reply) => {
+    const { efs, reads } = endpoint();
+    const seen: Hex[] = [];
+    const result = await sendVote(efs, wallet({ send: () => reply }), votePlan, {
+      onSubmitted: (hash) => seen.push(hash),
+    });
+    expect(result).toEqual({
+      kind: "biomapper.voteSend",
+      status: "AMBIGUOUS",
+      reason: expect.objectContaining({ code: "RPC_ERROR" }),
+    });
+    expect(seen).toEqual([]);
+    expect(reads).toEqual([]);
+  });
+});
+
 describe("sendPlainCall: the one send both biomapper calls share", () => {
   it("sendVote keeps the reviewed destination, data and fees across wallet checks", async () => {
     const { efs } = endpoint();
