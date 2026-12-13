@@ -93,7 +93,15 @@ function endpoint(o: { chainId?: number; fault?: Fault } = {}) {
       return ok("0x");
     }
     if (m.method === "eth_getTransactionReceipt")
-      return ok({ status: "0x1", blockNumber: "0x11", gasUsed: "0xa000" });
+      return ok({
+        transactionHash: `0x${"d".repeat(64)}`,
+        from: VOTER,
+        to: local.gate,
+        status: "0x1",
+        blockNumber: "0x1036641",
+        blockHash: `0x${"e".repeat(64)}`,
+        gasUsed: "0xa000",
+      });
     return no;
   };
   const fetch = async (_url: string, init: { body?: string }) => {
@@ -340,7 +348,8 @@ describe("sendTestAllow: through the app's wallet, after checking its chain and 
     expect(await sendTestAllow(efs, right, r.plan, { pollMs: 1 })).toMatchObject({
       kind: "biomapper.testAllowSend",
       status: "COMMITTED",
-      blockNumber: 0x11n,
+      blockNumber: 17_000_001n,
+      blockHash: `0x${"e".repeat(64)}`,
     });
     expect(right.sent).toHaveLength(1);
     for (const w of [wallet(HELPER), wallet(VOTER, 5)]) {

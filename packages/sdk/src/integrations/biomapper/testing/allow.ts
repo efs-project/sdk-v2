@@ -144,13 +144,22 @@ export type TestAllowSendResult =
       status: "COMMITTED";
       txHash: Hex;
       blockNumber: bigint;
+      /** Receipt block reported by the node, not finality. Absent on older SDK results. */
+      blockHash?: Hex;
       gasUsed: bigint;
     }
-  | { kind: "biomapper.testAllowSend"; status: "REVERTED"; txHash: Hex; blockNumber: bigint }
+  | {
+      kind: "biomapper.testAllowSend";
+      status: "REVERTED";
+      txHash: Hex;
+      blockNumber: bigint;
+      /** Receipt block reported by the node, not finality. Absent on older SDK results. */
+      blockHash?: Hex;
+    }
   /** Sent, and no mined receipt in the wait, or an abort or a throwing read after the hash: check again with it. */
   | { kind: "biomapper.testAllowSend"; status: "SUBMITTED"; txHash: Hex }
   | { kind: "biomapper.testAllowSend"; status: "NOT_SENT"; reason: Reason }
-  /** The wallet may have sent it, or a mined receipt came without a valid status (`txHash`: whenever answered). */
+  /** The wallet may have sent it, or a mined receipt was invalid or mismatched (`txHash`: whenever answered). */
   | { kind: "biomapper.testAllowSend"; status: "AMBIGUOUS"; reason: Reason; txHash?: Hex };
 
 export interface TestAllowOpts extends CallOpts {

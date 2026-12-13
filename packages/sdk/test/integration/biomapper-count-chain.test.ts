@@ -539,7 +539,7 @@ describe("tally and vote on the count chain", () => {
 
     const onCountChain = wallet(countUrl, V1);
     const sent = await sendVote(efs, onCountChain, plan.plan, { count: reader, pollMs: 20 });
-    expect(sent.status).toBe("COMMITTED");
+    if (sent.status !== "COMMITTED") throw new Error(sent.status);
     expect(onCountChain.sent).toHaveLength(1);
     expect(await pollResult(efs, p, { count: reader, voter: V1 })).toMatchObject({
       status: "PRESENT",
@@ -563,6 +563,11 @@ describe("tally and vote on the count chain", () => {
       counts: [0n, 0n],
       total: 0n,
     });
+    const block = await onCount("eth_getBlockByNumber", [
+      `0x${sent.blockNumber.toString(16)}`,
+      false,
+    ]);
+    expect(block).toMatchObject({ hash: sent.blockHash, transactions: [sent.txHash] });
   });
 
   it("a gate that is not pinned code answering with the counter's own SameChoice: REFUSED, never UNCHANGED", async () => {

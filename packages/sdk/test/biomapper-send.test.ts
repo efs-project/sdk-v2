@@ -13,12 +13,22 @@ import { sendPlainCall } from "../src/integrations/biomapper/send.ts";
 import { sendTestAllow, type TestAllowPlan } from "../src/integrations/biomapper/testing/allow.ts";
 import { sendVote, type VotePlan } from "../src/integrations/biomapper/vote.ts";
 
-const VOTER = "0x1111111111111111111111111111111111111111" as Address;
+const VOTER = "0x11111111111111111111111111111111111111aa" as Address;
 const OTHER = "0x2222222222222222222222222222222222222222" as Address;
 const TO = "0x00000000000000000000000000000000000c0de0" as Address;
 const TX = `0x${"d".repeat(64)}` as Hex;
-const MINED = { status: "0x1", blockNumber: "0x11", gasUsed: "0xa000" };
-const FAILED = { status: "0x0", blockNumber: "0x12", gasUsed: "0xb000" };
+const BLOCK = `0x${"b".repeat(64)}`;
+const NEXT = `0x${"c".repeat(64)}`;
+const MINED = {
+  transactionHash: `0x${"D".repeat(64)}`,
+  from: VOTER.replace("aa", "AA"),
+  to: TO.replace("c0de", "C0DE"),
+  blockHash: `0x${"B".repeat(64)}`,
+  status: "0x1",
+  blockNumber: "0x11",
+  gasUsed: "0xa000",
+};
+const FAILED = { ...MINED, blockHash: NEXT, status: "0x0", blockNumber: "0x12", gasUsed: "0xb000" };
 
 /** A receipt read's answer: a result, a JSON-RPC error, a fetch that throws (network), or one that never answers. */
 type Answer = object | null | "error" | "network" | "hang";
@@ -208,11 +218,22 @@ describe("sendVote: the per-attempt submission notice", () => {
 });
 
 describe("sendPlainCall: the one send both biomapper calls share", () => {
+  it("keeps the hash if an untyped caller omitted the destination and the wallet still sent", async () => {
+    const { efs } = endpoint();
+    const plan = { ...votePlan, to: undefined } as unknown as VotePlan;
+    expect(await sendVote(efs, wallet(), plan)).toMatchObject({
+      status: "AMBIGUOUS",
+      txHash: TX,
+      reason: { code: "RPC_ERROR", retry: "after-reconcile" },
+    });
+  });
+
   it("sendVote keeps the reviewed destination, data and fees across wallet checks", async () => {
     const { efs } = endpoint();
     const w = wallet();
     const plan = { ...votePlan };
     const sending = sendVote(efs, w, plan);
+    plan.account = OTHER;
     plan.to = VOTER;
     plan.data = "0x";
     plan.gas = 1n;
@@ -240,6 +261,7 @@ describe("sendPlainCall: the one send both biomapper calls share", () => {
       status: "COMMITTED",
       txHash: TX,
       blockNumber: 0x11n,
+      blockHash: BLOCK,
       gasUsed: 0xa000n,
     });
     expect(w.asked).toEqual(["eth_chainId", "eth_accounts", "eth_sendTransaction"]);
@@ -265,6 +287,7 @@ describe("sendPlainCall: the one send both biomapper calls share", () => {
       status: "REVERTED",
       txHash: TX,
       blockNumber: 0x12n,
+      blockHash: NEXT,
     });
   });
 
@@ -272,7 +295,7 @@ describe("sendPlainCall: the one send both biomapper calls share", () => {
     const { efs, reads } = endpoint([null, "error", null, FAILED]);
     expect(
       await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1, waitMs: 10_000 }),
-    ).toEqual({ status: "REVERTED", txHash: TX, blockNumber: 0x12n });
+    ).toEqual({ status: "REVERTED", txHash: TX, blockNumber: 0x12n, blockHash: NEXT });
     expect(reads).toHaveLength(4);
   });
 
@@ -419,9 +442,9 @@ describe("sendPlainCall: an abort once the wallet has answered a hash is SUBMITT
 
 describe("sendPlainCall: a mined receipt without a valid status is AMBIGUOUS with the hash, never REVERTED", () => {
   it.each([
-    ["no status", { blockNumber: "0x11", gasUsed: "0xa000" }],
-    ["a null status", { status: null, blockNumber: "0x11", gasUsed: "0xa000" }],
-    ["a status neither 0x0 nor 0x1", { status: "0x2", blockNumber: "0x11" }],
+    ["no status", { ...MINED, status: undefined }],
+    ["a null status", { ...MINED, status: null }],
+    ["a status neither 0x0 nor 0x1", { ...MINED, status: "0x2" }],
   ])("%s", async (_name, receipt) => {
     const { efs, reads } = endpoint([receipt]);
     expect(await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1 })).toEqual({
@@ -446,7 +469,13 @@ describe("sendPlainCall: a receipt without a block number is not mined yet: the 
     const { efs, reads } = endpoint([pending, pending, MINED]);
     expect(
       await sendPlainCall(efs, wallet(), fields, "sendX", { pollMs: 1, waitMs: 10_000 }),
-    ).toEqual({ status: "COMMITTED", txHash: TX, blockNumber: 0x11n, gasUsed: 0xa000n });
+    ).toEqual({
+      status: "COMMITTED",
+      txHash: TX,
+      blockNumber: 0x11n,
+      blockHash: BLOCK,
+      gasUsed: 0xa000n,
+    });
     expect(reads).toHaveLength(3);
   });
 
@@ -520,12 +549,46 @@ const callers = [
 ] as const;
 
 describe.each(callers)("$name: the shared send under its own kind", (c) => {
+  it.each([
+    ["another reverted transaction", { ...FAILED, transactionHash: `0x${"e".repeat(64)}` }],
+    ["another successful transaction", { ...MINED, transactionHash: `0x${"e".repeat(64)}` }],
+    ["no transaction hash", { ...MINED, transactionHash: undefined }],
+    ["non-string transaction hash", { ...FAILED, transactionHash: [TX] }],
+    ["another sender", { ...FAILED, from: OTHER }],
+    ["missing sender", { ...MINED, from: undefined }],
+    ["another destination", { ...MINED, to: OTHER }],
+    ["null destination", { ...FAILED, to: null }],
+    ["missing block hash", { ...FAILED, blockHash: undefined }],
+    ["short block hash", { ...MINED, blockHash: "0x1" }],
+    ["malformed block number", { ...FAILED, blockNumber: "17" }],
+    ["missing gas used", { ...MINED, gasUsed: undefined }],
+    ["malformed gas used", { ...MINED, gasUsed: "0x" }],
+  ] as const)("stops at %s with the submitted hash for reconciliation", async (_, receipt) => {
+    const events: string[] = [];
+    const { efs, reads } = endpoint([receipt, MINED], () => events.push("read"));
+    const w = wallet();
+    const result = await c.send(efs, w, {
+      pollMs: 1,
+      onSubmitted: (hash: Hex) => events.push(hash),
+    });
+    expect(result).toMatchObject({
+      kind: c.kind,
+      status: "AMBIGUOUS",
+      txHash: TX,
+      reason: { code: "RPC_ERROR", retry: "after-reconcile" },
+    });
+    expect(w.sent).toHaveLength(1);
+    expect(reads).toEqual([[TX]]);
+    expect(events).toEqual(c.name === "sendVote" ? [TX, "read"] : ["read"]);
+  });
+
   it("COMMITTED, REVERTED and SUBMITTED, exactly", async () => {
     expect(await c.send(endpoint([MINED]).efs, wallet(), { pollMs: 1 })).toEqual({
       kind: c.kind,
       status: "COMMITTED",
       txHash: TX,
       blockNumber: 0x11n,
+      blockHash: BLOCK,
       gasUsed: 0xa000n,
     });
     expect(await c.send(endpoint([FAILED]).efs, wallet(), { pollMs: 1 })).toEqual({
@@ -533,6 +596,7 @@ describe.each(callers)("$name: the shared send under its own kind", (c) => {
       status: "REVERTED",
       txHash: TX,
       blockNumber: 0x12n,
+      blockHash: NEXT,
     });
     expect(await c.send(endpoint([null]).efs, wallet(), { pollMs: 1, waitMs: 5 })).toEqual({
       kind: c.kind,

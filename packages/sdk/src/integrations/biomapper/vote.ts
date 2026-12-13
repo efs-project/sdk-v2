@@ -145,6 +145,8 @@ export type VoteSendResult =
       status: "COMMITTED";
       txHash: Hex;
       blockNumber: bigint;
+      /** Receipt block reported by the node, not finality. Absent on older SDK results. */
+      blockHash?: Hex;
       gasUsed: bigint;
     }
   | {
@@ -153,6 +155,8 @@ export type VoteSendResult =
       status: "REVERTED";
       txHash: Hex;
       blockNumber: bigint;
+      /** Receipt block reported by the node, not finality. Absent on older SDK results. */
+      blockHash?: Hex;
     }
   | {
       /**
@@ -171,7 +175,7 @@ export type VoteSendResult =
     }
   | {
       /**
-       * The wallet may have sent it, or a mined receipt came without a valid status: never send again without
+       * The wallet may have sent it, or a mined receipt was invalid or mismatched: never send again without
        * checking the account's vote first. `txHash`: whenever the wallet answered one.
        */
       kind: "biomapper.voteSend";

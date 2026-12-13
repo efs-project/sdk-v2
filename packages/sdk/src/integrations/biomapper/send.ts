@@ -7,7 +7,7 @@
 // plan's call as planned, then reads the receipt through the endpoints of the plan's chain until `waitMs` runs out:
 // COMMITTED or REVERTED from the receipt, SUBMITTED with none in the wait. A send that failed without the wallet
 // saying it was refused, or answered no hash, is AMBIGUOUS: never send again without checking first. So is a mined
-// receipt (one with a block number) without a valid status, with its hash: never read as REVERTED. A receipt without
+// receipt that cannot be tied to this call or lacks a valid outcome: never read as REVERTED. A receipt without
 // a block number is not mined yet on some nodes: the wait goes on, and is never read as block 0.
 //
 // Once the wallet has answered a hash, every outcome carries it (PM 2026-12-11): the call may be in a block, and the
@@ -20,7 +20,7 @@ import { onEndpoint, type PoolResult } from "../../chain/pool.js";
 import type { Eip1193Like } from "../../chain/rpc.js";
 import type { Efs } from "../../client.js";
 import { type AbortSignalLike, type CallOpts, type Reason, reason } from "../../core/errors.js";
-import { type Address, type Hex, isWord, quantityOf } from "../../core/hex.js";
+import { type Address, type Hex, isAddress, isWord, lower, quantityOf } from "../../core/hex.js";
 import { clearTimer, setTimer } from "../../core/platform.js";
 import { type CountReader, sideOf } from "./count.js";
 
@@ -47,8 +47,8 @@ export interface PlainSendOpts extends CallOpts {
 
 /** @internal A send's outcome; each caller adds its own `kind`. */
 export type PlainSendOutcome =
-  | { status: "COMMITTED"; txHash: Hex; blockNumber: bigint; gasUsed: bigint }
-  | { status: "REVERTED"; txHash: Hex; blockNumber: bigint }
+  | { status: "COMMITTED"; txHash: Hex; blockNumber: bigint; blockHash: Hex; gasUsed: bigint }
+  | { status: "REVERTED"; txHash: Hex; blockNumber: bigint; blockHash: Hex }
   | { status: "SUBMITTED"; txHash: Hex }
   | { status: "NOT_SENT"; reason: Reason }
   | { status: "AMBIGUOUS"; reason: Reason; txHash?: Hex };
@@ -68,29 +68,52 @@ function pause(ms: number, signal: AbortSignalLike | undefined): Promise<void> {
 }
 
 /** The receipt fields read, as the node gave them (checked before use). */
-type Receipt = { status?: unknown; blockNumber?: unknown; gasUsed?: unknown };
+type Receipt = {
+  transactionHash?: unknown;
+  from?: unknown;
+  to?: unknown;
+  blockHash?: unknown;
+  blockNumber?: unknown;
+  status?: unknown;
+  gasUsed?: unknown;
+};
+
+function matchesAddress(value: unknown, planned: Address): boolean {
+  return isAddress(value) && isAddress(planned) && lower(value) === lower(planned);
+}
 
 /**
- * The receipt's outcome: null for one without a block number (not mined yet: wait on), AMBIGUOUS with the hash for a
- * mined one without a status of 0x0 or 0x1.
+ * Wait only on a missing height. A contradictory receipt ends the wait without resolving this attempt.
+ * The block hash identifies the node's reported block, not proof of inclusion or finality.
  */
-function outcomeOf(txHash: Hex, receipt: Receipt): PlainSendOutcome | null {
+function outcomeOf(txHash: Hex, plan: PlainCall, receipt: Receipt): PlainSendOutcome | null {
+  if (receipt.blockNumber === null || receipt.blockNumber === undefined) return null;
+  const ambiguous = (why: string): PlainSendOutcome => ({
+    status: "AMBIGUOUS",
+    txHash,
+    reason: reason(
+      "RPC_ERROR",
+      "after-reconcile",
+      `the receipt for ${txHash} ${why}: check before sending again`,
+    ),
+  });
+  const { transactionHash, from, to, blockHash } = receipt;
+  if (
+    !isWord(transactionHash) ||
+    lower(transactionHash) !== txHash ||
+    !matchesAddress(from, plan.account) ||
+    !matchesAddress(to, plan.to)
+  )
+    return ambiguous("does not match the submitted call");
   const blockNumber = quantityOf(receipt.blockNumber);
-  if (blockNumber === undefined) return null;
+  if (blockNumber === undefined || !isWord(blockHash)) return ambiguous("has no valid block");
+  const mined = { txHash, blockNumber, blockHash: lower(blockHash) };
   const status = quantityOf(receipt.status);
-  if (status !== 0n && status !== 1n)
-    return {
-      status: "AMBIGUOUS",
-      txHash,
-      reason: reason(
-        "RPC_ERROR",
-        "after-reconcile",
-        `the receipt for ${txHash} has no status: check before sending again`,
-      ),
-    };
-  return status === 1n
-    ? { status: "COMMITTED", txHash, blockNumber, gasUsed: quantityOf(receipt.gasUsed) ?? 0n }
-    : { status: "REVERTED", txHash, blockNumber };
+  if (status === 0n) return { status: "REVERTED", ...mined };
+  if (status !== 1n) return ambiguous("has no status");
+  const gasUsed = quantityOf(receipt.gasUsed);
+  if (gasUsed === undefined) return ambiguous("has no valid gas usage");
+  return { status: "COMMITTED", ...mined, gasUsed };
 }
 
 /**
@@ -185,7 +208,7 @@ export async function sendPlainCall(
       // An abort, or a read that threw: the hash is the answer, never an exception.
       return { status: "SUBMITTED", txHash };
     }
-    const outcome = got.ok && got.value ? outcomeOf(txHash, got.value) : null;
+    const outcome = got.ok && got.value ? outcomeOf(txHash, plan, got.value) : null;
     if (outcome) return outcome;
     if (Date.now() >= deadline) return { status: "SUBMITTED", txHash };
     await pause(o.pollMs ?? 1_000, o.signal);

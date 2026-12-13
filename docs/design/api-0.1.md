@@ -2928,6 +2928,11 @@ Biomapper (`test/integrations-boundary.test.ts`).
   (otherwise NOT_SENT WALLET_MISMATCH, nothing asked), sends `eth_sendTransaction`, and waits for the receipt on the
   endpoints of the plan's chain (the client's own, or the count reader's). It returns COMMITTED, REVERTED, SUBMITTED (no receipt within the wait), NOT_SENT or AMBIGUOUS (the
   wallet may have sent it). It never retries.
+  - COMMITTED and REVERTED require a mined receipt matching the wallet's hash and the planned sender and
+    destination. Both return the node's `blockHash` and `blockNumber` (height alone cannot identify a block);
+    COMMITTED also gives `gasUsed`. This is RPC evidence for recovery, not proof of finality. It does not advance
+    the reader's floor. A mismatched or malformed mined receipt is AMBIGUOUS with the original hash:
+    reconcile before sending again. A missing or null block number keeps the wait running.
   - `onSubmitted: (txHash: Hex) => void` is captured at the start of this attempt. It receives the wallet's valid,
     lowercased transaction hash once, before any receipt read, even after an abort. No valid hash, no notice.
     This is **not confirmation**. The SDK ignores observer errors and does not wait for returned promises.
