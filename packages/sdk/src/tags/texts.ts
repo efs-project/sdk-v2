@@ -184,11 +184,13 @@ export interface TextTagReview {
   text: string;
   record: Hex;
   bytes: number;
-  /** The save publishes the record (false: the chain already has it, from anyone, so the save only tags it). */
+  /** The save publishes this exact post (false: the chain already has it, from anyone). */
   publishes: boolean;
+  /** Typed forms kept on word pages. Empty when the topic was given by ID or as a home. */
+  typedLabels: TagReview["typedLabels"];
   /** The topics this save registers (each missing prefix, root first). */
   newTopics: TagReview["newTopics"];
-  /** Records the save publishes: word pages, path records and the text. */
+  /** Records published: registration, typed forms and the post. Count shared bytes only once. */
   records: number;
   parts: number;
   prompts: TagReview["prompts"];
@@ -259,7 +261,8 @@ export async function planTextTag(
     writer,
     { topic: place.topic, targets: [{ kind: "record", id: record }] },
     { publish: [{ id: record, action: rec.action, body: rec.body, shape: "text/1" }], once: true },
-    place.byId ? { ...o, fold: asRead } : o,
+    // Recovered words are not typed input, even if the caller opts in to keeping typed forms.
+    place.byId ? { ...o, fold: asRead, keepTyped: false } : o,
   );
   if (r.status === "REFUSED") {
     // The record is published by this save when absent, so TARGET_ABSENT can't be; `once` makes a yes UNCHANGED.
@@ -276,7 +279,9 @@ export async function planTextTag(
   }
   if (r.status !== "PLANNED") return { ...r, kind: "efs.textTagPlan" };
   const publishes = r.parts.some((p) =>
-    p.actions.some((a) => a.kind === ACTION.PUBLISH && lower(a.typeId) === t.text),
+    p.actions.some(
+      (a, i) => a.kind === ACTION.PUBLISH && lower(a.typeId) === t.text && p.bodies[i] === rec.body,
+    ),
   );
   const review: TextTagReview = {
     kind: "efs.textTagReview",
@@ -286,6 +291,7 @@ export async function planTextTag(
     record,
     bytes,
     publishes,
+    typedLabels: r.review.typedLabels,
     newTopics: r.review.newTopics,
     records: r.review.records + (publishes ? 1 : 0),
     parts: r.review.parts,

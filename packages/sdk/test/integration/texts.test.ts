@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
-import { createWriter, memoryJournal } from "../../src/actions/index.ts";
+import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { sequenceEffect } from "../../src/actions/sequence.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, EVERYONE } from "../../src/client.ts";
@@ -20,6 +20,7 @@ import { ledgerReadsAbi, topicLookupReaderAbi } from "../../src/generated/abis.t
 import { PURPOSES } from "../../src/generated/constants.ts";
 import { positionKey } from "../../src/protocol/keys.ts";
 import {
+  displayName,
   pathId,
   planDeny,
   planTag,
@@ -160,6 +161,57 @@ beforeAll(async () => {
 });
 
 describe("texts at a topic (fixture)", () => {
+  it("posting by ID never replaces a typed label with the recovered word", async () => {
+    const typed = `Title❤${RUN}`;
+    const original = await planTextTag(efs, wa, { topic: [typed], text: `Original ${RUN}` });
+    if (original.status !== "PLANNED") throw new Error(original.status);
+    expect((await wa.runSequence(original.parts)).state).toBe("COMPLETE");
+    const topic = { kind: "topic" as const, id: pathId(T, [`title❤${RUN}`]) };
+    const name = () => displayName(efs, topic, { lens: { principals: [A] } });
+    expect(await name()).toMatchObject({ name: { source: "typed", text: typed } });
+    for (const opts of [{}, { keepTyped: true }]) {
+      const text = `New post ${RUN} ${opts.keepTyped}`;
+      const post = await planTextTag(efs, wa, { topic, text }, opts);
+      if (post.status !== "PLANNED") throw new Error(post.status);
+      expect((await wa.runSequence(post.parts)).state).toBe("COMPLETE");
+      expect(await name()).toMatchObject({ name: { source: "typed", text: typed } });
+      expect(post.review).toMatchObject({ typedLabels: [], publishes: true, records: 1 });
+    }
+  });
+
+  it("a newly published label is not a newly published post", async () => {
+    const text = `Reused ${RUN}`;
+    const seed = await planTextTag(efs, wb, { topic: [`elsewhere${RUN}`], text });
+    if (seed.status !== "PLANNED") throw new Error(seed.status);
+    expect((await wb.runSequence(seed.parts)).state).toBe("COMPLETE");
+    const word = `❤${RUN}`;
+    expect(await planTextTag(efs, wa, { topic: [word], text })).toMatchObject({
+      status: "PLANNED",
+      review: {
+        publishes: false,
+        records: 2,
+        typedLabels: [{ word, typed: word, record: textRecordId(T, word), write: true }],
+      },
+    });
+  });
+
+  it("counts one new text record when a label and post share exact bytes", async () => {
+    const text = `Shared${RUN}`;
+    const plan = await planTextTag(efs, wa, { topic: [text], text });
+    if (plan.status !== "PLANNED") throw new Error(plan.status);
+    const record = textRecordId(T, text);
+    expect(plan.review).toMatchObject({
+      record,
+      publishes: true,
+      records: 2,
+      typedLabels: [{ typed: text, record, write: true }],
+    });
+    const published = plan.parts.flatMap((part) =>
+      part.actions.filter((a) => a.kind === ACTION.PUBLISH),
+    );
+    expect(published).toHaveLength(plan.review.records);
+    expect(published.filter((a) => a.typeId === T.text)).toHaveLength(1);
+  });
   const topic = () => pathId(T, THREAD);
   const first = () => textRecordId(T, FIRST);
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Typed words (PM rulings A and C, 2026-12-11): what a person typed becomes the word the chain stores by the active
 // fold, and every planner and read says so rather than refusing. Text is refused only when it cannot be a word at
-// all, after the fold: the fold itself refuses it (a bidi control, an invisible or a tag character), or what it folds
-// to breaks the chain's word grammar. The refusal is MISUSE, before any request (a read never answers an empty page
+// all: a supplied fold refuses it, or its folded form breaks the chain's grammar. The pinned fold removes bidi
+// controls, ignored invisibles and stray tag characters. Refusal is MISUSE, before any request (never an empty page
 // for an id no write can make), and its `details` name the rule and the character: where it stands and its code
 // point. One function, so a planner, a read and a dialog's as-you-type line say the same thing.
 import { misuse } from "../core/errors.js";

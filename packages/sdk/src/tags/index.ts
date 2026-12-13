@@ -126,7 +126,7 @@ export type {
   TopicNameResult,
   UnusableLabel,
 } from "./names.js";
-export { displayName, labelOf, NAME_SOURCE, topicName } from "./names.js";
+export { displayName, displayNameText, labelOf, NAME_SOURCE, topicName } from "./names.js";
 export { DEFAULT_TAG_BUDGET } from "./paging.js";
 export type {
   TagInput,

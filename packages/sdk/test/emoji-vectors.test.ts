@@ -10,8 +10,8 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { wordFoldLoaded } from "../src/names/fold.ts";
 import { checkWord } from "../src/names/word.ts";
-import { showWord } from "../src/names/word-context.ts";
 import { createWordFold, loadFoldData, type WordFold } from "../src/names/word-fold.ts";
+import { displayNameText } from "../src/tags/index.ts";
 import { foldData } from "./fold-data.ts";
 
 const V = JSON.parse(
@@ -110,10 +110,17 @@ describe("the release's emoji vectors (contracts 8d759d1)", () => {
 
     it("shows each word cold, without changing the identity of the word", () => {
       for (const [word, shown] of V.shown) {
-        expect(utf8Hex(showWord(text(word))), word).toBe(shown);
+        const name = { text: text(word), source: "word" as const };
+        expect(utf8Hex(displayNameText(name)), word).toBe(shown);
+        expect(name.text).toBe(text(word));
         expect(fold.foldWord(text(shown))).toEqual({ ok: true, word: text(word) });
       }
       expect(wordFoldLoaded()).toBe(false);
+    });
+
+    it("never adds display selectors to explicit labels, typed forms or poll answers", () => {
+      for (const source of ["label", "typed", "poll"] as const)
+        expect(displayNameText({ source, text: "❤" })).toBe("❤");
     });
 
     it("refuses every reference refusal without the SDK whitespace step", () => {

@@ -33,6 +33,7 @@ import { foldLoaded, foldReady } from "../names/fold.js";
 import type { FoldStep } from "../names/links.js";
 import { decodeScalars } from "../names/name.js";
 import { checkWord } from "../names/word.js";
+import { showWord } from "../names/word-context.js";
 import {
   type PropertySubject,
   type PropertyValueRead,
@@ -125,6 +126,14 @@ export type LabelResult =
 /** displayName's `source`, as the chain numbers it (EfsProperties.NAME_NONE … NAME_WORD). */
 export const NAME_SOURCE = { none: 0, label: 1, typed: 2, word: 3 } as const;
 export type NameSource = keyof typeof NAME_SOURCE;
+
+/**
+ * Optional display text for a resolved name. Restore emoji presentation only for a fallback
+ * word; labels, typed forms and winning poll text are already explicit. Never use this for IDs.
+ */
+export function displayNameText(name: { source: NameSource | "poll"; text: string }): string {
+  return name.source === "word" ? showWord(name.text) : name.text;
+}
 
 /**
  * The name to show, and which step gave it: EfsProperties.displayName's (text, source, language, author), with the

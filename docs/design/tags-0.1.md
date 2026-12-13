@@ -130,7 +130,7 @@
 ## 2. Folding and the link grammar
 
 - **`fold(text)`** gives the word a typed string stands for, or the rule it breaks. The rule (`efs/fold/1`) pins one
-  Unicode version and refuses characters not assigned in it, so a later Unicode can never change an existing id.
+  Unicode version and admits unassigned scalars subject to the same mapping and word grammar (see below).
 - **The ruled fold (James, 2026-11-26, Q53): NFKC_Casefold plus the white-space step**, `efs/fold/1`, pinned to
   Unicode 18.0.0 (`src/names/word-fold.ts`, `test/word-fold.test.ts`). **In force** since the re-vendor of contracts
   06c8d97, whose bundle carries the fold data (the switch: below); it is the default fold step of every planner,
@@ -435,7 +435,9 @@ type TagTarget =
     - **Compare NFC with the word's display.** A decomposed "café" needs no label. For the comparison,
       `showWord` (internal, available without the lazy fold) restores U+FE0F after a text-presentation
       emoji unless followed by a skin tone, and between a digit and U+20E3. This never changes the
-      word, its id, or the exact bytes returned by `displayName`. A fully qualified heart needs no label;
+      word, its id, or the exact bytes returned by `displayName`. To display a resolved name, pass its
+      `{ source, text }` to `displayNameText` from `@efs/sdk/tags`: it applies this rule only to a
+      `word`, leaving labels, typed forms and poll text unchanged. A fully qualified heart needs no label;
       a bare heart or one with U+FE0E does. Keep a differing form exactly as typed (trimmed), never normalized.
     - **Missing selectors.** By default, skip the label when the only differences are selectors that
       display restores on a scalar adjacent to U+200D or in a digit keycap. `keepTyped: true` keeps these
@@ -1096,6 +1098,9 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   one publication with the TAG that states it there. A first post at a new three-word thread is one publication; its
   effect is `tags.tag` naming the topic and the record. The topic is words (registered as needed), a home, or a
   topic by id (read back to its words by `topicPath`; REFUSED `TOPIC_ABSENT` when the chain has no such topic).
+  Recovered words are not typed input: by ID the save never writes typed labels, even with `keepTyped: true`.
+  `review.typedLabels` shows the typed forms kept for a typed path. `publishes` concerns the post's own
+  bytes only, and `records` counts a new text used for both a typed label and the post once.
 - **Refusals, before signing**, with the text's size (`bytes`) and `max`: the chain's text grammar
   (TopicProfile.textRefusal), code for code and nothing more: 20 is `TEXT_EMPTY` (no bytes) or `TEXT_TOO_LONG` (past
   255); 21 (not strict UTF-8), 22 (a control other than tab: C0 with LF and CR, DEL, C1) and 23 (U+2028, U+2029 or a
