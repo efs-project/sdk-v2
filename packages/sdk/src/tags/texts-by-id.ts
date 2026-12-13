@@ -4,8 +4,8 @@
 //   textsOf  per id at one block: TEXT (the text, its first publisher, its first admission and that admission's block),
 //            NOT_TEXT (a record of another Type, or text/1 bytes the chain's text grammar refuses: why, by its code),
 //            ABSENT_PROVEN, or UNKNOWN (a record whose body the ledger does not serve: never a guess).
-import { decodeFunctionResult, encodeFunctionData } from "viem";
-import type { CallRequest } from "../chain/basis.js";
+import { decodeFunctionResult } from "viem";
+import { observed, readsIn } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
@@ -13,8 +13,8 @@ import { recordCall } from "../content/records.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, hexToBytes, lower, type PrincipalId, type TypeId } from "../core/hex.js";
 import type { Evidence } from "../files/bytes.js";
+import { evidenceRowsAt } from "../files/publisher.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
-import { ACTION } from "../generated/constants.js";
 import { decodeScalars } from "../names/name.js";
 import { chainStatus } from "../protocol/status.js";
 import { batched, decodeRecordRow } from "../records/read.js";
@@ -94,15 +94,6 @@ const unreached = (out: RpcOutcome | undefined): Step<never> => ({
   reason: out && !out.ok ? out.reason : reason("RPC_UNAVAILABLE", "transient"),
 });
 const isWord = (x: unknown): x is Hex => typeof x === "string" && /^0x[0-9a-fA-F]{64}$/.test(x);
-const callOf = (
-  to: Hex,
-  functionName: "admission" | "evidence",
-  args: readonly unknown[],
-): CallRequest => ({
-  to: to as `0x${string}`,
-  data: encodeFunctionData({ abi: ledgerReadsAbi, functionName, args: args as never }),
-});
-
 /** @internal What one record() reply makes of an id, before its author is read. */
 export type TextRecord =
   | { kind: "text"; text: string; firstAdmission: bigint }
@@ -212,80 +203,6 @@ export function decodeTextRecord(
 }
 
 /**
- * @internal One admission() reply for a text's first admission: present, a PUBLISH naming this record, with its
- * publication. Anything else is the endpoint's fault.
- */
-export function decodeFirstPublish(
-  id: Hex,
-  admission: bigint,
-  out: RpcOutcome | undefined,
-): Step<bigint> {
-  if (!out?.ok) return unreached(out);
-  let st: number;
-  let r: { kind: number; publication: bigint; a: Hex };
-  try {
-    [st, r] = decodeFunctionResult({
-      abi: ledgerReadsAbi,
-      functionName: "admission",
-      data: out.result as Hex,
-    }) as unknown as [number, { kind: number; publication: bigint; a: Hex }];
-  } catch {
-    return fault("admission() did not decode");
-  }
-  if (chainStatus(st) !== "PRESENT" || BigInt(r.publication) === 0n)
-    return fault(`admission(${admission}) answered no publication`);
-  if (Number(r.kind) !== ACTION.PUBLISH || lower(r.a) !== lower(id))
-    return fault(`admission(${admission}) is not the PUBLISH of record ${lower(id)}`);
-  return { ok: true, value: BigInt(r.publication) };
-}
-
-/** @internal What a text's first publication says: its principal and the block that admitted it. */
-export type FirstPublication = {
-  principalId: PrincipalId;
-  firstAdmission: bigint;
-  leafCount: number;
-  basisBlock: bigint;
-};
-
-/**
- * @internal One evidence() reply for a publication, at a read whose block is `basisBlock`: present, with a principal
- * and an admitting block at or below the block read. Its leaves are checked against each admission by the caller.
- */
-export function decodePublication(
-  publication: bigint,
-  basisBlock: bigint,
-  out: RpcOutcome | undefined,
-): Step<FirstPublication> {
-  if (!out?.ok) return unreached(out);
-  let st: number;
-  let e: FirstPublication;
-  try {
-    [st, e] = decodeFunctionResult({
-      abi: ledgerReadsAbi,
-      functionName: "evidence",
-      data: out.result as Hex,
-    }) as unknown as [number, FirstPublication];
-  } catch {
-    return fault("evidence() did not decode");
-  }
-  if (chainStatus(st) !== "PRESENT")
-    return fault(`evidence(${publication}) answered no publication`);
-  if (BigInt(e.principalId) === 0n) return fault(`evidence(${publication}) names no principal`);
-  const block = BigInt(e.basisBlock);
-  if (block === 0n || block > basisBlock)
-    return fault("a publication with no block, or admitted after the block read");
-  return {
-    ok: true,
-    value: {
-      principalId: lower(e.principalId) as PrincipalId,
-      firstAdmission: BigInt(e.firstAdmission),
-      leafCount: Number(e.leafCount),
-      basisBlock: block,
-    },
-  };
-}
-
-/**
  * Read texts by their record ids, not filtered by any Lens: a caller can show an author's text that the reader's view
  * would not have listed (a stranger's comment, one a Lens author said "not this" to), so a UI that reads ids from
  * somewhere other than a Lens-filtered listing decides itself whether to show them.
@@ -293,15 +210,12 @@ export function decodePublication(
  * Per id, at one block: TEXT (the text, `author` = its first publisher, `typeId`, `admission` = its first admission,
  * and that admission's `block`), NOT_TEXT (a record of another Type, or text/1 bytes the chain's grammar refuses, with
  * the chain's code), ABSENT_PROVEN, or UNKNOWN (a record whose body the ledger does not serve whole). Answers come in
- * input order; a repeated id is read once. Three batched rounds at the block, in the endpoint's batches (any number
- * of ids: no cap, the batches page the reads): record() per distinct id, then admission() per distinct text's first
- * admission, then evidence() per distinct publication. Every body is checked against its id, every first admission
- * against its PUBLISH row and its publication's leaves, so a lie in any reply fails over (UNKNOWN when no endpoint
- * gives replies this SDK accepts), never a wrong text, author, admission or block.
+ * input order; a repeated id is read once. Up to four rounds at the block, paged in bounded batches: record() per
+ * distinct id; LedgerViews.records() alongside admission() for the texts; evidence() then publicationAt() per
+ * distinct publication. Check the first admission independently, the exact PUBLISH leaf and the publisher's nonce
+ * and intent. Inconsistent replies fail over (UNKNOWN if no endpoint passes); a consistent history is not proof.
  *
- * Contract twin: all of it. LedgerReads.record gives the body bytes (and the header's first admission), the Solidity
- * library's text check (TopicProfile.textRefusal) gives the grammar, and LedgerReads.admission and evidence give the
- * first publisher and its block, so a contract can do the whole read. Nothing here is TypeScript-only meaning.
+ * Contract twin: LedgerReads and LedgerViews serve these reads; TopicProfile.textRefusal gives the grammar.
  *
  * MISUSE (thrown, before any request): ids that are not an array, an empty array, or an id that is not 32 bytes of hex.
  */
@@ -329,60 +243,33 @@ export async function textsOf(
   let requests = 0;
   const r = await onEndpoint<Map<string, TextOf>>(
     efs._internal.pool,
-    async (s) => {
-      // 1. each record: its body checked against its id, and a text/1 body against text/1's grammar
+    async (raw) => {
+      // Count the reads on every attempted endpoint, excluding pin guards, even on early failure.
+      const s = observed(raw, (rq) => {
+        requests += readsIn(rq);
+      });
       const c1 = unique.map((id) => recordCall(d, id));
-      requests += c1.length;
       const o1 = await batched(s, basis, c1);
       const answers = new Map<string, TextOf>();
-      const texts = new Map<string, { text: string; firstAdmission: bigint }>();
+      const texts: { id: Hex; text: string; firstAdmission: bigint }[] = [];
       for (const [i, id] of unique.entries()) {
         const got = decodeTextRecord(text, id, o1[i]);
         if (!got.ok) return got;
         if (got.value.kind === "done") answers.set(id, got.value.answer);
-        else texts.set(id, got.value);
+        else texts.push({ id, ...got.value });
       }
-      if (texts.size === 0) return { ok: true, value: answers };
-      // 2. each text's first admission: the PUBLISH of this record, and its publication
-      const firsts = [...texts.entries()].map(([id, t]) => ({
-        id: id as Hex,
-        admission: t.firstAdmission,
-      }));
-      const c2 = firsts.map((f) =>
-        callOf(d.readers.ledgerReads, "admission", [d.ledger, f.admission]),
-      );
-      requests += c2.length;
-      const o2 = await batched(s, basis, c2);
-      const pubOf = new Map<string, bigint>();
-      for (const [i, f] of firsts.entries()) {
-        const got = decodeFirstPublish(f.id, f.admission, o2[i]);
-        if (!got.ok) return got;
-        pubOf.set(f.id, got.value);
-      }
-      // 3. each publication: its principal, its leaves (holding the admission) and the block that admitted it
-      const pubs = [...new Set(pubOf.values())];
-      const c3 = pubs.map((p) => callOf(d.readers.ledgerReads, "evidence", [d.ledger, p]));
-      requests += c3.length;
-      const o3 = await batched(s, basis, c3);
-      const ev = new Map<bigint, FirstPublication>();
-      for (const [i, p] of pubs.entries()) {
-        const got = decodePublication(p, basis.blockNumber, o3[i]);
-        if (!got.ok) return got;
-        ev.set(p, got.value);
-      }
-      for (const f of firsts) {
-        const e = ev.get(pubOf.get(f.id) as bigint) as FirstPublication;
-        if (f.admission < e.firstAdmission || f.admission >= e.firstAdmission + BigInt(e.leafCount))
-          return fault("a first admission outside its publication's leaves");
-        const t = texts.get(f.id) as { text: string };
-        answers.set(f.id, {
-          id: f.id,
+      const rows = await evidenceRowsAt(efs, s, basis, texts);
+      if (!rows.ok) return rows;
+      for (const [i, { row }] of rows.value.entries()) {
+        const t = texts[i] as (typeof texts)[number];
+        answers.set(t.id, {
+          id: t.id,
           status: "TEXT",
           text: t.text,
-          author: e.principalId,
+          author: lower(row.principalId) as PrincipalId,
           typeId: text as TypeId,
-          admission: f.admission,
-          block: e.basisBlock,
+          admission: t.firstAdmission,
+          block: row.basisBlock,
         });
       }
       return { ok: true, value: answers };

@@ -6,10 +6,8 @@
 // These checks detect inconsistent replies, not an endpoint fabricating a consistent history.
 // A periphery batch read (recordPublisher(ledger, ids[])) would make it one call: logged for a later contracts batch.
 //
-// Read fresh on every open, never cached (PM 2026-12-06 allowed a cache only once final): SDK 0.1 reads pin "latest",
-// the client's finalized floor is raised only by "finalized" pins, and the chain names no admission block without a
-// further read (LedgerViews.publication), so a cache kept to that rule would never fill.
-import { callsAt } from "../chain/basis.js";
+// Read fresh for files and by-id texts, never cached (PM 2026-12-06 allowed a cache only once final).
+// Evidence names the admission block, but a "latest" pin does not establish its finality.
 import type { Basis, Session, Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
@@ -17,6 +15,7 @@ import { ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { ACTION } from "../generated/constants.js";
 import { contractPrincipal, keyPrincipal } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
+import { batched } from "../records/read.js";
 import { badReply, callOf, decoded, wrongReply } from "./siblings.js";
 
 /** @internal One publication's evidence row as LedgerReads.evidence decodes it (contracts Views.sol `Evidence`). */
@@ -31,6 +30,7 @@ export interface EvidenceRow {
   leafCount: number;
   nonce: bigint;
   deadline: bigint;
+  basisBlock: bigint;
   executionSet: Hex;
   intentDigest: Hex;
   actionsHash: Hex;
@@ -49,7 +49,6 @@ export interface EvidenceRow {
 // the recovered key. Imported and unsupported proofs have no author derivation we can verify.
 function consistentPrincipal(e: EvidenceRow, origin: Hex): boolean {
   const principal = lower(e.principalId);
-  if (principal === ZERO_WORD) return false;
   if (e.imported) return true;
   const native = e.proofKind === 1 && e.verifierProfile === 0;
   const signed = e.proofKind === 2 && e.verifierProfile === 1;
@@ -99,7 +98,7 @@ export async function evidenceRowsAt(
   );
   if (unknown.length) {
     onRound();
-    const headers = await callsAt(
+    const headers = await batched(
       s,
       basis,
       unknown.map((r) =>
@@ -128,7 +127,7 @@ export async function evidenceRowsAt(
   for (let i = 0; i < records.length; i += bound)
     chunks.push(records.slice(i, i + bound).map((r) => r.id));
   onRound();
-  const rows = await callsAt(s, basis, [
+  const rows = await batched(s, basis, [
     ...chunks.map((ids) =>
       callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, ids]),
     ),
@@ -158,51 +157,58 @@ export async function evidenceRowsAt(
     const row = decoded<[number, Admission]>(ledgerReadsAbi, "admission", rows[chunks.length + k]);
     if (!row.ok) return row;
     const [st, rr] = row.value;
-    if (
-      chainStatus(st) !== "PRESENT" ||
-      rr.kind !== ACTION.PUBLISH ||
-      rr.publication === 0n ||
-      lower(rr.a) !== lower(r.id)
-    )
-      return wrongReply("admission (a record's first admission is not its PUBLISH)");
+    if (chainStatus(st) !== "PRESENT" || rr.publication === 0n)
+      return wrongReply("admission: no publication");
+    if (rr.kind !== ACTION.PUBLISH || lower(rr.a) !== lower(r.id))
+      return wrongReply("admission: not the PUBLISH of this record");
     admissions.push(rr);
   }
 
-  // 3. Check the exact leaf, including the full range against the current high water. Withdrawal
+  // 3. Read each publication once, but check every leaf against its own admission. Withdrawal
   // does not rewrite history. The evidence's executionSet is historical, not the records() basis.
+  const publications = [...new Set(admissions.map((a) => a.publication))];
   onRound();
-  const evs = await callsAt(
+  const evs = await batched(
     s,
     basis,
-    admissions.map(({ publication }) =>
+    publications.map((publication) =>
       callOf(d.readers.ledgerReads, ledgerReadsAbi, "evidence", [d.ledger, publication]),
     ),
   );
-  const out: { publication: bigint; row: EvidenceRow }[] = [];
-  for (const [k, { publication, leaf }] of admissions.entries()) {
+  const evidence = new Map<bigint, EvidenceRow>();
+  for (const [k, publication] of publications.entries()) {
     const ev = decoded<[number, EvidenceRow]>(ledgerReadsAbi, "evidence", evs[k]);
     if (!ev.ok) return ev;
     const [st, e] = ev.value;
     if (
       chainStatus(st) !== "PRESENT" ||
       e.firstAdmission === 0n ||
-      leaf >= e.leafCount ||
-      e.firstAdmission + BigInt(leaf) !== firsts[k] ||
+      e.leafCount === 0 ||
       (basis.admissions !== undefined &&
         e.firstAdmission + BigInt(e.leafCount) - 1n > basis.admissions)
     )
-      return wrongReply("evidence: publication does not contain this admission at its leaf");
+      return wrongReply("evidence: publication range outside the pinned ledger");
+    if (e.basisBlock === 0n || e.basisBlock > basis.blockNumber)
+      return wrongReply("a publication with no block, or admitted after the block read");
+    if (lower(e.principalId) === ZERO_WORD) return wrongReply("evidence: no principal");
     if (!consistentPrincipal(e, d.realmOrigin))
       return wrongReply("evidence: inconsistent publisher principal");
-    out.push({ publication, row: e });
+    evidence.set(publication, e);
+  }
+  const out: { publication: bigint; row: EvidenceRow }[] = [];
+  for (const [k, { publication, leaf }] of admissions.entries()) {
+    const row = evidence.get(publication) as EvidenceRow;
+    if (leaf >= row.leafCount || row.firstAdmission + BigInt(leaf) !== firsts[k])
+      return wrongReply("evidence: admission outside its publication or at the wrong leaf");
+    out.push({ publication, row });
   }
 
   // 4. A matching address and principal can both be wrong. Require the ledger's reverse mapping.
   onRound();
-  const pubs = await callsAt(
+  const pubs = await batched(
     s,
     basis,
-    out.map(({ row }) =>
+    [...evidence.values()].map((row) =>
       callOf(d.readers.ledgerReads, ledgerReadsAbi, "publicationAt", [
         d.ledger,
         row.principalId,
@@ -210,7 +216,8 @@ export async function evidenceRowsAt(
       ]),
     ),
   );
-  for (const [k, { publication, row }] of out.entries()) {
+  for (const [k, publication] of publications.entries()) {
+    const row = evidence.get(publication) as EvidenceRow;
     const pub = decoded<[number, bigint, Hex]>(ledgerReadsAbi, "publicationAt", pubs[k]);
     if (!pub.ok) return pub;
     const [st, named, intent] = pub.value;

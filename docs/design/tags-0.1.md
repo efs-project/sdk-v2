@@ -1218,13 +1218,14 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
   of the record's first publication (who first published the bytes); another author who posts the same text tags
   the same record and is not named here (`textAuthorsAt` lists a topic's yes authors). `admission` is the record's
   first admission and `block` the block that admitted it (LedgerReads.evidence `basisBlock`, which LedgerViews
-  .publication returns as `admissionBlock`). Three batched rounds at the block, in the endpoint's batches, with no cap
-  on the ids: LedgerReads.record per distinct id (the body checked against the id, as `readRecords` checks it; a
-  text/1 body against the grammar), LedgerReads.admission per text's first admission (a PUBLISH naming the record),
-  LedgerReads.evidence per distinct publication (a principal, leaves holding the admission, an admitting block at or below the block read).
-  The author and block need those two reads anyway, so the admission is always checked against the ledger. A reply
-  that breaks any check fails over (the whole read UNKNOWN when no endpoint passes), never a wrong text, author,
-  admission or block. Ids that are not 32 bytes of hex, or none, are MISUSE before any request.
+  .publication returns as `admissionBlock`). Up to four rounds at the block, in bounded batches with no cap on
+  input ids: LedgerReads.record per distinct id (body checked against the id, text/1 against its grammar);
+  LedgerViews.records alongside LedgerReads.admission for the texts (independent first headers and matching PUBLISH
+  rows); LedgerReads.evidence per distinct publication (exact leaf, full range within the ledger, principal and
+  nonzero admitting block no later than the block read); then LedgerReads.publicationAt per distinct publication
+  (publisher and nonce name that publication and its intent). Inconsistent replies fail over (the whole read UNKNOWN
+  when no endpoint passes). These checks cannot detect a provider fabricating a consistent history. Ids that are
+  not 32 bytes of hex, or none, are MISUSE before any request.
 
 | Part | On chain? | Chain test |
 | --- | --- | --- |
@@ -1234,7 +1235,7 @@ SDK calls it a text tagged at a topic. Graph layer (`@efs/sdk/tags`).
 | the listing, the authors | contract-capable: TopicEveryoneReader or TopicMineReader, then TopicLookupReader.byName (Everyone) or LedgerViews.headsAt (Mine) per row | |
 | reading on a text's authors (`textAuthorsAt`) | contract-capable: TopicLookupReader.byName with its own continuation; the SDK only keeps the yes rows | `test/integration/texts.test.ts` |
 | one row per author, Mine's Lens filter, `other`, `unreadable` | TypeScript only: how rows are shaped and which records count as texts (a text/1 record whose id is its body's) | |
-| reading texts by id (`textsOf`) | contract-capable: LedgerReads.record gives the body bytes, TopicProfile.textRefusal (the library's text check) the grammar, and LedgerReads.admission and evidence the first publisher and its block; nothing here is TypeScript-only meaning | `test/integration/record-reads.test.ts` |
+| reading texts by id (`textsOf`) | contract-capable: LedgerReads.record gives the body bytes, TopicProfile.textRefusal the grammar, and LedgerViews.records plus LedgerReads.admission, evidence and publicationAt cross-check the first publisher and its block | `test/integration/record-reads.test.ts` |
 | `fitText` | TypeScript only: a display and input helper (grapheme cuts follow the runtime's Unicode data); decides no identity and no meaning | `test/fit-text.test.ts` |
 
 ## 6. What this design guards against

@@ -6,6 +6,7 @@
 // thread's words and the texts carry a suffix unique to the run (the integration files share one chain). Accounts:
 // anvil's public development mnemonic, indexes 910 and 911 (used by no other test file), funded here.
 import { readFileSync } from "node:fs";
+import { keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
@@ -13,8 +14,12 @@ import { createEfs } from "../../src/client.ts";
 import { type Hex, lower, type PrincipalId, type SubjectId } from "../../src/core/hex.ts";
 import { openFile } from "../../src/files/bytes.ts";
 import { openObject } from "../../src/files/folders.ts";
+import { blank } from "../../src/files/plan.ts";
+import { ledgerReadsAbi } from "../../src/generated/abis.ts";
+import { ACTION } from "../../src/generated/constants.ts";
 import { readRecords } from "../../src/records/read.ts";
 import { planTextTag, textRecordId, textsOf, topicTypesOf } from "../../src/tags/index.ts";
+import { lyingFetch } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
@@ -146,7 +151,54 @@ describe("records read by id (fixture)", () => {
       }
     const admissionOf = (t: unknown) => (t as { admission: bigint }).admission;
     expect(admissionOf(r.texts[0])).toBeGreaterThan(admissionOf(r.texts[3]));
-    // three rounds after the pin: four records, two admissions, two publications
+    // Four rounds after the pin: records, first headers + admissions, evidence, publicationAt.
     console.info("textsOf(4 ids)", JSON.stringify({ requests: r.evidence.requests }));
+  });
+
+  it("rejects a header naming a genuine later PUBLISH of the same text and retries the whole read", async () => {
+    // Use a raw PUBLISH: planTextTag would just tag the existing record.
+    const wb = await writerFor(ben);
+    const body = toHex(ANN_TEXT);
+    const plan = await wb.planActions({
+      actions: [
+        { ...blank, kind: ACTION.PUBLISH, typeId: T.text, bodyHashOrRecordId: keccak256(body) },
+      ],
+      bodies: [body],
+      effects: [{ code: "test.republish", args: {} }],
+    });
+    if (plan.status !== "PLANNED") throw new Error(plan.reason.detail);
+    expect((await wb.run(plan.plan)).reconcile).toMatchObject({ outcome: "COMMITTED" });
+    // This fixture runs serially. The single action above is the latest admission.
+    const pin = await efs.at("latest");
+    if (pin.status !== "VERIFIED") throw new Error(pin.status);
+    const firstAdmission = pin.live.admissions;
+    const ids = [annId, benId];
+    const honest = await textsOf(createEfs({ deployment, rpcs: [fixture.rpcUrl] }), ids);
+    expect(honest).toMatchObject({ status: "PRESENT", texts: [{ author: A }, { author: B }] });
+    const lie = lyingFetch(
+      ledgerReadsAbi,
+      "record",
+      (out) => [out[0], { ...(out[1] as object), firstAdmission }, ...out.slice(2)],
+      (data) => data.endsWith(annId.slice(2)),
+    );
+    const liar = createEfs({ deployment, rpcs: [fixture.rpcUrl], fetch: lie });
+    expect(await textsOf(liar, ids)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+    const good = "http://honest.invalid/";
+    const fallback = createEfs({
+      deployment,
+      rpcs: [fixture.rpcUrl, good],
+      fetch: (url, init) =>
+        url === good
+          ? (fetch(fixture.rpcUrl, init as RequestInit) as never)
+          : lie(fixture.rpcUrl, init),
+    });
+    const retried = await textsOf(fallback, ids);
+    expect(retried).toMatchObject({ status: "PRESENT", texts: [{ author: A }, { author: B }] });
+    expect(retried.evidence.attempts.map((a) => a.outcome)).toContain("FAILED");
+    // The failed attempt read two bodies, one header batch and both admissions.
+    expect(retried.evidence.requests).toBe(honest.evidence.requests + 5);
   });
 });
