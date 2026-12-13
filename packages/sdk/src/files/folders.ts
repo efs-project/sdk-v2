@@ -1803,36 +1803,55 @@ export async function listedChildMark(
           data: out.result as Hex,
         });
         const states = heads.map((h) => headState(h.state));
+        // LedgerViews.headsAt returns the complete selected head, or index 255
+        // and a zero tuple. An unset candidate is that same canonical tuple.
+        const matches = (h: typeof selected, expected?: typeof selected) =>
+          h.state === (expected?.state ?? 0) &&
+          h.revision === (expected?.revision ?? 0n) &&
+          h.admission === (expected?.admission ?? 0n) &&
+          h.targetKind === (expected?.targetKind ?? 0) &&
+          h.prevAdmission === (expected?.prevAdmission ?? 0n) &&
+          h.bindingOrdinal === (expected?.bindingOrdinal ?? 0n) &&
+          h.notAfter === (expected?.notAfter ?? 0) &&
+          h.target === (expected?.target ?? ZERO) &&
+          h.strength === (expected?.strength ?? 0);
+        const valid = (h: typeof selected) => {
+          const state = headState(h.state);
+          if (state === "UNSET") return matches(h);
+          if (
+            !headConsistent(h.state, h.revision) ||
+            h.notAfter !== 0 ||
+            h.bindingOrdinal === 0n ||
+            h.prevAdmission >= h.admission ||
+            (h.revision === 1n) !== (h.prevAdmission === 0n) ||
+            h.admission > observed.admissionHighWater ||
+            h.targetKind > FILES.targetKind.ADDRESS
+          )
+            return false;
+          // A historical mark may point elsewhere. On a mask/release, only
+          // the target *kind* is retained (zero if there was never a bind).
+          if (state === "BOUND")
+            return h.targetKind !== 0 && h.target !== ZERO && markKindConsistent(h, child);
+          if (h.target !== ZERO) return false;
+          if (state === "MASKED") return h.revision > 1n || h.targetKind === 0;
+          return state === "RELEASED" && h.revision > 1n && h.strength === 0;
+        };
         if (
           heads.length !== principals.length ||
-          states.includes("UNRECOGNIZED") ||
           !selectionAgrees(chainStatus(status), index, states) ||
           (basis.executionSet !== "0x" &&
             lower(observed.executionSet) !== lower(basis.executionSet)) ||
           (basis.admissions !== undefined && observed.admissionHighWater !== basis.admissions) ||
-          heads.some(
-            (h) =>
-              !headConsistent(h.state, h.revision) ||
-              h.admission > observed.admissionHighWater ||
-              !markKindConsistent(h, child),
-          )
+          !heads.every(valid)
         )
           return badReply("headsAt (inconsistent child mark)");
         if (chainStatus(status) === "ABSENT_PROVEN") {
-          if (selected.state !== 0) return badReply("headsAt (unexpected child mark)");
+          if (index !== 255 || !matches(selected))
+            return badReply("headsAt (unexpected child mark)");
           return { ok: true, value: false };
         }
         const head = heads[index];
-        if (
-          !head ||
-          head.state !== selected.state ||
-          head.target !== selected.target ||
-          head.targetKind !== selected.targetKind ||
-          head.revision !== selected.revision ||
-          head.strength !== selected.strength ||
-          head.admission !== selected.admission
-        )
-          return badReply("headsAt (selected child mark)");
+        if (!head || !matches(selected, head)) return badReply("headsAt (selected child mark)");
         return { ok: true, value: walkLevel(head, child) === "shown" };
       } catch {
         return badReply("headsAt (child mark)");

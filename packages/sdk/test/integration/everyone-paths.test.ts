@@ -30,9 +30,11 @@ import {
 import { openPlaceLink, type PlaceCursor } from "../../src/files/places.ts";
 import { readPath } from "../../src/files/read.ts";
 import { fileVersions } from "../../src/files/versions.ts";
-import { filesPageReaderAbi } from "../../src/generated/abis.ts";
-import { keyPrincipal } from "../../src/protocol/keys.ts";
+import { filesPageReaderAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
+import { keyPrincipal, positionKey } from "../../src/protocol/keys.ts";
 import { planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
+import { SUBFOLDER } from "../../src/tags/subfolders.ts";
+import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { planHeadRelease, planLoneHide } from "../../src/testing/index.ts";
 import { lyingEfs } from "./lying.ts";
 
@@ -486,6 +488,63 @@ describe("folder links on a shared path", () => {
     });
     await fileIn(wc, link.place, "visible", "C");
     expect(await openPlaceLink(efs, link, { lens })).toMatchObject({ status: "PLACE" });
+  });
+
+  it("refuses contradictory child-mark heads before an outside file can answer", async () => {
+    const link = placeLink("guard");
+    await run(wc, planNewFolder(efs, wc, { path: link.place.words }));
+    await fileIn(wb, sp(), "guard", "B");
+    const types = topicTypesOf(efs.deployment);
+    const child = pathId(types, link.place.words);
+    const position = positionKey(SUBFOLDER, pathId(types, sp().words), child);
+    const forged = (edit: (reply: unknown[]) => unknown[]) =>
+      openPlaceLink(
+        lyingEfs(fixture.rpcUrl, deployment, ledgerViewsAbi, "headsAt", edit, (data) =>
+          data.includes(position.slice(2)),
+        ),
+        link,
+        { lens: L },
+      );
+    const refused = { status: "UNKNOWN", reason: { code: "RPC_ERROR" } };
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+    });
+    expect(
+      await forged(([st, selected, i, heads, basis]) => [
+        st,
+        {
+          ...(selected as object),
+          admission: (basis as { admissionHighWater: bigint }).admissionHighWater + 1n,
+        },
+        i,
+        heads,
+        basis,
+      ]),
+    ).toMatchObject(refused);
+    expect(await forged(([st, selected, , ...rest]) => [st, selected, 0, ...rest])).toMatchObject(
+      refused,
+    );
+    expect(
+      await forged(([st, selected, i, heads, basis]) => [
+        st,
+        selected,
+        i,
+        [{ ...(heads as object[])[0], target: child }],
+        basis,
+      ]),
+    ).toMatchObject(refused);
+    await run(wa, planFolderMark(efs, wa, { path: link.place.words, act: "notThis" }));
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+    });
+    expect(
+      await forged(([st, selected, i, , basis]) => {
+        const mask = { ...(selected as object), target: child };
+        return [st, mask, i, [mask], basis];
+      }),
+    ).toMatchObject(refused);
   });
 
   it("never licenses Everyone with an unvouched first or last page of hidden entries", async () => {
