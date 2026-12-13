@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MIT
-// The emoji release's own vectors (contracts cc2411b, test/vectors/emoji.json, vendored; docs/design/emoji-ids.md):
+// The emoji release's own vectors (contracts 8d759d1, test/vectors/emoji.json, vendored; docs/design/emoji-ids.md):
 // every row. checkWord is held to the chain's verdict on every stored word (admitted, refused15, refused7, mixed15,
 // mixed7, the keycaps of # and *), and the ruled fold to the reference fold on every typed word (folds, foldRefuses,
 // the keycaps' typed forms). The contract holds itself to the same file (test/profiles/EmojiIdVectors.t.sol), so
-// checkWord and TopicWordRule answer alike on all of it. The fold's white-space step is not in the reference: no
-// vector holds white space.
+// checkWord and TopicWordRule answer alike on all of it. The fold's white-space step is not in the reference: two
+// refusal vectors contain White_Space. Test both the reference profile and the SDK's extension.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { wordFoldLoaded } from "../src/names/fold.ts";
 import { checkWord } from "../src/names/word.ts";
+import { showWord } from "../src/names/word-context.ts";
 import { createWordFold, loadFoldData, type WordFold } from "../src/names/word-fold.ts";
 import { foldData } from "./fold-data.ts";
 
@@ -25,6 +27,8 @@ const V = JSON.parse(
   mixed15: string[];
   mixed7: string[];
   folds: [string, string][];
+  namedFolds: [string, string, string][];
+  shown: [string, string][];
   foldRefuses: string[];
   keycapsRefused: { code: number; words: string[]; typed: [string, string][] };
 };
@@ -37,7 +41,7 @@ const code = (h: string) => {
   return c.ok ? 0 : c.code;
 };
 
-describe("the release's emoji vectors (contracts cc2411b)", () => {
+describe("the release's emoji vectors (contracts 8d759d1)", () => {
   it("are the release's counts, at Unicode 18.0.0", () => {
     expect(V.unicode).toBe("18.0.0");
     expect({
@@ -47,17 +51,21 @@ describe("the release's emoji vectors (contracts cc2411b)", () => {
       mixed15: V.mixed15.length,
       mixed7: V.mixed7.length,
       folds: V.folds.length,
+      namedFolds: V.namedFolds.length,
+      shown: V.shown.length,
       foldRefuses: V.foldRefuses.length,
       keycapsWords: V.keycapsRefused.words.length,
       keycapsTyped: V.keycapsRefused.typed.length,
     }).toEqual({
-      admitted: 4539,
+      admitted: 4642,
       refused15: 285,
       refused7: 257,
       mixed15: 123,
       mixed7: 121,
-      folds: 5571,
-      foldRefuses: 107,
+      folds: 5814,
+      namedFolds: 134,
+      shown: 236,
+      foldRefuses: 146,
       keycapsWords: 2,
       keycapsTyped: 4,
     });
@@ -95,24 +103,32 @@ describe("the release's emoji vectors (contracts cc2411b)", () => {
       expect(wrong).toEqual([]);
     });
 
-    // foldRefuses means "the fold gives no word", whatever the rule (the contracts dev, 2026-12-11): the SDK's fold
-    // refuses it, or what it gives is a word checkWord refuses (the SDK leaves what it can't cure to the chain's
-    // grammar: word-fold.ts header). At cc2411b every row is a fold refusal, by a never group's rule.
-    it("foldRefuses: the fold gives no word (foldWord refuses, or checkWord refuses what it gives)", () => {
-      const how = { fold: 0, chain: 0 };
-      const rules = new Set<string>();
-      const wrong: [string, string][] = [];
-      for (const typed of V.foldRefuses) {
-        const f = fold.foldWord(text(typed));
-        if (!f.ok) {
-          how.fold++;
-          rules.add(f.rule);
-        } else if (!checkWord(f.word).ok) how.chain++;
-        else wrong.push([typed, utf8Hex(f.word)]);
+    it("every named input folds to the reference word", () => {
+      for (const [name, typed, word] of V.namedFolds)
+        expect(fold.foldWord(text(typed)), name).toEqual({ ok: true, word: text(word) });
+    });
+
+    it("shows each word cold, without changing the identity of the word", () => {
+      for (const [word, shown] of V.shown) {
+        expect(utf8Hex(showWord(text(word))), word).toBe(shown);
+        expect(fold.foldWord(text(shown))).toEqual({ ok: true, word: text(word) });
       }
-      expect(wrong).toEqual([]);
-      expect(how).toEqual({ fold: 107, chain: 0 });
-      for (const r of rules) expect(["bidi-control", "invisible", "tag-character"]).toContain(r);
+      expect(wordFoldLoaded()).toBe(false);
+    });
+
+    it("refuses every reference refusal without the SDK whitespace step", () => {
+      const reference = createWordFold(loadFoldData({ ...foldData(), whiteSpace: [] }));
+      const accepted = (engine: WordFold) =>
+        V.foldRefuses.flatMap((typed) => {
+          const f = engine.foldWord(text(typed));
+          return f.ok && checkWord(f.word).ok ? [[typed, utf8Hex(f.word)]] : [];
+        });
+      expect(accepted(reference)).toEqual([]);
+      // The SDK maps an interior line separator to underscore and trims a trailing NEXT LINE.
+      expect(accepted(fold)).toEqual([
+        ["0x61e280a862", "0x615f62"],
+        ["0xf09f8fb4d9b441e298a0dc9ee280aef3a080a0c285", "0xf09f8fb4d9b461e298a0dc9e"],
+      ]);
     });
 
     it("keycapsRefused: the keycaps of # and * fold as the reference says, to words that are code 3", () => {

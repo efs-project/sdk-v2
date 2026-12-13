@@ -273,10 +273,7 @@ describe("planSetting: publish, release and block a setting at a place", () => {
     await bad({ place: TOP, key: COMMUNITY_KEY, value: file(fileI) }, /efs\/community.*an address/);
     // A typed word is folded and said so (PM ruling A: test/integration/typed-names.test.ts); only text that cannot be
     // a word is refused, naming the rule and the character.
-    await bad(
-      { place: path("a\u202eb"), key: VIEW_KEY, value: file(fileI) },
-      /bidi-control.*U\+202E/,
-    );
+    await bad({ place: path("a\ue000b"), key: VIEW_KEY, value: file(fileI) }, /code 7.*U\+E000/);
     await bad({ place: path("c++"), key: VIEW_KEY, value: file(fileI) }, /code 3.*U\+002B/);
     await bad({ place: TOP, key: "", value: file(fileI) }, /non-empty/);
     await bad({ place: TOP, key: "", block: true }, /non-empty/);

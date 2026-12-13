@@ -150,7 +150,7 @@ export interface FolderReview {
    */
   unguarded: readonly { words: readonly string[]; id: TopicId }[];
   /**
-   * The typed forms this save keeps (PM ruling B; newFolder and notThis): each word typed other than it is stored,
+   * The typed forms this save keeps (PM ruling B; newFolder and notThis): each retained difference from the word's display,
    * `write: true` when the save writes it as the word page's `und` label, `false` when yours there is that text.
    */
   typedLabels: readonly TypedLabelReview[];
@@ -283,8 +283,9 @@ async function plan(
     if (why) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: why };
   }
   const { words, typed, ids } = placeOf(t, path, o.fold, adds);
-  // The typed forms this save keeps (PM ruling B): a word typed other than it is stored gets its und label.
-  const typedLabels = adds && o.keepTyped !== false ? typedLabelsOf(t, words, typed) : [];
+  // The typed forms this save keeps (PM ruling B): compare with the word's display.
+  const typedLabels =
+    adds && o.keepTyped !== false ? typedLabelsOf(t, words, typed, o.keepTyped) : [];
   // Level k: the folder of the first k + 1 words in its parent (the root for k = 0).
   const levels = ids.map((id, k) => ({
     parent: k === 0 ? lower(ROOT_PLACE) : lower(ids[k - 1] as Hex),

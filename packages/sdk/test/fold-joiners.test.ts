@@ -97,10 +97,10 @@ describe("parseLink with the default fold, warm (docs/design/api-0.1.md: a link 
     expect(p("\u2764\uFE0F")).toEqual({ words: ["\u2764"] });
     expect(p("\u{1F469}\u200D\u{1F4BB}")).toEqual({ words: ["\u{1F469}\u200D\u{1F4BB}"] });
   });
-  it("a no-break space becomes _; a bidi override or soft hyphen is fold-refused; a C1 control, a noncharacter or a backslash is the chain's code", () => {
+  it("a no-break space becomes _; a bidi override or soft hyphen is removed; a C1 control, a noncharacter or a backslash is the chain's code", () => {
     expect(p("a\u00A0b")).toEqual({ words: ["a_b"] });
-    expect(p("a\u202Eb")).toEqual({ invalid: "fold-refused", code: undefined });
-    expect(p("a\u00ADb")).toEqual({ invalid: "fold-refused", code: undefined });
+    expect(p("a\u202Eb")).toEqual({ words: ["ab"] });
+    expect(p("a\u00ADb")).toEqual({ words: ["ab"] });
     expect(p("a\u0080b")).toEqual({ invalid: "refused-character", code: 7 });
     expect(p("a\uFDD0b")).toEqual({ invalid: "refused-character", code: 7 });
     expect(p("a\\b")).toEqual({ invalid: "forbidden-ascii", code: 3 });

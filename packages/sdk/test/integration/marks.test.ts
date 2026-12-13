@@ -493,17 +493,17 @@ describe("folder-mark writers: what the plan relies on but does not write (PM re
     expect((await shown([])).get("mkdp2")).toMatchObject({ number: 1 });
   });
 
-  it("MISUSE: no input; a word the fold refuses (a bidi control) or the chain refuses carries a code", async () => {
+  it("MISUSE: no input; a word the chain refuses carries a code", async () => {
     await expect(planNewFolder(efs, wk, undefined as never)).rejects.toMatchObject({
       code: "MISUSE",
     });
     await expect(planFolderMark(efs, wk, undefined as never)).rejects.toMatchObject({
       code: "MISUSE",
     });
-    // The word fold (efs/fold/1, in force since contracts 06c8d97) refuses a bidi control, never strips it
-    await expect(planNewFolder(efs, wk, { path: ["a\u202eb"] })).rejects.toMatchObject({
+    // Nothing remains after removing the direction control.
+    await expect(planNewFolder(efs, wk, { path: ["\u202e"] })).rejects.toMatchObject({
       code: "MISUSE",
-      message: expect.stringMatching(/bidi-control/),
+      details: { index: 0, code: 1 },
     });
     // and a word the chain's grammar refuses (an ASCII symbol, code 3) is refused with its code
     await expect(planNewFolder(efs, wk, { path: ["c++"] })).rejects.toMatchObject({

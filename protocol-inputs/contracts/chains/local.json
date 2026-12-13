@@ -25,6 +25,10 @@
   },
   "realNetwork": false,
   "deployable": false,
+  "finality": {
+    "rule": "depth",
+    "blocks": 0
+  },
   "samplePack": "humanode-library",
   "modules": {
     "biomapper": {
@@ -35,6 +39,7 @@
     }
   },
   "notes": {
+    "finality": "depth 0: a local chain has one block producer and does not reorganise, so a step is done at its first receipt and nothing waits. Every rehearsal (a loopback anvil or Hardhat node, a fork of a network included) runs by this rule, whatever profile it is dressed as. The `finalized` tag is not read: anvil answers it with its head less 64 blocks, an imitation of Ethereum's two epochs that says nothing about a local chain",
     "deployable": "false: the fixture's own chain. A loopback anvil is a rehearsal, which needs no profile and is never a network run; nothing is ever deployed to a network named local",
     "hardfork": "tools/efs-fixture.mjs DEFAULT_HARDFORK: anvil --hardfork osaka --enable-tx-gas-limit, so EIP-7825's cap is enforced as on mainnet and Sepolia",
     "blockGasLimit": "anvil 1.8.3's default block gas limit (release/efs-deployment.json chain.blockGasLimit)",

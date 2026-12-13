@@ -123,6 +123,23 @@ beforeAll(async () => {
 }, 120_000);
 
 describe("planTag keeps the typed form (fixture)", () => {
+  it("defaults only missing keycap and joined selectors away; explicit true keeps them", async () => {
+    const topic = ["1\u20e3", "❤‍🔥", "a\u200bb", "❤️"];
+    const input = { topic, targets: [files[0] as never] };
+    const labels = [{ typed: topic[0] }, { typed: topic[1] }, { typed: topic[2] }];
+    expect(await planTag(efs, wt, input)).toMatchObject({
+      status: "PLANNED",
+      review: { typedLabels: [{ typed: topic[2] }], place: { typed: topic } },
+    });
+    const keep = { keepTyped: true };
+    for (const plan of [
+      await planTag(efs, wt, input, keep),
+      await planNewFolder(efs, wt, { path: topic }, keep),
+      await planLabel(efs, wt, { topic, lang: "en", text: "Test" }, keep),
+    ]) {
+      expect(plan).toMatchObject({ status: "PLANNED", review: { typedLabels: labels } });
+    }
+  });
   it("says both, writes each differing word's und label on its page, and names the path by it", async () => {
     const [top, low] = [`Ty${RUN}`, `Éc${RUN}`];
     const words = [`ty${RUN}`, `éc${RUN}`];

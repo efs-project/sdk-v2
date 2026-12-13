@@ -16,23 +16,17 @@
 //     emojiKept: [scalars]: the emoji the fold maps to themselves although NFKC_Casefold would change them (31 at 18.0.0)
 //     whiteSpace, refusedWord, refusedText, unassigned: [[lo, hi] …],  leftToSdk: [scalars],
 //     never: { controls, privateUse, surrogates, bidiControls, invisibles, tagCharacters }: rule 3's groups, ranges,
-//     neverAction?: { <group>: "refuse" | "remove" } for every group (the next contracts pin; absent: every group
+//     neverAction?: { <group>: "refuse" | "remove" } for every group (absent: every group
 //       refuses, contracts cc2411b): see NEVER GROUPS below,
-//     emojiPresentation?: [[lo, hi] …] (the next contracts pin; the same shape as extendedPictographic) }
+//     emojiPresentation?: [[lo, hi] …] (same shape as extendedPictographic) }
 //
 // The rule, for a typed word (docs/design/fold-evaluation, `pre` and `full` in analyze.py; tags-0.1 §2; emoji-ids §3;
 // the reference is contracts tools/unicode/word-fold.mjs, without the white-space step):
-//   1. the white-space step: White_Space trimmed at both ends; a maximal run of White_Space and underscores that holds
-//      at least one White_Space character becomes one underscore (`model _ y` and `model y` give model_y; `model__y`,
-//      `__init__` and `_tesla` keep their underscores);
-//   2. a flag in the word is kept whole: U+1F3F4, 3 to 7 tag digits or small tag letters, U+E007F (looked for in the
-//      word as typed, before anything is mapped);
-//   3. `never` (rule 3): a character of a `never` group outside a kept flag takes its group's action, which is the
-//      data's (`neverAction`, NEVER GROUPS): in a group that is removed it is dropped; in a group that refuses, it
-//      refuses the word (its group's rule) when NFKC_Casefold would change it, and is otherwise left in place for the
-//      chain's grammar (a control, private use: checkWord refuses it with the chain's own code). At contracts cc2411b
-//      every group refuses. A character typed inside a flag takes the flag apart: the flag was looked for in the word
-//      as typed, so its tag characters are then outside a flag too;
+//   1. find whole flags as typed, before removing or mapping any character;
+//   2. apply neverAction outside flags. Remove ignored characters. For old data refusing a character
+//      NFKC_CF would change, refuse at its original scalar index; leave unchanged ones to checkWord;
+//   3. trim White_Space, then collapse mixed runs of White_Space and underscores to one underscore.
+//      A run of underscores alone stays intact. Removed characters cannot split a run or hide its ends.
 //   4. toNFKC_Casefold with the exceptions: each scalar is mapped through NFKC_CF, except an emoji of `emojiKept`, a
 //      joiner (U+200D, U+200C) and a kept flag's tag characters, which map to themselves; then NFC (names/nfc.ts: full
 //      canonical decomposition, Hangul algorithmic; canonical ordering by ccc; canonical composition). This is the UCD's
@@ -41,12 +35,10 @@
 //   5. the joiners: each is judged where it then stands by the chain's context rule (names/word-context.ts
 //      joinerInContext: U+200D between pictographs, either joiner after a virama, U+200C between joining letters); the
 //      ones that fail are removed together, then NFC again, and the judging repeats until none fails;
-//   6. step 1 again, on the folded text: a compatibility mapping can make white space (U+3000 → space) or an
-//      underscore (U+FF3F → _). Step 3 again finds nothing: no mapping makes a character of `never` (loadFoldData
-//      checks it).
-// Steps 2 to 5 are the contracts' reference fold's (tools/unicode/word-fold.mjs), in its order. RULED (coordinator,
-// 2026-12-11): the reference's `empty`/`refused-character` steps are checkWord's codes 1/7 here; the same words are
-// refused. The SDK's fold leaves what it can't cure (nothing left, a scalar of the word table left) for checkWord
+//   6. step 3 again: compatibility mappings can produce whitespace or an underscore.
+// The contracts' reference fold (tools/unicode/word-fold.mjs) omits the whitespace steps. RULED (coordinator,
+// 2026-12-11): the reference's `empty`/`refused-character` steps are checkWord's codes 1/7 here, apart from the
+// SDK whitespace conversions documented in emoji-vectors.test.ts. The SDK's fold leaves what it can't cure (nothing left, a scalar of the word table left) for checkWord
 // (tags-0.1 §2), so a link or a plan reports the chain's own code for it. Held so on the vectors
 // (emoji-vectors.test.ts: a foldRefuses row is "foldWord refuses, or checkWord refuses what it gives").
 // Unassigned code points are admitted (James, 2026-12-10): the fold maps them as the data says (to themselves, except
@@ -58,17 +50,13 @@
 // decides which word a typed text becomes, so it decides meaning: it is held to the contracts' reference fold by the
 // vendored vectors (test/vectors/emoji.json folds, foldRefuses; fold.json).
 //
-// TODO (next contracts pin): `emojiPresentation` (Emoji_Presentation, the same shape as extendedPictographic) is read
-// and checked when present, and used by nothing yet. The display helper that puts U+FE0F back after an emoji without
-// Emoji_Presentation (emoji-ids.md §2.4; display only, TS-only, never an id) waits for that data and emoji.json `shown`.
-//
 // The data: tools/codegen.mjs writes it from protocol-inputs into src/generated/fold-data.ts, fold.ts builds this fold
 // from it (lazily, on loadWordFold or an async entry's first non-ASCII word), and foldWord, FOLD_RULE and
 // checkStableWord are switched to it (docs/design/tags-0.1.md §2).
 import { EfsFault } from "../core/errors.js";
 import type { FoldStep } from "./links.js";
 import { nfcScalars } from "./nfc.js";
-import { contextRows, flagFrom, joinerInContext, ZWJ, ZWNJ } from "./word-context.js";
+import { contextRows, flagFrom, joinerInContext, needsContext, ZWJ, ZWNJ } from "./word-context.js";
 
 /** The ruled fold's name (the evaluation's `efs/fold/1`): NFKC_Casefold plus the white-space step, Unicode 18.0.0. */
 export const WORD_FOLD_RULE = "efs/fold/1";
@@ -85,15 +73,14 @@ const NEVER = {
   tagCharacters: "tag-character",
 } as const;
 export type NeverGroup = keyof typeof NEVER;
-/** Why the ruled fold refuses a word: a character of a refusing `never` group that the mapping would change (step 3). */
+/** Why the ruled fold refuses a word: a character of a refusing `never` group that the mapping would change (step 2). */
 export type WordFoldRefusal = (typeof NEVER)[NeverGroup];
 
 type Ranges = [number, number][];
 /**
- * NEVER GROUPS: what a `never` group does with its characters is the data's, `neverAction` beside `never` (the next
- * contracts pin, its shape as the contracts dev sent it on 2026-12-11): "refuse" (the word is refused with the group's
- * rule) or "remove" (the character is dropped), for every group. Absent (contracts cc2411b): every group refuses.
- * neverActionOf() is the ONE place that reads it, so that pin costs a lock bump and vectors, never the fold.
+ * NEVER GROUPS: what a `never` group does with its characters is the data's, `neverAction` beside `never` (contracts 8d759d1):
+ * "refuse" (the word is refused with the group's rule) or "remove" (the character is dropped), for every group. Absent (contracts cc2411b): every group refuses.
+ * neverActionOf() is the ONE place that reads it.
  */
 export type NeverActionName = "refuse" | "remove";
 
@@ -112,7 +99,7 @@ export interface FoldData {
   joiningType?: [number, number, "D" | "L" | "R" | "T"][];
   /** The emoji NFKC_Casefold would change that the fold maps to themselves (emoji-ids.md §3.1). */
   emojiKept: number[];
-  /** Emoji_Presentation (the next contracts pin): read and checked when present, used by nothing yet (header TODO). */
+  /** Emoji_Presentation: validated here; codegen derives the cold display ranges. */
   emojiPresentation?: Ranges;
   whiteSpace: Ranges;
   refusedWord: Ranges;
@@ -131,7 +118,7 @@ interface RangeTable<V> {
   values: V[];
 }
 
-/** What the fold does with a character of a `never` group (step 3 of the header): refuse with the rule, or drop it. */
+/** What the fold does with a character of a `never` group (step 2 of the header): refuse with the rule, or drop it. */
 export interface NeverAction {
   readonly remove: boolean;
   readonly rule: WordFoldRefusal;
@@ -151,9 +138,9 @@ export interface FoldTables {
   readonly never: Readonly<Record<NeverGroup, RangeTable<true>>>;
   /** The emoji the fold maps to themselves (emojiKept). */
   readonly emojiKept: ReadonlySet<number>;
-  /** Emoji_Presentation, when the data has it (the next contracts pin); null before. Used by nothing yet. */
+  /** Emoji_Presentation, or null in historical data. */
   readonly emojiPresentation: RangeTable<true> | null;
-  /** Every `never` character, with what the fold does with it (step 3): from the data alone (NEVER GROUPS). */
+  /** Every `never` character, with what the fold does with it (step 2): from the data alone (NEVER GROUPS). */
   readonly neverActions: RangeTable<NeverAction>;
   /** The characters of `never` that NFKC_Casefold changes and the fold refuses, each with its refusal. */
   readonly refusedBeforeFold: ReadonlyMap<number, WordFoldRefusal>;
@@ -333,8 +320,7 @@ export function loadFoldData(raw: unknown): FoldTables {
   ];
   for (const k of keys) if (!(k in d)) throw bad(`no ${k}`);
   // The NFC tables and the context tables may ride along (a release's fold.json has them): the NFC tables are not
-  // read (names/nfc.ts has them); the context tables must equal names/word-context.ts's. emojiPresentation is the
-  // next pin's (header TODO).
+  // read (names/nfc.ts has them); the context tables must equal names/word-context.ts's.
   const optional = [
     "notes",
     "decomposition",
@@ -417,7 +403,7 @@ export function loadFoldData(raw: unknown): FoldTables {
   const neverActions = rangeTable<NeverAction>("never", rows, (r) => r[2] as NeverAction, 3);
 
   // NFKC_CF is closed: every scalar a mapping produces maps to itself, so folding twice is folding once. And no
-  // mapping makes a character of `never`, so step 3 need not run again after it.
+  // mapping makes a character of `never`, so step 2 need not run again after it.
   const refusedBeforeFold = new Map<number, WordFoldRefusal>();
   for (const [c, to] of nfkcCasefold) {
     for (const x of to) {
@@ -491,7 +477,7 @@ export function createWordFold(t: FoldTables): WordFold {
   const isSpace = (c: number) => find(t.whiteSpace, c) !== undefined;
 
   /**
-   * The white-space step (header step 1), on code points: the interim fold's algorithm, except that a run starts only
+   * The white-space step (header step 3), on code points: the interim fold's algorithm, except that a run starts only
    * at white space (an underscore just before it is popped when the run is written, the same result).
    */
   function whiteSpaceStep(cps: readonly number[]): number[] {
@@ -532,7 +518,7 @@ export function createWordFold(t: FoldTables): WordFold {
     return nfc(mapped);
   }
 
-  /** The indices of the tag characters (end tag included) of the whole flags in `s` (header step 2). */
+  /** The indices of the tag characters (end tag included) of the whole flags in `s` (header step 1). */
   function flagTags(s: readonly number[]): Set<number> {
     const out = new Set<number>();
     for (let i = 1; i < s.length; i++) {
@@ -560,38 +546,27 @@ export function createWordFold(t: FoldTables): WordFold {
 
   const foldWord: FoldStep = (typed) => {
     const cps = codePoints(typed);
-    const first = whiteSpaceStep(cps);
-    const inFlag = flagTags(first);
+    const inFlag = flagTags(cps);
+    const kept: number[] = [];
+    for (const [index, c] of cps.entries()) {
+      if (!inFlag.has(index)) {
+        const n = find(t.neverActions, c);
+        if (n?.remove) continue;
+        if (n && t.nfkcCasefold.has(c)) return { ok: false, rule: n.rule, index, codePoint: c };
+      }
+      kept.push(c);
+    }
     const mapped: number[] = [];
-    for (let i = 0; i < first.length; i++) {
-      const c = first[i] as number;
-      if (inFlag.has(i)) {
-        mapped.push(c); // a flag is kept whole (step 2)
-        continue;
-      }
-      const n = find(t.neverActions, c); // step 3: dropped, or refused, as the data says (NEVER GROUPS)
-      if (n?.remove) continue;
-      if (n !== undefined && t.nfkcCasefold.has(c)) {
-        // The character, where it stands in what was typed: the white-space step keeps every character of `never`
-        // in order (none is white space), so it is the same occurrence of c there.
-        let k = 0;
-        for (let p = 0; p < i; p++) if (first[p] === c) k++;
-        let index = -1;
-        for (let p = 0; p < cps.length; p++)
-          if (cps[p] === c && k-- === 0) {
-            index = p;
-            break;
-          }
-        return { ok: false, rule: n.rule, index, codePoint: c };
-      }
-      if (c === ZWJ || c === ZWNJ || t.emojiKept.has(c)) mapped.push(c);
+    for (const c of whiteSpaceStep(kept)) {
+      // The only tag characters left are those of flags typed whole.
+      if (needsContext(c) || t.emojiKept.has(c)) mapped.push(c);
       else {
         const m = t.nfkcCasefold.get(c);
         if (m === undefined) mapped.push(c);
         else mapped.push(...m);
       }
     }
-    // Step 3 again is not needed: no mapping makes a character of `never` (loadFoldData checks it).
+    // Step 2 again is not needed: no mapping makes a character of `never` (loadFoldData checks it).
     return { ok: true, word: fromCodePoints(whiteSpaceStep(judgeJoiners(nfc(mapped)))) };
   };
 

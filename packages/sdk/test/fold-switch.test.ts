@@ -165,41 +165,17 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
     expect(sw.foldWord(typed)).toEqual({ ok: true, word });
   });
 
-  // What the data's `never` holds (bidi controls, invisibles, tag characters at af45da8; under review for joiners and
-  // emoji sequences) is read from the data, never written here: a character of a group the fold would change is
-  // refused with the group's rule, between letters, never stripped.
-  it("a character of the data's never that the fold would change is refused, never stripped", async () => {
+  it("removes every bidi, invisible and stray tag character between letters", async () => {
     const { sw } = await ruled();
-    const data = foldData() as {
-      never: Record<string, [number, number][]>;
-      nfkcCasefold: [number, number, number[], number?][];
-    };
-    const changes = (cp: number) =>
-      data.nfkcCasefold.some(
-        ([lo, hi, to, step]) =>
-          cp >= lo &&
-          cp <= hi &&
-          (step === undefined ? !(to.length === 1 && to[0] === cp) : (cp - lo) % step === 0),
-      );
-    const rules: Record<string, string> = {
-      bidiControls: "bidi-control",
-      invisibles: "invisible",
-      tagCharacters: "tag-character",
-    };
+    const data = foldData();
     let checked = 0;
-    for (const [group, rule] of Object.entries(rules))
-      for (const [lo, hi] of data.never[group] ?? [])
-        for (const cp of new Set([lo, hi]))
-          if (changes(cp)) {
-            expect(sw.foldWord(`a${String.fromCodePoint(cp)}b`), `U+${cp.toString(16)}`).toEqual({
-              ok: false,
-              rule,
-              index: 1,
-              codePoint: cp,
-            });
-            checked++;
-          }
-    expect(checked).toBeGreaterThan(0); // the data refuses something (a bidi control, at least)
+    for (const group of ["bidiControls", "invisibles", "tagCharacters"] as const)
+      for (const [lo, hi] of data.never[group])
+        for (let c = lo; c <= hi; c++) {
+          expect(sw.foldWord(`a${String.fromCodePoint(c)}b`)).toEqual({ ok: true, word: "ab" });
+          checked++;
+        }
+    expect(checked).toBe(118);
   });
 
   it("an all-ASCII word folds exactly as the interim fold (and as the engine), on the vectors and 5,000 random strings", async () => {
@@ -247,13 +223,19 @@ describe("the ruled switch (efs/fold/1) on the release's fold data", () => {
 });
 
 describe("the release's fold data", () => {
-  it("is the SDK's earlier copy (6adebf5) on every table but the text and word tables, plus the emoji release's three keys", () => {
+  it("is the SDK's earlier copy (6adebf5) on every table but the text and word tables, plus the emoji and removal keys", () => {
     const old = JSON.parse(
       readFileSync(join(here, "vectors/fold-data-contracts-6adebf5.json"), "utf8"),
     ) as FoldData;
     const now = foldData();
     // The emoji release (contracts cc2411b item 109): extendedPictographic, joiningType and emojiKept are new.
-    const NEW = ["emojiKept", "extendedPictographic", "joiningType"];
+    const NEW = [
+      "emojiKept",
+      "extendedPictographic",
+      "joiningType",
+      "neverAction",
+      "emojiPresentation",
+    ];
     expect(Object.keys(now).sort()).toEqual([...Object.keys(old), ...NEW].sort());
     for (const k of Object.keys(old) as (keyof FoldData)[])
       if (k !== "notes" && k !== "refusedText" && k !== "refusedWord" && k !== "sources")

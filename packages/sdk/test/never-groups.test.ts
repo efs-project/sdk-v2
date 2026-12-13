@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// What a `never` group does is the data's: `neverAction`, a sibling of `never` (the next contracts pin, its shape as
+// What a `never` group does is the data's: `neverAction`, a sibling of `never` (the contracts pin, its shape as
 // the contracts dev sent it on 2026-12-11): { <group>: "refuse" | "remove" } for all six groups. Absent (contracts
 // cc2411b): every group refuses. The fold reads it in one place (word-fold.ts NEVER GROUPS, neverActionOf), so that pin
 // costs a lock bump and vectors. The step order is the pin's: flags are found in the word as typed; a never character
@@ -11,7 +11,7 @@ import { checkWord } from "../src/names/word.ts";
 import { createWordFold, type FoldData, loadFoldData } from "../src/names/word-fold.ts";
 import { foldData } from "./fold-data.ts";
 
-const NEXT_PIN = {
+const ACTIONS = {
   controls: "refuse",
   privateUse: "refuse",
   surrogates: "refuse",
@@ -20,6 +20,11 @@ const NEXT_PIN = {
   tagCharacters: "remove",
 };
 const withAction = (a: unknown): FoldData => ({ ...foldData(), neverAction: a }) as FoldData;
+const legacy = () => {
+  const data = foldData();
+  delete data.neverAction;
+  return data;
+};
 const fold = (d: FoldData) => createWordFold(loadFoldData(d)).foldWord;
 const code = (w: string) => {
   const c = checkWord(w);
@@ -28,9 +33,8 @@ const code = (w: string) => {
 const ENGLAND_TAGS = "\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}";
 
 describe("the never groups' action is read from the data", () => {
-  it("absent (the pinned data, contracts cc2411b): every group refuses", () => {
-    expect("neverAction" in foldData()).toBe(false);
-    const f = fold(foldData());
+  it("absent (legacy contracts cc2411b): every group refuses", () => {
+    const f = fold(legacy());
     expect(f("a\u00ADb")).toMatchObject({ ok: false, rule: "invisible" });
     expect(f("a\u200Bb")).toMatchObject({ ok: false, rule: "invisible" });
     expect(f("a\u202Eb")).toMatchObject({ ok: false, rule: "bidi-control" });
@@ -42,9 +46,9 @@ describe("the never groups' action is read from the data", () => {
   });
 
   it('every group "refuse" is the same as absent', () => {
-    const all = Object.fromEntries(Object.keys(NEXT_PIN).map((g) => [g, "refuse"]));
+    const all = Object.fromEntries(Object.keys(ACTIONS).map((g) => [g, "refuse"]));
     const f = fold(withAction(all));
-    const g = fold(foldData());
+    const g = fold(legacy());
     for (const w of [
       "a\u00ADb",
       "a\u202Eb",
@@ -55,8 +59,9 @@ describe("the never groups' action is read from the data", () => {
       expect(f(w)).toEqual(g(w));
   });
 
-  it("the next pin's actions: bidi controls, invisibles and stray tag characters are dropped", () => {
-    const f = fold(withAction(NEXT_PIN));
+  it("the pinned actions: bidi controls, invisibles and stray tag characters are dropped", () => {
+    expect(foldData().neverAction).toEqual(ACTIONS);
+    const f = fold(foldData());
     expect(f("a\u00ADb")).toEqual({ ok: true, word: "ab" });
     expect(f("a\u200Bb\uFEFF")).toEqual({ ok: true, word: "ab" });
     expect(f("ab\u202Ec")).toEqual({ ok: true, word: "abc" });
@@ -77,8 +82,8 @@ describe("the never groups' action is read from the data", () => {
 
   it("another shape is INVARIANT", () => {
     for (const a of [
-      { ...NEXT_PIN, controls: "drop" },
-      { ...NEXT_PIN, emoji: "refuse" },
+      { ...ACTIONS, controls: "drop" },
+      { ...ACTIONS, emoji: "refuse" },
       { bidiControls: "remove" }, // every group must be named
       ["remove"],
       "remove",
@@ -98,7 +103,7 @@ describe("the never groups' action is read from the data", () => {
     expect(() => loadFoldData(bad)).toThrow(expect.objectContaining({ code: "INVARIANT" }));
   });
 
-  it("emojiPresentation (the next pin) is admitted, as ranges", () => {
+  it("emojiPresentation is admitted, as ranges", () => {
     const d = foldData();
     expect(() => loadFoldData({ ...d, emojiPresentation: [[0x231a, 0x231b]] })).not.toThrow();
     expect(() => loadFoldData({ ...d, emojiPresentation: [[0x231b, 0x231a]] })).toThrow(

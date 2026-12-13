@@ -9,7 +9,7 @@
 // In the startup graph on purpose (PM, 2026-12-11): checkWord judges stored chain bytes in reads (a listing's words,
 // a link's words), so it must be a complete twin of TopicWordRule that never needs the lazy fold chunk. 4,024 bytes
 // raw, 1,391 gzip. The fold (word-fold.ts) judges its joiners with the same function.
-import { WORD_JOINING, WORD_PICTOGRAPH } from "../generated/word-context.js";
+import { WORD_JOINING, WORD_PICTOGRAPH, WORD_TEXT_EMOJI } from "../generated/word-context.js";
 import { cccOf } from "./nfc.js";
 
 export const ZWNJ = 0x200c;
@@ -79,6 +79,26 @@ function rowOf(rows: Uint32Array, width: number, c: number): number {
 
 /** Whether `c` is Extended_Pictographic in the pinned table. */
 export const isPictograph = (c: number): boolean => rowOf(t().pict, 2, c) >= 0;
+
+let textEmoji: Uint32Array | undefined;
+/** @internal Pinned fallback for a stored word, never a label or an ID (emoji-ids §2.4). */
+export function showWord(word: string): string {
+  textEmoji ??= decode(WORD_TEXT_EMOJI, 2);
+  let shown = "";
+  let i = 0;
+  for (const ch of word) {
+    const c = ch.codePointAt(0) as number;
+    i += ch.length;
+    const next = word.codePointAt(i) ?? -1;
+    shown += ch;
+    if (
+      (c >= 0x30 && c <= 0x39 && next === 0x20e3) ||
+      (rowOf(textEmoji, 2, c) >= 0 && !isSkinTone(next))
+    )
+      shown += "\ufe0f";
+  }
+  return shown;
+}
 /** `c`'s joining class in the pinned table: 1 D, 2 L, 3 R, 4 T, or 0 for none of them. */
 export function joiningOf(c: number): number {
   const { join } = t();

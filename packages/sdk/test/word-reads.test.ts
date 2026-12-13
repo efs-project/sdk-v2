@@ -36,12 +36,10 @@ const fetch: FetchLike = async () => {
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch });
 const THING = `0x${"ab".repeat(32)}` as const;
 
-// Under the ruled fold (its data vendored) a joiner is removed and a no-break space is white space (`ab`, `a_b`: words),
-// so its refused words are a bidi override and an invisible (refused by the fold), a control and a backslash (by the
-// grammar: codes 3).
+// A removed-only word is empty; private use, a control and a backslash still fail the grammar.
 const RULED = (FOLD_RULE as string) === "efs/fold/1";
 const REFUSED = RULED
-  ? ["a\u202eb", "a\u2060b", "a\u0007b", "a\\b"]
+  ? ["\u202e", "a\ue000b", "a\u0007b", "a\\b"]
   : ["a\u202eb", "a\u200db", "a\u00a0b", "a\\b"];
 
 /** Every read by words, called with `words` (a sync throw and a rejection both count). */

@@ -173,7 +173,7 @@ export interface TopicStatementReview {
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
   /**
-   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, `write: true` when the
+   * The typed forms this save keeps (PM ruling B): each retained difference from the word's display, `write: true` when the
    * save writes it as the word page's `und` label, `false` when your `und` label there is that text already.
    */
   typedLabels: readonly TypedLabelReview[];
@@ -276,7 +276,7 @@ export interface PropertyReview {
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
   /**
-   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, `write: true` when the
+   * The typed forms this save keeps (PM ruling B): each retained difference from the word's display, `write: true` when the
    * save writes it as the word page's `und` label, `false` when your `und` label there is that text already.
    */
   typedLabels: readonly TypedLabelReview[];
@@ -561,7 +561,7 @@ export interface SettingReview {
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
   records: number;
   /**
-   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, `write: true` when the
+   * The typed forms this save keeps (PM ruling B): each retained difference from the word's display, `write: true` when the
    * save writes it as the word page's `und` label, `false` when your `und` label there is that text already.
    */
   typedLabels: readonly TypedLabelReview[];
@@ -937,7 +937,7 @@ async function plan(
     spec.purpose === "property" && spec.texts
       ? [...new Set(spec.texts.texts)].map((x) => ({ text: x, id: lower(textRecordId(t, x)) }))
       : [];
-  // The typed forms this save keeps (PM ruling B): both ends' words typed other than they are stored. Not for a
+  // The typed forms this save keeps (PM ruling B): compare both ends with their display. Not for a
   // removal, and never over the statement itself (a label the caller asks for at a word's und: the caller's text).
   const typedLabels =
     remove || o.keepTyped === false
@@ -946,6 +946,7 @@ async function plan(
           t,
           [...subject.words, ...(other?.words ?? [])],
           [...subject.typed, ...(other?.typed ?? [])],
+          o.keepTyped,
         );
   // Both ends' chains of topics, root first, each id once: the registration order.
   const chains = [subject, ...(other ? [other] : [])];

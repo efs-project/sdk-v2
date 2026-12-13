@@ -500,6 +500,27 @@ const edition = async (name: string, p: PollFile2) => ({
 });
 
 describe("efs-poll/2: read and adopt the same exact revision", () => {
+  it("uses one position for typed adoption, canonical lookup and typed release", async () => {
+    const subject = [ROOT, "\u200b a", "a \u200b b"];
+    const canonical = [ROOT, "a", "a_b"];
+    const key = "\u200b a:a \u200b b";
+    const id = pathId(T, canonical);
+    const poll = await edition("ignored", ballot("a:a_b", { subject: { kind: "topic", id } }));
+    await send(wb, planDecidedBy(efs, wb, { subject, key, poll }));
+    const options = { ...lens(B), polls };
+    expect(await effectiveProperty(efs, canonical, "a:a_b", options)).toMatchObject({
+      status: "poll",
+      poll,
+    });
+    const bytes = new TextEncoder().encode(key);
+    expect(await effectiveProperty(efs, canonical, { bytes }, options)).toMatchObject({
+      status: "unset",
+    });
+    await send(wb, planReleaseDecidedBy(efs, wb, { subject, key }));
+    expect(await effectiveProperty(efs, canonical, "a:a_b", options)).toMatchObject({
+      status: "unset",
+    });
+  });
   it("keeps the checked position and author when a form is reused during adoption", async () => {
     const key = keyOf("stable");
     const poll = await edition("stable", ballot(key));

@@ -14,9 +14,11 @@
   "coin": { "symbol": "SepoliaETH" },
   "realNetwork": true,
   "deployable": true,
+  "finality": { "rule": "undecided" },
   "samplePack": null,
   "modules": {},
   "notes": {
+    "finality": "undecided: Sepolia's `finalized` block trails its head by two epochs (about 13 minutes), too long to wait for after every step, so its rule will be a confirmation depth in blocks, and that depth has not been decided. Until it is written here tools/efs-deploy.mjs refuses every run on Sepolia that would send. --dry-run, which sends nothing, and a rehearsal on a local anvil fork, which runs by chains/local.json's rule, are not affected",
     "schedule": "Glamsterdam (EIP-7954/8037/8038) has been live on Sepolia since 2026-10-06 (foundry.toml, docs/GAS-SCHEDULES.md); the default target's bytes run there under Glamsterdam prices",
     "blockGasLimit": "read from blocks on 2026-11-26: 199,804,689 at the head, moving a little with validators' votes; 60,000,000 until late September 2026 (docs/GAS-SCHEDULES.md). Read the live value",
     "txGasCap": "EIP-7825; under EIP-8037 the cap counts execution gas only and state gas is drawn from the reservoir above it (docs/GAS-SCHEDULES.md)",

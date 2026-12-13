@@ -112,8 +112,9 @@ export interface TagPlanOpts extends CallOpts, GasOpts {
   /** Each part's deadline, in seconds from the block it is planned at (default 15 minutes). */
   deadlineSeconds?: number;
   /**
-   * Keep each word typed other than it is stored as the word page's `und` label, in the same save (default true; PM
-   * ruling B). False: no typed form, no read for it, and the review's `typedLabels` is empty. It costs: on prague a
+   * Keep a typed form differing from the word's display as the word page's und label. By default, missing
+   * emoji selectors next to a joiner or in a digit keycap are ignored; true keeps those differences too.
+   * False: no typed form, no read for it, and the review's typedLabels is empty. It costs: on prague a
    * first tag bind is 393,105 gas by the vendored model, and a first typed form (its text record and its bind) adds
    * about 607,000 (contracts display-name.md, row a2). planUntag never keeps one.
    */
@@ -160,9 +161,9 @@ export interface TagReview {
   records: number;
   statements: readonly TagStatementReview[];
   /**
-   * The typed forms this save keeps (PM ruling B): each word typed other than it is stored, with `write: true` when
+   * The typed forms this save keeps (PM ruling B): each retained difference from the word's display, with `write: true` when
    * the save writes it as the word page's `und` label (a text/1 record when new, and the label), `false` when your
-   * `und` label there is that text already. Empty when every word was typed as stored.
+   * `und` label there is that text already. Empty when no form needs keeping.
    */
   typedLabels: readonly TypedLabelReview[];
   parts: number;
@@ -413,9 +414,9 @@ async function plan(
     if (why) return { kind: "efs.tagPlan", status: "UNKNOWN", reason: why };
   }
   const { place, words, typed, ids } = placeOf(t, input.topic, o.fold, mode !== "untag");
-  // The typed forms this save keeps (PM ruling B): a word typed other than it is stored gets its und label.
+  // The typed forms this save keeps (PM ruling B): compare with the word's display.
   const typedLabels =
-    mode === "untag" || o.keepTyped === false ? [] : typedLabelsOf(t, words, typed);
+    mode === "untag" || o.keepTyped === false ? [] : typedLabelsOf(t, words, typed, o.keepTyped);
   const placeId = place.id;
   // Every word's page, so a tag on an existing topic republishes nothing.
   const pageIds = words.map((w) => lower(wordPageId(t, w)) as Hex);

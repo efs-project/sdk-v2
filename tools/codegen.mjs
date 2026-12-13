@@ -1027,6 +1027,21 @@ const files = {};
   };
   const P = pack(pict, false);
   const J = pack(join_, true);
+  // Cold display uses only assigned pictographs with text presentation by default.
+  // Derive this smaller set here, not from the host's Unicode or the lazy fold chunk.
+  if (!sorted(fold.emojiPresentation, 2) || !sorted(fold.unassigned, 2))
+    throw new Error("codegen: invalid emojiPresentation or unassigned ranges");
+  const excluded = [...fold.emojiPresentation, ...fold.unassigned];
+  const textEmoji = [];
+  for (const [lo, hi] of pict) {
+    for (let c = lo; c <= hi; c++) {
+      if (excluded.some(([a, b]) => a <= c && c <= b)) continue;
+      const last = textEmoji.at(-1);
+      if (last && last[1] + 1 === c) last[1] = c;
+      else textEmoji.push([c, c]);
+    }
+  }
+  const E = pack(textEmoji, false);
   // decode, as names/word-context.ts does, and compare
   const unpack = (t, cls) => {
     let hi = 0;
@@ -1041,6 +1056,8 @@ const files = {};
     throw new Error("codegen: the packed PICTOGRAPH does not decode to fold.json's");
   if (JSON.stringify(unpack(J, true)) !== JSON.stringify(join_))
     throw new Error("codegen: the packed JOINING does not decode to fold.json's");
+  if (JSON.stringify(unpack(E, false)) !== JSON.stringify(textEmoji))
+    throw new Error("codegen: the packed text emoji do not decode to the derived ranges");
   // The chain's own bytes: the context table's code, against the pinned code hash.
   const u24 = (x) => [(x >> 16) & 0xff, (x >> 8) & 0xff, x & 0xff];
   const code = [
@@ -1067,6 +1084,8 @@ const files = {};
   src +=
     "/** fold.json joiningType (the chain's JOINING), packed as above, then the class: 1 D (Dual_Joining), 2 L, 3 R, 4 T (Transparent). */\n";
   src += `export const WORD_JOINING = ${JSON.stringify(J)};\n`;
+  src += `/** Assigned pictographs without Emoji_Presentation, packed like WORD_PICTOGRAPH. Display only. */\n`;
+  src += `export const WORD_TEXT_EMOJI = ${JSON.stringify(E)};\n`;
   files["word-context.ts"] = src;
 }
 

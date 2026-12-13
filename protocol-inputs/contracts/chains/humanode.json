@@ -14,6 +14,7 @@
   "coin": { "symbol": "HMND" },
   "realNetwork": true,
   "deployable": false,
+  "finality": { "rule": "final", "waitSeconds": 600 },
   "samplePack": null,
   "modules": {
     "biomapper": {
@@ -24,6 +25,7 @@
     }
   },
   "notes": {
+    "finality": "final: Humanode has a finality gadget, and its node answers the `finalized` block tag from it. Read on Testnet 5 on 2026-12-11: `finalized` sat 2 to 3 blocks (12 to 18 seconds) behind the head. waitSeconds 600: ten minutes is some forty times that lag, so an ordinary delay never ends a run, and finality that stays away longer wants a person, not a longer wait. The stop is resumable (NOT_FINAL, --resume) and --finality-wait sets another bound. Not read on mainnet itself: the figures are Testnet 5's, which runs the same node",
     "deployable": "false: a deployment on Humanode mainnet is not approved, and this release cannot complete there anyway: the registry admits rule instances only through Arachnid's proxy, which is absent on this chain (factory). tools/efs-deploy.mjs refuses it before anything is fetched",
     "hardfork": "Humanode's EVM stops at Shanghai: no MCOPY, no transient storage, no EIP-7825 (the integration session's probe, 2026-12-01)",
     "blockGasLimit": "60,000,000, read the same night as Testnet 5 (tools/efs-deploy.mjs CHAIN_RULES before this file, 2026-12-04)",

@@ -23,6 +23,15 @@
 // Without --name, verify/status/down/reset use $EFS_FIXTURE_NAME, else the one chain instance this checkout owns.
 // Exit codes: 0 ok, 1 verification mismatch, 2 usage, 3 port or lease conflict, 4 instance not found or dead,
 // 5 any other failure (stale artifacts, anvil did not start, a deploy step failed). tools/RELEASE.md has the rest.
+//
+// The node guard (docs/design/node-guard.md). A node may answer "nothing is there" with no error for a block it does
+// not hold, so `verify` (verifyChain, which the network deployer runs too) believes no answer by itself: it reads the
+// head once, makes every state read at that one block number, sends each in one JSON-RPC batch with the code of the
+// plan's CREATE2 factory at that block (the positive sign that the node holds the block), and confirms the block's
+// hash at the end. NODE_LACKS_BLOCK: the node did not show the factory at that block, and no check was passed on its
+// answers. REORG: the block's hash changed under the checks. The guard lives in this file's JSON-RPC client
+// (rpcClient: pinGuard for the checks, headGuard for the network deployer's reads before a send). `up` deploys to the
+// anvil it started itself and sets no guard.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -89,19 +98,54 @@ const DEFAULT_BALANCE_ETH = 10000;
 const UNSIGNED = new Set(["eth_sendTransaction", "eth_sign", "eth_signTransaction", "eth_signTypedData", "eth_signTypedData_v4", "personal_sign"]);
 const STATE_FILES = ["anvil.pid", "anvil.log", "fixture.json", "efs-deployment.json", "expected.json", "up.json"];
 
-// ---- JSON-RPC with call counting -----------------------------------------------------------------------------------
+// ---- JSON-RPC with call counting, and the node guard ---------------------------------------------------------------
+
+/** Where a method that reads the state of a block takes its block parameter. */
+const BLOCK_PARAM = { eth_call: 1, eth_estimateGas: 1, eth_getCode: 1, eth_getBalance: 1, eth_getTransactionCount: 1, eth_getStorageAt: 2, debug_traceCall: 1, eth_getBlockByNumber: 0 };
+/** The requests the verifier makes that name no block, each with the reason it cannot be pinned to one. Any other
+ *  method without a block parameter is refused while the verifier's guard is set (UNPINNED_READ). */
+export const UNPINNED = {
+  eth_chainId: "it names the chain; it reads no block's state",
+  eth_accounts: "it asks which accounts the node itself holds unlocked: a fact about the node, not about the chain",
+  eth_sendRawTransaction: "the fixture's gas-cap probe offers one signed transaction that must be refused (a local chain only; the network deployer never sends it)",
+};
+/** How often a guarded read is asked again, and the pause before the k-th asking (pauseMs × k). */
+export const GUARD_RETRIES = 5;
+// `finalized` and `safe` name a block by the node's own view of the head, so a read at them is guarded like one at it
+const atHead = (tag) => tag === undefined || tag === null || tag === "latest" || tag === "pending" || tag === "finalized" || tag === "safe";
+const hexBlock = (n) => `0x${BigInt(n).toString(16)}`;
+
+/**
+ * The verifier's guard (docs/design/node-guard.md): every state read is made at block `number`, in one JSON-RPC batch
+ * with the code of `witness` at that block, whose hash must be `witness.runtimeCodehash`. `hash` is the block's hash
+ * when the checks began; a block `number` with another hash is REORG.
+ */
+export const pinGuard = ({ number, hash, witness, retries = GUARD_RETRIES, pauseMs = 500 }) => ({
+  kind: "pin", number, at: hexBlock(number), hash, witness: { address: witness.address, runtimeCodehash: witness.runtimeCodehash }, retries, pauseMs, failure: null,
+  stats: { batches: 0, witnessReads: 0, askedAgain: 0, pinned: {}, unpinned: {} },
+});
+/**
+ * The deployer's guard: every read at the head (`latest`, `pending`, `finalized`, `safe`, or no block named) travels in one batch behind
+ * `eth_blockNumber`, and is not believed while that head is below `mark`, the highest block this process has itself
+ * seen: the receipts in its journal when it starts, and every receipt (or mined transaction) the node shows it.
+ */
+export const headGuard = ({ mark = 0, retries = GUARD_RETRIES, pauseMs = 2000 } = {}) => ({ kind: "head", mark, retries, pauseMs, failure: null, stats: { batches: 0, headReads: 0, askedAgain: 0, lowestHead: null } });
+/** The guard's failure behind `e`, when a guard has failed: viem wraps what its transport throws. */
+export const guardFailure = (rpc, e) => rpc?.guard?.failure ?? (() => { for (let x = e; x; x = x.cause) if (x instanceof FixtureError && x.guard) return x; return null; })();
 
 /** `forbid`: methods refused before anything is sent. `allow`: when given, the only methods that may be sent (the
  *  network deployer's list). A failure to reach the node, or a reply that is not JSON, is thrown with
- *  `transport: true`, so a caller can tell "the node is unreachable" from "the node answered with an error". */
+ *  `transport: true`, so a caller can tell "the node is unreachable" from "the node answered with an error".
+ *  `setGuard(pinGuard(…) | headGuard(…) | null)` puts every later request, viem's included, under the node guard. A
+ *  guard that has failed fails every later request the same way: its failure is final for this client. */
 function rpcClient(url, { forbid = new Set(), allow = null, timeoutMs = 60_000 } = {}) {
   let id = 0;
   const counts = {};
   let envelopes = 0;
+  let guard = null;
   const post = async (body) => {
-    envelopes++;
     try {
-      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
+      const res = await fetch(url, { method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
       return await res.json();
     } catch (e) {
       e.transport = true;
@@ -116,25 +160,142 @@ function rpcClient(url, { forbid = new Set(), allow = null, timeoutMs = 60_000 }
     }
     return j.result;
   };
-  const guard = (method) => {
+  const permit = (method) => {
     if (forbid.has(method)) throw new Error(`${method} refused: the fixture signs every transaction locally (eth_sendRawTransaction)`);
     if (allow && !allow.has(method)) throw new Error(`${method} refused: not one of the methods this tool sends (${[...allow].join(", ")})`);
   };
-  const call = async (method, params = []) => {
-    guard(method);
-    counts[method] = (counts[method] ?? 0) + 1;
-    return unwrap(method, await post({ jsonrpc: "2.0", id: ++id, method, params }));
-  };
-  /** One HTTP envelope carrying several logical calls. */
-  const batch = async (reqs) => {
-    for (const [m] of reqs) { guard(m); counts[m] = (counts[m] ?? 0) + 1; }
-    const body = reqs.map(([method, params]) => ({ jsonrpc: "2.0", id: ++id, method, params }));
+  /** One HTTP envelope: a single request (`single`), or a batch. The replies come back in the order asked, each
+   *  {result} or {error}; a request the node's batch reply leaves out gets an error of its own. */
+  const exchange = async (reqs, single = false) => {
+    const body = reqs.map(([method, params = []]) => ({ jsonrpc: "2.0", id: ++id, method, params }));
+    if (single && body.length === 1) return [await post(body[0])];
     const out = await post(body);
-    const byId = new Map(out.map((r) => [r.id, r]));
-    return body.map((b) => unwrap(b.method, byId.get(b.id)));
+    // one error object for the whole batch (a rate limit, a node without batches): every request has that error
+    if (!Array.isArray(out)) return body.map(() => ({ error: out?.error ?? { code: -32603, message: "the node did not answer the batch with a list" } }));
+    const byId = new Map(out.map((r) => [r?.id, r]));
+    return body.map((b) => byId.get(b.id) ?? { error: { code: -32603, message: "the node's batch reply has no answer for this request" } });
   };
-  const reset = () => { for (const k of Object.keys(counts)) delete counts[k]; envelopes = 0; };
-  return { call, batch, counts, reset, get envelopes() { return envelopes; } };
+  const trip = (g, code, message, details) => {
+    g.failure = new FixtureError(code, message, EXIT.FAILURE, details);
+    g.failure.guard = true;
+    return g.failure;
+  };
+
+  /** The verifier's guard: every state read at block g.number, with the witness in the same batch. */
+  const pinned = async (reqs, single) => {
+    const g = guard;
+    const wire = reqs.map(([method, params = []]) => {
+      const i = BLOCK_PARAM[method];
+      if (i === undefined) {
+        if (!(method in UNPINNED)) throw trip(g, "UNPINNED_READ", `${method} was asked for while every state read is pinned to block ${g.number}: it names no block, and it is not one of the requests known to need none (${Object.keys(UNPINNED).join(", ")}). A read that cannot be pinned must be listed with its reason (tools/efs-fixture.mjs UNPINNED).`);
+        g.stats.unpinned[method] = (g.stats.unpinned[method] ?? 0) + 1;
+        return { method, params, pin: false };
+      }
+      const p = [...params];
+      const given = p[i];
+      if (!(given === undefined || given === null || given === "latest" || (typeof given === "string" && given.toLowerCase() === g.at))) throw trip(g, "UNPINNED_READ", `${method} was asked for at block ${JSON.stringify(given)} while every state read is pinned to block ${g.number} (${g.at})`);
+      p[i] = g.at;
+      g.stats.pinned[method] = (g.stats.pinned[method] ?? 0) + 1;
+      return { method, params: p, pin: true };
+    });
+    const plain = wire.map((w) => [w.method, w.params]);
+    if (!wire.some((w) => w.pin)) return (await exchange(plain, single)).map((r, k) => unwrap(wire[k].method, r));
+    for (let attempt = 0; ; attempt++) {
+      g.stats.batches++;
+      g.stats.witnessReads++;
+      const [w, ...replies] = await exchange([["eth_getCode", [g.witness.address, g.at]], ...plain]);
+      // the positive witness: the node holds the state of block g.number only if it shows the witness's code there
+      let lacks = w.error ? "an error for the factory's code" : typeof w.result !== "string" || w.result === "0x" ? "no code for the factory" : keccak256(w.result) !== g.witness.runtimeCodehash ? `code with the hash ${keccak256(w.result)} for the factory` : null;
+      for (const [k, x] of wire.entries()) {
+        if (x.method !== "eth_getBlockByNumber" || replies[k].error) continue;
+        const b = replies[k].result;
+        if (!b || Number(b.number) !== g.number) lacks ??= "the factory's code, but no block of that number";
+        else if (lacks === null && b.hash !== g.hash) throw trip(g, "REORG", `block ${g.number} had the hash ${g.hash} when the checks began and has ${b.hash} now: the chain reorganised under the checks, so what they read is not one block of the chain. Nothing was sent. Run again.`, { block: g.number, was: g.hash, now: b.hash });
+      }
+      if (lacks === null) return replies.map((r, k) => unwrap(wire[k].method, r));
+      if (attempt >= g.retries) {
+        throw trip(g, "NODE_LACKS_BLOCK", `the node did not hold block ${g.number}: asked ${attempt + 1} times for ${[...new Set(wire.filter((x) => x.pin).map((x) => x.method))].join(", ")} at block ${g.number}, each time in one batch with the code of ${g.witness.address} at that block (the CREATE2 factory, which has held code since before this deployment; its runtime hashes to ${g.witness.runtimeCodehash}), it answered ${lacks}. A node that does not hold a block answers "empty" for everything in it, so none of its answers was used and no check that expects something to be absent was passed on them. Nothing was sent. Run again against a node that serves the state of recent blocks, and one node rather than a pool whose backends differ.`, { block: g.number, witness: g.witness.address, answered: lacks, attempts: attempt + 1 });
+      }
+      g.stats.askedAgain++;
+      await sleep(g.pauseMs * (attempt + 1));
+    }
+  };
+
+  /** The deployer's guard: every read at the head travels behind eth_blockNumber, and the head may not be below g.mark. */
+  const headed = async (reqs, single, raw = false) => {
+    const g = guard;
+    const out = (replies) => (raw ? replies : replies.map((r, k) => unwrap(reqs[k][0], r)));
+    // what the node shows of mined transactions raises the mark
+    const note = (replies) => reqs.forEach(([method], k) => {
+      const n = (method === "eth_getTransactionReceipt" || method === "eth_getTransactionByHash") && replies[k].result?.blockNumber ? Number(replies[k].result.blockNumber) : null;
+      if (Number.isSafeInteger(n) && n > g.mark) g.mark = n;
+    });
+    if (!reqs.some(([method, params = []]) => BLOCK_PARAM[method] !== undefined && atHead(params[BLOCK_PARAM[method]]))) {
+      const replies = await exchange(reqs, single);
+      note(replies);
+      return out(replies);
+    }
+    for (let attempt = 0; ; attempt++) {
+      g.stats.batches++;
+      g.stats.headReads++;
+      // the head first: a node that answers a batch in order then reads the state of that head or a later one
+      const [h, ...replies] = await exchange([["eth_blockNumber", []], ...reqs]);
+      const head = !h.error && typeof h.result === "string" && /^0x[0-9a-fA-F]+$/.test(h.result) ? Number(h.result) : null;
+      if (head !== null && (g.stats.lowestHead === null || head < g.stats.lowestHead)) g.stats.lowestHead = head;
+      if (head !== null && head >= g.mark) {
+        note(replies);
+        return out(replies);
+      }
+      if (attempt >= g.retries) {
+        // g.context: the caller's words for where the run was (which step, and whether anything had been sent for it)
+        const at = g.context?.() ?? { text: "Nothing was sent on this answer.", details: {} };
+        throw trip(g, "NODE_BEHIND", `the node is behind: ${head === null ? "it did not answer eth_blockNumber" : `its head is block ${head}`}, and this run holds a receipt from block ${g.mark}. Asked ${attempt + 1} times for ${[...new Set(reqs.map(([m]) => m))].join(", ")} at the head, each time in one batch with eth_blockNumber. What a node that is behind calls missing may be on the chain already, so its answer was not used. ${at.text}`, { head, mark: g.mark, attempts: attempt + 1, methods: [...new Set(reqs.map(([m]) => m))], ...at.details });
+      }
+      g.stats.askedAgain++;
+      await sleep(g.pauseMs * (attempt + 1));
+    }
+  };
+
+  /** `counts` and `envelopes` are of the caller's own requests: one envelope per call or batch, however often the
+   *  guard asks again, and without the guard's witness and head reads (those are in the guard's `stats`). */
+  const tally = (reqs) => {
+    for (const [m] of reqs) { permit(m); counts[m] = (counts[m] ?? 0) + 1; }
+    envelopes++;
+  };
+  const run = async (reqs, single) => {
+    tally(reqs);
+    if (!guard) return (await exchange(reqs, single)).map((r, k) => unwrap(reqs[k][0], r));
+    if (guard.failure) throw guard.failure;
+    return guard.kind === "pin" ? pinned(reqs, single) : headed(reqs, single);
+  };
+  const client = {
+    counts,
+    call: async (method, params = []) => (await run([[method, params]], true))[0],
+    /** One HTTP envelope carrying several logical calls. `settled`: the replies come back as they are, {result} or
+     *  {error}, in the order asked, and nothing is thrown for a request the node answers with an error. A settled
+     *  batch whose state reads all name their block by number carries its own witness (creationBlock) and is sent
+     *  as it is. One that reads at the head (or at `finalized`) goes through the deployer's guard like any other
+     *  read there, behind eth_blockNumber; without that guard it is refused. The verifier's guard refuses both. */
+    batch: async (reqs, { settled = false } = {}) => {
+      if (!settled) return run(reqs, false);
+      tally(reqs);
+      if (guard?.failure) throw guard.failure;
+      if (guard?.kind === "pin") throw trip(guard, "UNPINNED_READ", `a settled batch (${reqs.map(([m]) => m).join(", ")}) was asked for while every state read is pinned to block ${guard.number}`);
+      const loose = reqs.find(([method, params = []]) => BLOCK_PARAM[method] !== undefined && atHead(params[BLOCK_PARAM[method]]));
+      if (loose && guard?.kind === "head") return headed(reqs, false, true);
+      if (loose) throw new Error(`a settled batch reads ${loose[0]} at the head: it must name its block by number`);
+      return exchange(reqs);
+    },
+    reset: () => { for (const k of Object.keys(counts)) delete counts[k]; envelopes = 0; },
+    setGuard: (g) => {
+      if (g) for (const m of g.kind === "pin" ? ["eth_getCode"] : ["eth_blockNumber"]) permit(m);
+      guard = g;
+      return g;
+    },
+    get guard() { return guard; },
+    get envelopes() { return envelopes; },
+  };
+  return client;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -520,16 +681,19 @@ async function deploy({ plan, rpc, pub, wallet, log, instance = {} }) {
  *   - R3… (a ReaderDirectory listing): the reader is not listed yet → send;
  *   - G21 (a registration): the Type has no row yet → send; then its rule instance must be the plan's;
  *   - EXECUTE (a seed publication): its marker (the subject it creates, or its last record) is absent → send.
- * `onStep(step, {sent, receipt, why})` is called after each step. Used by the fixture's `up` and by the network
- * deployer (tools/efs-deploy.mjs), which differ only in how a transaction is sent.
+ * `beforeStep(step)` is called before a step's first read and `onStep(step, {sent, receipt, why})` after the step.
+ * Used by the fixture's `up` and by the network deployer (tools/efs-deploy.mjs), which differ only in how a
+ * transaction is sent. Every "not there" above is an answer of the node behind `pub`: the network deployer puts that
+ * client under the node guard (headGuard), so a node that is behind what the run has itself seen is not believed.
  */
-export async function runPlanSteps({ plan, pub, sender, send, onStep = () => {} }) {
+export async function runPlanSteps({ plan, pub, sender, send, onStep = () => {}, beforeStep = () => {} }) {
   const { read } = bind(plan);
   const codeAt = async (a) => (await pub.getCode({ address: a })) ?? "0x";
   const ledger = plan.addresses.ledgerProxy;
   const tx = (step, more = {}) => send(step, { to: step.to, data: step.data, ...more });
   for (const step of plan.steps) {
     if (step.kind === "FACTORY") continue;
+    await beforeStep(step);
     let receipt = null;
     let why = "already on the chain";
     if (step.kind === "CREATE2" || step.id.startsWith("G11.")) {
@@ -833,12 +997,47 @@ export async function verify(o = {}) {
  * the files are checked to be absent. `docName` and `expectedName` are the two documents' file names in `docDir`
  * (tools/efs-deploy.mjs verifies its manifest under a temporary name before it takes the real one). Sends nothing
  * else; every other check is a read.
+ *
+ * The node guard (docs/design/node-guard.md). The head is read once, number N and hash H, and every state read is
+ * then made at block number N, in one JSON-RPC batch with the code of the plan's CREATE2 factory at N, whose hash
+ * must be the pinned one (`pinGuard`, set on the client, so the reads viem makes are under it too). A node that
+ * does not show the factory's code at N does not hold block N: it is asked again `guard.retries` times, then the
+ * verifier stops with NODE_LACKS_BLOCK and no check is passed. At the end block N must still have hash H (REORG).
+ * `minBlock`: the head may not be below it (NODE_BEHIND); the network deployer passes the highest block it holds a
+ * receipt from. `guard`: {retries, pauseMs}. A request that names no block is sent only when UNPINNED lists it.
  */
-export async function verifyChain({
+export async function verifyChain(options) {
+  const seen = { rpc: null };
+  try {
+    return await verifyAtOneBlock(options, seen);
+  } catch (e) {
+    // viem wraps what its transport throws, and a check may catch what it should not: the guard's failure is the answer
+    const g = guardFailure(seen.rpc, e);
+    if (g) throw g;
+    throw e;
+  }
+}
+
+/** Reads the head once and pins every later state read of `rpc` to it (pinGuard). */
+async function pinHead(rpc, { witness, minBlock = 0, retries = GUARD_RETRIES, pauseMs = 500 }) {
+  for (let attempt = 0; ; attempt++) {
+    const b = await rpc.call("eth_getBlockByNumber", ["latest", false]);
+    const number = b && typeof b.number === "string" && typeof b.hash === "string" ? Number(b.number) : null;
+    if (number !== null && number >= minBlock) return rpc.setGuard(pinGuard({ number, hash: b.hash, witness, retries, pauseMs }));
+    if (attempt >= retries) {
+      const e = new FixtureError("NODE_BEHIND", `the node is behind: ${number === null ? "it has no latest block" : `its head is block ${number}`}, and the deployment being verified has a receipt from block ${minBlock} (asked ${attempt + 1} times). Nothing was sent and nothing was verified. Run again once the node has caught up, or against another node.`, EXIT.FAILURE, { head: number, mark: minBlock, attempts: attempt + 1 });
+      e.guard = true;
+      throw e;
+    }
+    await sleep(pauseMs * (attempt + 1));
+  }
+}
+
+async function verifyAtOneBlock({
   name, url, chainId, realmSalt, artifacts, planOptions = {}, docDir, missingHint = "", signerCapable, rules, probeTxGasCap = false, strictBlockGasLimit = true,
   gasModelPair = undefined, planFile: planFileOption = null, extraDocuments = [], rpcOptions = { forbid: UNSIGNED }, label = "efs-fixture verify", log = quiet,
-  seed = true, docName = "efs-deployment.json", expectedName = "expected.json",
-}) {
+  seed = true, docName = "efs-deployment.json", expectedName = "expected.json", minBlock = 0, guard: guardOptions = {},
+}, seen) {
   const depPath = join(docDir, docName);
   const expPath = join(docDir, expectedName);
   for (const p of [depPath, expPath]) if (!existsSync(p)) fail("NO_DOCUMENTS", `${p} is missing${missingHint}`, EXIT.NOT_FOUND);
@@ -848,11 +1047,15 @@ export async function verifyChain({
     fail("DOCUMENTS_MISMATCH", `${depPath} describes chain ${dep.chainId} / salt ${dep.realmSalt}, instance ${name} runs chain ${chainId} / salt ${realmSalt}`, EXIT.MISMATCH);
   }
   const { rpc, pub } = clients(url, chainId, rpcOptions);
+  seen.rpc = rpc;
   let plan;
   try { plan = await buildPlan({ chainId, realmSalt, artifacts, ...planOptions }); } catch (e) { fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
   const a = plan.addresses;
   const { read, abiOf } = bind(plan);
   const REL = relDir(plan);
+  // the node guard: one block for every state read from here on, and the factory's code at that block with each
+  const factory = factoryOf(plan.factory);
+  const pin = await pinHead(rpc, { witness: factory, minBlock, ...guardOptions });
   const failures = [];
   const checked = {};
   const eq = (what, got, want) => {
@@ -868,7 +1071,7 @@ export async function verifyChain({
   const unlocked = (await rpc.call("eth_accounts").catch((e) => { if (e.transport) throw e; return []; })).length;
   eq("instance signerCapable", unlocked > 0, signerCapable);
   const { hardfork, txGasCap: cap } = rules;
-  const latest = await pub.getBlock({ blockTag: "latest" });
+  const latest = await pub.getBlock({ blockNumber: BigInt(pin.number) });
   eq("instance feeSchedule", dep.chain?.feeSchedule, rules.feeSchedule);
   eq("instance chain", [dep.chain?.hardfork, dep.chain?.txGasCap, dep.chain?.txGasCapEnforced, ...(strictBlockGasLimit ? [dep.chain?.blockGasLimit] : [])], [hardfork, cap, rules.txGasCapEnforced, ...(strictBlockGasLimit ? [Number(latest.gasLimit)] : [])]);
   if (probeTxGasCap) {
@@ -912,7 +1115,6 @@ export async function verifyChain({
 
   // 2. every address and runtime: byte-exact against the artifact with the planned immutables
   // the plan's factory (Arachnid's for the fixture) holds the pinned runtime: every known factory has the same 69 bytes
-  const factory = factoryOf(plan.factory);
   eq("code factory", await code(factory.address), FACTORY_RUNTIME());
   eq("code factory-codehash", keccak256(FACTORY_RUNTIME()), factory.runtimeCodehash);
   const harness = plan.local.harnessFactoryRuntime;
@@ -1288,11 +1490,18 @@ export async function verifyChain({
   const coldCounts = { ...rpc.counts };
   if (coldCalls > 9 || coldEnvelopes > 2) failures.push(`coldpin bound: ${coldCalls} calls / ${coldEnvelopes} envelopes`);
 
+  // the block every check was made at is still the chain's block of that number: asked through the guard, so the
+  // witness travels with it, and another hash is REORG. A guard failure that a check above caught is thrown here
+  await rpc.call("eth_getBlockByNumber", [pin.at, false]);
+  if (pin.failure) throw pin.failure;
+
   const total = Object.values(checked).reduce((x, y) => x + y, 0);
   log(`${label} ${name}: ${total} checks (${Object.entries(checked).map(([k, v]) => `${k} ${v}`).join(", ")})`);
   log(`${label}: documents ${pretty(docDir)}; test/harness/doubles/Factory.sol RUNTIME ${harnessNote}`);
   log(`${label}: describe() fields not compared: ${uncheckedDescribe.length ? uncheckedDescribe.join(", ") : "none"}`);
-  log(`${label}: cold pin = ${coldCalls} logical calls in ${coldEnvelopes} HTTP envelopes (${Object.entries(coldCounts).map(([k, v]) => `${k}×${v}`).join(", ")}); design bound ≤ 9 calls, ≤ 2 envelopes`);
+  log(`${label}: cold pin = ${coldCalls} logical calls in ${coldEnvelopes} HTTP envelopes (${Object.entries(coldCounts).map(([k, v]) => `${k}×${v}`).join(", ")}); design bound ≤ 9 calls, ≤ 2 envelopes (the verifier's own witness read in each envelope is not an SDK's call)`);
+  const times = (o) => Object.entries(o).map(([k, v]) => `${k}×${v}`).join(", ") || "none";
+  log(`${label}: every state read at block ${pin.number} (${pin.hash}), each in one batch with the factory's code at that block (${factory.address}): ${pin.stats.batches} batches, ${pin.stats.askedAgain} asked again; pinned ${times(pin.stats.pinned)}; without a block ${times(pin.stats.unpinned)}; block ${pin.number} had the same hash at the end`);
   if (failures.length) {
     log(`${label}: ${failures.length} mismatch(es):`);
     for (const f of failures) log(`  ${f}`);
@@ -1300,6 +1509,8 @@ export async function verifyChain({
   return {
     ok: failures.length === 0, command: "verify", name, rpcUrl: url, chainId, documents: docDir,
     checks: total, byGroup: checked, failures, uncheckedDescribe, harnessFactory: harnessNote,
+    block: { number: pin.number, hash: pin.hash },
+    guard: { witness: factory.address, witnessCodehash: factory.runtimeCodehash, batches: pin.stats.batches, witnessReads: pin.stats.witnessReads, askedAgain: pin.stats.askedAgain, pinned: pin.stats.pinned, unpinned: pin.stats.unpinned },
     coldPin: { calls: coldCalls, envelopes: coldEnvelopes, counts: coldCounts, bound: { calls: 9, envelopes: 2 } },
   };
 }

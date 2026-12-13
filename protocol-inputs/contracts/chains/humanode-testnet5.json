@@ -14,6 +14,7 @@
   "coin": { "symbol": "eHMND" },
   "realNetwork": true,
   "deployable": true,
+  "finality": { "rule": "final", "waitSeconds": 600 },
   "samplePack": "humanode-library",
   "modules": {
     "biomapper": {
@@ -24,6 +25,7 @@
     }
   },
   "notes": {
+    "finality": "final: Humanode has a finality gadget, and its node answers the `finalized` block tag from it. Read on Testnet 5 on 2026-12-11: `finalized` sat 2 to 3 blocks (12 to 18 seconds) behind the head. waitSeconds 600: ten minutes is some forty times that lag, so an ordinary delay never ends a run, and finality that stays away longer wants a person, not a longer wait. The stop is resumable (NOT_FINAL, --resume) and --finality-wait sets another bound",
     "hardfork": "Humanode's EVM stops at Shanghai: no MCOPY, no transient storage, no EIP-7825 (the integration session's probe, 2026-12-01; docs/HUMANODE-TESTNET5-RUNBOOK.md)",
     "blockGasLimit": "60,000,000 (tools/efs-deploy.mjs CHAIN_RULES before this file, read 2026-12-04; docs/HUMANODE-TESTNET5-RUNBOOK.md step 3)",
     "feeModel": "the base fee is a constant of the runtime, changed by upgrade and not block by block: 10,000 gwei, then 4,300,000 gwei, then, since late October 2026, 715,000 gwei. A total cost can move by a large factor at any runtime upgrade",

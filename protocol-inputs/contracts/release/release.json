@@ -3,9 +3,9 @@
   "version": "0.0.0-s1b.3-local",
   "status": "local fixture release (not reviewed, not published)",
   "source": {
-    "commit": "3c570075861a5c2e4c9417a4b1680e871fb5f2c1",
-    "tree": "1538eaa1a6574012437ffc4e6ca34eff506fb0a9",
-    "dirty": 5,
+    "commit": "db2fb9d61f5c54e537fca8549fc21aabf3ff3f31",
+    "tree": "bad6b042f82fc6839b51980c7deae1bc97572d0a",
+    "dirty": 0,
     "standardJsonInputHash": null
   },
   "machine": {
@@ -3381,7 +3381,7 @@
   "chains": {
     "humanode": {
       "path": "chains/humanode.json",
-      "sha256": "0xbb7b84e48a64f8edf9e53cf0f235ddcb5960ac75fea18d38d6c6c8f5c6fcfb1a",
+      "sha256": "0x6275cf1294a44dc2eb95c87f1c022bda0f7bb25469efc0b8c2c882ce29246282",
       "chainId": 5234,
       "target": "shanghai",
       "schedule": "shanghai",
@@ -3389,7 +3389,7 @@
     },
     "humanode-testnet5": {
       "path": "chains/humanode-testnet5.json",
-      "sha256": "0xc59c5d6deabdd80774a4c700e49c0bf71d5dc08c480f1892469a305643ed1c97",
+      "sha256": "0x31e112da60a24a6f41d0cafac5283b338dc4c4c8672efc17900cbb18112994f4",
       "chainId": 14853,
       "target": "shanghai",
       "schedule": "shanghai",
@@ -3397,7 +3397,7 @@
     },
     "local": {
       "path": "chains/local.json",
-      "sha256": "0xf2cbeb9ac502347c98e14bc144de34588c157fdef1df0cc1a643c3566eecbe17",
+      "sha256": "0x75d5f5dcdccd9e989b5fa2eff388517a1a3516fe3682bc997d4704a0e3f7dbfd",
       "chainId": 31337,
       "target": "prague",
       "schedule": "prague",
@@ -3405,7 +3405,7 @@
     },
     "sepolia": {
       "path": "chains/sepolia.json",
-      "sha256": "0xfa90db2c6579dc7fda03be6722c0ca8a50b87bd8934a9379563ab9b745422d70",
+      "sha256": "0x15b9406d11c70e79e3aed16e1fcce836f088405686ca2ac640b5b177b2bdc2f0",
       "chainId": 11155111,
       "target": "prague",
       "schedule": "amsterdam",
@@ -3420,8 +3420,8 @@
     "test/vectors/numbers.json": "0x32239292bbf0733f1ef315d2407c9a772ebd6485803835269da5a82d81d67ccf",
     "test/vectors/topics.json": "0x4e561242b2f304819109a46de92903d301d2c8fc098a739bc4632f52d21f2b1c",
     "test/vectors/nfc.json": "0x09472acd3a3cef0c6fc2f197a4a04c4fd97ffdd193914c55d7964c59742af37f",
-    "test/vectors/fold.json": "0x485942b796358faede049744100e20630d28d42a0c310cf30f5047373c6d648c",
-    "test/vectors/emoji.json": "0xc8eb5f0bdd023bb75c8389468aaeab4c6bb629a03f98f2533fb689c8df02985a",
+    "test/vectors/fold.json": "0x9bc201d27875565f7ba6977d987723fffca266c8b66bd9ddffcb93a7465fe71e",
+    "test/vectors/emoji.json": "0x01e01de0f6f1acfa33eec8cbc4bafc87a9c781135529a5ede2a18d0587ef17b0",
     "test/vectors/names.json": "0x29d32f9cae28621a8b8732599cb49e5beb228417b9cecab5d83e231da6dada71",
     "test/vectors/floor-plan.json": "0xb00e264be2b1a8db292a6824ef39b7eb1136e1d59b37d221d0696c9e32897c2d"
   },

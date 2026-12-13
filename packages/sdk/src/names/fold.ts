@@ -241,9 +241,8 @@ export const FOLD_RULE: FoldRule = ACTIVE.rule;
  * Fold one typed word (see the header): the ruled fold, efs/fold/1 ("École" → "école", "Straße" → "strasse"). A word
  * the chain's grammar admits as it is ("école", a joined emoji, any word read from the chain) folds to itself at any time; any
  * other word with a non-ASCII character needs the data loaded (loadWordFold): before that it is MISUSE
- * `FOLD_NOT_LOADED`. Its
- * refusals are the FoldStep rules (a bidi control, invisible or tag character). (Without the fold data in the bundle:
- * the interim fold, which never fails.)
+ * `FOLD_NOT_LOADED`. Bidi controls, ignored invisibles and stray tag characters are removed before
+ * whitespace folding. Always check the resulting word with checkWord.
  */
 export const foldWord: FoldStep = ACTIVE.foldWord;
 

@@ -3,7 +3,7 @@
   "note": "Copied byte for byte from efs-project/contracts-v2 at `commit` by tools/solidity.mjs. Do not edit.",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "cc2411b73bd0214a3956f73ca97a534ab3e812b9"
+    "commit": "8d759d1726284ede4f363c7f2ded4ea3a9708f38"
   },
   "files": {
     "interfaces/Actions.sol": "798d7b4eb248b54664bfbf3ccdd726918a3e8f1c87fd62d645dc0c7083e7953c",

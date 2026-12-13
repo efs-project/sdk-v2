@@ -968,12 +968,6 @@ describe("the word fold (efs/fold/1) on a real chain (fixture)", () => {
     // An unassigned code point (U+0378) is admitted and folds to itself (ruled 2026-12-10): written and read.
     await tagged("a\u0378", "a\u0378");
     expect(parseLink("a%CD%B8")).toMatchObject({ status: "OK", target: { words: ["a\u0378"] } });
-    // A bidi control is refused by the fold, never stripped.
-    await expect(
-      planTag(efs, wc, { topic: ["a\u202eb"], targets: [fileRef] }),
-    ).rejects.toMatchObject({
-      code: "MISUSE",
-      details: { rule: "bidi-control" },
-    });
+    await tagged("a\u202eb", "ab");
   });
 });

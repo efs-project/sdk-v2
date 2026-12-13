@@ -4,7 +4,7 @@
   "title": "efs-chain/1 — one chain's profile: which build target and fee schedule it runs, and the facts the tools need about it",
   "description": "Data only (docs/design/compat-targets.md sections 3 and 7). One file per chain in chains/, read by tools/chains.mjs, which also checks what this subset cannot state: the (target, schedule) pair is one tools/targets.mjs measures, every null value has a note, a protocol cap equals the schedule's, and the fee model is one the tools implement. `realNetwork` is a label: no tool lets it unlock anything. No provider limit (an RPC's estimate cap, a getLogs time limit) belongs here: those belong to a provider and the tools probe for them.",
   "type": "object",
-  "required": ["schema", "chainId", "name", "shortName", "target", "schedule", "hardfork", "blockGasLimit", "feeModel", "txGasCap", "calldataFloor", "factory", "coin", "realNetwork", "deployable", "samplePack", "modules", "notes"],
+  "required": ["schema", "chainId", "name", "shortName", "target", "schedule", "hardfork", "blockGasLimit", "feeModel", "txGasCap", "calldataFloor", "factory", "coin", "realNetwork", "deployable", "finality", "samplePack", "modules", "notes"],
   "additionalProperties": false,
   "properties": {
     "schema": { "const": "efs-chain/1" },
@@ -54,6 +54,17 @@
     },
     "realNetwork": { "type": "boolean", "description": "a label for people; it never unlocks anything. One tool narrows by it: integrations/poll/deploy.mjs lists only real networks" },
     "deployable": { "type": "boolean", "description": "the reviewed gate: tools/efs-deploy.mjs sends to a network (off a rehearsal) only on a profile that says true, and refuses any other before anything is fetched. False needs notes.deployable saying why" },
+    "finality": {
+      "type": "object",
+      "required": ["rule"],
+      "additionalProperties": false,
+      "description": "when a mined deployment step is done (docs/design/node-guard.md). Every profile states one, with its reason in notes.finality; tools/chains.mjs refuses a profile that states none. On a rehearsal (a loopback anvil or Hardhat node) tools/efs-deploy.mjs uses chains/local.json's rule, whatever profile is named",
+      "properties": {
+        "rule": { "enum": ["final", "depth", "undecided"], "description": "final: a step is done when the block the node answers for the `finalized` tag is at or past the receipt's block and the receipt, read again, names the same block hash. depth: when the head is at least `blocks` blocks past the receipt's block and the receipt, read again, names the same block hash. undecided: no rule yet; tools/efs-deploy.mjs refuses every run on this chain that would send" },
+        "blocks": { "type": "integer", "description": "depth only: the confirmation depth in blocks. 0 says the chain does not reorganise: a step is done at its first receipt" },
+        "waitSeconds": { "type": "integer", "description": "final, and depth above 0: how long one wait may last before the run stops with NOT_FINAL (resumable); --finality-wait sets another bound for one run" }
+      }
+    },
     "samplePack": { "type": ["string", "null"], "description": "the name of a sample pack the chain's deployments show, or null. A name only: no contracts tool reads it (the PM's ruling of 2026-12-09)" },
     "modules": {
       "type": "object",

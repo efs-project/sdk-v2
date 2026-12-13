@@ -16,6 +16,7 @@ import { loadWordFold } from "../src/names/fold.ts";
 import { isFoldWhiteSpace, trimFoldWhiteSpace } from "../src/names/segment.ts";
 import { createWordFold, loadFoldData } from "../src/names/word-fold.ts";
 import { positionKey } from "../src/protocol/keys.ts";
+import { namedKeyForm, resolvePropertyKey } from "../src/tags/keyform.ts";
 import { placeOf, planDeny, planTag, type TagPlanOpts } from "../src/tags/plan.ts";
 import { topicItems, wordPage } from "../src/tags/read.ts";
 import { planLabel, planSetting } from "../src/tags/statements.ts";
@@ -53,7 +54,16 @@ describe("foldTyped: fold, and refuse only text that cannot be a word (rule and 
   });
   it("a fold refusal names the rule and the character in what was typed", async () => {
     await loadWordFold();
-    expect(thrown(() => foldTyped("a\u202eb", 2, undefined))).toMatchObject(
+    expect(
+      thrown(() =>
+        foldTyped("a\u202eb", 2, () => ({
+          ok: false,
+          rule: "bidi-control",
+          index: 1,
+          codePoint: 0x202e,
+        })),
+      ),
+    ).toMatchObject(
       misuse({
         index: 2,
         rule: "bidi-control",
@@ -94,6 +104,17 @@ describe("foldTyped: fold, and refuse only text that cannot be a word (rule and 
 });
 
 describe("planners fold and say so (ruling A)", () => {
+  it.each([
+    ["\u200b a", "a"],
+    ["a \u200b b", "a_b"],
+    ["👩\u200d\u200b💻", "👩‍💻"],
+  ])("removes ignored characters before whitespace and joiner checks: %s", async (typed, word) => {
+    await loadWordFold();
+    expect(placeOf(T, [typed], undefined, true).words).toEqual([word]);
+    expect(namedKeyForm(typed)).toMatchObject({ ok: true, name: word });
+    const literal = resolvePropertyKey({ bytes: new TextEncoder().encode(typed) });
+    expect(literal.id).not.toBe(resolvePropertyKey(typed).id);
+  });
   it("placeOf: the stored words, and what was typed only when a word differs", async () => {
     await loadWordFold();
     const typed = placeOf(T, ["My Notes", "École", "x"], undefined, true);
@@ -107,29 +128,29 @@ describe("planners fold and say so (ruling A)", () => {
     expect(plain.place).not.toHaveProperty("typed");
   });
   it("planTag, planDeny, planLabel and planSetting refuse a non-word with its rule and character, before any request", async () => {
-    const bidi = misuse({
-      rule: "bidi-control",
-      char: { in: "typed", index: 1, codePoint: 0x202e },
+    const privateUse = misuse({
+      code: 7,
+      char: { in: "word", index: 1, codePoint: 0xe000 },
     });
     await expect(
-      planTag(efs, ME, { topic: ["ok", "a\u202eb"], targets: [FILE] }),
+      planTag(efs, ME, { topic: ["ok", "a\ue000b"], targets: [FILE] }),
     ).rejects.toMatchObject({
-      ...bidi,
-      details: { ...bidi.details, index: 1 },
+      ...privateUse,
+      details: { ...privateUse.details, index: 1 },
     });
-    await expect(planDeny(efs, ME, { topic: ["a\u202eb"], targets: [FILE] })).rejects.toMatchObject(
-      bidi,
+    await expect(planDeny(efs, ME, { topic: ["a\ue000b"], targets: [FILE] })).rejects.toMatchObject(
+      privateUse,
     );
     await expect(
       planLabel(efs, ME, { topic: ["c++"], lang: "en", text: "C++" }),
     ).rejects.toMatchObject(misuse({ code: 3, char: { in: "word", index: 1, codePoint: 0x2b } }));
     await expect(
       planSetting(efs, ME, {
-        place: { kind: "path", words: ["a\u202eb"] },
+        place: { kind: "path", words: ["a\ue000b"] },
         key: "efs/view",
         value: FILE,
       } as never),
-    ).rejects.toMatchObject(bidi);
+    ).rejects.toMatchObject(privateUse);
   });
   it("planSetting folds a typed path (it refused one before): the plan goes on to read (a dead endpoint here)", async () => {
     const r = await planSetting(efs, ME, {
@@ -143,13 +164,13 @@ describe("planners fold and say so (ruling A)", () => {
 
 describe("reads refuse text that cannot be a word (ruling C)", () => {
   it("topicItems, wordPage and topicSynonyms: MISUSE with the rule and the character, never an empty page", async () => {
-    const bidi = misuse({
-      rule: "bidi-control",
-      char: { in: "typed", index: 1, codePoint: 0x202e },
+    const privateUse = misuse({
+      code: 7,
+      char: { in: "word", index: 1, codePoint: 0xe000 },
     });
-    await expect(topicItems(efs, ["a\u202eb"])).rejects.toMatchObject(bidi);
-    await expect(wordPage(efs, "a\u202eb")).rejects.toMatchObject(bidi);
-    await expect(topicSynonyms(efs, ["a\u202eb"])).rejects.toMatchObject(bidi);
+    await expect(topicItems(efs, ["a\ue000b"])).rejects.toMatchObject(privateUse);
+    await expect(wordPage(efs, "a\ue000b")).rejects.toMatchObject(privateUse);
+    await expect(topicSynonyms(efs, ["a\ue000b"])).rejects.toMatchObject(privateUse);
     const grammar = misuse({ code: 3, char: { in: "word", index: 1, codePoint: 0x2b } });
     await expect(topicItems(efs, ["c++"])).rejects.toMatchObject(grammar);
     await expect(wordPage(efs, "c++")).rejects.toMatchObject(grammar);
@@ -214,12 +235,24 @@ describe("typedLabelsOf: which typed forms a save keeps (ruling B)", () => {
   });
 });
 
-describe("typedLabelsOf: variation selectors alone keep nothing (PM change 9)", () => {
-  it("a form that differs from its word only by U+FE0F or U+FE0E keeps nothing", () => {
-    // U+2764 U+FE0F on the word U+2764, 1 U+FE0F U+20E3 on 1 U+20E3, and U+2764 U+FE0E.
-    expect(typedLabelsOf(T, ["\u2764"], ["\u2764\ufe0f"])).toEqual([]);
-    expect(typedLabelsOf(T, ["1\u20e3"], ["1\ufe0f\u20e3"])).toEqual([]);
-    expect(typedLabelsOf(T, ["\u2764"], ["\u2764\ufe0e"])).toEqual([]);
+describe("typedLabelsOf compares NFC with the word's display, not the stored bytes", () => {
+  it.each([
+    ["❤", "❤️", false, false],
+    ["❤", "❤", true, true],
+    ["❤", "❤\ufe0e", true, true],
+    ["a", "a\ufe0f", true, true],
+    ["a", "a\u200b", true, true],
+    ["1\u20e3", "1\ufe0f\u20e3", false, false],
+    ["1\u20e3", "1\u20e3", false, true],
+    ["❤‍🔥", "❤‍🔥", false, true],
+    ["❤‍🔥", "❤\ufe0e‍🔥", true, true],
+    ["❤‍🔥❤", "❤‍🔥❤", true, true],
+    ["❤‍🔥❤", "❤‍🔥❤️", false, true],
+  ] as const)("word %s, typed %s", (word, typed, byDefault, explicit) => {
+    expect(typedLabelsOf(T, [word], [typed]).map((l) => l.typed)).toEqual(byDefault ? [typed] : []);
+    expect(typedLabelsOf(T, [word], [typed], true).map((l) => l.typed)).toEqual(
+      explicit ? [typed] : [],
+    );
   });
   it("a form kept for another reason is written exactly as typed, its selectors included", () => {
     const kept = typedLabelsOf(T, ["love\u2764"], ["Love\u2764\ufe0f"]);

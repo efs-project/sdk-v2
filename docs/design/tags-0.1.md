@@ -135,22 +135,15 @@
   Unicode 18.0.0 (`src/names/word-fold.ts`, `test/word-fold.test.ts`). **In force** since the re-vendor of contracts
   06c8d97, whose bundle carries the fold data (the switch: below); it is the default fold step of every planner,
   every read that takes words, and `parseLink`. For a typed word:
-  1. the white-space step (Unicode `White_Space`): trimmed at both ends, and a run of white space with the underscores
-     touching it becomes one underscore (`a_ b`, `a _b`, `a__ b`, `a b` and `a　b` all give `a_b`; `model__y`,
-     `__init__` and `_tesla` keep theirs);
-  2. a flag in the word is kept whole: U+1F3F4, 3 to 7 tag digits or small tag letters, U+E007F (the emoji release,
-     contracts cc2411b; contracts `docs/design/emoji-ids.md` §3);
-  3. a character of rule 3 (`never`: controls, private use, surrogates, bidi controls, invisibles, tag characters)
-     outside a kept flag takes its group's action, which is the data's: fold.json `neverAction`, a sibling of
-     `never` (`{ <group>: "refuse" | "remove" }`, the next contracts pin's shape as the contracts dev sent it on
-     2026-12-11), read in one place (`neverActionOf`, "NEVER GROUPS" in `word-fold.ts`); absent (contracts cc2411b),
-     every group refuses. A character of a removed group is dropped. One of a refusing group that the fold would
-     change refuses the word, never stripped: at 18.0.0 every bidi control, invisible and stray tag character
-     (FoldStep refusal `bidi-control`, `invisible` or `tag-character`). The flags were found in the word as typed, so
-     a character typed inside a flag takes it apart. The rest of rule 3, and every other character the chain refuses,
-     the fold leaves in place for `checkWord`, so a link or a plan reports the chain's own code (7; an empty result,
-     1): the contracts' reference refuses those in the fold itself (`refused-character`, and at the next pin
-     `empty`), and the same words are refused either way;
+  1. find whole flags **as typed**: U+1F3F4, 3 to 7 tag digits or small tag letters, U+E007F. An
+     intervening character breaks the flag, even if the fold removes that character;
+  2. apply the pinned `fold.json` `neverAction` outside flags. At contracts `8d759d1`, remove bidi
+     controls, ignored invisibles and stray tag characters. Leave unchanged controls, private use
+     and surrogates to the grammar after whitespace processing. A word that ends up empty fails
+     `checkWord` (code 1). Older data without `neverAction` refused ignored characters;
+  3. apply the white-space step (Unicode `White_Space`): trim both ends, then collapse a run of spaces
+     and underscores containing at least one space to one underscore. A zero-width space followed
+     by a space and `a` gives `a`; `a`, space, zero-width space, space, `b` gives `a_b`. `a__b` stays `a__b`;
   4. toNFKC_Casefold with the emoji release's exceptions: the per-code-point NFKC_CF mapping of the text as typed,
      except that an emoji of `emojiKept` (31 at 18.0.0: `™` stays `™`, never `tm`), a joiner and a kept flag's tag
      characters map to themselves; then NFC (canonical decomposition, ordering by combining class, composition; Hangul
@@ -167,7 +160,9 @@
   vendored `topics.json`, `emoji.json` and `nfc.json`, and 5,000 seeded random admitted words). The fold is TS-only:
   the chain never folds, it only refuses a word that is not its own fold's image under its rules. It is held to the
   contracts' reference fold (`tools/unicode/word-fold.mjs`) on every row of the vendored `test/vectors/emoji.json`
-  (`emoji-vectors.test.ts`: 5,571 folds, 107 refusals, the keycaps).
+  (`emoji-vectors.test.ts`: 5,814 folds, 134 named examples, 236 display examples, the keycaps,
+  and 146 refusals without the SDK whitespace step). With whitespace enabled, two of those refusals
+  produce words: the SDK converts an interior U+2028 to an underscore and trims a final U+0085.
 
   For an all-ASCII word it is exactly the interim fold (A–Z to a–z, the same white-space step), so no ASCII word
   changed when it switched on.
@@ -235,7 +230,7 @@
       `Straße` → `strasse`, `ﬁle` → `file`, `Ⅻ` → `xii`), a no-break or ideographic space is white space. Since the
       emoji release (contracts cc2411b), joined emoji, flags and joiners in Persian and Indic words are kept, a
       variation selector is removed, a joiner out of context is removed, and a bidi control, invisible or stray tag
-      character is refused (`emoji.test.ts` writes each answer down and holds it to the release's `emoji.json`).
+      character is removed at contracts 8d759d1 (`emoji-vectors.test.ts`).
 
     It landed together with the chain's side, in the re-vendor of 06c8d97: the new Type ids and the chain's NFC check
     (code 14). The tests run the SDK with the fold on and off on the vendored `fold.json` and `nfc.json` (read from
@@ -283,8 +278,7 @@
 - **Vectors are shared with the contracts**, including words that must be refused. Two SDKs with two fold tables would
   give two ids for one typed word.
 - **Whitespace** is part of the rule: trimmed at both ends, and a run of whitespace inside a word becomes one
-  underscore. Zero-width and bidi control characters are refused, never stripped (the evaluation says which scripts
-  would need one, if any).
+  underscore. Apply the pinned removals before this step; keep joiners in context.
 - **Its own export.** `fold` and its tables ship as their own entry point, so an app that never touches tags does
   not pay for them under the size gate.
 - **The chain's word rules** (`topic-word/1`, contracts 04526b1 item 53; the label is unchanged, its rule and Type id
@@ -418,9 +412,8 @@ type TagTarget =
     one per word (`place.typed` on TagReview, TopicStatementReview's `subject` and `other`, PropertyReview's
     `subject`, SettingReview's `place`, FolderReview's `folder`). Absent when every word was typed as stored.
     planSetting folded nothing before (it refused a word that was not its own fold); it folds now.
-  - Text is refused only when it cannot be a word: the fold refuses it (a bidi control, an invisible or a tag
-    character) or what it folds to breaks the chain's word grammar. MISUSE, before any request, with
-    `TypedWordRefusal` details: `index` (the word's place in the path), `rule`, `code` (the grammar's 1–14), `typed`,
+  - Text is refused only when it cannot be a word: a supplied fold refuses it or what it folds to breaks the chain's word grammar. MISUSE, before any request, with
+    `TypedWordRefusal` details: `index` (the word's place in the path), `rule`, `code` (the grammar's 1–15), `typed`,
     `word` (what the fold made), and `char: { in: "typed" | "word", index, codePoint }` (the character the rule is
     about, among the code points of the typed text for a fold refusal and of the folded word for a grammar one;
     absent for a rule about the whole word: length, NFC). Reads take the same path (`placeId`, `wordPage`, the
@@ -428,7 +421,7 @@ type TagTarget =
     no write can make. A caller's own fold that makes a word the active fold changes is refused on writes as
     `not-own-fold` (code `NOT_OWN_FOLD`, with `check` and `folded`; formerly `unstable-until-ruled` / `UNSTABLE`).
     With the ruled fold no input reaches it: the chain refuses every character the fold changes (code 7).
-  - **The typed form is kept.** A word typed other than it is stored gets the writer's `und` label on the WORD's own
+  - **The typed form is kept.** A form differing from the word's display can get the writer's `und` label on the WORD's own
     page, in the same save, through the label path: a text/1 record (published when the chain lacks it and the save
     publishes it nowhere else) and the PROPERTY bind at (word page, `labelKey("und")`), priced by its row from the
     head (`bindPropertyFresh`, `bindPropertyRebind`, `bindPropertyAfterNo`, `restoreProperty`), guarded when the
@@ -439,18 +432,16 @@ type TagTarget =
       Unicode decides stored bytes in this SDK. White space at a typed word's ends is padding between path parts; the
       fold drops it, and a label kept for it would cost a save to show the same thing ("  Todo " keeps "Todo"). A
       caller who wants the exact text sets it with planLabel, `lang: "und"`.
-    - **Compared after NFC.** A form that is the word in another normalization is not kept: its NFC (`names/nfc.ts`)
-      is compared with the word, since canonically equivalent sequences are the same text (Unicode conformance clause
-      C6). A pasted decomposed "café" (macOS file names are NFD) against the stored `café` writes nothing. A form
-      that is kept is written exactly as typed (trimmed), never normalized.
-    - **Variation selectors alone keep nothing.** Before that comparison the form loses its variation selectors
-      U+FE0F (emoji style) and U+FE0E (text style): a form that differs from its word only by them is not kept
-      (U+2764 U+FE0F on the word U+2764; 1 U+FE0F U+20E3 on 1 U+20E3; U+2764 U+FE0E). Most emoji keyboards send
-      U+FE0F and the word never holds it (contracts `docs/design/emoji-ids.md` 2.4, at the word-rule release), so
-      keeping it would add about 607k gas (display-name.md row a2) to nearly every emoji tag for a selector a reader can put back by rule. A
-      form kept for another reason ("Love" with a capital, then U+2764 U+FE0F, on `love` U+2764) is written exactly
-      as typed, its selectors included.
-    - It is written only when it differs from the word, only when it is a text/1 the chain admits (else skipped), and
+    - **Compare NFC with the word's display.** A decomposed "café" needs no label. For the comparison,
+      `showWord` (internal, available without the lazy fold) restores U+FE0F after a text-presentation
+      emoji unless followed by a skin tone, and between a digit and U+20E3. This never changes the
+      word, its id, or the exact bytes returned by `displayName`. A fully qualified heart needs no label;
+      a bare heart or one with U+FE0E does. Keep a differing form exactly as typed (trimmed), never normalized.
+    - **Missing selectors.** By default, skip the label when the only differences are selectors that
+      display restores on a scalar adjacent to U+200D or in a digit keycap. `keepTyped: true` keeps these
+      differences too. An extra selector, U+FE0E or a removed hidden character is still a difference.
+      Review both the typed and stored forms, isolating text and exposing hidden characters for review.
+    - A differing form is written only when it is a text/1 the chain admits (else skipped), and
       only when the writer's own `und` label there (read at the plan's block) is not that text already: no needless
       rewrite, and a different form is rewritten. A path that holds one word twice: its LAST occurrence decides, so
       "Art/Music/art" keeps a typed form for `music` only. A statement the save makes at the same position
@@ -462,7 +453,7 @@ type TagTarget =
       statement reviews: a review never under-counts what a save writes). Each part shows it as a `tags.typed`
       effect (`subject` the page, `word`, `record`), which rides with the save's statements and never sets the
       save's kind (`sequenceEffect` leaves it out, as it does a registration).
-    - **Opting out.** `keepTyped: false` (TagPlanOpts, every planner that keeps a typed form; default true): no typed
+    - **Opting out.** `keepTyped: false` (TagPlanOpts, every planner that keeps a typed form): no typed
       form, no read for it, and `typedLabels` is empty; the review still says what was typed (`place.typed`). The
       cost it saves: on prague a first tag bind is 393,105 gas by the vendored model (`bindTagFresh`), and a first
       typed form adds about 607,000 (the contracts dev's row a2, below).
