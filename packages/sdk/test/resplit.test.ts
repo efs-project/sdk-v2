@@ -45,6 +45,21 @@ function tagPart(reg: number, stmts: number): SequencePart {
 }
 
 describe("resplit", () => {
+  it("keeps every folders.register effect, even beside a placement or another registration", () => {
+    const p = tagPart(0, 4);
+    const units: PartUnit[] = (p.units ?? []).map((u, i) => ({
+      ...u,
+      effect: {
+        code: i === 3 ? "files.link" : "folders.register",
+        args: { folder: word(i), stage: i === 3 ? "finish" : "register" },
+      },
+    }));
+    const effects = units.map((u) => u.effect);
+    expect(resplit({ ...p, units, effects }, 2)?.flatMap((piece) => piece.effects)).toEqual(
+      effects,
+    );
+  });
+
   it("cuts only between units, in order, into near-equal pieces", () => {
     const part = tagPart(3, 4); // units: [reg×3] s s s s
     const pieces = resplit(part, 2);

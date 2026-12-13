@@ -1507,7 +1507,7 @@ function validUnits(p: { actions: readonly unknown[]; units?: readonly PartUnit[
 /**
  * @internal A part too large for one transaction, cut into at most `pieces` parts of near-equal unit counts, in
  * order, only between units (never inside a folder entry's actions or between a statement and its registration).
- * Each piece carries its units' effects (a registration-only effect only when it carries nothing else) and no gas
+ * Each piece carries its units' effects (a tag registration only when it carries nothing else) and no gas
  * figures (they are not known per piece). Null when the part can't be cut: no valid units, or a single unit.
  */
 export function resplit(part: SequencePart, pieces: number): SequencePart[] | null {
@@ -1523,7 +1523,10 @@ export function resplit(part: SequencePart, pieces: number): SequencePart[] | nu
     const mine = units.slice(unit, unit + take);
     const n = mine.reduce((t, u) => t + u.actions, 0);
     const effects = mine.map((u) => u.effect);
-    const kept = effects.filter((e) => e.args["stage"] !== "register");
+    // Folder registrations describe distinct path prefixes. A later placement does not subsume them.
+    const kept = effects.filter(
+      (e) => e.code === "folders.register" || e.args["stage"] !== "register",
+    );
     // the piece's own guard: exactly the heads of its own actions, re-indexed to the piece (never the parent's)
     const from = action;
     const guard = (part.guard ?? [])
