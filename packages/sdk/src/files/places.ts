@@ -224,6 +224,14 @@ export async function openPlaceLink(
           evidence: pin.evidence,
         };
       basis = pin.basis;
+      // An empty block preserves progress. A changed ledger may have added
+      // or hidden an entry since this scan began: neither answer is fresh.
+      if (
+        fresh.executionSet !== basis.executionSet ||
+        fresh.admissions !== basis.admissions ||
+        (fresh.admissions === undefined && fresh.blockHash !== basis.blockHash)
+      )
+        return stale();
     }
     let left = budget;
     for (;;) {
@@ -286,15 +294,6 @@ export async function openPlaceLink(
               "the index did not vouch for every listed page",
             ),
           };
-        // An empty block doesn't change the ledger. A different admission history,
-        // however, cannot join this older negative to a newer name and mark.
-        if (
-          fresh.blockHash !== basis.blockHash &&
-          (fresh.admissions === undefined ||
-            fresh.admissions !== basis.admissions ||
-            fresh.executionSet !== basis.executionSet)
-        )
-          return stale();
         return "none";
       }
       next = { ...page.next, at: basisOfCursor(basis), listed: out.scan as ScanTally, vouched };

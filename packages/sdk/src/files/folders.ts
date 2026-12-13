@@ -1282,21 +1282,6 @@ export async function listFolderOnce(
       const self = decodeParent(efs, dir, checks.length ? outs[0] : undefined);
       if (!self.ok) return self;
       const me = self.value;
-      if (me.status === "ABSENT_PROVEN")
-        return {
-          ok: true,
-          value: {
-            kind: "refused",
-            status: "ABSENT_PROVEN",
-            reason: reason(
-              "NOT_YET_DECIDABLE",
-              "never",
-              dir.kind === "path"
-                ? "this shared path is not registered"
-                : "no folder has this record id",
-            ),
-          },
-        };
       if (me.status === "NOT_A_FOLDER")
         return {
           ok: true,
@@ -1310,7 +1295,6 @@ export async function listFolderOnce(
             ),
           },
         };
-      const owner = me.owner;
       let page: {
         q: { status: number; observed: typeof EMPTY_BASIS };
         rows: readonly RawRow[];
@@ -1407,6 +1391,42 @@ export async function listFolderOnce(
         page.completeFromOrigin !== complete
       )
         return fault("listDirectory returned inconsistent coverage");
+      if (me.status === "ABSENT_PROVEN") {
+        if (dir.kind === "path" && page.rawTotal !== 0n)
+          return fault("an unregistered shared path has a nonempty inventory");
+        return {
+          ok: true,
+          value: {
+            kind: "refused",
+            status: "ABSENT_PROVEN",
+            reason: reason(
+              "NOT_YET_DECIDABLE",
+              "never",
+              dir.kind === "path"
+                ? "this shared path is not registered"
+                : "no folder has this record id",
+            ),
+          },
+        };
+      }
+      const owner = me.owner;
+      // A whiteout hides a lower author's live entry. A previous binding
+      // leaves its kind behind on the mask, never its target or file head.
+      if (
+        page.rows.some(
+          (r) =>
+            r.rowKind === ROW_WHITEOUT &&
+            (principals.length < 2 ||
+              r.target !== ZERO ||
+              (r.targetKind !== 0 &&
+                r.targetKind !== TARGET_RECORD &&
+                r.targetKind !== TARGET_SUBJECT) ||
+              r.headRecord !== ZERO ||
+              r.headRevision !== 0n ||
+              r.headerWord0 !== ZERO),
+        )
+      )
+        return fault("listDirectory returned an impossible whiteout");
       // Authors: the reader's rows do not carry them. Named rows resolve under the Lens in one call; a row with no
       // name (an INVALID row: no files-name/3 record for its role) is resolved by its position, so one bad row never
       // costs the rest of the page.
@@ -1730,7 +1750,27 @@ type RawHead = {
   targetKind: number;
   bindingOrdinal: bigint;
   target: Hex;
+  prevAdmission: bigint;
+  notAfter: number;
+  strength: number;
 };
+
+// LedgerViews.headsAt returns the complete selected head, or index 255
+// and a zero tuple. An unset candidate is that same canonical tuple.
+const matches = (h: RawHead, expected?: RawHead) =>
+  h.state === (expected?.state ?? 0) &&
+  h.revision === (expected?.revision ?? 0n) &&
+  h.admission === (expected?.admission ?? 0n) &&
+  h.targetKind === (expected?.targetKind ?? 0) &&
+  h.prevAdmission === (expected?.prevAdmission ?? 0n) &&
+  h.bindingOrdinal === (expected?.bindingOrdinal ?? 0n) &&
+  h.notAfter === (expected?.notAfter ?? 0) &&
+  h.target === (expected?.target ?? ZERO) &&
+  h.strength === (expected?.strength ?? 0);
+
+const agreesWithBasis = (b: Basis, obs: { executionSet: Hex; admissionHighWater: bigint }) =>
+  (b.executionSet === "0x" || lower(obs.executionSet) === lower(b.executionSet)) &&
+  (b.admissions === undefined || obs.admissionHighWater === b.admissions);
 /** @internal */
 export type Looked =
   | { status: "NOT_A_FOLDER" }
@@ -1803,18 +1843,6 @@ export async function listedChildMark(
           data: out.result as Hex,
         });
         const states = heads.map((h) => headState(h.state));
-        // LedgerViews.headsAt returns the complete selected head, or index 255
-        // and a zero tuple. An unset candidate is that same canonical tuple.
-        const matches = (h: typeof selected, expected?: typeof selected) =>
-          h.state === (expected?.state ?? 0) &&
-          h.revision === (expected?.revision ?? 0n) &&
-          h.admission === (expected?.admission ?? 0n) &&
-          h.targetKind === (expected?.targetKind ?? 0) &&
-          h.prevAdmission === (expected?.prevAdmission ?? 0n) &&
-          h.bindingOrdinal === (expected?.bindingOrdinal ?? 0n) &&
-          h.notAfter === (expected?.notAfter ?? 0) &&
-          h.target === (expected?.target ?? ZERO) &&
-          h.strength === (expected?.strength ?? 0);
         const valid = (h: typeof selected) => {
           const state = headState(h.state);
           if (state === "UNSET") return matches(h);
@@ -1839,9 +1867,7 @@ export async function listedChildMark(
         if (
           heads.length !== principals.length ||
           !selectionAgrees(chainStatus(status), index, states) ||
-          (basis.executionSet !== "0x" &&
-            lower(observed.executionSet) !== lower(basis.executionSet)) ||
-          (basis.admissions !== undefined && observed.admissionHighWater !== basis.admissions) ||
+          !agreesWithBasis(basis, observed) ||
           !heads.every(valid)
         )
           return badReply("headsAt (inconsistent child mark)");
@@ -1920,12 +1946,14 @@ export async function lookupAt(
   let status: number;
   let selectedIndex: number;
   let all: readonly RawHead[];
+  let chosen: RawHead;
+  let served: { executionSet: Hex; admissionHighWater: bigint };
   try {
-    [status, , selectedIndex, all] = decodeFunctionResult({
+    [status, chosen, selectedIndex, all, served] = decodeFunctionResult({
       abi: ledgerViewsAbi,
       functionName: "headsAt",
       data: h.result as Hex,
-    }) as unknown as [number, RawHead, number, RawHead[]];
+    });
   } catch {
     return badReply("headsAt");
   }
@@ -1970,7 +1998,38 @@ export async function lookupAt(
         "headsAt's selection is not the first touch in Lens order",
       ),
     };
-  if (st === "ABSENT_PROVEN") return { ok: true, value: { status: "ABSENT_PROVEN" } };
+  if (st === "ABSENT_PROVEN") {
+    if (
+      selectedIndex !== 255 ||
+      !matches(chosen) ||
+      !agreesWithBasis(basis, served) ||
+      all.some((x) =>
+        headState(x.state) === "UNSET"
+          ? !matches(x)
+          : headState(x.state) !== "RELEASED" ||
+            x.admission > served.admissionHighWater ||
+            x.target !== ZERO,
+      )
+    )
+      return badReply("headsAt (absent name)");
+    // A mask alone always blocks fallback, even when no name record exists.
+    // Only absence must be corroborated by the row read in this batch.
+    if (full) {
+      if (!l?.ok) return failed(l);
+      try {
+        const [q] = decodeFunctionResult({
+          abi: filesPageReaderAbi,
+          functionName: "lookupName",
+          data: l.result as Hex,
+        });
+        if (chainStatus(q.status) !== "ABSENT_PROVEN" || !agreesWithBasis(basis, q.observed))
+          return badReply("lookupName (absent name)");
+      } catch {
+        return badReply("lookupName");
+      }
+    }
+    return { ok: true, value: { status: "ABSENT_PROVEN" } };
+  }
   const by = principals[selectedIndex] as PrincipalId | undefined;
   if (!by) return badReply("headsAt (selected index)");
   if (st === "MASKED") return { ok: true, value: { status: "MASKED", by, candidates, conflict } };

@@ -12,14 +12,15 @@ import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
-import type { Address, PrincipalId, RecordId } from "../../src/core/hex.ts";
+import { type Address, type PrincipalId, type RecordId, ZERO_WORD } from "../../src/core/hex.ts";
 import { planAdoptRevision } from "../../src/files/adopt.ts";
 import type { FileRef } from "../../src/files/bytes.ts";
 import { openFile } from "../../src/files/bytes.ts";
 import { planEditFile } from "../../src/files/edit.ts";
-import { planCreateFile, planCreateFolder } from "../../src/files/entries.ts";
+import { planCreateFile, planCreateFolder, planRemoveEntries } from "../../src/files/entries.ts";
 import type { EveryoneCursor } from "../../src/files/everyone.ts";
 import {
+  entryPosition,
   type FolderRef,
   lookupEntry,
   openObject,
@@ -30,7 +31,7 @@ import {
 import { openPlaceLink, type PlaceCursor } from "../../src/files/places.ts";
 import { readPath } from "../../src/files/read.ts";
 import { fileVersions } from "../../src/files/versions.ts";
-import { filesPageReaderAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
+import { filesPageReaderAbi, ledgerReadsAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal, positionKey } from "../../src/protocol/keys.ts";
 import { planFolderMark, planNewFolder } from "../../src/tags/marks.ts";
 import { SUBFOLDER } from "../../src/tags/subfolders.ts";
@@ -545,6 +546,122 @@ describe("folder links on a shared path", () => {
         return [st, mask, i, [mask], basis];
       }),
     ).toMatchObject(refused);
+  });
+
+  it("rejects an absent shared path with a live entry and a file disguised as a whiteout", async () => {
+    const link = placeLink("direct");
+    await fileIn(wa, link.place, "a.txt", "A");
+    await run(wa, planFolderMark(efs, wa, { path: link.place.words, act: "notThis" }));
+    await fileIn(wb, sp(), "direct", "B");
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({ status: "PLACE" });
+    const child = pathId(topicTypesOf(efs.deployment), link.place.words);
+    const absent = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      ledgerReadsAbi,
+      "record",
+      ([, , , basis]) => [
+        3,
+        {
+          typeId: ZERO_WORD,
+          firstAdmission: 0n,
+          length: 0,
+          occurrences: 0n,
+          carrierKind: 0,
+          word0: ZERO_WORD,
+        },
+        "0x",
+        basis,
+      ],
+      (data) => data.includes(child.slice(2)),
+    );
+    const whiteout = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      filesPageReaderAbi,
+      "listDirectory",
+      ([raw]) => {
+        const page = raw as { rows: object[] };
+        return [{ ...page, rows: page.rows.map((row) => ({ ...row, rowKind: 3 })) }];
+      },
+    );
+    for (const client of [absent, whiteout])
+      expect.soft(await openPlaceLink(client, link, { lens: L })).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR" },
+      });
+  });
+
+  it("accepts an honest whiteout retaining a prior binding kind over a lower author", async () => {
+    const link = placeLink("prior");
+    await fileIn(wc, link.place, "one", "C");
+    await fileIn(wa, link.place, "one", "A");
+    await run(wa, planFolderMark(efs, wa, { path: link.place.words, act: "notThis" }));
+    await run(
+      wa,
+      planRemoveEntries(efs, wa, {
+        entries: [{ folder: link.place, name: "one" }],
+        hide: true,
+        lens: [A],
+      }),
+    );
+    await fileIn(wb, sp(), "prior", "B");
+    expect(await openPlaceLink(efs, link, { lens: [A, C, EVERYONE] })).toMatchObject({
+      status: "ENTRY",
+      fromEveryone: true,
+    });
+  });
+
+  it("refuses an absent name reply contradicting the listed mask in lookupName", async () => {
+    const link = placeLink("masked");
+    await fileIn(wb, sp(), "masked", "B");
+    await run(wa, planLoneHide(efs, wa, { folder: sp(), name: "masked", lens: [A] }));
+    expect(await openPlaceLink(efs, link, { lens: L })).toMatchObject({
+      status: "ENTRY",
+      entry: { status: "MASKED", by: A },
+    });
+    const position = entryPosition(efs, sp(), text("masked"));
+    const empty = {
+      state: 0,
+      revision: 0n,
+      admission: 0n,
+      targetKind: 0,
+      prevAdmission: 0n,
+      bindingOrdinal: 0n,
+      notAfter: 0,
+      target: ZERO_WORD,
+      strength: 0,
+    };
+    const forged = lyingEfs(
+      fixture.rpcUrl,
+      deployment,
+      ledgerViewsAbi,
+      "headsAt",
+      ([, , , , basis]) => [3, empty, 255, [empty], basis],
+      (data) => data.includes(position.slice(2)),
+    );
+    expect(await openPlaceLink(forged, link, { lens: L })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+  });
+
+  it("rejects a resumed positive on an older admission history", async () => {
+    const link = placeLink("stale");
+    const lens = [A, C, EVERYONE] as const;
+    await fileIn(wc, link.place, "first", "C");
+    await run(wa, planFolderMark(efs, wa, { path: link.place.words, act: "notThis" }));
+    await run(wa, planLoneHide(efs, wa, { folder: link.place, name: "first", lens: [A] }));
+    await fileIn(wc, link.place, "second", "C");
+    const first = await openPlaceLink(efs, link, { lens, budget: 1 });
+    expect(first).toMatchObject({ status: "UNKNOWN", reason: { code: "UNFINISHED" } });
+    if (first.status !== "UNKNOWN") throw new Error(first.status);
+    const cursor = (first.reason as unknown as { next: PlaceCursor }).next;
+    await run(wa, planLoneHide(efs, wa, { folder: link.place, name: "second", lens: [A] }));
+    expect(await openPlaceLink(efs, link, { lens, cursor })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "BASIS_STALE" },
+    });
   });
 
   it("never licenses Everyone with an unvouched first or last page of hidden entries", async () => {

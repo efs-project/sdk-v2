@@ -551,7 +551,7 @@ James 2026-12-03 plus the PM's working rulings (2026-12-11, agreed with the cont
   - Step 2 reads at most `budget` rows per call (64 per page); past it, UNKNOWN `UNFINISHED` with a sealed
     `PlaceCursor`. Only a proven unregistered path or a scan vouched for from origin through exhaustion proves
     no rows. A resumed scan retains its block, inventory, counts and coverage. It rechecks the listed name
-    and mark; if admissions or execution set changed, an older empty scan cannot license fallback (UNKNOWN
+    and mark; if admissions or execution set changed, an older scan cannot decide either way (UNKNOWN
     `BASIS_STALE`, restart). An empty new block alone preserves progress.
   - The first Everyone pick starts at the listed decision's block. Its continuation keeps that block, subject
     to a fresh listed check before each pick. If that check needs paging, the `PlaceCursor` carries the
