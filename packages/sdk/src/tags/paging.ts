@@ -1,21 +1,71 @@
 // SPDX-License-Identifier: MIT
-// Paging the tag reads through the everyone token (S2, PM 2026-12-11 and the S4 review). What every everyone read
-// shares is S4's: the block a paged read reads at (files/everyone.ts pinAt: a sealed cursor's block, still canonical
-// and still served, else BASIS_STALE), the cursor's wire block (CursorBasis) and its seal (files/cursor-seal.ts: a
-// changed cursor, or another client's, is CURSOR_REFUSED). What stays here is the tags' own:
+// Paging tag listings at their origin block, whether or not a Lens ends in EVERYONE. Reuse S4's pinAt (a sealed
+// cursor's block must still be canonical and served, else BASIS_STALE), CursorBasis and cursor seal. What stays
+// here is the tags' own:
 //   - the budget: the most reads (eth_calls) one call of a tag read makes, checked before each step, at least one step
 //     a call, only under the token (ignored without it); S4's budget counts list entries, a tag read's reads;
-//   - a pruned block met mid-read (a call at the cursor's block that the endpoint answers "missing trie node"):
-//     BASIS_STALE, never RPC_ERROR; S4 probes once at the start, a tag read's later attempts may reach another node;
+//   - a pruned block met by a list call (the endpoint answers e.g. "missing trie node"): BASIS_STALE; S4 probes
+//     once at the start, but a later attempt may reach another node. Some row enrichment reports its own errors;
 //   - an inner read (synonyms, registration, a topic's path) read at its paged read's block, never a fresh pin.
 
+import { atLeastOf } from "../chain/floor.js";
 import type { Basis, Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
 import { type LensSplit, pageBudget } from "../client.js";
-import { type CallOpts, type Reason, reason } from "../core/errors.js";
+import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
+import { clone } from "../core/platform.js";
 import type { LiveDeployment, PinResult } from "../deployment/pin.js";
 import type { Ctx } from "../files/bytes.js";
+import { sealed } from "../files/cursor-seal.js";
+import { type CursorBasis, pinAt } from "../files/everyone.js";
+
+/** @internal Verify and return the same private copy: no later read uses the caller's cursor object. */
+export function snapshotListingCursor<C extends object>(
+  efs: Efs,
+  c: unknown,
+  matches: (x: C) => boolean,
+  wrongListing: string,
+): C | null {
+  if (c === null || typeof c !== "object") throw misuse(wrongListing);
+  let cursor: C;
+  try {
+    cursor = clone(c as C);
+  } catch {
+    return null;
+  }
+  if (!matches(cursor)) throw misuse(wrongListing);
+  return sealed(efs, cursor) ? cursor : null;
+}
+
+/** @internal The first page's block, or the block in an already seal-checked tag cursor. Never rebase a cursor. */
+export async function pinListing(
+  efs: Efs,
+  cursor: { basis?: CursorBasis } | undefined,
+  o: CallOpts,
+): ReturnType<typeof pinAt> {
+  if (!cursor) return pinAt(efs, undefined, o);
+
+  const refuse = (detail: string) => ({
+    ok: false as const,
+    reason: reason("CURSOR_REFUSED", "after-replan", `${detail}: read again from the start`),
+    evidence: { attempts: [], requests: 0 },
+  });
+  const at = cursor.basis;
+  if (at === undefined) return refuse("this cursor has no origin block");
+  const floor = atLeastOf(o);
+  if (floor) {
+    const origin = BigInt(at.blockNumber);
+    // pinAt checks the origin hash, not an earlier caller-supplied hash. Don't silently drop that check.
+    if (
+      floor.blockNumber > origin ||
+      (floor.blockHash !== undefined &&
+        (floor.blockNumber !== origin || floor.blockHash !== at.blockHash.toLowerCase()))
+    )
+      return refuse("this cursor's origin cannot satisfy the requested atLeast bound");
+  }
+  return pinAt(efs, at, o);
+}
 
 /**
  * The default budget of a tag read under the token: the most reads (eth_calls) one call makes when `budget` is left

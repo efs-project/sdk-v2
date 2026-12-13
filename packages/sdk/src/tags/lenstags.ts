@@ -6,9 +6,9 @@
 // tiers (S2, PM 2026-12-11; topicItems'): a Lens of authors shows the places they decide; a Lens ending with EVERYONE
 // shows those first, then, reading the list again from its start, the places no listed author has a stance at and
 // someone says yes to (`fromEveryone`); a listed author's "not this" hides a place from both. The page laws are
-// topicItems': two
-// limits (rows wanted, entries read), only EXHAUSTED ends a listing, and repeats are removed by place across pages
-// through the cursor. Every reply is checked: each place names this thing at its own position, each head reply has
+// topicItems': two limits (rows wanted, entries read), only EXHAUSTED ends a listing, and the cursor keeps every
+// page at the origin block and removes repeats by place. Every reply is checked: each place names this thing at
+// its own position, each head reply has
 // one head per Lens author and agrees with the Lens law, and a deciding yes names this thing as its target.
 import { keccak256 } from "viem";
 import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
@@ -28,14 +28,14 @@ import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { cursorRefused, seal } from "../files/cursor-seal.js";
-import { basisOfCursor, pinAt } from "../files/everyone.js";
+import { basisOfCursor } from "../files/everyone.js";
 import { selectionAgrees } from "../files/folders.js";
 import { ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { PURPOSES } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headState } from "../protocol/status.js";
 import { callsIn } from "./filenames.js";
-import { budgetOf, canRead, goneAt, leftOf, meterOf, staleStep } from "./paging.js";
+import { budgetOf, canRead, goneAt, leftOf, meterOf, pinListing, staleStep } from "./paging.js";
 import { badReply, callOf, decoded } from "./plan.js";
 import {
   checkTopicCursor,
@@ -185,8 +185,7 @@ export async function lensTagsOf(
   const query = keccak256(
     utf8Encode(JSON.stringify(["efs-sdk/thing-tags/2", asked, lensKey(split), sample])),
   );
-  // Under the token, every page reads at the first page's block (the cursor carries it). A cursor is sealed.
-  const pinned = split.everyone;
+  // A sealed cursor carries the first page's block for both Lens tiers.
   const cursor =
     o.cursor === undefined ? undefined : checkTopicCursor(efs, o.cursor, query, "lensTagsOf");
   if (cursor === null)
@@ -208,7 +207,7 @@ export async function lensTagsOf(
   const rowsWanted = Math.max(1, o.rows ?? 50);
   const entriesWanted = Math.max(1, o.entries ?? 4 * CALL_ENTRIES);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
+  const pin = await pinListing(efs, cursor, o);
   if (!pin.ok)
     return {
       kind: "efs.thingTagsPage",
@@ -456,7 +455,7 @@ export async function lensTagsOf(
         seen: v.seen,
         bounded: v.bounded,
         ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
-        ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+        basis: basisOfCursor(basis),
       });
   if (tier === "everyone" && onward && v.rows.length === 0)
     return {

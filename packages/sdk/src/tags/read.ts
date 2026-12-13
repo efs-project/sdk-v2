@@ -34,8 +34,8 @@ import { type Address, bytesToHex, type Hex, lower, type PrincipalId } from "../
 import { checkKinds, type ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
 import { type Ctx, decodeHead, EMPTY_BASIS, type Evidence, headCall } from "../files/bytes.js";
-import { cursorRefused, seal, sealed } from "../files/cursor-seal.js";
-import { basisOfCursor, type CursorBasis, pinAt } from "../files/everyone.js";
+import { cursorRefused, seal } from "../files/cursor-seal.js";
+import { basisOfCursor, type CursorBasis } from "../files/everyone.js";
 import { decodeCreator, subjectInfoCall } from "../files/folders.js";
 import {
   ledgerReadsAbi,
@@ -57,7 +57,9 @@ import {
   leftOf,
   type Meter,
   meterOf,
+  pinListing,
   pinOf,
+  snapshotListingCursor,
   staleStep,
 } from "./paging.js";
 import { callsIn, decodeWord, placeRecords, topicPathAt } from "./path-records.js";
@@ -158,8 +160,8 @@ export interface TopicCursor {
   /** The everyone tier (a Lens ending with EVERYONE, past its listed authors' rows); absent: the listing's first tier. */
   tier?: "everyone";
   /**
-   * A Lens ending with EVERYONE: the block every page of this listing reads at (its first page's, both tiers), so
-   * the two tiers never mix two states of the chain. Absent without the token (each page reads its own block).
+   * The block every page reads at: the listing's first page, in Raw and both Lens tiers. Optional for type
+   * compatibility; a continuation without an origin cannot be resumed.
    */
   basis?: CursorBasis;
   /**
@@ -623,8 +625,8 @@ export interface CheckedCursor {
  * "0x") and ended it (EXHAUSTED), which is `completeFromOrigin`; PARTIAL on every other served call, a continuation's
  * last included. A call that says exactly that is vouched: its rows are the listing's, from where it resumed to where
  * it stopped, all lists covered. So calls chained from the origin to an EXHAUSTED end, every one vouched, are the
- * whole listing (as of its origin: entries appended later are not part of it). Anything else is not vouched (the
- * listing ends PARTIAL), and a claim of a whole listing the call cannot be is the endpoint's fault (fail over).
+ * whole listing only when they share the origin block. Anything else is not vouched (the listing ends PARTIAL),
+ * and a claim of a whole listing the call cannot be is the endpoint's fault (fail over).
  */
 export function listingVouched(
   sent: Hex,
@@ -646,10 +648,8 @@ export function listingVouched(
 }
 
 /**
- * @internal The one place a tag listing's cursor (topicItems, textsAt, lensTagsOf) is read. Not a cursor of this
- * read (its version, or its query: the read, place, Lens with its token, options) is MISUSE; then its seal
- * (files/cursor-seal.ts): a cursor changed in any byte (a row it says was given, where it resumes, its tier, its
- * block) or made by another client is null, which the read answers UNKNOWN CURSOR_REFUSED with no request.
+ * @internal The topicItems, textsAt and lensTagsOf cursor, taken from a private, seal-checked copy. The wrong
+ * version or query is MISUSE; an uncopyable cursor or one that fails its seal is null (UNKNOWN CURSOR_REFUSED).
  */
 export function checkTopicCursor(
   efs: Efs,
@@ -657,12 +657,13 @@ export function checkTopicCursor(
   query: Hex,
   what: string,
 ): CheckedCursor | null {
-  const x = c as TopicCursor | null;
-  if (x === null || typeof x !== "object" || x.v !== 1 || x.query !== query)
-    throw misuse(
-      `${what}: this cursor belongs to another listing (view, place, below, Lens, sample or kinds)`,
-    );
-  if (!sealed(efs, x)) return null;
+  const x = snapshotListingCursor<TopicCursor>(
+    efs,
+    c,
+    (cursor) => cursor.v === 1 && cursor.query === query,
+    `${what}: this cursor belongs to another listing (view, place, below, Lens, sample or kinds)`,
+  );
+  if (!x) return null;
   return {
     next: x.next,
     seen: x.seen,
@@ -739,8 +740,7 @@ export async function listing<R>(
       ]),
     ),
   );
-  // Under the token, one block for every page (the cursor carries the first page's). A cursor is sealed.
-  const pinned = !isRaw && split.everyone;
+  // A sealed cursor carries the first page's block in every mode.
   const cursor = o.cursor === undefined ? undefined : checkTopicCursor(efs, o.cursor, query, what);
   if (cursor === null)
     return {
@@ -774,7 +774,7 @@ export async function listing<R>(
   const rowsWanted = Math.max(1, o.rows ?? 50);
   const entriesWanted = Math.max(1, o.entries ?? 4 * callEntries);
   const none: Evidence = { attempts: [], requests: 0 };
-  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
+  const pin = await pinListing(efs, cursor, o);
   if (!pin.ok)
     return {
       kind: "efs.topicPage",
@@ -1097,7 +1097,7 @@ export async function listing<R>(
         seen: v.seen,
         bounded: v.bounded,
         ...(tier === "everyone" || ended ? { tier: "everyone" as const } : {}),
-        ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+        basis: basisOfCursor(basis),
         // Every call so far vouched for, carried to the next page (the Lens tier's into everyone's) under the seal.
         vouched: v.vouched,
       });

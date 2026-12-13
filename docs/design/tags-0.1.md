@@ -530,12 +530,18 @@ type TagTarget =
     tagAt); the tier split, the cross-page de-duplication and the synonym merge are TypeScript. A cursor built from a
     Lens includes the token, so a Lens with and without it never share one.
   - **Paging under the token:** `budget` (the most reads one call makes, each eth_call counted, checked before
-    each step; at least one step a call; ignored without the token) and `cursor`. Every page reads at the first
-    page's block (the cursor's `basis`; a block no longer canonical or served is `BASIS_STALE`, read again from the
-    start). Every cursor is sealed (files/cursor-seal.ts): changed, or another client's, it is `CURSOR_REFUSED`
-    before any request. An everyone-tier page that found no row is UNKNOWN `UNFINISHED` with `next`: the everyone lists are
+    each step; at least one step a call; ignored without the token). An everyone-tier page that found no row is
+    UNKNOWN `UNFINISHED` with `next`: the everyone lists are
     append-only and anyone can pad them, so such a page is ordinary; read on. `entries` stays (list entries a page
     reads, every tier). api-0.1 "Everyone in a Lens", S2, has the whole rule.
+  - **One block per walk:** `topicItems` (including Raw), `textsAt`, `topicItemsMerged`, and `lensTagsOf` read every
+    page at the first page's block, with or without EVERYONE. The cursor binds the listing query and that origin
+    block (`basis`, including chain, block number and hash) under the client's seal. A changed cursor, one made
+    by another client, or one missing its origin is `CURSOR_REFUSED` before any request. Resuming costs a
+    canonicality check and a historical state probe, then reads at the old block. If that block is no longer
+    canonical or served, the read is `BASIS_STALE`: restart from the first page and discard the old walk's rows.
+    An `atLeast` beyond the origin, or a hashed bound that doesn't name the origin itself, also requires a
+    restart (`CURSOR_REFUSED`): an origin check doesn't verify a different height's hash.
   - **A link keeps the Everyone view.** A link's suggested view may end with the token (`@0x…,everyone`;
     `SuggestedLens.lens.everyone`), and the reader accepts it as any suggested view (`acceptSuggestedLens`): never
     read through without the reader's accept.
@@ -574,9 +580,10 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   when the call started at the origin and ended the list (`completeFromOrigin`), PARTIAL on every other served
   call. A call that says exactly that is vouched (`listingVouched`); anything else leaves the listing PARTIAL, and a
   claim of a whole listing the call can't be is the endpoint's fault (fail over). Calls chained from the origin to
-  the end, all vouched, are the whole listing as of its origin (entries appended later are not part of it). The
-  verdict so far travels from page to page, the Lens tier's into everyone's, as `vouched` inside the sealed cursor
-  only: a cursor changed to claim it is `CURSOR_REFUSED`, never COMPLETE. The merged view also needs no list ever
+  the end, all vouched and all at the first page's block, are the whole listing at that block. Page-local vouching
+  alone cannot certify pages combined across blocks: an existing binding's stance can change, not just the list's
+  length. The verdict so far travels from page to page, the Lens tier's into everyone's, as `vouched` inside the
+  sealed cursor only: a cursor changed to claim it is `CURSOR_REFUSED`, never COMPLETE. The merged view also needs no list ever
   missing. **On chain:** each call's vouching is the chain's; the verdict across pages is TypeScript (a contract
   paging the same readers ANDs the same fields).
 - **A short page is never the end** (spec 3.3). Rows nobody says yes to, repeats and hidden rows are skipped, so a
@@ -649,7 +656,8 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
 
 `topicItemsMerged` builds it (rulings of 2026-11-26, planning spec 3.5):
 
-- **The lists**, gathered on the first page and frozen in the cursor:
+- **The lists**, gathered at the same block as the first page's rows (including SAME and word-swap registration
+  reads) and frozen in the cursor:
   - the topic itself;
   - the places the Lens says are the same (`topicSynonyms`, nearest first);
   - for a path of two or more words, its word swaps. Each word stays, or takes one of its word-level synonyms, and

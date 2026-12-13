@@ -15,6 +15,7 @@ import { beforeAll, describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs, EVERYONE, type LensEntry } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId } from "../../src/core/hex.ts";
+import { seal } from "../../src/files/cursor-seal.ts";
 import { acceptSuggestedLens, link, parseLink, suggestLens } from "../../src/names/links.ts";
 import {
   homeId,
@@ -25,6 +26,7 @@ import {
   planSame,
   planTag,
   planTextTag,
+  planUntag,
   type TextsPage,
   type ThingTagsPage,
   type TopicPage,
@@ -568,12 +570,12 @@ describe("paging under the token: one block, a budget of reads, a cursor never t
       [22, true],
       [21, true],
     ]);
-    // Without the token, no block is carried: each page reads its own (as before S2).
+    // The named-author walk carries its origin too.
     const own = present(await topicItems(efs, PIN, { lens: [B], rows: 1 }));
-    expect(own.next?.basis).toBeUndefined();
+    expect(own.next?.basis?.blockHash).toBe(own.basis.blockHash);
   });
 
-  it("a block no endpoint still serves is BASIS_STALE: read again from the start, every read", async () => {
+  it.each([false, true])("a pruned origin needs a restart (EVERYONE=%s)", async (everyone) => {
     let pruned: string | undefined;
     // Every eth_call at the pruned block fails as a pruned node answers: "missing trie node".
     const pruning = rewrittenReplies((method, params) =>
@@ -588,27 +590,26 @@ describe("paging under the token: one block, a budget of reads, a cursor never t
       deployment: deployment as never,
       fetch: pruning,
     });
-    const firsts = [
-      present(await topicItems(client, PIN, { lens: [A, EVERYONE] })),
-      present(await lensTagsOf(client, thing(2), { lens: [A, EVERYONE], rows: 1 })),
-      present(await topicItemsMerged(client, ITEMS, { lens: [A, EVERYONE], rows: 1 })),
-      present(await textsAt(client, THREAD, { lens: [A, EVERYONE], limit: 1 })),
+    const lens = everyone ? ([A, B, EVERYONE] as const) : [A, B];
+    const reads = [
+      (cursor?: never) => topicItems(client, PIN, { lens, rows: 1, ...(cursor ? { cursor } : {}) }),
+      (cursor?: never) =>
+        lensTagsOf(client, thing(2), { lens, rows: 1, ...(cursor ? { cursor } : {}) }),
+      (cursor?: never) =>
+        topicItemsMerged(client, ITEMS, { lens, rows: 1, ...(cursor ? { cursor } : {}) }),
+      (cursor?: never) =>
+        textsAt(client, THREAD, { lens, limit: 1, ...(cursor ? { cursor } : {}) }),
     ];
-    const ons = [
-      (c: unknown) => topicItems(client, PIN, { lens: [A, EVERYONE], cursor: c as never }),
-      (c: unknown) =>
-        lensTagsOf(client, thing(2), { lens: [A, EVERYONE], rows: 1, cursor: c as never }),
-      (c: unknown) =>
-        topicItemsMerged(client, ITEMS, { lens: [A, EVERYONE], rows: 1, cursor: c as never }),
-      (c: unknown) =>
-        textsAt(client, THREAD, { lens: [A, EVERYONE], limit: 1, cursor: c as never }),
-    ];
-    for (const [i, first] of firsts.entries()) {
-      const next = (first as { next?: { basis?: { blockHash: string } } }).next;
-      expect(next?.basis?.blockHash, `read ${i}`).toBe(first.basis.blockHash);
-      pruned = next?.basis?.blockHash;
+    if (!everyone)
+      reads.push((cursor?: never) =>
+        topicItems(client, PIN, { view: "raw", rows: 1, ...(cursor ? { cursor } : {}) }),
+      );
+    for (const [i, read] of reads.entries()) {
+      const first = present(await read());
+      expect(first.next, `read ${i}`).toBeDefined();
+      pruned = first.basis.blockHash;
       await rpc("evm_mine", []); // the cursor's block is now an old one
-      const r = (await ons[i]?.(next)) as {
+      const r = (await read(first.next as never)) as {
         status: string;
         reason?: { code: string; detail?: string };
       };
@@ -641,6 +642,213 @@ describe("paging under the token: one block, a budget of reads, a cursor never t
       expect(await topicItems(efs, PIN, { lens: [B], budget })).toMatchObject({
         status: "PRESENT",
       });
+  });
+});
+
+describe("tag walks without EVERYONE keep their origin", () => {
+  const untag = (w: W, topic: string[], n: number) =>
+    run(w, planUntag(efs, w, { topic, targets: [target(n)] }));
+
+  it.each([
+    ["topicItems", topicItems],
+    ["topicItemsMerged", topicItemsMerged],
+  ] as const)(
+    "%s cannot turn two disjoint snapshots into a COMPLETE page walk",
+    async (name, read) => {
+      const topic = [`ev2${RUN}`, name === "topicItems" ? "cut" : "mergecut"];
+      await tag(wb, topic, 23); // Y is older and hidden by A at the first block.
+      await tag(wb, topic, 24); // X is newer and visible.
+      await deny(wa, topic, 23);
+      const opts = { lens: [A, B], rows: 1 };
+      const first = present(await read(efs, topic, opts));
+      expect(items(first.rows)).toEqual([[24, false]]);
+      expect(first.finished).toBe(false);
+
+      await deny(wa, topic, 24);
+      expect(present(await read(efs, topic, opts)).rows).toEqual([]);
+      await untag(wa, topic, 23); // Y is now visible, but never at the same block as visible X.
+
+      const last = present(await read(efs, topic, { ...opts, cursor: first.next as never }));
+      expect(last.rows).toEqual([]);
+      expect(last).toMatchObject({ finished: true, coverage: "COMPLETE", basis: first.basis });
+      expect(items(present(await read(efs, topic, opts)).rows)).toEqual([[23, false]]);
+    },
+  );
+
+  it("Raw keeps the aggregate count from the first block even after a release", async () => {
+    const topic = [`ev2${RUN}`, "rawcut"];
+    await tag(wb, topic, 23);
+    await tag(wb, topic, 24);
+    const opts = { view: "raw", rows: 1 } as const;
+    const first = present(await topicItems(efs, topic, opts));
+    expect(items(first.rows)).toEqual([[24, false]]);
+    if (!first.next) throw new Error("Raw has a continuation");
+    await untag(wb, topic, 23);
+
+    const last = present(await topicItems(efs, topic, { ...opts, cursor: first.next }));
+    expect(last).toMatchObject({ finished: true, coverage: "COMPLETE", basis: first.basis });
+    expect(last.rows).toMatchObject([{ thing: thing(23), yes: 1n }]);
+    const fresh = present(await topicItems(efs, topic, { view: "raw" }));
+    expect(fresh.rows).toMatchObject([
+      { thing: thing(24), yes: 1n },
+      { thing: thing(23), yes: 0n },
+    ]);
+  });
+
+  it("textsAt keeps an older text that a listed author masks while paging", async () => {
+    const topic = [`ev2${RUN}`, "textcut"];
+    const older = `older ${RUN}`;
+    const newer = `newer ${RUN}`;
+    await run(wb, planTextTag(efs, wb, { topic, text: older }));
+    const oldRow = present(await textsAt(efs, topic, { lens: [A, B] })).rows[0];
+    expect(oldRow?.text).toBe(older);
+    await run(wb, planTextTag(efs, wb, { topic, text: newer }));
+    const opts = { lens: [A, B], limit: 1 };
+    const first = present(await textsAt(efs, topic, opts));
+    expect(first.rows.map((r) => r.text)).toEqual([newer]);
+    if (!first.next) throw new Error("textsAt has a continuation");
+    await run(
+      wa,
+      planDeny(efs, wa, { topic, targets: [{ kind: "record", id: oldRow?.id as Hex }] }),
+    );
+
+    const last = present(await textsAt(efs, topic, { ...opts, cursor: first.next }));
+    expect(last.rows.map((r) => r.text)).toEqual([older]);
+    expect(last).toMatchObject({ finished: true, coverage: "COMPLETE", basis: first.basis });
+    const fresh = present(await textsAt(efs, topic, { lens: [A, B] }));
+    expect(fresh.rows.map((r) => r.text)).toEqual([newer]);
+  });
+
+  it("lensTagsOf keeps an older topic that a listed author masks while paging", async () => {
+    const older = [`ev2${RUN}`, "reverseold"];
+    const newer = [`ev2${RUN}`, "reversenew"];
+    const types = topicTypesOf(efs.deployment);
+    await tag(wb, older, 25);
+    await tag(wb, newer, 25);
+    const opts = { lens: [A, B], rows: 1 };
+    const first = present(await lensTagsOf(efs, thing(25), opts));
+    expect(first.rows.map((r) => r.topic)).toEqual([pathId(types, newer)]);
+    if (!first.next) throw new Error("lensTagsOf has a continuation");
+    await deny(wa, older, 25);
+
+    const last = present(await lensTagsOf(efs, thing(25), { ...opts, cursor: first.next }));
+    expect(last.rows.map((r) => r.topic)).toEqual([pathId(types, older)]);
+    expect(last).toMatchObject({ finished: true, basis: first.basis });
+    const fresh = present(await lensTagsOf(efs, thing(25), { lens: [A, B] }));
+    expect(fresh.rows.map((r) => r.topic)).toEqual([pathId(types, newer)]);
+  });
+});
+
+describe("the first merged page gathers synonyms at its row block", () => {
+  it.each([false, true])(
+    "a SAME released just after the first pin still joins (EVERYONE=%s)",
+    async (everyone) => {
+      const suffix = everyone ? "public" : "named";
+      const topic = [`ev2${RUN}`, `origin${suffix}`];
+      const other = [`ev2${RUN}`, `joined${suffix}`];
+      await tag(wb, topic, 26);
+      await tag(wb, other, 27);
+      await run(wa, planSame(efs, wa, { topic, other }));
+
+      // Run the actual pin and chain reads, but deterministically land the release between pin and gathering.
+      let crossed = false;
+      const racing: typeof efs = {
+        ...efs,
+        at: async (...args) => {
+          const pinned = await efs.at(...args);
+          if (!crossed && pinned.status === "VERIFIED") {
+            crossed = true;
+            await run(wa, planSame(efs, wa, { topic, other, remove: true }));
+          }
+          return pinned;
+        },
+      };
+      const lens = everyone ? ([A, B, EVERYONE] as const) : [A, B];
+      const first = present(await topicItemsMerged(racing, topic, { lens }));
+      expect(first.lists.map((l) => l.how)).toEqual(["self", "same"]);
+      expect(items(first.rows)).toEqual([
+        [27, false],
+        [26, false],
+      ]);
+      const fresh = present(await topicItemsMerged(efs, topic, { lens }));
+      expect(fresh.lists.map((l) => l.how)).toEqual(["self"]);
+      expect(items(fresh.rows)).toEqual([[26, false]]);
+    },
+  );
+});
+
+describe("an in-flight resume uses the verified cursor snapshot", () => {
+  // Let the real pin validate the origin passed into at(), while changing the caller's object before it resolves.
+  function interceptPin() {
+    let duringPin: (() => void) | undefined;
+    const client: typeof efs = {
+      ...efs,
+      at: async (...args) => {
+        const pinned = efs.at(...args);
+        const mutate = duringPin;
+        duringPin = undefined;
+        mutate?.();
+        return pinned;
+      },
+    };
+    return {
+      client,
+      onNextPin: (mutate: () => void) => {
+        duringPin = mutate;
+      },
+    };
+  }
+
+  it.each([false, true])(
+    "mutating the supplied origin does not switch the pending page's block (EVERYONE=%s)",
+    async (everyone) => {
+      const topic = [`ev2${RUN}`, everyone ? "livepublic" : "livenamed"];
+      await tag(wb, topic, 28); // Y: older, initially hidden.
+      await tag(wb, topic, 29); // X: initially visible.
+      await deny(wa, topic, 28);
+      const { client, onNextPin } = interceptPin();
+      const opts = { lens: everyone ? ([A, B, EVERYONE] as const) : [A, B], rows: 1 };
+      const first = present(await topicItems(client, topic, opts));
+      expect(items(first.rows)).toEqual([[29, false]]);
+      const cursor = first.next;
+      const suppliedBasis = cursor?.basis;
+      if (!cursor || !suppliedBasis) throw new Error("expected a continuation with an origin");
+
+      await deny(wa, topic, 29);
+      await run(wa, planUntag(efs, wa, { topic, targets: [target(28)] }));
+      const fresh = present(await topicItems(efs, topic, opts));
+      expect(items(fresh.rows)).toEqual([[28, false]]);
+      onNextPin(() =>
+        Object.assign(suppliedBasis, {
+          blockNumber: String(fresh.basis.blockNumber),
+          blockHash: fresh.basis.blockHash,
+        }),
+      );
+
+      const last = present(await topicItems(client, topic, { ...opts, cursor }));
+      expect(suppliedBasis.blockHash).toBe(fresh.basis.blockHash);
+      expect(last.rows).toEqual([]);
+      expect(last.basis.blockHash).toBe(first.basis.blockHash);
+      if (!everyone) expect(last).toMatchObject({ finished: true, coverage: "COMPLETE" });
+    },
+  );
+
+  it("mutating the supplied merged list and verdict does not change the pending result", async () => {
+    const { client, onNextPin } = interceptPin();
+    const opts = { lens: [A], rows: 1 };
+    const first = present(await topicItemsMerged(client, ITEMS, opts));
+    expect(items(first.rows)).toEqual([[2, false]]);
+    const cursor = first.next;
+    const openList = cursor?.lists.find((l) => l.how === "self" && l.next !== null);
+    if (!cursor || !openList) throw new Error("expected an unfinished list");
+    onNextPin(() => {
+      openList.next = null;
+      cursor.vouched = false;
+    });
+
+    const last = present(await topicItemsMerged(client, ITEMS, { ...opts, cursor }));
+    expect(items(last.rows)).toEqual([[1, false]]);
+    expect(last).toMatchObject({ finished: true, coverage: "COMPLETE", basis: first.basis });
   });
 });
 
@@ -725,6 +933,9 @@ describe("a cursor is sealed (S4's files/cursor-seal.ts): changed, or another cl
     it(`${name}: another client's cursor is refused`, async () => {
       refused(await r.on(await nextOf(r, other)));
     });
+    it(`${name}: an uncloneable cursor is refused even if its visible fields match`, async () => {
+      refused(await r.on(new Proxy(await nextOf(r), {})));
+    });
   }
 
   it("a changed block (under the token) is refused; a cursor of another read is still MISUSE", async () => {
@@ -740,6 +951,44 @@ describe("a cursor is sealed (S4's files/cursor-seal.ts): changed, or another cl
     await expect(
       topicItems(efs, ELSE, { lens: [A, EVERYONE], rows: 1, cursor: c as never }),
     ).rejects.toMatchObject({ code: "MISUSE" });
+  });
+
+  it("a validly sealed cursor with no origin cannot resume at the latest block", async () => {
+    const read = reads["topicItems [B] (no token)"] as Read;
+    const { seal: _seal, basis: _basis, ...legacy } = await nextOf(read);
+    refused(await read.on(seal(efs, legacy)));
+  });
+
+  it("a continuation cannot ignore an explicit bound its origin does not satisfy", async () => {
+    const opts = { lens: [B], rows: 1 };
+    const first = present(await topicItems(efs, ITEMS, opts));
+    if (!first.next) throw new Error("the first page has a continuation");
+    const { blockNumber, blockHash } = first.basis;
+    const continuation = { ...opts, cursor: first.next };
+    await rpc("evm_mine", []);
+    refused(
+      await topicItems(efs, ITEMS, { ...continuation, atLeast: { blockNumber: blockNumber + 1n } }),
+    );
+    refused(
+      await topicItems(efs, ITEMS, {
+        ...continuation,
+        atLeast: { blockNumber, blockHash: other32 as Hex },
+      }),
+    );
+    // An earlier numeric minimum is satisfied. An earlier hash is not attested by the cursor's origin check.
+    refused(
+      await topicItems(efs, ITEMS, {
+        ...continuation,
+        atLeast: { blockNumber: blockNumber - 1n, blockHash: other32 as Hex },
+      }),
+    );
+    await expect(
+      topicItems(efs, ITEMS, { ...continuation, atLeast: { blockNumber: -1n } }),
+    ).rejects.toMatchObject({ code: "MISUSE" });
+    for (const atLeast of [{ blockNumber, blockHash }, { blockNumber: blockNumber - 1n }]) {
+      const last = present(await topicItems(efs, ITEMS, { ...continuation, atLeast }));
+      expect(last.basis.blockHash).toBe(blockHash);
+    }
   });
 });
 

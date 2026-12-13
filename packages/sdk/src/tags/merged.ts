@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// topicItemsMerged: a topic's items together with its Lens's synonyms (tag spec 3.5), at one block a page.
+// topicItemsMerged: a topic's items together with its Lens's synonyms (tag spec 3.5), at one block for the walk.
 //   The lists: the topic itself, the places the Lens says are the same (topicSynonyms, nearest first), and, for a
 //   path of two or more words, its word swaps (each word replaced by one of its word-level synonyms: one swap is one
 //   hop, as one path-level synonym is), registered paths only, nearest first and last word first, at most 4 hops and
@@ -46,9 +46,10 @@ import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
+import type { LiveDeployment } from "../deployment/pin.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
-import { cursorRefused, seal, sealed } from "../files/cursor-seal.js";
-import { basisOfCursor, type CursorBasis, pinAt } from "../files/everyone.js";
+import { cursorRefused, seal } from "../files/cursor-seal.js";
+import { basisOfCursor, type CursorBasis } from "../files/everyone.js";
 import {
   ledgerViewsAbi,
   topicEveryoneReaderAbi,
@@ -61,7 +62,17 @@ import type { FoldStep } from "../names/links.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
 import { scanOf } from "./filenames.js";
-import { budgetOf, canRead, goneAt, leftOf, meterOf, pinOf, staleStep, withPin } from "./paging.js";
+import {
+  budgetOf,
+  canRead,
+  goneAt,
+  leftOf,
+  meterOf,
+  pinListing,
+  snapshotListingCursor,
+  staleStep,
+  withPin,
+} from "./paging.js";
 import { badReply, callOf, decoded, READ_IDS } from "./plan.js";
 import {
   bounds,
@@ -156,7 +167,7 @@ export interface MergedCursor {
   synonyms: { limited: boolean; complete: boolean };
   /** The everyone tier (a Lens ending with EVERYONE, past its listed authors' rows); absent: the first tier. */
   tier?: "everyone";
-  /** A Lens ending with EVERYONE: the block every page reads at (the first page's, both tiers); absent without it. */
+  /** The first page's block, shared by the synonym set and all pages. Optional for type compatibility only. */
   basis?: CursorBasis;
   /**
    * Every reader call of this listing so far, on every list from its origin and in both tiers, was one the index
@@ -172,18 +183,16 @@ export interface MergedCursor {
 }
 
 /**
- * The one place a merged cursor is read. Not a merged cursor (its version or kind) is MISUSE; then its seal
- * (files/cursor-seal.ts): a cursor changed in any byte (its lists, where each resumes, the rows it says were given, its
- * tier, its block) or made by another client is null, which the read answers UNKNOWN CURSOR_REFUSED with no request.
- * A sealed cursor of another read (its query against its own lists) is MISUSE, checked by the caller.
+ * The merged cursor is checked on a private copy. The wrong version or kind is MISUSE, and the caller checks the
+ * sealed query against its own lists. An uncopyable cursor or one that fails its seal is null (UNKNOWN CURSOR_REFUSED).
  */
 function checkMergedCursor(efs: Efs, c: unknown): MergedCursor | null {
-  const x = c as MergedCursor | null;
-  if (x === null || typeof x !== "object" || x.v !== 1 || x.kind !== "efs.mergedCursor")
-    throw misuse(
-      "this cursor belongs to another listing (view, place, below, Lens, sample, kinds or lists)",
-    );
-  return sealed(efs, x) ? x : null;
+  return snapshotListingCursor<MergedCursor>(
+    efs,
+    c,
+    (cursor) => cursor.v === 1 && cursor.kind === "efs.mergedCursor",
+    "this cursor belongs to another listing (view, place, below, Lens, sample, kinds or lists)",
+  );
 }
 
 export interface MergedItemsOpts extends CallOpts {
@@ -331,8 +340,6 @@ export async function topicItemsMerged(
   const tier = tierAt(split, cursor?.tier);
   // Checked before any read (the synonym set is read first): MISUSE never waits on a request. Ignored without the token.
   const budget = budgetOf(split, o.budget, "topicItemsMerged");
-  // Under the token, every page reads at the first page's block, the synonym set included (the cursor carries it).
-  const pinned = split.everyone;
   const view: ReaderMode = tier === "lens" ? "mine" : "everyone";
   // The listing's last tier: its end is the listing's end.
   const last = tier === "everyone" || !split.everyone;
@@ -385,8 +392,8 @@ export async function topicItemsMerged(
     throw misuse(
       "this cursor belongs to another listing (view, place, below, Lens, sample, kinds or lists)",
     );
-  // The block: under the token, the first page's (a cursor's) for every read of the page, the synonym set too.
-  const pin = await pinAt(efs, pinned ? cursor?.basis : undefined, o);
+  // Every page, including the first page's synonym discovery, uses the origin block.
+  const pin = await pinListing(efs, cursor, o);
   evidence.attempts.push(...pin.evidence.attempts);
   if (!pin.ok) return fail("UNKNOWN", pin.reason);
   const basis = pin.basis;
@@ -398,17 +405,7 @@ export async function topicItemsMerged(
     lists = [{ place: id, how: "self", hops: 0 }];
     synonyms = { limited: false, complete: true };
   } else {
-    const g = await gather(
-      efs,
-      place,
-      id,
-      lensList,
-      maxHops,
-      maxLists,
-      scanEach,
-      swapWalk,
-      pinned ? withPin(o, pin.basis, pin.live) : o,
-    );
+    const g = await gather(efs, place, id, lensList, maxHops, maxLists, scanEach, swapWalk, o, pin);
     evidence.attempts.push(...g.evidence.attempts);
     evidence.requests += g.evidence.requests;
     if (!g.ok) return fail(g.status, g.reason, g.basis);
@@ -828,7 +825,7 @@ export async function topicItemsMerged(
           bounded: v.bounded,
           synonyms,
           tier: "everyone" as const,
-          ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+          basis: basisOfCursor(basis),
           vouched: v.vouched,
         })
       : seal(efs, {
@@ -841,7 +838,7 @@ export async function topicItemsMerged(
           bounded: v.bounded,
           synonyms,
           ...(tier === "everyone" ? { tier: "everyone" as const } : {}),
-          ...(pinned ? { basis: basisOfCursor(basis) } : {}),
+          basis: basisOfCursor(basis),
           vouched: v.vouched,
         });
   if (tier === "everyone" && onward && v.rows.length === 0)
@@ -967,6 +964,7 @@ async function gather(
   scan: number,
   swapWalk: number,
   o: MergedItemsOpts,
+  pin: { basis: Basis; live: LiveDeployment },
 ): Promise<
   | { ok: true; lists: MergedList[]; limited: boolean; complete: boolean; evidence: Evidence }
   | {
@@ -981,18 +979,20 @@ async function gather(
   const syn = await topicSynonyms(
     efs,
     Array.isArray(place) ? (place as readonly string[]) : { kind: "topic", id },
-    {
-      lens: { principals: lens },
-      maxHops,
-      // The default 16 topics, or more when more lists are asked for (the lists come from them).
-      maxTopics: Math.max(LISTS_DEFAULT, maxLists),
-      scan,
-      ...(o.fold ? { fold: o.fold } : {}),
-      ...(o.signal ? { signal: o.signal } : {}),
-      // The set is read at or after the caller's block, like the page it is merged into: a save another tab hands
-      // over as atLeast must show its synonyms too, never only the topic's own list.
-      ...(o.atLeast ? { atLeast: o.atLeast } : {}),
-    },
+    // withPin is keyed by this exact options object, not the listing's outer options.
+    withPin(
+      {
+        lens: { principals: lens },
+        maxHops,
+        // The default 16 topics, or more when more lists are asked for (the lists come from them).
+        maxTopics: Math.max(LISTS_DEFAULT, maxLists),
+        scan,
+        ...(o.fold ? { fold: o.fold } : {}),
+        ...(o.signal ? { signal: o.signal } : {}),
+      },
+      pin.basis,
+      pin.live,
+    ),
   );
   const evidence: Tally = { attempts: [...syn.evidence.attempts], requests: syn.evidence.requests };
   // An id with no path is a topic nobody registered: its own list decides (empty), with nothing to merge.
@@ -1055,11 +1055,11 @@ async function gather(
       tries.add(at);
       tried.push({ ...x, id: at });
     }
-    // `o` carries the paged read's block (withPin) under the token: the same block as the merge.
     const reg = await registered(
       efs,
       tried.map((x) => x.id as Hex),
       o,
+      pin.basis,
     );
     evidence.attempts.push(...reg.evidence.attempts);
     evidence.requests += reg.evidence.requests;
@@ -1097,26 +1097,20 @@ async function registered(
   efs: Efs,
   ids: readonly Hex[],
   o: CallOpts,
+  basis: Basis,
 ): Promise<
   | { ok: true; value: Set<string>; evidence: Evidence }
   | { ok: false; reason: Reason; evidence: Evidence }
 > {
   if (ids.length === 0)
     return { ok: true, value: new Set(), evidence: { attempts: [], requests: 0 } };
-  const pin = await pinOf(efs, o);
-  if (pin.status !== "VERIFIED")
-    return {
-      ok: false,
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
-      evidence: pin.evidence,
-    };
   const d = efs.deployment;
   let requests = 0;
   const r = await onEndpoint<Set<string>>(
     efs._internal.pool,
     async (s) => {
       requests += 1;
-      const [out] = await callsAt(s, pin.basis, [
+      const [out] = await callsAt(s, basis, [
         callOf(d.readers.ledgerViews, ledgerViewsAbi, "records", [d.ledger, ids as Hex[]]),
       ]);
       const rec = decoded<[readonly number[], readonly unknown[]]>(ledgerViewsAbi, "records", out);
@@ -1139,7 +1133,7 @@ async function registered(
     o,
   );
   const evidence: Evidence = {
-    attempts: [...pin.evidence.attempts, ...r.attempts],
+    attempts: r.attempts,
     requests,
   };
   return r.ok ? { ok: true, value: r.value, evidence } : { ok: false, reason: r.reason, evidence };

@@ -176,11 +176,10 @@ depend on anything in this repository yet.
   under the author of the newest yes at its mark position (by placement), as a file at a path is: no deployed reader
   picks the winner at a position, so the pick is TypeScript (`files/everyone.ts`), reading the position's author list
   a page at a time within the call's budget (chain-read; raisable by the caller's `budget`, paged past it).
-- **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block;
-  when a call at that block fails, the SDK reads the error text for a pruned state (tags/paging.ts `prunedState`,
-  files/everyone.ts) and answers BASIS_STALE, "read again from the start". Every paged everyone read does so (the tag
-  reads, the paths, `openFile` with a FileRef, `fileVersions`' decision, `listFolder`, `subFolders`), mid-read as well
-  as at the cursor's probe. The wordings: Geth's "missing trie node" and "header not found"; "pruned", "pruning",
+- **A pruned block is recognised by the node's wording** (PM 2026-12-11). Paged tag and folder reads pin one block.
+  The SDK can answer BASIS_STALE, "read again from the start", when the cursor's probe or a read at that block
+  recognizes pruning (tags/paging.ts `prunedState`, files/everyone.ts). Tag list calls check for pruning, but
+  subsequent row reads can report their own failures. The wordings: Geth's "missing trie node" and "header not found"; "pruned", "pruning",
   "state (is) not available", "historical state … is not available" and "no state available for block" (Erigon,
   reth and Nethermind style); Substrate's "UnknownBlock" and "State already discarded"; and Frontier's eth_call answer
   at pruned state, "failed to retrieve Runtime Api version" (Frontier ff7ccb16 execute.rs:132, which throws the real
