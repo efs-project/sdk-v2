@@ -648,13 +648,14 @@ async function check(cli, record, out, setRedact) {
         { method: "eth_getTransactionReceipt", params: [txHash] },
         { method: "eth_getTransactionByHash", params: [txHash] },
       ]);
-      if (!r?.ok || !t?.ok || !r.result || !t.result)
+      const isRecord = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+      if (!r?.ok || !t?.ok || !isRecord(r.result) || !isRecord(t.result))
         return bad("the receipt or the transaction was not answered");
       return { ok: true, value: { receipt: r.result, tx: t.result } };
     }),
     "reading the mined transaction",
   );
-  const verdict = sdk.receiptOf(mined.receipt);
+  const verdict = sdk.receiptOf(mined.receipt, txHash);
   record.tx = mined.tx;
   record.receipt = mined.receipt;
   record.verdict = verdict
@@ -666,6 +667,9 @@ async function check(cli, record, out, setRedact) {
       }
     : { status: "unreadable" };
   record.secondsToReceipt = (receiptAt - sentAt) / 1000;
+  const at = verdict?.at;
+  record.final = { reached: false };
+  if (!at) throw new Error("no readable mined receipt matches the signed transaction");
 
   const field = (o, k, fee) => {
     if (!(k in o) || o[k] === null) return "(absent)";
@@ -710,9 +714,6 @@ async function check(cli, record, out, setRedact) {
   out(`  send → receipt: ${record.secondsToReceipt.toFixed(1)} s`);
 
   // Finality, as reconcile reads it: eth_getBlockByNumber("finalized") at or past the receipt's block.
-  const at = verdict?.at;
-  record.final = { reached: false };
-  if (!at) throw new Error("the receipt carries no block this SDK can read");
   const deadline = receiptAt + cli.finalTimeoutS * 1000;
   let lastFinal;
   for (;;) {

@@ -82,6 +82,8 @@ const q = (x) => (typeof x === "string" && /^0x[0-9a-f]+$/i.test(x) ? BigInt(x) 
 const isQty = (x) => typeof x === "string" && /^0x(0|[1-9a-f][0-9a-f]*)$/i.test(x);
 const isData = (x) => typeof x === "string" && /^0x([0-9a-f]{2})*$/i.test(x);
 const isWord = (x) => typeof x === "string" && /^0x[0-9a-f]{64}$/i.test(x);
+const isTxHash = (x) => isWord(x) && x.toLowerCase() !== ZERO;
+const sameWord = (a, b) => isWord(a) && isWord(b) && a.toLowerCase() === b.toLowerCase();
 const isAddress = (x) => typeof x === "string" && /^0x[0-9a-f]{40}$/i.test(x);
 const hasCode = (code) => typeof code === "string" && code !== "0x" && code !== "0x0";
 
@@ -104,6 +106,7 @@ export function receiptProblems(R, T, hash) {
   else {
     field("receipt", R, "type", isQty);
     field("receipt", R, "status", (x) => x === "0x1" || x === "0x0");
+    field("receipt", R, "transactionHash", isTxHash);
     field("receipt", R, "blockHash", isWord);
     field("receipt", R, "blockNumber", isQty);
     field("receipt", R, "gasUsed", isQty);
@@ -111,10 +114,7 @@ export function receiptProblems(R, T, hash) {
     field("receipt", R, "effectiveGasPrice", isQty);
     field("receipt", R, "contractAddress", isAddress, true);
     field("receipt", R, "logs", Array.isArray);
-    if (
-      R.transactionHash !== undefined &&
-      String(R.transactionHash).toLowerCase() !== hash.toLowerCase()
-    )
+    if (isTxHash(R.transactionHash) && !sameWord(R.transactionHash, hash))
       problems.push(`receipt.transactionHash is ${R.transactionHash}, not ${hash}`);
     if (Array.isArray(R.logs))
       R.logs.forEach((l, i) => {
@@ -144,7 +144,7 @@ export function receiptProblems(R, T, hash) {
       field("tx", T, "maxFeePerGas", isQty);
       field("tx", T, "maxPriorityFeePerGas", isQty);
     }
-    if (R && typeof R === "object" && isWord(T.blockHash) && T.blockHash !== R.blockHash)
+    if (R && typeof R === "object" && isWord(T.blockHash) && !sameWord(T.blockHash, R.blockHash))
       problems.push(`tx.blockHash ${T.blockHash} is not the receipt's ${R.blockHash}`);
   }
   return problems;
@@ -523,7 +523,7 @@ export async function conformance(o) {
       ["eth_getTransactionReceipt", [rnd]],
       ["eth_getTransactionByHash", [rnd]],
     ]);
-    const none = sdk.receiptOf(rc.result);
+    const none = sdk.receiptOf(rc.result, rnd);
     check(
       "random hash: receipt and tx null",
       !rc.error && !tx.error && rc.result === null && tx.result === null && none?.status === "none",
@@ -535,25 +535,27 @@ export async function conformance(o) {
   //     field the SDK reads present and well typed, and its block holds it
   let hash = o.tx;
   let block;
-  if (!hash) {
+  if (hash === undefined) {
     const top = BigInt(head.number);
-    for (let i = 0n; i < 50n && !hash && i <= top; i += 10n) {
+    for (let i = 0n; i < 50n && !block && i <= top; i += 10n) {
       const span = Array.from({ length: 10 }, (_, k) => top - i - BigInt(k)).filter(
         (n) => n >= 0n && n > top - 50n,
       );
       const found = (
         await batch(span.map((n) => ["eth_getBlockByNumber", [`0x${n.toString(16)}`, false]]))
-      ).find((x) => x?.result?.transactions?.length)?.result;
+      ).find((x) => Array.isArray(x?.result?.transactions) && x.result.transactions.length)?.result;
       if (found) [hash, block] = [found.transactions[0], found];
     }
   }
-  if (!hash)
+  if (hash === undefined && !block)
     check(
       "transaction and receipt",
       false,
       "no transaction in the 50 blocks below the head",
       "rerun with --tx <hash> --only-tx",
     );
+  else if (!isTxHash(hash))
+    check("transaction and receipt", false, `unusable transaction hash: ${json(hash)}`);
   else {
     const [r, tr] = await batch([
       ["eth_getTransactionReceipt", [hash]],
@@ -563,7 +565,7 @@ export async function conformance(o) {
     const T = tr.result;
     if (!block && isQty(R?.blockNumber))
       block = (await batch([["eth_getBlockByNumber", [R.blockNumber, false]]]))[0].result;
-    const seen = sdk.receiptOf(R);
+    const seen = sdk.receiptOf(R, hash);
     const problems = [
       ...(r.error ? [`eth_getTransactionReceipt ${json(r.error)}`] : []),
       ...(tr.error ? [`eth_getTransactionByHash ${json(tr.error)}`] : []),
@@ -571,9 +573,12 @@ export async function conformance(o) {
     ];
     if (seen?.status !== "success" && seen?.status !== "reverted")
       problems.push(`receiptOf reads ${seen?.status ?? "nothing it can use"}`);
-    if (R && block && block.hash !== R.blockHash)
+    if (R && block && !sameWord(block.hash, R.blockHash))
       problems.push(`block ${q(R.blockNumber)} is ${block.hash}, not the receipt's ${R.blockHash}`);
-    if (block && !block.transactions?.some((x) => String(x).toLowerCase() === hash.toLowerCase()))
+    if (
+      block &&
+      !(Array.isArray(block.transactions) && block.transactions.some((x) => sameWord(x, hash)))
+    )
       problems.push(`block ${block.hash} does not list ${hash}`);
     check(
       "transaction and receipt",
@@ -642,7 +647,7 @@ export async function main(argv, o = {}) {
       else if (a === "--code") args.code = address(value(), a);
       else if (a === "--tx") {
         args.tx = value();
-        if (!isWord(args.tx)) throw new Error("--tx must be a transaction hash");
+        if (!isTxHash(args.tx)) throw new Error("--tx must be a nonzero transaction hash");
       } else if (a === "--only-tx") args.onlyTx = true;
       else if (a === "--dist") args.dist = resolve(value());
       else if (a === "--out") args.out = value();

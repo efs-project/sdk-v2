@@ -16,7 +16,8 @@ const needsDist = { skip: !built && !process.env.CI && "no packages/sdk/dist" };
 const word = (n) => `0x${BigInt(n).toString(16).padStart(64, "0")}`;
 const hashOf = (n) => `0x${BigInt(n).toString(16).padStart(64, "a")}`;
 const HEAD = 100;
-const TX = `0x${"7".repeat(64)}`;
+const TX = `0x${"a7".repeat(32)}`;
+const mixed = (hex) => `0x${hex.slice(2).toUpperCase()}`;
 const MULTICALL3 = "0xca11bde05977b3631167028862be2a173976ca11";
 const SAFE_FACTORY = "0x914d7fec6aac8cd542e72bca78b30650d45643d7";
 const PROXY = "0x82309c161ed219a0f36c5915a4a3e710b1141c7c";
@@ -62,7 +63,7 @@ function node(sdk, o = {}) {
     hash: hashOf(n),
     timestamp: `0x${(1_700_000_000 + n * 6).toString(16)}`,
     baseFeePerGas: `0x${(o.baseFee ?? 715_000_000_000_000n).toString(16)}`,
-    transactions: n === HEAD - 2 && !o.noTx ? [TX] : [],
+    transactions: n === HEAD - 2 && !o.noTx ? [o.walkTx ?? TX] : [],
   });
   const code = (a) =>
     (a === MULTICALL3 && !o.noMulticall) || a === SAFE_FACTORY || a === PROXY ? "0x6080" : "0x";
@@ -103,9 +104,9 @@ function node(sdk, o = {}) {
       case "eth_getTransactionCount":
         return "0x0";
       case "eth_getTransactionReceipt":
-        return p[0] === TX && !o.noTx ? (o.receipt ?? receipt()) : null;
+        return p[0]?.toLowerCase?.() === TX && !o.noTx ? (o.receipt ?? receipt()) : null;
       case "eth_getTransactionByHash":
-        return p[0] === TX && !o.noTx ? transaction() : null;
+        return p[0]?.toLowerCase?.() === TX && !o.noTx ? transaction() : null;
       case "eth_estimateGas":
         return "0x5a3c";
       default:
@@ -312,3 +313,60 @@ test(
     );
   },
 );
+
+test(
+  "the requested transaction and its block may use different hex case in receipts",
+  needsDist,
+  async () => {
+    const r = await run(
+      ["https://rpc.example", "--tx", mixed(TX), "--only-tx"],
+      node(await loadSdk(), { receipt: { ...receipt(), blockHash: mixed(receipt().blockHash) } }),
+    );
+    assert.equal(r.code, 0, r.lines.join("\n"));
+    assert.match(r.of("transaction and receipt"), /^PASS .*receiptOf success/);
+  },
+);
+
+test("a revert for another transaction is not receipt evidence for --tx", needsDist, async () => {
+  const other = word(5);
+  const r = await run(
+    ["https://rpc.example", "--tx", TX, "--only-tx"],
+    node(await loadSdk(), { receipt: { ...receipt(), transactionHash: other, status: "0x0" } }),
+  );
+  assert.equal(r.code, 1);
+  assert.ok(
+    r.of("transaction and receipt").includes(`receipt.transactionHash is ${other}, not ${TX}`),
+  );
+  assert.match(r.of("transaction and receipt"), /receiptOf reads nothing it can use/);
+});
+
+test(
+  "a stringify-able transaction hash is reported as a malformed receipt field",
+  needsDist,
+  async () => {
+    const r = await run(
+      ["https://rpc.example", "--tx", TX, "--only-tx"],
+      node(await loadSdk(), { receipt: { ...receipt(), transactionHash: [TX] } }),
+    );
+    assert.equal(r.code, 1);
+    assert.match(r.of("transaction and receipt"), /receipt\.transactionHash mistyped/);
+  },
+);
+
+test("the walk rejects a purported transaction hash that isn't a string", needsDist, async () => {
+  const sdk = await loadSdk();
+  const fake = node(sdk, { walkTx: [TX] });
+  const transactionReads = [];
+  const r = await run(["https://rpc.example", "--only-tx"], {
+    ...fake,
+    fetch: (url, init) => {
+      transactionReads.push(
+        ...JSON.parse(init.body).filter(({ method }) => method.startsWith("eth_getTransaction")),
+      );
+      return fake.fetch(url, init);
+    },
+  });
+  assert.equal(r.code, 1);
+  assert.match(r.of("transaction and receipt"), /unusable transaction hash/);
+  assert.deepEqual(transactionReads, []);
+});
