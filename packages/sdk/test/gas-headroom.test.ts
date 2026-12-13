@@ -206,7 +206,7 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
 });
 
 describe("a guard's calldata is inside its terms (so the cap proof counts it once)", () => {
-  // The encoding the contracts fitted the guard's terms from (test/integration/GasModel.t.sol at 19891fe: `_guardOf`
+  // The encoding the contracts fitted the guard's terms from (test/integration/GasModel.t.sol at adc7a11: `_guardOf`
   // over `_ids("principal", n)` × `_ids("position", m)` in test_model_guard_unset, every head UNSET): principals and
   // positions keccak256(abi.encode("gas-model guard", seed, i)), every expected head the UNSET snapshot. A real guard
   // (ILedger.execute's `guard`) is abi.encode(ReadSet{principals, positions, expectedHeads}) of the same widths.
@@ -256,9 +256,11 @@ describe("a guard's calldata is inside its terms (so the cap proof counts it onc
     [2, 128, 312],
   ];
 
-  it("the measured terms are the 19891fe ones (when they move, re-read the contracts' measured encoding and update this)", () => {
+  // adc7a11: only guardFixed rose (+58); the measured encoding and excesses are unchanged.
+  // Even 1 × 1 allows 40.29 gas for the 24-gas excess at the same 0.1% tolerance.
+  it("pins the adc7a11 prague guard terms for the calldata bound (recheck the encoding on refit)", () => {
     expect((GAS_SCHEDULES["prague/prague"].constants as { guard?: unknown }).guard).toEqual({
-      guardFixed: 35555,
+      guardFixed: 35613,
       guardPrincipal: 988,
       guardPosition: 1054,
       guardHeadWritten: 2948,
