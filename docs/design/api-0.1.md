@@ -2511,9 +2511,13 @@ is never a filter that matches nothing, which a scan from the start would report
   filter run by the SDK, counted in `skipped.filtered`; names an earlier author hid are `skipped.hidden`. In this
   generation the chain admits only files and folders as entries, so the kind is the Type. `coverage` is COMPLETE only for a listing scanned from its
   start to its end on one page; a page from a cursor is at most PARTIAL (`RESUMED`); a fresh scan that ended but that
-  the index cannot vouch for is PARTIAL `INDEX_PARTIAL`; an empty PARTIAL page with a `next` means "keep reading". A
-  page with no rows is PRESENT only when COMPLETE (or the end of a resumed listing): a fresh scan that found nothing
-  but cannot vouch for it is UNKNOWN, never an empty folder. A fresh listing whose readers saw the chain move
+  the index cannot vouch for is PARTIAL `INDEX_PARTIAL`. A page with a `next` can have no visible rows (masks,
+  shadowed entries or filters): keep reading. With no `next`, a fresh scan that found nothing but cannot vouch for
+  it is UNKNOWN, never an empty folder. The directory scan reserves 1M gas through 32 listed authors, 2M above
+  that, for the next candidate and return encoding. A zero scan outside a fresh empty listing, a repeated
+  continuation, contradictory scan or coverage metadata, or a disagreement between the page and author lookup at
+  the pinned block triggers failover (UNKNOWN, transient RPC_ERROR if all endpoints answer that way).
+  A fresh listing whose readers saw the chain move
   (BASIS_STALE) is read again from the start, at most three times, and says so (`rereads`, with every attempt in
   `evidence.attempts`: on a real chain it should stay absent; anvil does it while mining bursts, see
   `tools/anvil-blockhash-repro`); a stale cursor is UNKNOWN with BASIS_STALE,

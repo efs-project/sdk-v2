@@ -190,7 +190,11 @@ describe("walkFolder and listFolderAll", () => {
     };
 
     it("says UNKNOWN: the gathered listing is UNKNOWN, read to its end, no next", async () => {
-      const { liar } = await secondPage((page) => ({ ...page, listingCoverage: 1 }));
+      const { liar } = await secondPage((page) => ({
+        ...page,
+        scopesComplete: false,
+        listingCoverage: 1,
+      }));
       const all = await listFolderAll(liar, home, { lens, limit: 2 });
       if (all.status !== "PRESENT") throw new Error(all.status);
       expect(all.rows).toHaveLength(NAMES.length);

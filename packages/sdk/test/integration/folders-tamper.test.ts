@@ -3,13 +3,13 @@
 // a fetch that rewrites chosen eth_call results. Coverage is never overstated, an empty page is never "empty" unless
 // COMPLETE, a reply that contradicts itself is refused, and a failed read is UNKNOWN, never absence.
 import { readFileSync } from "node:fs";
-import { decodeFunctionResult, encodeFunctionResult } from "viem";
+import { decodeFunctionData, decodeFunctionResult, encodeFunctionResult, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { describe, expect, inject, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
-import type { Hex, RecordId } from "../../src/core/hex.ts";
+import { createEfs, EVERYONE } from "../../src/client.ts";
+import type { Hex, PrincipalId, RecordId } from "../../src/core/hex.ts";
 import { planRemoveEntries } from "../../src/files/entries.ts";
 import {
   type FolderRef,
@@ -28,7 +28,7 @@ import { type Edit, sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  root: { directoryRecordId: RecordId };
+  root: { directoryRecordId: RecordId; principalId: PrincipalId };
   seed: {
     root: { directoryRecordId: RecordId };
     files: { name: string; headRecordId: RecordId; subjectId: Hex }[];
@@ -45,7 +45,11 @@ const efsWith = (edits: Record<Hex, Edit>) =>
   createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: tampered(edits) });
 
 const LIST = sel(filesPageReaderAbi, "listDirectory");
-type Page = Record<string, unknown> & { rows: unknown[] };
+const MANY = sel(lensReaderAbi, "resolveManyAt");
+type Page = Record<string, unknown> & {
+  rows: readonly unknown[];
+  q: { status: number; observed: { admissionHighWater: bigint; executionSet: Hex } };
+};
 /** Rewrite a listDirectory reply's page. */
 const editPage =
   (f: (p: Page) => Page): Edit =>
@@ -64,9 +68,227 @@ const editPage =
 const failWith: Edit = () => ({ error: { code: -32000, message: "the node is sick" } });
 
 describe("folder reads against tampered or failing replies (fixture)", () => {
+  it.each([
+    [1, 1_000_000n],
+    [32, 1_000_000n],
+    [33, 2_000_000n],
+    [64, 2_000_000n],
+  ] as const)("drains a %i-author Lens under a 5M cap on both readers", async (n, reserve) => {
+    const principals = Array.from(
+      { length: n - 1 },
+      (_, i) => toHex(5000 + i, { size: 32 }) as PrincipalId,
+    );
+    principals.push(deployment.root.principalId); // last author wins every row
+    const reserves = new Set<bigint>();
+    let resolutions = 0;
+    const capped: FetchLike = (url, init) => {
+      const body = JSON.parse(init.body ?? "null");
+      for (const req of Array.isArray(body) ? body : [body]) {
+        if (req.method !== "eth_call") continue;
+        const call = req.params[0];
+        const selector = call.data.slice(0, 10);
+        if (selector !== LIST && selector !== MANY) continue;
+        call.gas = toHex(5_000_000);
+        if (selector === MANY) resolutions++;
+        else {
+          const { args } = decodeFunctionData({ abi: filesPageReaderAbi, data: call.data });
+          reserves.add(args?.[6] as bigint);
+        }
+      }
+      return fetch(url, { ...init, body: JSON.stringify(body) } as RequestInit);
+    };
+    const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: capped });
+    const opts = { lens: { principals }, limit: 64 };
+    const names: string[] = [];
+    let page = await listFolder(efs, docs, opts);
+    for (let i = 0; i < 8; i++) {
+      if (page.status !== "PRESENT") throw new Error(page.status);
+      for (const row of page.rows) {
+        expect(row.author).toBe(deployment.root.principalId);
+        names.push(row.name);
+      }
+      if (!page.next) {
+        expect(page.coverage.state).toBe(i === 0 ? "COMPLETE" : "PARTIAL");
+        break;
+      }
+      expect(page.coverage).toEqual({ state: "PARTIAL", why: "MORE_PAGES" });
+      page = await listFolder(efs, docs, { ...opts, cursor: page.next });
+    }
+    expect(page.status === "PRESENT" && page.next).toBeUndefined();
+    expect(names.sort()).toEqual(deployment.seed.files.map((x) => x.name).sort());
+    expect(resolutions).toBeGreaterThan(0);
+    expect(reserves).toEqual(new Set([reserve]));
+  });
+
+  it("fails over before attributing a page that made no progress; alone it is UNKNOWN", async () => {
+    const stuck = editPage((p) => ({
+      ...p,
+      scanStatus: 3,
+      scanned: 0n,
+      rows: [],
+      selectedSoFar: 0n,
+    }));
+    const opts = { limit: 1 };
+    expect(await listFolder(efsWith({ [LIST]: stuck }), docs, opts)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
+    const second = "http://endpoint-b.invalid/";
+    const efs = createEfs({
+      rpcs: [fixture.rpcUrl, second],
+      deployment,
+      fetch: (url, init) => tampered(url === second ? {} : { [LIST]: stuck })(fixture.rpcUrl, init),
+    });
+    const page = await listFolder(efs, docs, opts);
+    expect(page).toMatchObject({
+      status: "PRESENT",
+      rows: [{ author: deployment.root.principalId }],
+    });
+    expect(page.evidence.attempts.some((a) => a.outcome === "FAILED")).toBe(true);
+  });
+
+  it("rejects a repeated cursor even with nonzero scanned and a plausible row", async () => {
+    const first = await listFolder(efsWith({}), docs, { limit: 1 });
+    if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
+    const cursor = first.next;
+    const efs = efsWith({ [LIST]: editPage((p) => ({ ...p, next: cursor.continuation })) });
+    expect(await listFolder(efs, docs, { limit: 1, cursor })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
+  });
+
+  it.each([
+    ["skip all remaining rows", { rows: [], scanned: 0n, selectedSoFar: 1n }],
+    ["rescan an already selected row", { scanned: 4n }],
+  ] as const)("rejects a resumed scan that would %s before Everyone", async (_, delta) => {
+    const lens = { principals: [deployment.root.principalId, EVERYONE] };
+    const efs = efsWith({
+      [LIST]: editPage((p) => (p.startsAtOrigin ? p : { ...p, ...delta })),
+    });
+    const first = await listFolder(efs, docs, { lens, limit: 1 });
+    if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
+    expect(first.rows).toHaveLength(1);
+    expect(first.next.continuation).not.toBe("0x");
+    // Three rows remain in the four-entry inventory. Neither zero nor four scans is possible.
+    expect(await listFolder(efs, docs, { lens, cursor: first.next })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
+  });
+
+  it("reserves at least one unread entry when a resumed page returns another cursor", async () => {
+    const first = await listFolder(efsWith({}), docs, { limit: 1 });
+    if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
+    // One already selected plus three scanned leaves no candidate for the continuation.
+    const efs = efsWith({ [LIST]: editPage((p) => ({ ...p, scanned: 3n })) });
+    expect(await listFolder(efs, docs, { limit: 1, cursor: first.next })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
+  });
+
+  it.each([
+    { scanStatus: 2 },
+    { scanStatus: 3 },
+    { scanStatus: 4 },
+    { scanned: 3n },
+    { rawTotal: 5n },
+    { observedCurrent: 0n },
+    { frontier: 0n },
+    { scopesComplete: false },
+    { listingCoverage: 2 },
+    { completeFromOrigin: false },
+    { startsAtOrigin: false },
+  ])("refuses inconsistent page metadata %o before enrichment", async (delta) => {
+    let enriched = false;
+    const efs = efsWith({
+      [LIST]: editPage((p) => ({ ...p, ...delta })),
+      [MANY]: (result) => {
+        enriched = true;
+        return result;
+      },
+    });
+    expect(await listFolder(efs, docs)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR", retry: "transient" },
+    });
+    expect(enriched).toBe(false);
+  });
+
+  it.each(["executionSet", "admissionHighWater"])(
+    "checks the page's %s against the pin",
+    async (field) => {
+      const efs = efsWith({
+        [LIST]: editPage((p) => {
+          const observed = { ...p.q.observed };
+          if (field === "executionSet") observed.executionSet = toHex(42, { size: 32 });
+          else observed.admissionHighWater++;
+          return {
+            ...p,
+            q: { ...p.q, observed },
+            frontier: observed.admissionHighWater,
+            observedCurrent: observed.admissionHighWater,
+          };
+        }),
+      });
+      expect(await listFolder(efs, docs)).toMatchObject({
+        status: "UNKNOWN",
+        reason: { code: "RPC_ERROR" },
+      });
+    },
+  );
+
+  it("refuses a bulk attribution observed under another index generation", async () => {
+    const efs = efsWith({
+      [MANY]: (result) => {
+        const [q, sels] = decodeFunctionResult({
+          abi: lensReaderAbi,
+          functionName: "resolveManyAt",
+          data: result,
+        });
+        const observed = { ...q.observed, indexGeneration: q.observed.indexGeneration + 1 };
+        return encodeFunctionResult({
+          abi: lensReaderAbi,
+          functionName: "resolveManyAt",
+          result: [{ ...q, observed }, sels],
+        });
+      },
+    });
+    expect(await listFolder(efs, docs)).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "RPC_ERROR" },
+    });
+  });
+
+  it("a frontier at admissions alone cannot vouch for the Everyone join", async () => {
+    const lens = { principals: [deployment.root.principalId, EVERYONE] };
+    const efs = efsWith({
+      [LIST]: editPage((p) => ({
+        ...p,
+        scopesComplete: false,
+        completeFromOrigin: false,
+        listingCoverage: 2,
+      })),
+    });
+    const first = await listFolder(efs, docs, { lens });
+    if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
+    const last = await listFolder(efs, docs, { lens, cursor: first.next });
+    expect(last).toMatchObject({
+      status: "PRESENT",
+      coverage: { state: "PARTIAL", why: "INDEX_PARTIAL" },
+    });
+    expect(last.status === "PRESENT" && last.next).toBeUndefined();
+  });
+
   it("a fresh scan the index can't vouch for is PARTIAL INDEX_PARTIAL, never 'the listing ended'", async () => {
     const efs = efsWith({
-      [LIST]: editPage((p) => ({ ...p, completeFromOrigin: false, listingCoverage: 2 })),
+      [LIST]: editPage((p) => ({
+        ...p,
+        scopesComplete: false,
+        completeFromOrigin: false,
+        listingCoverage: 2,
+      })),
     });
     const page = await listFolder(efs, docs);
     expect(page).toMatchObject({
@@ -79,7 +301,14 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
 
   it("an empty page is 'empty' only when COMPLETE: otherwise UNKNOWN, never an empty folder", async () => {
     const efs = efsWith({
-      [LIST]: editPage((p) => ({ ...p, rows: [], completeFromOrigin: false, listingCoverage: 2 })),
+      [LIST]: editPage((p) => ({
+        ...p,
+        rows: [],
+        selectedSoFar: 0n,
+        scopesComplete: false,
+        completeFromOrigin: false,
+        listingCoverage: 2,
+      })),
     });
     expect(await listFolder(efs, docs)).toMatchObject({
       status: "UNKNOWN",
@@ -89,7 +318,12 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
 
   it("an index whose coverage is UNKNOWN is reported as such", async () => {
     const efs = efsWith({
-      [LIST]: editPage((p) => ({ ...p, completeFromOrigin: false, listingCoverage: 1 })),
+      [LIST]: editPage((p) => ({
+        ...p,
+        scopesComplete: false,
+        completeFromOrigin: false,
+        listingCoverage: 1,
+      })),
     });
     expect(await listFolder(efs, docs)).toMatchObject({
       status: "PRESENT",

@@ -448,8 +448,12 @@ export type PathResolution =
 
 /** @internal The largest `limit` (rows per page): one page's rows fit one Lens resolution (64 coordinates) and one header read (maxReadIds). */
 export const MAX_LIST_LIMIT = 64;
-/** Gas the page reader keeps for one more row and the return encoding (a row is about 150k). */
-const PAGE_GAS_RESERVE = 1_000_000n;
+// The last candidate may need to check every earlier author before encoding the page. On wide
+// Lenses 1M can run out mid-row; keep the smaller reserve on narrow ones for low-cap endpoints.
+const pageGasReserve = (authors: number) => (authors > 32 ? 2_000_000n : 1_000_000n);
+const SCAN_EXHAUSTED = 1;
+const SCAN_LIMIT = 2;
+const SCAN_GAS = 3;
 // FilesPageReader Query fields and row kinds (src/readers/FilesPageReader.sol).
 const F_NAME = 1;
 const F_HEADER = 2;
@@ -1189,6 +1193,7 @@ async function listFolderOnce(
     throw misuse(`limit is a whole number from 1 to ${MAX_LIST_LIMIT}`);
   const principals = split.authors;
   const query = queryOf(efs, dir, lensKey(split), kinds);
+  const continuation = o.cursor?.continuation ?? "0x";
   if (o.cursor && (o.cursor.v !== 1 || o.cursor.query !== query))
     throw misuse("this cursor continues another listing (another folder, Lens or kinds)");
   const pin = at
@@ -1233,9 +1238,9 @@ async function listFolderOnce(
               principals,
               { fields: F_NAME | F_HEADER | F_KIND, tagConcept: ZERO, kinds: 0 },
               EMPTY_BASIS,
-              o.cursor?.continuation ?? "0x",
+              continuation,
               limit,
-              PAGE_GAS_RESERVE,
+              pageGasReserve(principals.length),
             ],
           }),
         },
@@ -1277,11 +1282,17 @@ async function listFolderOnce(
         };
       const owner = me.owner;
       let page: {
-        q: { status: number; observed: { admissionHighWater: bigint } };
+        q: { status: number; observed: typeof EMPTY_BASIS };
         rows: readonly RawRow[];
         listingCoverage: number;
         frontier: bigint;
         next: Hex;
+        scanStatus: number;
+        scanned: bigint;
+        rawTotal: bigint;
+        selectedSoFar: bigint;
+        observedCurrent: bigint;
+        scopesComplete: boolean;
         completeFromOrigin: boolean;
         startsAtOrigin: boolean;
       };
@@ -1312,6 +1323,54 @@ async function listFolderOnce(
             `listDirectory served a page as ${chainStatus(page.q.status)}`,
           ),
         );
+      // Check the scan before paying for attribution. Progress is in raw entries, not visible rows:
+      // a page consisting only of masks, shadowed entries or filtered rows is legitimate.
+      const fault = (detail: string) => failOver(reason("RPC_ERROR", "transient", detail));
+      const more = page.next !== "0x";
+      const exhausted = page.scanStatus === SCAN_EXHAUSTED;
+      const origin = continuation === "0x";
+      const count = BigInt(page.rows.length);
+      // A continuation points to an unexamined live candidate, even if this page will exhaust.
+      if (
+        ((!origin || more) && page.scanned === 0n) ||
+        (more && lower(page.next) === lower(continuation))
+      )
+        return fault("listDirectory made no progress");
+      // Each earlier selection consumed at least one entry; a new cursor needs one still unread.
+      const selectedBefore = page.selectedSoFar - count;
+      if (
+        page.startsAtOrigin !== origin ||
+        exhausted === more ||
+        (!exhausted && page.scanStatus !== SCAN_LIMIT && page.scanStatus !== SCAN_GAS) ||
+        page.rows.length > limit ||
+        (more && (page.scanStatus === SCAN_LIMIT) !== (page.rows.length === limit)) ||
+        count > page.scanned ||
+        selectedBefore < 0n ||
+        selectedBefore + page.scanned + (more ? 1n : 0n) > page.rawTotal ||
+        (origin && exhausted && page.scanned !== page.rawTotal) ||
+        (origin && selectedBefore !== 0n)
+      )
+        return fault("listDirectory returned inconsistent scan metadata");
+      const obs = page.q.observed;
+      if (
+        (basis.executionSet !== "0x" && lower(obs.executionSet) !== lower(basis.executionSet)) ||
+        (basis.admissions !== undefined && obs.admissionHighWater !== basis.admissions) ||
+        page.observedCurrent !== obs.admissionHighWater
+      )
+        return fault("listDirectory disagrees with the pinned basis");
+      const cov = page.listingCoverage;
+      const complete = origin && exhausted && page.scopesComplete;
+      // A sealed Everyone fill may reread the first page (empty continuation) at its original
+      // block. An ordinary cursor is never proof of a complete listing.
+      if (
+        (origin && o.cursor && !at) ||
+        page.frontier > obs.admissionHighWater ||
+        (page.scopesComplete && (page.frontier !== obs.admissionHighWater || cov === 1)) ||
+        (cov !== 1 && cov !== 2 && cov !== 3) ||
+        (cov === 3) !== complete ||
+        page.completeFromOrigin !== complete
+      )
+        return fault("listDirectory returned inconsistent coverage");
       // Authors: the reader's rows do not carry them. Named rows resolve under the Lens in one call; a row with no
       // name (an INVALID row: no files-name/3 record for its role) is resolved by its position, so one bad row never
       // costs the rest of the page.
@@ -1388,7 +1447,7 @@ async function listFolderOnce(
         if (si >= 0) {
           const sel = outs[si];
           if (!sel?.ok) return failed(sel);
-          let q: { status: number };
+          let q: typeof page.q;
           let sels: readonly {
             status: number;
             target: Hex;
@@ -1416,6 +1475,16 @@ async function listFolderOnce(
             return failOver(
               reason("RPC_ERROR", "transient", `resolveManyAt answered ${chainStatus(q.status)}`),
             );
+          const other = q.observed;
+          if (
+            lower(other.executionSet) !== lower(obs.executionSet) ||
+            other.revision !== obs.revision ||
+            other.indexGeneration !== obs.indexGeneration ||
+            other.registryMutations !== obs.registryMutations ||
+            other.admissionHighWater !== obs.admissionHighWater ||
+            other.phase !== obs.phase
+          )
+            return fault("resolveManyAt and listDirectory observed different bases");
           for (let i = 0; i < named.length; i++) {
             const row = named[i] as RawRow;
             const x = sels[i];
@@ -1524,27 +1593,8 @@ async function listFolderOnce(
       // Types, owners and (withSize) sizes: one more batch, and one for sizes held in descriptors.
       const details = await pageDetails(ctx, s, basis, rows, o.withSize === true);
       if (!details.ok) return details;
-      const cov = page.listingCoverage;
-      // The index vouched for this page at the basis: every scope it read is indexed through the block's admissions
-      // (FilesPageReader: `frontier` is the least coverage `through`, and COMPLETE means `through == admissions`). A
-      // page from a continuation reports PARTIAL by the listing-coverage law even then, so this is read from the
-      // frontier, not from `listingCoverage`.
-      if (at)
-        at.out.vouched =
-          cov !== 1 && BigInt(page.frontier) === BigInt(page.q.observed.admissionHighWater);
-      const more = page.next !== "0x";
-      // COMPLETE needs the reader's claim AND what this call knows: started at the origin, no cursor, nothing after.
-      const complete = page.completeFromOrigin && page.startsAtOrigin && !o.cursor && !more;
-      if (page.completeFromOrigin && !complete)
-        return {
-          ok: false,
-          retryElsewhere: true,
-          reason: reason(
-            "RPC_ERROR",
-            "transient",
-            "the reader claimed a complete listing it cannot be",
-          ),
-        };
+      // A continuation is at most PARTIAL even when the index vouches for every scope.
+      if (at) at.out.vouched = page.scopesComplete;
       const coverage: FolderCoverage = complete
         ? { state: "COMPLETE" }
         : cov === 1 // Coverage.UNKNOWN

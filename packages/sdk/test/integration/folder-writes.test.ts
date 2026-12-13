@@ -240,6 +240,8 @@ describe("folder writes (fixture)", () => {
     look = await lookupEntry(efs, { folder, name: "a.txt" }, { lens: both });
     expect(look.status === "PRESENT" && look.selected.author).toBe(A);
 
+    const beforeHide = await listFolder(efs, folder, { lens: both, limit: 1 });
+    if (beforeHide.status !== "PRESENT" || !beforeHide.next) throw new Error("no cursor");
     const hid = await run(
       w,
       planRemoveEntries(efs, w, { entries: [{ folder, name: "a.txt" }], hide: true, lens: both }),
@@ -247,6 +249,30 @@ describe("folder writes (fixture)", () => {
     expect(hid.review).toMatchObject({ hide: true, entries: [{ shownAfter: null }] });
     look = await lookupEntry(efs, { folder, name: "a.txt" }, { lens: both });
     expect(look).toMatchObject({ status: "MASKED", by: A });
+    expect(await listFolder(efs, folder, { lens: both, cursor: beforeHide.next })).toMatchObject({
+      status: "UNKNOWN",
+      reason: { code: "BASIS_STALE" },
+    });
+    // The first page filters b.svg out. Its cursor advances to the mask and never exposes Bob's a.txt.
+    const first = await listFolder(efs, folder, { lens: both, limit: 1, kinds: ["folder"] });
+    expect(first).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+      skipped: { filtered: 1 },
+      coverage: { state: "PARTIAL", why: "MORE_PAGES" },
+    });
+    if (first.status !== "PRESENT" || !first.next) throw new Error("no cursor");
+    const rest = await listFolder(efs, folder, {
+      lens: both,
+      cursor: first.next,
+      kinds: ["folder"],
+    });
+    expect(rest).toMatchObject({
+      status: "PRESENT",
+      rows: [],
+      skipped: { hidden: 1, filtered: 0 },
+      coverage: { state: "PARTIAL", why: "RESUMED" },
+    });
     const masked = await listFolder(efs, folder, { lens: both });
     expect(masked.status === "PRESENT" && masked.skipped.hidden).toBe(1);
     expect(masked.status === "PRESENT" && masked.rows.map((r) => r.name)).toEqual(["b.svg"]);

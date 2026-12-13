@@ -129,7 +129,12 @@ describe("homes: reads (fixture)", () => {
         return encodeFunctionResult({
           abi: filesPageReaderAbi,
           functionName: "listDirectory",
-          result: { ...page, completeFromOrigin: false, listingCoverage } as never,
+          result: {
+            ...page,
+            scopesComplete: false,
+            completeFromOrigin: false,
+            listingCoverage,
+          } as never,
         });
       };
       return createEfs({
