@@ -2,8 +2,8 @@
   "schema": "efs-fixture-expected/2",
   "seedVersion": "efs-fixture-seed/6",
   "chainId": 31337,
-  "ledger": "0x3b52C5A90Ad8FDcF7C8DD312056baCF1CA416e8f",
-  "executionSet": "0xaf16af352815b08c75b2bd3438a2b594d4e1709e1a30d2ca110895eb77ed1080",
+  "ledger": "0xD69835711973311b5e1b724A309e1eaedB2DC196",
+  "executionSet": "0x86e8473422e665fca840ecae630c116961b4c078c09a6af6515e5520d84c2bdb",
   "revision": 2,
   "root": {
     "directoryRecordId": "0xf7547aa65ac7374a944085cc67bd05c48c17a2fef819390b06350f8d4a76c037",
@@ -58,17 +58,17 @@
     {
       "name": "remote.txt",
       "subjectId": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
-      "headRecordId": "0xf8524abd6668c2ea756755a5a6a14db165448cda12a3f56039ce30480f6c4640",
+      "headRecordId": "0x9d80218dd730cf239836dd707638dc9c673b7f8e1f93d57a8ab017c071f74dde",
       "headRevision": 1,
       "form": 1,
       "nameRecordId": "0xc35764a0900a8da07f4913793e02332dbffeec512fb1b5855e750c239cfb03e9",
       "headKey": "0xc2985e61e824f8c05efcbabbe239665dacfdaaf0aae53f4d51f5e98cddac4ca8",
       "bindingKey": "0xcecb0c0fc68953256d8f5a53bb8d278c98e6ffce13ca666733c7344e6cd2deb2",
       "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
-      "externalRecordId": "0x01720ed5c70f2359ada5ec12b9cc02274a9d46ea1f5a89e62ac7cc46a07877eb",
+      "externalRecordId": "0xeceeadb1bb5e2592e053ec4b78cc3911de8d9e897b422600e3953b344215e2ad",
       "sentinelRecordId": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
       "inlineRevisionId": "0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
-      "locator": "web3://0x62b49e07f20a2adee945aeb39334f59dba1369b3:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "locator": "web3://0x62a4818972d12d34cdf8bd8c1476514d501134d7:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
       "media": "text/plain; charset=utf-8",
       "length": 51,
       "sha256": "0xf380db5ea46344a51cadc1c4a23bf27333ce2f315061ed1bcbf2db9d0fe2a9cc",
@@ -110,8 +110,8 @@
     "directory-alias/1": "0x0c48b987487897968c6b3688da60e3c6db8e645aac2b481b3a1cc36789aecb61",
     "realm-notice/1": "0xc9efe343865f6f02915f75a1793e2a303b257cbe4bbd4a128ab936cc18cf5c24",
     "files-span/1": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd",
-    "topic-word/1": "0xc0782f25fc50bca1bc5cf3883cdf3efd840b494959cf0714d2d0554f7fbc4471",
-    "topic/1": "0x9095c6d411fef5007eadcc994d318970d1f33d33e64a0b8485f06cd72812d394",
+    "topic-word/1": "0xacf1138b20be84a6f3ca321e6b1bbc86cf7edcbc18d009b63f842b35ef341aac",
+    "topic/1": "0xcf592f4498fe3678fd86864a9ed70f8d62d8c0083d61299562daed94dcabe890",
     "text/1": "0x87c98c0267eb6f0831e70015c7989f8ced400caa4eb7bc510fff231907a6fc78"
   },
   "catalogCount": 13,
@@ -148,7 +148,7 @@
       "key": "0xc2985e61e824f8c05efcbabbe239665dacfdaaf0aae53f4d51f5e98cddac4ca8",
       "state": 1,
       "revision": 1,
-      "target": "0xf8524abd6668c2ea756755a5a6a14db165448cda12a3f56039ce30480f6c4640",
+      "target": "0x9d80218dd730cf239836dd707638dc9c673b7f8e1f93d57a8ab017c071f74dde",
       "what": "HEAD remote.txt → files-root/1 record (form 1)"
     },
     {
@@ -203,7 +203,7 @@
       "typeId": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd"
     },
     {
-      "id": "0xf8524abd6668c2ea756755a5a6a14db165448cda12a3f56039ce30480f6c4640",
+      "id": "0x9d80218dd730cf239836dd707638dc9c673b7f8e1f93d57a8ab017c071f74dde",
       "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
     },
     {
@@ -215,7 +215,7 @@
       "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
     },
     {
-      "id": "0x01720ed5c70f2359ada5ec12b9cc02274a9d46ea1f5a89e62ac7cc46a07877eb",
+      "id": "0xeceeadb1bb5e2592e053ec4b78cc3911de8d9e897b422600e3953b344215e2ad",
       "typeId": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386"
     },
     {

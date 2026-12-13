@@ -1111,7 +1111,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": null
+      "meaning": "; unit = hook or previous ledger implementation whose supported id was dropped"
     },
     "0x998dcc3e": {
       "name": "E_IMPLEMENTATION",
@@ -1459,7 +1459,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": "1 ingress 2 apply 3 index 4 controller codehash 5 unit 6 store 7 build 8 the ERC-1967 admin slot is not the proxy's first creation 9 the controller does not own that ProxyAdmin 10 the index's reads contract (its codehash is not the one the index recorded, or its manifest names another header, profile or ledger) 11 the index's topic Type ids (one of them zero, or nonzero without a final unit whose topicTypeId() and topicWordTypeId() equal them) 12 the reads contract's copy of the live index's manifest (`IIndexReads.liveManifestCopy`) cannot be held: it exceeds 24,575 B, the code size limit (EIP-170) of the data contract that holds it less its leading STOP byte, or that contract could not be created 13 the index's work model cannot be held as the code of a data contract (the contract could not be created, or its code is not one STOP byte and the encoded work model)"
+      "meaning": "1 ingress 2 apply 3 index 4 controller codehash 5 unit 6 store 7 build 8 the ERC-1967 admin slot is not the proxy's first creation 9 the controller does not own that ProxyAdmin 10 the index's reads contract (its codehash is not the one the index recorded, or its manifest names another header, profile or ledger) 11 the index's topic Type ids (one of them zero, or nonzero without a final unit whose topicTypeId() and topicWordTypeId() equal them) 12 the reads contract's copy of the live index's manifest (`IIndexReads.liveManifestCopy`) cannot be held: it exceeds 24,575 B, the code size limit (EIP-170) of the data contract that holds it less its leading STOP byte, or that contract could not be created 13 the index's work model cannot be held as the code of a data contract (the contract could not be created, or its code is not one STOP byte and the encoded work model) 14 previous ledger implementation codehash"
     },
     "0x1b4fbe7a": {
       "name": "E_POLICY_REJECTED",
@@ -1556,7 +1556,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "reprepare",
-      "meaning": "1 missing 2 type 3 sentinel-in-body 4 reserved sentinel"
+      "meaning": "1 missing 2 type 3 sentinel-in-body 4 reserved sentinel 5 too many references (refIndex = first over the per-leaf limit)"
     },
     "0x3d0e6093": {
       "name": "E_REGISTRY",
@@ -1633,7 +1633,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": "field 32: limits.maxActions outside 1..64 (the replay ceiling); 33: a capability this build does not implement"
+      "meaning": "field 32: limits.maxActions outside 1..64 (the replay ceiling); 33: a capability this build does not implement; 34: limits.maxRefs outside 1..8; 35: limits.witnessRetention not 1 or 2"
     },
     "0x322eb12b": {
       "name": "E_RETIRED",

@@ -3,11 +3,11 @@
   "note": "Copied byte for byte from efs-project/contracts-v2 at `commit` by tools/solidity.mjs. Do not edit.",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "8d759d1726284ede4f363c7f2ded4ea3a9708f38"
+    "commit": "adc7a11e15fa9f7663d0e7b6b0f5df05281332de"
   },
   "files": {
     "interfaces/Actions.sol": "798d7b4eb248b54664bfbf3ccdd726918a3e8f1c87fd62d645dc0c7083e7953c",
-    "interfaces/Errors.sol": "5e7dce34f5cf26ad21fc331d353133b1563e44f65bac0a99c755659f7b78a826",
+    "interfaces/Errors.sol": "ebd2d00b898fa3cbdd1bf1dbce7ce85212936f2a9283e3407ac631a0abdcd797",
     "interfaces/IAcceptor.sol": "7d6949f47c4a6213d8953aba8371f5bea1e07d98bde065550822ead75fd3d7e0",
     "interfaces/IBitmapStore.sol": "d80f64c9080cd88bc154f17b63e615b0e71cb1fef72b1a813c569dc234e1f107",
     "interfaces/IIndexHook.sol": "fcd1409fc84c60c4bc255bdf028965ad0bf54f27fa2b91d45f51f7a646d93632",
