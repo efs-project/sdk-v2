@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createEfs } from "../src/client.ts";
-import type { Address, Hex } from "../src/core/hex.ts";
+import { type Address, type Hex, ZERO_WORD } from "../src/core/hex.ts";
 import { sendPlainCall } from "../src/integrations/biomapper/send.ts";
 import { sendTestAllow, type TestAllowPlan } from "../src/integrations/biomapper/testing/allow.ts";
 import { sendVote, type VotePlan } from "../src/integrations/biomapper/vote.ts";
@@ -215,6 +215,29 @@ describe("sendVote: the per-attempt submission notice", () => {
     expect(seen).toEqual([]);
     expect(reads).toEqual([]);
   });
+
+  it.each([undefined, "0x1234", [TX], ZERO_WORD])(
+    "vote and TEST allow both require reconciliation for unusable wallet reply %j",
+    async (reply) => {
+      const { efs, reads } = endpoint();
+      const seen: Hex[] = [];
+      const w = wallet({ send: () => reply });
+      const opts = { waitMs: 0, onSubmitted: (hash: Hex) => seen.push(hash) };
+      for (const result of [
+        await sendVote(efs, w, votePlan, opts),
+        await sendTestAllow(efs, w, allowPlan, opts),
+      ]) {
+        expect(result).toMatchObject({
+          status: "AMBIGUOUS",
+          reason: { code: "RPC_ERROR", retry: "after-reconcile" },
+        });
+        expect(result).not.toHaveProperty("txHash");
+      }
+      expect(seen).toEqual([]);
+      expect(reads).toEqual([]);
+      expect(w.sent).toHaveLength(2); // one wallet request per explicit action, no implicit resend
+    },
+  );
 });
 
 describe("sendPlainCall: the one send both biomapper calls share", () => {

@@ -23,7 +23,7 @@ import {
   reason,
   type SequenceFault,
 } from "../core/errors.js";
-import { type Address, type Hex, isWord, lower } from "../core/hex.js";
+import { type Address, type Hex, isTransactionHash, isWord, lower } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { clone, setTimer, utf8Encode } from "../core/platform.js";
 import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
@@ -816,7 +816,7 @@ function sequenceCore(efs: Efs, all: Journal) {
           firstPass &&
           !p.committed &&
           (attempt.stage === "SUBMITTED" || attempt.stage === "SUBMISSION_POSSIBLE") &&
-          isWord(attempt.txHash) &&
+          isTransactionHash(attempt.txHash) &&
           (!attempt.receipt ||
             attempt.receipt.status === "none" ||
             lower(attempt.receipt.txHash) !== lower(attempt.txHash))
@@ -893,7 +893,7 @@ function sequenceCore(efs: Efs, all: Journal) {
 const sentOf = (
   a: AttemptRecord | undefined,
 ): { txHash: Hex; receipt?: ReceiptSeen } | undefined => {
-  if (!a || !isWord(a.txHash)) return undefined;
+  if (!a || !isTransactionHash(a.txHash)) return undefined;
   const k = a.receipt;
   if (!k || typeof k.txHash !== "string" || lower(k.txHash) !== lower(a.txHash))
     return { txHash: a.txHash };

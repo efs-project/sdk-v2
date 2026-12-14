@@ -112,10 +112,10 @@ export interface Reason {
    * stage (SUBMISSION_POSSIBLE or SUBMITTED), its save when the journal knows it, the nonce, and `why`, read at the send:
    * - "pending": its transaction has no receipt yet ("still on its way"). Once it is mined, resume: the part is planned
    *   again, at the next nonce if it was admitted.
-   * - "unchecked": its receipt could not be read ("could not be checked": held anyway, fail closed; try again), or
-   *   `unanswered`: it has no transaction hash, because the wallet was asked and never answered (a hidden prompt, a
-   *   reload mid-prompt), so the wallet may still send it (retry "after-review"). Ask the person to reject that
-   *   request in the wallet first; to send anyway, send again with SendOpts.passHold set to this planId.
+   * - "unchecked": its receipt could not be read or its stored hash is unusable (fail closed). With `unanswered`, no
+   *   transaction hash was recorded (retry "after-review"); the wallet may already have broadcast. Check wallet
+   *   activity, reconcile the earlier save and reject any still-open request. SendOpts.passHold can name this planId
+   *   to override the hashless hold, at the risk of competing with the earlier transaction and paying for a revert.
    * A receipt of either status ends the hold (a reverted transaction left the nonce unspent and can't land), and so
    * does a deadline behind the chain's latest block (the ledger refuses it in any later block).
    */

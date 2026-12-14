@@ -52,8 +52,14 @@ re-checking it. If a reorg drops it, it goes back to `SUBMISSION_POSSIBLE` with 
 Reconcile reads a `COMMITTED` attempt at or after its `committedAt`: an endpoint behind that block is UNKNOWN
 `BEHIND` and the record is left alone, and only another hash at that height (a reorg) or no `committedAt` (a record
 from before 0.1 had it) can move it back. A `final` attempt is never moved back.
-`SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is never sent again,
-only reconciled.
+`SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is reconciled, not
+sent again, except under the same-plan retry policy for a recorded funds refusal.
+
+A direct wallet's reply supplies `txHash` only if it is a nonzero 32-byte hex string. Otherwise the write-ahead
+record and its fee notices are kept without a hash. Older records with unusable hashes remain in the journal but the
+SDK does not use those hashes for receipt reads or report them as submitted evidence. Only a receipt naming the same
+transaction (compared without case) is kept as a mined report; only an explicit null is kept as `none`. This checks
+which transaction the endpoint reported, not the truth or finality of the report.
 
 `notices` (EFS SDK 0.1, from 2026-12-04) are the notices of the fees the attempt was signed or asked with, a `Reason`
 each with its `tip` figures as tagged bigints. They are written with the write-ahead record and replaced when the same
