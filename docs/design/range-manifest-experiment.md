@@ -1,0 +1,228 @@
+# Verified external range reads against a publisher's manifest (EXPERIMENT, 2026-12-17)
+
+**Status: experiment for sdk-v2 issue 73. Nothing here is frozen.** No new Type, no contract change, nothing
+published anywhere but a local anvil. `files-external/1` is unchanged. The profile word, the digest, the chunk size,
+the tree encoding, the property key and the proof layout are all experiment values that a later decision may change
+or drop. The code is `packages/sdk/src/files/experimental/range-manifest.ts`, kept internal: no entry point of
+`@efs/sdk` exports it.
+
+## The question
+
+A whole read of an external file checks its sha256, so it needs no trust in whoever wrote the location. A partial
+read (a seek, the first frame of a video) cannot check the whole sha256, so today `readRange` downloads the whole
+file first. This experiment asks whether a small companion file, the **range manifest**, bound to the revision by a
+statement of the revision's own publisher, lets a reader check each range it fetches before it hands on any byte,
+and which of two commitment shapes is better: (A) a flat list of chunk hashes, or (B) a binary Merkle tree with
+proofs fetched separately.
+
+## Geometry (both shapes)
+
+- `L` = the file's length in bytes, `1 ≤ L ≤ 2^64 − 1` (an empty file has no range to check: refused).
+- `C` = the chunk size: a whole number with `4,096 ≤ C ≤ 8,388,608` and `C mod 4,096 = 0`. Default 262,144
+  (256 KiB), a parameter, not a constant of any format.
+- `n` = `ceil(L / C)`, the chunk count, `1 ≤ n ≤ 2^24` (`MAX_CHUNK_COUNT`, so a tree proof has at most 24 nodes).
+- Chunks are numbered from 0 in byte order. Chunk `i` is bytes `[i·C, min((i+1)·C, L))`: every chunk is `C` bytes
+  except the last, which is `L − (n−1)·C` bytes, between 1 and `C`.
+- `h_i = SHA-256(chunk_i)`, the plain digest of the chunk's bytes.
+- A range `[offset, offset + length)` is covered by chunks `floor(offset / C)` to `floor((offset + length − 1) / C)`.
+
+## The manifest file
+
+32-byte big-endian words (an ABI-style head, no dynamic offsets):
+
+| Word | Field | Rule |
+|---:|---|---|
+| 0 | profile | ASCII `efs-range-manifest-exp/0`, zero-padded on the right |
+| 1 | shape | `1` = flat list (A), `2` = tree (B) |
+| 2 | revision | the record id of the revision V it describes |
+| 3 | descriptor | the `files-external/1` record id V names |
+| 4 | length | `L` |
+| 5 | sha256 | V's whole-file sha256, as its descriptor states it |
+| 6 | chunkSize | `C` |
+| 7 | chunkCount | `n`, which must equal `ceil(L / C)` |
+| (A) 8 … 8+n−1 | chunk hashes | `h_0 … h_{n−1}`, in chunk order |
+| (B) 8 | root | the tree root below |
+
+The file is exactly `256 + 32n` bytes for (A) and exactly 288 bytes for (B). Any other length, profile or shape, a
+uint word above its bound, `n ≠ ceil(L / C)`, or a zero root is `MALFORMED`. A manifest that names another revision
+or descriptor, or another length or sha256 than V's descriptor, is `STALE`.
+
+The manifest is an ordinary EFS file: published in a home folder like any other file (on-chain bytes in the tests), so
+its revision record M commits to its bytes. M names V; V never names M, so no id is circular (a manifest that names
+itself, M = V, is refused before planning).
+
+## Shape (B): the tree
+
+```text
+leaf_i  = SHA-256(0x00 ‖ h_i)                 -- 33-byte preimage
+node    = SHA-256(0x01 ‖ left ‖ right)        -- 65-byte preimage
+level_0 = [leaf_0 … leaf_{n−1}]
+level_{k+1}[j] = node(level_k[2j], level_k[2j+1])   when 2j+1 < len(level_k)
+                 level_k[len−1]                     promoted unchanged when len(level_k) is odd
+root    = the one element of the last level (n = 1: root = leaf_0)
+```
+
+- Domain separation: the first byte (0x00 leaf, 0x01 node) and the preimage length (33 or 65) differ, so a leaf can
+  never be presented as a node or the reverse.
+- Ordered pairing (never sorted pairs), and an odd node is promoted, never duplicated (no duplicate-leaf ambiguity).
+- `n`, `C` and `L` are manifest fields; the proof walk below depends on `n`, so a tree of another count cannot fold
+  to the same root at the same index.
+- This is the Stage A Keccak candidate (`ChunkTree/1`, planning Reviews 2026-08-13, b0 §5.2) with SHA-256 instead of
+  keccak256 and the leaf taken over `h_i` instead of the chunk, so one pass of hashing gives both shapes and (A)'s
+  hashes stay plain per-chunk SHA-256 values.
+
+**Proof of chunk i**: its siblings bottom-up; a level where i's node is promoted contributes nothing. `D` = the number
+of levels above the leaves = `ceil(log2 n)` (0 when n = 1), so every proof has `k_i ≤ D ≤ 24` nodes.
+
+**The proof file** (B's sidecar, fetched separately from wherever the caller names): `n` slots of `32·(D + 1)` bytes,
+slot `i` at byte `32·(D + 1)·i`, holding `h_i`, then proof_i's `k_i` nodes in order, then `D − k_i` zero words. A
+range's proofs are one HTTP range: slots `first … last`. A slot whose padding is not all zero, or a short slot, is
+`PROOF_MALFORMED`. Carrying `h_i` in the slot costs 32 bytes per chunk and buys a clean split: the proof is checked
+by folding `h_i` to the root on its own (`PROOF_MISMATCH` when it does not, a corrupt or reordered node), and only
+then is the chunk compared with the proven `h_i` (`CHUNK_MISMATCH`). Folding the chunk's own hash alone could not tell
+a corrupt chunk from a corrupt proof. The fold:
+
+```text
+verify(root, n, i, h, proof):            -- proof: k_i words
+  if i ≥ n: false
+  x = SHA-256(0x00 ‖ h); idx = i; len = n; p = 0
+  while len > 1:
+    if idx == len − 1 and len is odd: idx = idx >> 1          -- promoted
+    else:
+      if p ≥ k_i: false
+      s = proof[p]; p += 1
+      x = (idx even) ? SHA-256(0x01 ‖ x ‖ s) : SHA-256(0x01 ‖ s ‖ x)
+      idx = idx >> 1
+    len = (len + 1) >> 1
+  return p == k_i and x == root
+```
+
+The proof file has no hash of its own in the manifest: every node a reader uses is checked by folding to the root.
+
+## The binding statement
+
+**An ordinary PROPERTY statement on V's revision record, by V's publisher, whose value is M's revision record.**
+
+- subject: V's revision record id (`{ kind: "revision", recordId: V }`);
+- key: the exact key bytes `efs/experimental/range-manifest/0` (the bytes lane, hashed as given: no named-key fold);
+- value: the record M (`{ kind: "revision", recordId: M }`), a `files-root/1` or `files-child/1` record.
+
+Why this shape: PROPERTY already admits any subject and any record value (FilesFinalValidator does not judge
+PROPERTY), so it needs no Type and no contract change. Its subject is the exact revision, not the file: a file's
+HEAD moves, and a manifest describes the bytes of one revision. One author has one head per (subject, key), so a
+reader asks for exactly one principal's statement and nobody else's can stand in for it. The author is the ledger's,
+not a field of the manifest: the reader reads the heads of `[P]` only, where P is V's `revisionPublisher` (the
+principal of V's first admission, read at the open's block, as `openPoll` reads a poll's author), and checks that
+the statement's author is P.
+
+The reader then opens M as a revision (never M's file HEAD), reads its bytes whole (checked against M's sha256 and
+record ids), and keeps M and its decoded fields for the whole read. A later rebinding by the publisher, or an edit of
+the manifest's file, changes nothing for a read that already holds M; a new load sees the new statement.
+
+**A curator's manifest is another authority.** The caller names it: `{ kind: "curator", principal }`. The reader
+then reads that principal's statement on V the same way and labels every result with it ("range checked against
+Bob's manifest"). It is never found by adoption, a hash index, a Lens, or any other property. A curator cannot make a
+manifest publisher-authenticated after the fact.
+
+## The reader
+
+1. **Load**: authenticate the statement, open M, decode it, check it names V, V's descriptor, V's length and sha256
+   (else `STALE`), and check its geometry (else `MALFORMED`).
+2. **Range**: compute the covering chunks; for (B) fetch their proof slots first (one HTTP range) and check their
+   shape. Fetch the covering chunks with one `Range: bytes=a-b` request per carrier attempt, read the body
+   incrementally, and check each chunk the moment its last byte arrives: (A) `SHA-256(chunk) = h_i`; (B) the fold.
+   Only a checked chunk is kept or yielded; the stream form yields each checked chunk's slice of the range.
+3. **Bound**: a carrier is read at most to the end of the covering chunks. A `206` body is read to exactly the
+   requested bytes and cancelled. A `200` (the carrier ignored Range and sends the whole body) is read only when the
+   covering chunks end within `ignoredRangeMargin` bytes of the body's start (default: one chunk), discarding what
+   precedes the first chunk, then cancelled; otherwise it is cancelled at once and the attempt fails
+   `RANGE_IGNORED`. An HTTP range, a `Content-Range` header or a `206` status is transport, never proof.
+4. **Fail over**: a missing, short or failing chunk moves to the next carrier for the chunks still needed (all of them
+   checked against the same manifest). With none left the result is a refusal and names `next`: `WHOLE_READ` when a
+   whole read fits `maxBytes` (the caller may run `checkWhole`), else `STOP`. There is no unverified fallback.
+5. **Whole check** (`checkWhole`): read the complete ordered bytes (a budgeted whole read, never assembled from
+   range-checked pieces), check the length and sha256, then recompute the manifest's commitment from the same bytes.
+   Only then does it report agreement.
+
+## Two claims, kept apart
+
+| Claim | API word | Means | Stored |
+|---|---|---|---|
+| this range matches the manifest | `RANGE_MATCHES_MANIFEST` | each covering chunk matches the commitment in manifest M, bound to V by `authority` (publisher P, or the named curator) | a partial cache keyed by (M, chunk index), private to one reader, never the byte cache |
+| the whole file matches its sha256 | `WHOLE_FILE_MATCHES_SHA256` | the complete bytes have V's length and sha256 | the client's byte cache by sha256, as a whole read does |
+
+A range result never carries the word VERIFIED or the grade a whole read returns, names the manifest's revision and
+author, and never puts bytes in the byte cache. Range checks of every chunk never become a whole claim: a manifest
+can describe other bytes than the sha256 (the dishonest pair below). `checkWhole` reports one of:
+
+- `AGREES`: the sha256 matches and so does the recomputed commitment;
+- `CONFLICT`: the sha256 matches and the commitment does not (the manifest is wrong), or the bytes a carrier sent
+  match the manifest and not the sha256 (the manifest describes other bytes). The reader keeps the discrepancy
+  (`conflicts()`), refuses every later range read against that M (`MANIFEST_CONFLICT`), and a whole read through the
+  sha256 alone still works.
+
+## Refusals (experiment-local codes)
+
+| Code | When |
+|---|---|
+| `NO_MANIFEST` | the authority states nothing on V (or masked it) |
+| `NOT_BOUND_BY_AUTHORITY` | a manifest the caller named is not the one the authority's statement names |
+| `NOT_A_REVISION` | the statement's value is not a file revision record |
+| `MANIFEST_UNREADABLE` | M's bytes could not be read and checked whole |
+| `MALFORMED` | the manifest's bytes break the encoding or geometry |
+| `STALE` | it names another revision, descriptor, length or sha256 |
+| `CHUNK_MISMATCH` | a chunk's bytes do not match (A)'s hash or (B)'s fold, on every carrier |
+| `CHUNK_OUT_OF_ORDER` | (A) the chunk's hash is listed, at another index (reordered hashes) |
+| `PROOF_UNAVAILABLE` | (B) no proof carrier, or none answered |
+| `PROOF_MALFORMED` | (B) a proof slot of the wrong size or with non-zero padding |
+| `PROOF_MISMATCH` | (B) a proof that does not fold to the root (corrupt or reordered nodes) |
+| `RANGE_IGNORED` | the only carriers sent whole bodies the bound refused |
+| `UNAVAILABLE` | no carrier answered |
+| `MANIFEST_CONFLICT` | this reader already found the manifest in conflict with the bytes |
+
+Each refusal also carries a `Reason` with an existing `ReasonCode` (no new codes for an experiment).
+
+## What a contract can check
+
+| Piece | Contract-capable? |
+|---|---|
+| One chunk against (A) | Yes: the SHA-256 precompile over the chunk (60 + 12 gas per word, ≈ 98k for 256 KiB) and one word of the manifest's bytes, read from its on-chain chunk records. |
+| One chunk against (B) | Yes: the precompile, then at most 24 more 65-byte hashes. The proof arrives in calldata. |
+| The binding statement | Yes: `headsAt` / LensReader at `positionKey(PROPERTY, V, propertyKey(key))` for the one principal V's first admission names (`LedgerReads.admission`). |
+| The manifest's fields | Yes, when its bytes are on chain (the tests' layout): the record body. Not when it is external. |
+| Fetching any byte from a carrier | No: TypeScript only. |
+| The whole-file check of a large file | Not practical (the bytes are not on chain). |
+
+## Measurements
+
+Filled in from `test/integration/range-manifest-bench.test.ts` (see "Running" below).
+
+<!-- measurements:start -->
+(not yet measured)
+<!-- measurements:end -->
+
+## What would need a new Files profile
+
+- **A publisher who is gone.** The binding is a statement by V's first publisher. If that principal never makes it
+  (lost key, dead project), nobody else can: a curator's manifest is only ever "checked against the curator's
+  manifest". A day-one claim that the original publisher committed to the chunks needs the commitment in the
+  revision itself (a descriptor field, a new descriptor Type, new revision Types, a new HEAD law and new readers; the
+  contract notes say the media type consumes the tail of `files-external/1`, so nothing can be appended).
+- **Atomicity.** The statement is a separate action after V; a reader can see V before its manifest. A save that
+  needs both in one admission (no window with an unbound V) needs either one sequence part for both (possible today
+  for small manifests) or a native field.
+- **Discovery of (B)'s proofs.** The experiment takes proof locations from the caller. A real (B) needs a rule for
+  where proofs live (a second statement, or the proof file as its own external file found by its sha256), which is
+  more of a profile than (A) needs.
+- Nothing else here needs one: the manifest is an ordinary file, the statement an ordinary property, and the
+  carriers ordinary locations.
+
+## Running
+
+- Unit: `pnpm --filter @efs/sdk exec vitest run --project unit test/range-manifest.test.ts`.
+- Integration (fixture chain, two local stub carriers, a seeded 21-chunk file, and a short fragmented MP4 when
+  `ffmpeg` is installed): `EFS_SDK_FIXTURE_PORT_RANGE=18960-18969 pnpm --filter @efs/sdk exec vitest run --project
+  integration test/integration/range-manifest.test.ts`.
+- Bench (talk-sized fMP4 and a 512 MiB seeded file, generated in a temp directory and deleted after; skipped unless
+  the flag is set): `EFS_RANGE_BENCH=1 EFS_SDK_FIXTURE_PORT_RANGE=18960-18969 pnpm --filter @efs/sdk exec vitest run
+  --project integration test/integration/range-manifest-bench.test.ts`.
