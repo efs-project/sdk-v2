@@ -38,6 +38,7 @@ import {
   proofOf,
   treeLevels,
 } from "../../src/files/experimental/range-manifest.ts";
+import { planAddLocation } from "../../src/files/location.ts";
 import {
   type Carrier,
   fragmentedMp4,
@@ -612,6 +613,80 @@ describe("pinning and the partial cache", () => {
     expect(r.status).toBe("MATCHES_MANIFEST");
     expect(r.evidence.attempts.map((a) => a.outcome)).toEqual(["FAILED", "CHECKED"]);
   });
+});
+
+describe("one deadline for the digest list's other locations", () => {
+  it("eight slow-drip siblings cannot hold a read past the pass deadline (6 × timeoutMs); it ends OUT_OF_TIME", async () => {
+    const TIMEOUT = 300;
+    const drip = await serveCarrier({ honourRange: true, dripMs: TIMEOUT - 50 });
+    try {
+      const bytes = seeded(2 * C + 10, 0x5eed);
+      const sha = sha256(bytes);
+      for (let i = 0; i < 8; i++) drip.files.set(`/d${i}.bin`, bytes);
+      const V = await externalFile(wa, "drip", bytes, `${honour.url}/nowhere.bin`); // its own location: 404
+      for (let i = 0; i < 8; i++) {
+        const p = await planAddLocation(efs, wa, {
+          content: {
+            kind: "external",
+            length: BigInt(bytes.length),
+            sha256: sha,
+            locator: `${drip.url}/d${i}.bin`,
+            verify: false,
+          },
+        });
+        if (p.status !== "PLANNED") throw new Error(p.status);
+        expect((await wa.runSequence(p.parts)).state).toBe("COMPLETE");
+      }
+      await bind(
+        wa,
+        V.revision,
+        await manifestFile(
+          wa,
+          "drip",
+          buildManifest(bytes, { revision: V.revision, descriptor: descriptorOf(V), shape: "flat" })
+            .manifest,
+        ),
+      );
+      const quick = createEfs({
+        rpcs: [fixture.rpcUrl],
+        deployment,
+        gateways: {
+          allowSchemes: ["http"],
+          allowInsecureHttp: true,
+          allowPrivateHosts: true,
+          timeoutMs: TIMEOUT,
+        },
+      });
+      const r0 = await loadRangeManifest(quick, V);
+      if (r0.status !== "LOADED") throw new Error(r0.status);
+      const t = performance.now();
+      const r = await createRangeReader(quick, V).readRange(r0.manifest, {
+        offset: 0n,
+        length: 10n,
+      });
+      const took = performance.now() - t;
+      expect(r).toMatchObject({ status: "REFUSED", refusal: "OUT_OF_TIME" });
+      expect("bytes" in r).toBe(false);
+      expect(r.evidence.attempts.filter((a) => a.carrier === drip.url).length).toBeGreaterThan(0);
+      expect(took).toBeLessThan(6 * TIMEOUT + 1_200); // the deadline, plus the own location and the digest-list read
+      const whole = await createRangeReader(quick, V).checkWhole(r0.manifest);
+      expect(whole.claim).toBe("UNAVAILABLE");
+      // A carrier of the caller's own (no pass deadline) is bounded by its attempt's ceiling: one timeout per 256 KiB
+      // asked for, plus one.
+      const t2 = performance.now();
+      const own = await createRangeReader(quick, V, { carriers: [`${drip.url}/d0.bin`] }).readRange(
+        r0.manifest,
+        {
+          offset: 0n,
+          length: 10n,
+        },
+      );
+      expect(own).toMatchObject({ status: "REFUSED", refusal: "OUT_OF_TIME" });
+      expect(performance.now() - t2).toBeLessThan(2 * TIMEOUT + 500);
+    } finally {
+      await drip.close();
+    }
+  }, 60_000);
 });
 
 describe.skipIf(!hasFfmpeg())(

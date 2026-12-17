@@ -49,6 +49,8 @@ export const RANGE_MANIFEST_KEY: { bytes: Hex } = {
 };
 
 const SHAPE_WORD = { flat: 1, tree: 2 } as const;
+/** Other locations (the digest list's) get this many timeouts in all, as readBytes gives them: one pass deadline. */
+const OTHER_LOCATIONS_TIMEOUTS = 6;
 const HEAD_BYTES = 256;
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -485,6 +487,7 @@ export type RangeRefusalCode =
   | "PROOF_MALFORMED"
   | "RANGE_IGNORED"
   | "UNAVAILABLE"
+  | "OUT_OF_TIME"
   | "MANIFEST_CONFLICT";
 
 /** A manifest a reader holds for a whole read: pinned to M, named with the statement's author and authority. */
@@ -820,8 +823,11 @@ export function createRangeReader(
 
   let carriers: string[] | undefined = ro.carriers ? [...ro.carriers] : undefined;
   let siblingsRead = ro.carriers !== undefined;
+  /** How many carriers are the caller's or the revision's own; the rest came from the digest list. */
+  let ownCount = carriers ? carriers.length : -1;
   const ownCarriers = (): string[] => {
     if (!carriers) carriers = file.locations.flatMap((l) => (l.uri ? [l.uri] : []));
+    if (ownCount < 0) ownCount = carriers.length;
     return carriers;
   };
   /** The digest list's other locations, read once, when the own ones are spent. */
@@ -856,6 +862,8 @@ export function createRangeReader(
     margin: bigint,
     ev: { requests: number; bytesRead: number; proofBytes: number; attempts: CarrierAttempt[] },
     o: CallOpts,
+    /** The pass's deadline (Date.now() ms) for another location of the same bytes; none for the own ones. */
+    deadline: number = Number.POSITIVE_INFINITY,
   ): Promise<CarrierAttempt> => {
     const plan = planLocator(uri, policy);
     const label = originLabel(uri, uri.slice(0, Math.max(0, uri.indexOf(":"))));
@@ -877,16 +885,33 @@ export function createRangeReader(
     o.signal?.addEventListener("abort", forward, { once: true });
     let timer: unknown;
     let bytesRead = 0;
-    const withTimeout = <T>(p: Promise<T>): Promise<T> =>
-      Promise.race([
+    // Each wait gets timeoutMs at most, and never past the attempt's own ceiling (one timeout per 256 KiB asked for,
+    // plus one: a carrier that drips a byte just inside every timeout still ends) or the pass's deadline.
+    const span = end === null ? file.size : end - start;
+    const until = Math.min(
+      deadline,
+      Date.now() + timeoutMs * (1 + Math.ceil(Number(span) / DEFAULT_CHUNK_SIZE)),
+    );
+    const withTimeout = <T>(p: Promise<T>): Promise<T> => {
+      const left = until - Date.now();
+      if (left <= 0) {
+        ctl?.abort(new Error("deadline"));
+        return Promise.reject(new Error("deadline"));
+      }
+      const why = left < timeoutMs ? "deadline" : "timeout";
+      return Promise.race([
         p,
         new Promise<never>((_, reject) => {
-          timer = setTimer(() => {
-            ctl?.abort(new Error("timeout"));
-            reject(new Error("timeout"));
-          }, timeoutMs);
+          timer = setTimer(
+            () => {
+              ctl?.abort(new Error(why));
+              reject(new Error(why));
+            },
+            Math.min(timeoutMs, left),
+          );
         }),
       ]).finally(() => clearTimer(timer));
+    };
     let reader: BodyReader | undefined;
     try {
       ev.requests += 1;
@@ -954,6 +979,12 @@ export function createRangeReader(
       }
     } catch (e) {
       if (o.signal?.aborted) throw new EfsFault("ABORTED", "aborted by the caller");
+      if (e instanceof Error && e.message === "deadline")
+        return att({
+          outcome: "OUT_OF_TIME",
+          bytesRead,
+          detail: "past the attempt's or the pass's deadline",
+        });
       return att({
         outcome: "FAILED",
         bytesRead,
@@ -1031,6 +1062,7 @@ export function createRangeReader(
     CHUNK_OUT_OF_ORDER: 5,
     CHUNK_MISMATCH: 4,
     PROOF_MISMATCH: 4,
+    OUT_OF_TIME: 3,
     RANGE_IGNORED: 2,
     FAILED: 1,
   };
@@ -1124,6 +1156,7 @@ export function createRangeReader(
     };
     const tried = new Set<string>(); // carriers that failed at the current chunk
     let ci = 0;
+    let passUntil = Number.POSITIVE_INFINITY;
     while (idx <= last) {
       const list = ownCarriers();
       let pick = -1;
@@ -1139,6 +1172,18 @@ export function createRangeReader(
         break;
       }
       ci = pick;
+      // Another location of the same bytes: one deadline for all of them in this call, never a fresh timeout each.
+      if (ci >= ownCount) {
+        if (passUntil === Number.POSITIVE_INFINITY)
+          passUntil = Date.now() + OTHER_LOCATIONS_TIMEOUTS * timeoutMs;
+        if (Date.now() >= passUntil) {
+          worst = {
+            code: "OUT_OF_TIME",
+            detail: `other locations stopped after ${(OTHER_LOCATIONS_TIMEOUTS * timeoutMs) / 1000} s`,
+          };
+          break;
+        }
+      }
       const uri = list[ci] as string;
       const at = idx;
       let buf = new Uint8Array(Number(chunkBounds(mm, idx).end - chunkBounds(mm, idx).start));
@@ -1180,6 +1225,7 @@ export function createRangeReader(
         BigInt(ro.ignoredRangeMargin ?? mm.chunkSize),
         ev,
         o,
+        ci >= ownCount ? passUntil : Number.POSITIVE_INFINITY,
       );
       await Promise.all(pending);
       if (a.outcome === "CHECKED") break;
@@ -1246,11 +1292,17 @@ export function createRangeReader(
     if (file.size > maxWhole) return out("TOO_LARGE", "NOT_CHECKED");
     let sawMismatch = false;
     let sawConflict = false;
+    let passUntil = Number.POSITIVE_INFINITY;
     for (let ci = 0; ; ci++) {
       const list = ownCarriers();
       if (ci >= list.length && !(await moreCarriers(o))) break;
       const uri = list[ci];
       if (uri === undefined) break;
+      if (ci >= ownCount) {
+        if (passUntil === Number.POSITIVE_INFINITY)
+          passUntil = Date.now() + OTHER_LOCATIONS_TIMEOUTS * timeoutMs;
+        if (Date.now() >= passUntil) break; // UNAVAILABLE; the attempts say OUT_OF_TIME
+      }
       const whole = sha256Hasher.create();
       const hashes: Uint8Array[] = [];
       let chunk = sha256Hasher.create();
@@ -1287,6 +1339,7 @@ export function createRangeReader(
         0n,
         ev,
         o,
+        ci >= ownCount ? passUntil : Number.POSITIVE_INFINITY,
       );
       if (a.outcome !== "CHECKED") {
         if (a.outcome === "CHUNK_MISMATCH") sawMismatch = true;

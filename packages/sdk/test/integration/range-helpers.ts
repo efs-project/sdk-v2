@@ -36,6 +36,8 @@ const sizeOf = (f: Served): number => (f instanceof Uint8Array ? f.length : f.si
 export async function serveCarrier(opts: {
   honourRange: boolean;
   latencyMs?: number;
+  /** Send the headers, then one body byte every `dripMs` until the client goes away (a slow-drip carrier). */
+  dripMs?: number;
   files?: Map<string, Served>;
 }): Promise<Carrier> {
   const files = opts.files ?? new Map<string, Served>();
@@ -77,6 +79,15 @@ export async function serveCarrier(opts: {
     res.on("close", () => {
       if (!res.writableFinished) entry.aborted = true;
     });
+    if (opts.dripMs && f instanceof Uint8Array) {
+      for (let at = start; at < end && !res.destroyed; at++) {
+        res.write(f.subarray(at, at + 1));
+        entry.written++;
+        await new Promise((r) => setTimeout(r, opts.dripMs));
+      }
+      res.end();
+      return;
+    }
     if (f instanceof Uint8Array) {
       const STEP = 64 * 1024;
       for (let at = start; at < end; at += STEP) {

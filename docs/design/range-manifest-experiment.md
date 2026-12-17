@@ -138,7 +138,10 @@ manifest publisher-authenticated after the fact.
    precedes the first chunk, then cancelled; otherwise it is cancelled at once and the attempt fails
    `RANGE_IGNORED`. An HTTP range, a `Content-Range` header or a `206` status is transport, never proof.
 4. **Fail over**: a missing, short or failing chunk moves to the next carrier for the chunks still needed (all of them
-   checked against the same manifest). With none left the result is a refusal and names `next`: `WHOLE_READ` when a
+   checked against the same manifest). **Time is bounded too**: every wait is at most `timeoutMs`; every attempt ends
+   by its own ceiling, one `timeoutMs` per 256 KiB asked for plus one (a carrier that drips a byte just inside each
+   timeout still ends); and the digest list's other locations share one deadline per call, `6 × timeoutMs` from the
+   first of them, as `readBytes` gives them. Past it the read stops with `OUT_OF_TIME`. With none left the result is a refusal and names `next`: `WHOLE_READ` when a
    whole read fits `maxBytes` (the caller may run `checkWhole`), else `STOP`. There is no unverified fallback.
 5. **Whole check** (`checkWhole`): read the complete ordered bytes (a budgeted whole read, never assembled from
    range-checked pieces), check the length and sha256, then recompute the manifest's commitment from the same bytes.
@@ -178,6 +181,7 @@ can describe other bytes than the sha256 (the dishonest pair below). `checkWhole
 | `PROOF_MISMATCH` | (B) a proof that does not fold to the root (corrupt or reordered nodes) |
 | `RANGE_IGNORED` | the only carriers sent whole bodies the bound refused |
 | `UNAVAILABLE` | no carrier answered |
+| `OUT_OF_TIME` | an attempt's ceiling or the other locations' one deadline ran out |
 | `MANIFEST_CONFLICT` | this reader already found the manifest in conflict with the bytes |
 
 Each refusal also carries a `Reason` with an existing `ReasonCode` (no new codes for an experiment).
