@@ -38,6 +38,12 @@ export async function serveCarrier(opts: {
   latencyMs?: number;
   /** Send the headers, then one body byte every `dripMs` until the client goes away (a slow-drip carrier). */
   dripMs?: number;
+  /** Awaited before a Range request's response (a held answer); whole requests are answered at once. */
+  hold?: () => Promise<void>;
+  /** Send the body in two writes, split at this offset of the file, 30 ms apart (the framing a client sees). */
+  splitAt?: number;
+  /** Send the body without a length and never end it (the client sees no EOF). */
+  hang?: boolean;
   files?: Map<string, Served>;
 }): Promise<Carrier> {
   const files = opts.files ?? new Map<string, Served>();
@@ -49,6 +55,7 @@ export async function serveCarrier(opts: {
     const entry: CarrierLog = { path, range, status: 0, written: 0, aborted: false };
     log.push(entry);
     if (opts.latencyMs) await new Promise((r) => setTimeout(r, opts.latencyMs));
+    if (opts.hold && range) await opts.hold();
     if (!f) {
       entry.status = 404;
       res.writeHead(404).end();
@@ -72,13 +79,25 @@ export async function serveCarrier(opts: {
     entry.status = status;
     res.writeHead(status, {
       "content-type": "application/octet-stream",
-      "content-length": String(end - start),
+      ...(opts.hang ? {} : { "content-length": String(end - start) }),
       "accept-ranges": opts.honourRange ? "bytes" : "none",
       ...(status === 206 ? { "content-range": `bytes ${start}-${end - 1}/${size}` } : {}),
     });
     res.on("close", () => {
       if (!res.writableFinished) entry.aborted = true;
     });
+    if ((opts.splitAt !== undefined || opts.hang) && f instanceof Uint8Array) {
+      const cut = Math.min(end, Math.max(start, opts.splitAt ?? end));
+      res.write(f.subarray(start, cut));
+      entry.written += cut - start;
+      await new Promise((r) => setTimeout(r, 30));
+      if (cut < end) {
+        res.write(f.subarray(cut, end));
+        entry.written += end - cut;
+      }
+      if (!opts.hang) res.end();
+      return;
+    }
     if (opts.dripMs && f instanceof Uint8Array) {
       for (let at = start; at < end && !res.destroyed; at++) {
         res.write(f.subarray(at, at + 1));

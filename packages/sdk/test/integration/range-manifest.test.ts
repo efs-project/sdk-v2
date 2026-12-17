@@ -689,6 +689,159 @@ describe("one deadline for the digest list's other locations", () => {
   }, 60_000);
 });
 
+describe("review fixes (PR 74)", () => {
+  it("1. a sink cannot change the checked bytes: fresh and cached deliveries are owned copies", async () => {
+    const m = await loaded(flatV);
+    const reader = createRangeReader(efs, flatV, { carriers: [`${honour.url}${path}`] });
+    const spoil = (_: bigint, s: Uint8Array) => {
+      s[0] = 8;
+      structuredClone(s.buffer, { transfer: [s.buffer] }); // detach it, too
+    };
+    await reader.streamRange(m, { offset: 0n, length: 100n }, spoil); // fresh
+    await reader.streamRange(m, { offset: 0n, length: 100n }, spoil); // cached
+    const r = await reader.readRange(m, { offset: 0n, length: 100n });
+    expect(r).toMatchObject({ status: "MATCHES_MANIFEST", chunks: { fromCache: 1 } });
+    expect("bytes" in r && r.bytes).toEqual(BYTES.subarray(0, 100));
+    if (r.status === "MATCHES_MANIFEST") r.bytes[0] = 8; // the caller's copy too
+    const again = await reader.readRange(m, { offset: 0n, length: 100n });
+    expect("bytes" in again && again.bytes).toEqual(BYTES.subarray(0, 100));
+  });
+
+  it("2. a conflict found while a range read is in flight refuses that read (MANIFEST_CONFLICT)", async () => {
+    const other = BYTES.slice();
+    other[5 * C + 9] = (other[5 * C + 9] ?? 0) ^ 0x55;
+    let release = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const held = await serveCarrier({ honourRange: true, hold: () => gate });
+    try {
+      held.files.set("/o.bin", other);
+      const V = await externalFile(wa, "inflight", BYTES, `${honour.url}${path}`);
+      const lie = encodeManifest({
+        revision: V.revision,
+        descriptor: descriptorOf(V),
+        length: BigInt(L),
+        sha256: sha256(BYTES),
+        chunkSize: C,
+        shape: "flat",
+        chunkHashes: buildManifest(other, {
+          revision: V.revision,
+          descriptor: descriptorOf(V),
+          shape: "flat",
+        }).hashes,
+      });
+      await bind(wa, V.revision, await manifestFile(wa, "inflight", lie));
+      const m = await loaded(V);
+      const reader = createRangeReader(efs, V, {
+        carriers: [`${held.url}/o.bin`, `${honour.url}${path}`],
+      });
+      const pending = reader.readRange(m, { offset: 0n, length: 10n });
+      for (let i = 0; i < 200 && !held.log.some((e) => e.range); i++)
+        await new Promise((r) => setTimeout(r, 10));
+      expect(held.log.some((e) => e.range)).toBe(true);
+      expect(await reader.checkWhole(m)).toMatchObject({
+        claim: "WHOLE_FILE_MATCHES_SHA256",
+        manifest: { agreement: "CONFLICT" },
+      });
+      release();
+      expect(await pending).toMatchObject({ status: "REFUSED", refusal: "MANIFEST_CONFLICT" });
+      expect(reader.cachedChunks()).toBe(0);
+      expect(reader.conflicts().length).toBeGreaterThan(0); // kept
+    } finally {
+      release();
+      await held.close();
+    }
+  });
+
+  it("3. a whole check needs EOF after the length: one trailing byte is a MISMATCH however it is framed", async () => {
+    const bytes = seeded(4_096, 0x4096);
+    const longer = new Uint8Array(4_097);
+    longer.set(bytes);
+    longer[4_096] = 1;
+    const one = await serveCarrier({ honourRange: true });
+    const split = await serveCarrier({ honourRange: true, splitAt: 4_096 });
+    const hang = await serveCarrier({ honourRange: true, hang: true });
+    try {
+      for (const c of [one, split]) c.files.set("/x.bin", longer);
+      hang.files.set("/x.bin", bytes);
+      const V = await externalFile(wa, "eof", bytes, `${one.url}/x.bin`);
+      await bind(
+        wa,
+        V.revision,
+        await manifestFile(
+          wa,
+          "eof",
+          buildManifest(bytes, { revision: V.revision, descriptor: descriptorOf(V), shape: "flat" })
+            .manifest,
+        ),
+      );
+      const m = await loaded(V);
+      for (const c of [one, split]) {
+        const w = await createRangeReader(efs, V, { carriers: [`${c.url}/x.bin`] }).checkWhole(m);
+        expect(w.claim, c === one ? "one body chunk" : "split before the extra byte").toBe(
+          "WHOLE_FILE_MISMATCH",
+        );
+      }
+      // A range read never waits for EOF: a carrier that never ends its body still answers it.
+      const t = performance.now();
+      const r = await createRangeReader(efs, V, { carriers: [`${hang.url}/x.bin`] }).readRange(m, {
+        offset: 0n,
+        length: 100n,
+      });
+      expect(r.status).toBe("MATCHES_MANIFEST");
+      expect(performance.now() - t).toBeLessThan(2_000);
+    } finally {
+      for (const c of [one, split, hang]) await c.close();
+    }
+  });
+
+  it("4. an async sink is awaited: each chunk's delivery starts after the last one finished", async () => {
+    const m = await loaded(flatV);
+    const reader = createRangeReader(efs, flatV, { carriers: [`${honour.url}${path}`] });
+    const order: string[] = [];
+    const r = await reader.streamRange(m, { offset: 0n, length: BigInt(3 * C) }, async (at) => {
+      order.push(`start ${at}`);
+      if (at === 0n) await new Promise((x) => setTimeout(x, 150));
+      order.push(`finish ${at}`);
+    });
+    expect(r.status).toBe("MATCHES_MANIFEST");
+    expect(order).toEqual([
+      "start 0",
+      "finish 0",
+      `start ${C}`,
+      `finish ${C}`,
+      `start ${2 * C}`,
+      `finish ${2 * C}`,
+    ]);
+  });
+
+  it("A6 (not feasible with today's planners): a binding planned before V is admitted is refused SUBJECT_ABSENT", async () => {
+    // Co-admitting V, M and the binding in one publication needs the binding planned before V exists. planProperty
+    // reads the subject at its basis and refuses a statement about a record the chain does not have yet
+    // (src/tags/statements.ts, "refused before the value"). Recorded here, not worked around.
+    const bytes = seeded(3 * C + 11, 0xa6);
+    const vPlan = await planCreateFile(efs, wa, {
+      folder: { kind: "home", address: wa.account.toLowerCase() as Address },
+      name: `a6-${run}.bin`,
+      content: {
+        kind: "external",
+        length: BigInt(bytes.length),
+        sha256: sha256(bytes),
+        locator: `${honour.url}/a6.bin`,
+        verify: false,
+      },
+      lens: [wa.principal],
+    });
+    if (vPlan.status !== "PLANNED") throw new Error(vPlan.status);
+    const bPlan = await planBindRangeManifest(efs, wa, {
+      revision: vPlan.review.revision,
+      manifest: flatMRev,
+    });
+    expect(bPlan).toMatchObject({ status: "REFUSED", code: "SUBJECT_ABSENT" });
+  });
+});
+
 describe.skipIf(!hasFfmpeg())(
   "a fragmented MP4 (ffmpeg at /opt/homebrew/bin/ffmpeg; skipped without it)",
   () => {

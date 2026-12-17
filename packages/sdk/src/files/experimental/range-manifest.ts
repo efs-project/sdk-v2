@@ -49,6 +49,8 @@ export const RANGE_MANIFEST_KEY: { bytes: Hex } = {
 };
 
 const SHAPE_WORD = { flat: 1, tree: 2 } as const;
+/** What a body consumer says after each piece: read on, stop (all taken), or refuse the attempt. */
+type Take = "MORE" | "DONE" | { refuse: RangeRefusalCode; detail: string };
 /** Other locations (the digest list's) get this many timeouts in all, as readBytes gives them: one pass deadline. */
 const OTHER_LOCATIONS_TIMEOUTS = 6;
 const HEAD_BYTES = 256;
@@ -858,7 +860,7 @@ export function createRangeReader(
     end: bigint | null,
     what: CarrierAttempt["what"],
     from: number,
-    take: (bytes: Uint8Array) => "MORE" | "DONE" | { refuse: RangeRefusalCode; detail: string },
+    take: (bytes: Uint8Array) => Take | Promise<Take>,
     margin: bigint,
     ev: { requests: number; bytesRead: number; proofBytes: number; attempts: CarrierAttempt[] },
     o: CallOpts,
@@ -893,7 +895,7 @@ export function createRangeReader(
       Date.now() + timeoutMs * (1 + Math.ceil(Number(span) / DEFAULT_CHUNK_SIZE)),
     );
     const withTimeout = <T>(p: Promise<T>): Promise<T> => {
-      const left = until - Date.now();
+      const left = until + paused - Date.now(); // the caller's sink time is not the carrier's
       if (left <= 0) {
         ctl?.abort(new Error("deadline"));
         return Promise.reject(new Error("deadline"));
@@ -913,6 +915,7 @@ export function createRangeReader(
       ]).finally(() => clearTimer(timer));
     };
     let reader: BodyReader | undefined;
+    let paused = 0;
     try {
       ev.requests += 1;
       const headers: Record<string, string> =
@@ -972,8 +975,33 @@ export function createRangeReader(
           v = v.subarray(Number(skip));
           skip = 0n;
         }
-        const r = take(v);
+        const t0 = Date.now();
+        const r = await take(v); // a slow sink holds the body: delivery is serialized, in order
+        paused += Date.now() - t0;
         if (r === "MORE") continue;
+        if (r === "DONE" && end === null) {
+          // A whole read ends at the file's length only if the body ends there: one more read must say EOF, whatever
+          // the framing. Bytes after the length are another file (a MISMATCH); no EOF in time is a failed attempt.
+          for (let k = 0; k < 4; k++) {
+            const more = await withTimeout(reader.read());
+            if (more.done) return att({ status: res.status, outcome: "CHECKED", bytesRead });
+            if (more.value && more.value.length > 0) {
+              bytesRead += more.value.length;
+              return att({
+                status: res.status,
+                outcome: "CHUNK_MISMATCH",
+                bytesRead,
+                detail: "the body goes on past the file's length",
+              });
+            }
+          }
+          return att({
+            status: res.status,
+            outcome: "FAILED",
+            bytesRead,
+            detail: "no end of body after the length",
+          });
+        }
         if (r === "DONE") return att({ status: res.status, outcome: "CHECKED", bytesRead });
         return att({ status: res.status, outcome: r.refuse, bytesRead, detail: r.detail });
       }
@@ -1118,15 +1146,23 @@ export function createRangeReader(
       const { start: cs } = chunkBounds(mm, i);
       const lo = offset > cs ? Number(offset - cs) : 0;
       const hi = Math.min(chunk.length, Number(end - cs));
-      await sink(cs + BigInt(lo), chunk.subarray(lo, hi));
+      // An owned copy: the checked bytes stay private to the cache, whatever the sink does with its slice.
+      await sink(cs + BigInt(lo), chunk.slice(lo, hi));
     };
     let idx = first;
+    const conflictNow = (): RangeCheckResult =>
+      refused(
+        "MANIFEST_CONFLICT",
+        reason("DIGEST_MISMATCH", "never", "this manifest conflicts with the file's bytes"),
+      );
     while (idx <= last && partial.has(`${M}:${idx}`)) {
+      if (conflicted.has(M)) return conflictNow();
       await emit(idx, partial.get(`${M}:${idx}`) as Uint8Array);
       fromCache++;
       idx++;
     }
-    if (idx > last)
+    if (idx > last) {
+      if (conflicted.has(M)) return conflictNow();
       return {
         ...base,
         status: "MATCHES_MANIFEST",
@@ -1135,6 +1171,7 @@ export function createRangeReader(
         evidence: ev,
         ...claim,
       };
+    }
     let proofs: TreeProof[] = [];
     const proofFrom = idx;
     if (mm.shape === "tree") {
@@ -1188,14 +1225,13 @@ export function createRangeReader(
       const at = idx;
       let buf = new Uint8Array(Number(chunkBounds(mm, idx).end - chunkBounds(mm, idx).start));
       let fill = 0;
-      const pending: Promise<void>[] = [];
       const a = await rangeGet(
         uri,
         chunkBounds(mm, idx).start,
         chunkBounds(mm, last).end,
         "chunks",
         at,
-        (v) => {
+        async (v) => {
           let off = 0;
           while (off < v.length) {
             const n = Math.min(buf.length - fill, v.length - off);
@@ -1211,9 +1247,15 @@ export function createRangeReader(
               mm.shape === "tree" ? proofs[idx - proofFrom] : undefined,
             );
             if (!check.ok) return { refuse: check.code, detail: check.detail };
+            // A conflict found meanwhile (checkWhole) ends this read: nothing more is kept or handed on.
+            if (conflicted.has(M))
+              return {
+                refuse: "MANIFEST_CONFLICT",
+                detail: "the manifest conflicts with the file's bytes",
+              };
             const done = buf;
             keep(`${M}:${idx}`, done);
-            pending.push(emit(idx, done));
+            await emit(idx, done); // the sink is awaited before the next chunk
             idx++;
             if (idx > last) return "DONE";
             const b = chunkBounds(mm, idx);
@@ -1227,7 +1269,7 @@ export function createRangeReader(
         o,
         ci >= ownCount ? passUntil : Number.POSITIVE_INFINITY,
       );
-      await Promise.all(pending);
+      if (conflicted.has(M)) return conflictNow();
       if (a.outcome === "CHECKED") break;
       if (idx > at) tried.clear(); // progress: the next chunk starts with a clean slate
       tried.add(uri);
@@ -1243,6 +1285,7 @@ export function createRangeReader(
           : reason("GATEWAY_UNAVAILABLE", "transient", worst.detail);
       return refused(code, rc);
     }
+    if (conflicted.has(M)) return conflictNow();
     return {
       ...base,
       status: "MATCHES_MANIFEST",
