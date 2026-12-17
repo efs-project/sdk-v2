@@ -202,7 +202,76 @@ Each refusal also carries a `Reason` with an existing `ReasonCode` (no new codes
 Filled in from `test/integration/range-manifest-bench.test.ts` (see "Running" below).
 
 <!-- measurements:start -->
-(not yet measured)
+One run, 2026-12-17, Apple-silicon laptop, local anvil from the fixture, default build target **prague/prague**
+(`fixtures/rpc/deployment.json`: chain target prague, hardfork osaka, tx gas cap 16,777,216). Raw output:
+`EFS/shots/2026-12-17-range-manifest/bench.json` (kept outside the repo). Files: a 512 MiB AES-256-CTR keystream
+(fixed key), and a 4 minute 1280x720 fragmented MP4 from ffmpeg (testsrc + sine, a keyframe and a fragment every
+2 s: 5,680,557 bytes, 120 fragments; init + first fragment = bytes 0..48,884). Carriers: in-process HTTP on
+127.0.0.1; the "latency" carrier adds 50 ms before every response.
+
+**Publication** (gas of the manifest file's save, then of the binding statement, every receipt summed):
+
+| File, shape, chunk | Chunks | Manifest bytes | Manifest gas (txs) | Binding gas |
+|---|---:|---:|---:|---:|
+| 512 MiB (A) 256 KiB, manifest on chain | 2,048 | 65,792 | 55,480,433 (5) | 673,630 |
+| 512 MiB (A) 256 KiB, manifest external | 2,048 | 65,792 | 2,338,505 (1) | 661,859 |
+| 512 MiB (B) 256 KiB | 2,048 | 288 | 1,853,878 (1) | 678,932 |
+| 512 MiB (A) 1 MiB, on chain | 512 | 16,640 | 15,894,466 (2) | 661,847 |
+| 512 MiB (B) 1 MiB | 512 | 288 | 1,854,023 (1) | 661,847 |
+| fMP4 (A) 256 KiB, on chain | 22 | 960 | 2,408,062 (1) | 678,947 |
+| fMP4 (B) 256 KiB | 22 | 288 | 1,853,116 (1) | 661,835 |
+
+(B)'s proof file (2,048 × 384 bytes at 256 KiB; 512 × 320 at 1 MiB) is not published here: the experiment takes its
+location from the caller, so its cost as an external file would be one more ~2.3M-gas location.
+
+**Reads** (one fresh reader per figure, manifest already loaded except in "load"):
+
+| File, shape, chunk | Load: RPC requests, ms, peak | First verified frame: carrier requests, bytes (of which proof) | Seek to middle on the 50 ms carrier: median of 3, requests, bytes (proof) | 20 seeks of 4 KiB: requests, bytes (proof) |
+|---|---|---|---|---|
+| 512 MiB (A) 256 KiB on chain | 27, 37 ms, 2.6 MB | 1, 262,144 (0) | 55 ms, 1, 262,144 (0) | 20, 5,767,168 (0) |
+| 512 MiB (A) 256 KiB external | 9 + 1 carrier GET, 5 ms, 1.9 MB | 1, 262,144 (0) | 53 ms, 1, 262,144 (0) | 20, 5,767,168 (0) |
+| 512 MiB (B) 256 KiB | 8, 8 ms, 0.3 MB | 2, 262,528 (384) | 107 ms, 2, 262,528 (384) | 40, 5,775,616 (8,448) |
+| 512 MiB (A) 1 MiB on chain | 15, 7 ms, 3.4 MB | 1, 1,048,576 (0) | 59 ms, 1, 1,048,576 (0) | 20, 20,971,520 (0) |
+| 512 MiB (B) 1 MiB | 8, 4 ms, 1.1 MB | 2, 1,048,896 (320) | 114 ms, 2, 1,048,896 (320) | 40, 20,977,920 (6,400) |
+| fMP4 (A) 256 KiB | 8, 6 ms, 0.4 MB | 1, 262,144 (0) | 53 ms, 1, 262,144 (0) | 13, 3,407,872 (0) |
+| fMP4 (B) 256 KiB | 8, 4 ms, 1.1 MB | 2, 262,336 (192) | 108 ms, 2, 262,336 (192) | 26, 3,410,368 (2,496) |
+
+(For the 512 MiB file "first frame" is the first 64 KiB. The fMP4 has fewer than 20 distinct chunks under its seeks,
+so its reader served some from its partial cache.)
+
+**Whole check of 512 MiB** (streamed, whole SHA-256 and every chunk hash at once, nothing kept): (A) 4.3 s, (B)
+4.6 s, 536,870,912 bytes read each, peak 66 MB and 57 MB.
+
+**Memory, what was measured**: `process.memoryUsage()` heapUsed + arrayBuffers, sampled every 2 ms, peak minus the
+level before the call. It is an approximation (garbage collection moves it either way); the point it supports is that
+no figure scales with the file: a 512 MiB whole check peaks near 60 MB, a chunk read near one chunk plus the
+streaming buffers.
+
+**The same arithmetic at 50 GB** (n = 190,735 chunks at 256 KiB; 47,684 at 1 MiB): (A)'s manifest is 6,103,776
+bytes (1,525,888 at 1 MiB), read whole before the first frame; on chain that is about 5 G gas (around 820 gas a byte
+measured above, some 300 transactions), so it must be external. (B)'s manifest stays 288 bytes; a proof slot is
+608 bytes (18 nodes plus h_i) and the proof file is 116 MB.
+
+### (A) or (B)
+
+The attempt to prove "(A) wins" wrong succeeded only at one end of the range.
+
+- **For talk-sized and up-to-a-few-GiB files, (A) wins**: one request per seek instead of two (53 against 107 ms
+  on the 50 ms carrier; 20 against 40 requests for twenty seeks), no proof file to publish, find or keep in step,
+  and a reader of a few lines. Its manifest is 32 bytes a chunk, so for these sizes it is small (960 bytes for the
+  talk, 64 KiB for 512 MiB).
+- **Publish (A)'s manifest as an external file, not on chain**, once it passes a few KiB: 2.34M against 55.5M gas
+  at 512 MiB, the same as any external file. On chain is only reasonable for a talk-sized file (2.41M gas for 960
+  bytes).
+- **(B) wins when the manifest itself is the cost**: at 50 GB (A) means about 6 MB downloaded and hashed before the
+  first frame (1.5 MB at 1 MiB chunks), where (B) needs 288 bytes plus a 608-byte proof. (B)'s second request is
+  partly this implementation's choice: it fetches the proof before the chunk; fetching both at once would bring it
+  near one round trip, at the cost of a wasted proof on a failed carrier.
+- **Chunk size**: 1 MiB cuts (A)'s manifest by four and costs four times the bytes per small seek (20.9 MB against
+  5.8 MB for twenty 4 KiB seeks). 256 KiB stays the better default for seeking video.
+
+Recommendation: (A) at 256 KiB with an external manifest for the profile's first version; leave room in the
+profile word for (B) (or a two-level list) for files where an (A) manifest would pass about 1 MB (above about 8 GiB).
 <!-- measurements:end -->
 
 ## What would need a new Files profile
