@@ -131,12 +131,16 @@ manifest publisher-authenticated after the fact.
 2. **Range**: compute the covering chunks; for (B) fetch their proof slots first (one HTTP range) and check their
    shape. Fetch the covering chunks with one `Range: bytes=a-b` request per carrier attempt, read the body
    incrementally, and check each chunk the moment its last byte arrives: (A) `SHA-256(chunk) = h_i`; (B) the fold.
-   Only a checked chunk is kept or yielded; the stream form yields each checked chunk's slice of the range.
+   Only a checked chunk is kept or yielded; the stream form yields each checked chunk's slice of the range, as an
+   owned copy (what a sink does with it never reaches the cache), and awaits the sink before the next chunk, so
+   delivery is serialized and in order. Before each delivery, each cache insertion and the success result, the
+   reader checks that M has not been found in conflict meanwhile (`MANIFEST_CONFLICT`).
 3. **Bound**: a carrier is read at most to the end of the covering chunks. A `206` body is read to exactly the
    requested bytes and cancelled. A `200` (the carrier ignored Range and sends the whole body) is read only when the
-   covering chunks end within `ignoredRangeMargin` bytes of the body's start (default: one chunk), discarding what
-   precedes the first chunk, then cancelled; otherwise it is cancelled at once and the attempt fails
-   `RANGE_IGNORED`. An HTTP range, a `Content-Range` header or a `206` status is transport, never proof.
+   bytes before the first covering chunk, which would be read and discarded, are at most `ignoredRangeMargin`
+   (default: one chunk); it is then read to the end of the covering chunks and cancelled. Otherwise it is cancelled
+   at once and the attempt fails `RANGE_IGNORED`. So a `200` wastes at most the margin; the needed chunks themselves
+   are read either way. A range read never waits for the body's end. An HTTP range, a `Content-Range` header or a `206` status is transport, never proof.
 4. **Fail over**: a missing, short or failing chunk moves to the next carrier for the chunks still needed (all of them
    checked against the same manifest). **Time is bounded too**: every wait is at most `timeoutMs`; every attempt ends
    by its own ceiling, one `timeoutMs` per 256 KiB asked for plus one (a carrier that drips a byte just inside each
@@ -144,7 +148,8 @@ manifest publisher-authenticated after the fact.
    first of them, as `readBytes` gives them. Past it the read stops with `OUT_OF_TIME`. With none left the result is a refusal and names `next`: `WHOLE_READ` when a
    whole read fits `maxBytes` (the caller may run `checkWhole`), else `STOP`. There is no unverified fallback.
 5. **Whole check** (`checkWhole`): read the complete ordered bytes (a budgeted whole read, never assembled from
-   range-checked pieces), check the length and sha256, then recompute the manifest's commitment from the same bytes.
+   range-checked pieces), check the length (the body must end right after it: one more read must say EOF, under the
+   deadline, so a trailing byte is a mismatch however the body is framed) and sha256, then recompute the manifest's commitment from the same bytes.
    Only then does it report agreement.
 
 ## Two claims, kept apart
@@ -152,7 +157,7 @@ manifest publisher-authenticated after the fact.
 | Claim | API word | Means | Stored |
 |---|---|---|---|
 | this range matches the manifest | `RANGE_MATCHES_MANIFEST` | each covering chunk matches the commitment in manifest M, bound to V by `authority` (publisher P, or the named curator) | a partial cache keyed by (M, chunk index), private to one reader, never the byte cache |
-| the whole file matches its sha256 | `WHOLE_FILE_MATCHES_SHA256` | the complete bytes have V's length and sha256 | the client's byte cache by sha256, as a whole read does |
+| the whole file matches its sha256 | `WHOLE_FILE_MATCHES_SHA256` | the complete bytes have V's length and sha256 | nothing: `checkWhole` streams the bytes through the hashes and discards them (no byte-cache entry) |
 
 A range result never carries the word VERIFIED or the grade a whole read returns, names the manifest's revision and
 author, and never puts bytes in the byte cache. Range checks of every chunk never become a whole claim: a manifest
@@ -261,7 +266,8 @@ The attempt to prove "(A) wins" wrong succeeded only at one end of the range.
   and a reader of a few lines. Its manifest is 32 bytes a chunk, so for these sizes it is small (960 bytes for the
   talk, 64 KiB for 512 MiB).
 - **Publish (A)'s manifest as an external file, not on chain**, once it passes a few KiB: 2.34M against 55.5M gas
-  at 512 MiB, the same as any external file. On chain is only reasonable for a talk-sized file (2.41M gas for 960
+  at 512 MiB, the same as any external file. With the binding, the external companion costs 2,338,505 + 661,859 =
+  **3,000,364 gas** in all (V itself and the storage services are not counted). On chain is only reasonable for a talk-sized file (2.41M gas for 960
   bytes).
 - **(B) wins when the manifest itself is the cost**: at 50 GB (A) means about 6 MB downloaded and hashed before the
   first frame (1.5 MB at 1 MiB chunks), where (B) needs 288 bytes plus a 608-byte proof. (B)'s second request is
@@ -271,7 +277,11 @@ The attempt to prove "(A) wins" wrong succeeded only at one end of the range.
   5.8 MB for twenty 4 KiB seeks). 256 KiB stays the better default for seeking video.
 
 Recommendation: (A) at 256 KiB with an external manifest for the profile's first version; leave room in the
-profile word for (B) (or a two-level list) for files where an (A) manifest would pass about 1 MB (above about 8 GiB).
+profile word for (B) (or a two-level list) for files where an (A) manifest would pass about 1 MB (above about 8 GiB
+at 256 KiB). That 8 GiB is a size heuristic from the arithmetic above, not a measured crossover.
+
+Known limit, not fixed: a carrier whose gateway policy plans several URLs (`planLocator`) is tried at its first URL
+only (`urls[0]`); the others are not.
 <!-- measurements:end -->
 
 ## What would need a new Files profile
@@ -281,9 +291,16 @@ profile word for (B) (or a two-level list) for files where an (A) manifest would
   manifest". A day-one claim that the original publisher committed to the chunks needs the commitment in the
   revision itself (a descriptor field, a new descriptor Type, new revision Types, a new HEAD law and new readers; the
   contract notes say the media type consumes the tail of `files-external/1`, so nothing can be appended).
-- **Atomicity.** The statement is a separate action after V; a reader can see V before its manifest. A save that
-  needs both in one admission (no window with an unbound V) needs either one sequence part for both (possible today
-  for small manifests) or a native field.
+- **Atomicity.** The statement is a separate action after V; a reader can see V before its manifest. Two different
+  claims:
+  - *The publisher committed at publication* (this one save admits V, M and the binding together). It needs no
+    descriptor field, but it is **not possible with today's planners**: `planProperty` reads the subject at its
+    basis and refuses a statement about a record the chain does not have yet (`SUBJECT_ABSENT`, before V is
+    admitted; test "A6" in the integration file). Whether the chain would admit such a publication is untested: it
+    would need a hand-built statement, which the experiment does not invent. What it needs is a planner that can
+    state about records published earlier in the same publication.
+  - *The Files protocol requires it on every write*: that needs a versioned descriptor (or a native field) plus new
+    revision Types, ancestry and HEAD law, and readers for old revisions.
 - **Discovery of (B)'s proofs.** The experiment takes proof locations from the caller. A real (B) needs a rule for
   where proofs live (a second statement, or the proof file as its own external file found by its sha256), which is
   more of a profile than (A) needs.
