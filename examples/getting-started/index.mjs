@@ -156,7 +156,7 @@ try {
     say("final", describeSave(done));
     assert.equal(done.final, true);
   }
-  assert.deepEqual(await view.pendingSequences(), []); // nothing left open; each save was sent exactly once
+  assert.deepEqual(await view.pendingSequences(), []); // nothing left open; every save settled
   assert.equal(
     new TextDecoder().decode((await readBytes(efs, (await openFile(efs, file)).file)).bytes),
     "Saved even though the wallet's answer was lost.\n",

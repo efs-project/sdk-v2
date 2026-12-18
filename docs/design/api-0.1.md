@@ -1710,6 +1710,60 @@ twelve, nothing wider than an EVM word counts, and "0x" or null never throws. An
 - Unknown fields are preserved.
 - JSON codecs are exported: `encodeJournalRecord` / `decodeJournalRecord`, with bigint written as decimal strings.
 
+### What a save guarantees (0.1)
+
+A save is **at most once per plan**: the ledger admits one signed plan (one principal, ledger nonce and deadline) at
+most once, and one journal never sends a plan again while it may have gone out. It is not "once per intent": a save
+planned again is a new plan, with its own nonce. Two parts make the guarantee.
+
+- **The durable journal** (`indexedDbJournal()`, `fileJournal(dir)`). The attempt is recorded `SUBMISSION_POSSIBLE`,
+  durably, before the call that might broadcast (`packages/sdk/src/actions/send.ts`: the write-ahead `journal.put`
+  before `eth_sendTransaction`, and before `eth_sendRawTransaction` for a local account). A journal failure before
+  that point is NOT_SENT `JOURNAL_UNAVAILABLE`; after it, AMBIGUOUS. Under the submission lock the journal is read
+  again, and a plan id with an attempt on record is not sent again: `writer.send` answers SUBMITTED with the recorded
+  hash, or AMBIGUOUS `ALREADY_ATTEMPTED`. One exception (`fundsResendable`): an attempt refused for funds that never
+  got a hash goes again as the same plan (same nonce and digest) while its deadline is at least
+  `RESEND_MARGIN_SECONDS` (60) ahead of the latest block.
+- **The ledger check** (`packages/sdk/src/actions/reconcile.ts`). The ledger admits at most one publication per
+  (principal, nonce), and none in a block stamped after the plan's deadline (E_EXPIRED). `writer.reconcile` reads
+  the ledger's `publicationAt` for (principal, nonce), with no wallet and no rebroadcast: COMMITTED when it names this
+  plan's digest (`final` once that holds at the finalized block); NOT_COMMITTED_PROVEN only from a finalized block
+  (past the deadline, or another plan's admission of the nonce); UNKNOWN otherwise. That rule is the final guard when two
+  senders hold the same plan: a context without Web Locks (`WebJournal.crossContext` false), or processes racing for a
+  stale `fileJournal` lock.
+
+Not covered: `memoryJournal()` is not durable (a reload forgets its attempts; tests only), and a separate journal
+(another origin, device or `fileJournal` directory) never sees this one's attempts (LIMITATIONS.md, "A second save's
+ledger nonce").
+
+**After a lost response.** `writer.send` answers AMBIGUOUS (`retry: "after-reconcile"`; RESPONSE_LOST,
+WALLET_DISCONNECTED, INSUFFICIENT_FUNDS, JOURNAL_UNAVAILABLE after the write-ahead): the transaction may still land.
+1. Show "Sent, checking" and keep the plan id. Send nothing for it.
+2. `writer.reconcile(planId)` (`writer.run` does this once), or `reconcileSequence(id)` for a save, which
+   `openJournal` offers without a wallet on every start.
+3. COMMITTED: saved (`final: false` is "Saved · confirming"). NOT_COMMITTED_PROVEN: it never went through, so offer
+   Send again, which plans anew; the old plan id stays refused. UNKNOWN: wait and reconcile again. It settles once a
+   finalized block is past the deadline (the basis block's timestamp + `deadlineSeconds`, default 900).
+
+**When the app must stop** sending for that save, and only reconcile:
+- an attempt is AMBIGUOUS or SUBMITTED, or a save is IN_FLIGHT, and reconcile still answers UNKNOWN. `resume` then
+  sends only a part refused for funds, as the same plan (`packages/sdk/src/actions/sequence.ts`), and `abandon` is
+  refused (IN_FLIGHT);
+- NOT_SENT `NONCE_IN_FLIGHT` with `nonceHolder.unanswered`: an earlier request has no hash recorded and may be open or
+  broadcast. The person checks wallet activity; `passHold` is their choice, never automatic;
+- a throw whose `sequenceMayHaveSent` is not false: "We couldn't confirm this save yet", then
+  `reconcileSequence(e.sequenceId)` later.
+
+The SDK never sends again on its own: `run` and `runSequence` never retry, and `resume` sends only when called. The
+words for each outcome are in [`examples/getting-started`](../../examples/getting-started/README.md), "What to say".
+
+**A vote is not a save.** `sendVote` is one plain call outside the journal
+(`packages/sdk/src/integrations/biomapper/send.ts`). Its COMMITTED is the submission: the wallet's hash has a mined
+receipt with status 1, from the planned account to the counter, on one endpoint. That is RPC evidence, not finality,
+and it does not advance the read floor. Reading the result back is a separate call: `pollResult(efs, poll, { voter })`
+gives the counts, the winner and the voter's own vote at one basis. After AMBIGUOUS or SUBMITTED, read the voter's vote
+that way before offering to vote again: a repeat of the same choice reverts and its fee is spent.
+
 ### The read-set guard (0.1)
 
 A guarded publication (contracts 19891fe, design §5.1) carries `guard = abi.encode(ReadSet{principals, positions,
@@ -2011,7 +2065,8 @@ the same actions without the count, and plans the same batch).
   transaction is `OVER_TX_GAS_CAP`. eth_estimateGas on the exact call stays the authority (see `send`).
 
 `writer.planSequence(parts)` plans the parts as consecutive native nonces: part 0 takes the next nonce, and part i
-takes that nonce + i. Each part is its own plan, journal record and exactly-once identity, so the parts are sent in
+takes that nonce + i. Each part is its own plan, journal record and ledger nonce (sent at most once: "What a save
+guarantees" above), so the parts are sent in
 order and a failure is reconciled part by part. `writer.runSequence(parts)` carries a split save, resumably:
 - **Fewer approvals where they fit:** an atomic EIP-5792 wallet (`wallet_getCapabilities` reports atomic) gets
   consecutive remaining parts in one `wallet_sendCalls` request, but only while their summed gas fits ONE
@@ -3609,7 +3664,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `actionGas` | function | The model's gas for one action (without the per-publication terms and the record lists, which publicationGas and modelGas add). |
 | `actionsHash` | function | The hash of a publication's actions as the ledger checks them (keccak256 of their ABI encoding), part of its digest. |
 | `atomicBatchSupport` | function | Whether the wallet can run calls atomically on this chain (EIP-5792 wallet_getCapabilities). |
-| `createWriter` | function | A writer for one account: plan, review, send and reconcile publications, and run split saves (runSequence, resume), each sent exactly once through the durable journal. |
+| `createWriter` | function | A writer for one account: plan, review, send and reconcile publications, and run split saves (runSequence, resume), each plan journaled before it can broadcast and admitted by the ledger at most once. |
 | `decodeJournalRecord` | function | Parse a stored record. |
 | `decodeRevert` | function | Decode revert data as far as the vendored contracts tables allow: the selector always, the error's name only when the vendored errors table has it, its arguments only when they decode cleanly as that error. |
 | `decodeSequenceRecord` | function | Parse a stored sequence. |

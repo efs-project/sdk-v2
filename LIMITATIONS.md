@@ -1,7 +1,9 @@
 # Limitations
 
-**Status: early development of EFS SDK 0.1.** Both packages are `private` and have never been published. Do not
-depend on anything in this repository yet.
+**Status: early development of EFS SDK 0.1.** Nothing is published. `@efs/sdk` and `@efs/fixture` are `private`;
+`@efs/solidity` (`packages/solidity/src/package.json`) is publishable source, unpublished. An app that depends on the
+SDK today pins a packed tarball of a named commit, as client-v2 does (`README.md`, "Packages and releases"). The API
+can still change without notice.
 
 **Implemented:**
 - deployment pinning, and the read floor (a read is never served from a block older than one the client has read);
@@ -10,8 +12,9 @@ depend on anything in this repository yet.
   list, reading a location before it is published, `planAddLocation`, and uploads to the app's own Bee
   (`@efs/sdk/swarm`);
 - names, path segments, links and protocol ids;
-- the write lifecycle (plan, review, send, reconcile, split saves), exactly once through durable journals (IndexedDB
-  and Web Locks in browsers and workers, files in Node);
+- the write lifecycle (plan, review, send, reconcile, split saves) through durable journals (IndexedDB and Web Locks
+  in browsers and workers, files in Node): each plan is journaled before it can broadcast and admitted by the ledger at
+  most once; a lost response is AMBIGUOUS until reconcile settles it (api-0.1, "What a save guarantees");
 - folders and homes (an address as a parent): list, look up, resolve paths and links; create, edit, move, rename,
   remove, restore, hide and unhide entries;
 - tags: topics and homes as places, `planTag` / `planDeny` / `planUntag`; the Mine, Everyone and Raw reads; labels
@@ -279,7 +282,7 @@ depend on anything in this repository yet.
   `test/biomapper-artifacts.test.ts` fails until the lists and the vendored artifact agree.
 - **No rehearsal earns a label but TEST.** Humanode's mock is recognised as a log but labelled CUSTOM (R3), so a
   rehearsal behind the Biomapper gate on a local chain shows "custom gate". Only the test gate shows "test".
-- **A vote is not journaled.** It is one plain call outside the EFS write path: no exactly-once record, no resume.
+- **A vote is not journaled.** It is one plain call outside the EFS write path: no journal record, no resume.
   Sending the same vote twice reverts the second (SameChoice) and its fee is spent. A page should disable voting
   while a vote is in flight, and read the account's vote before offering to send again after AMBIGUOUS or
   SUBMITTED.
