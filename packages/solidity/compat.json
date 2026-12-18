@@ -7,7 +7,7 @@
   ],
   "viaIrRequired": [
     {
-      "//": "Without via-IR the legacy code generator runs out of stack in EfsFolders.newFolder, on every supported solc and EVM. Every other example contract builds without it. Tracked in contracts-v2 issue TBD.",
+      "//": "Without via-IR the legacy code generator runs out of stack in EfsFolders.newFolder, on every supported solc and EVM. Every other example contract builds without it. Tracked in contracts-v2 issue 45.",
       "source": "examples/OnchainFiles.sol",
       "contract": "FilesKeeper",
       "library": "EfsFolders",

@@ -30,7 +30,7 @@ supported solc (0.8.27, 0.8.30, 0.8.37) and every supported EVM (shanghai, cancu
 on at 200 runs; with via-IR it builds on all of them. One call of `newFolder` is enough to need it; the contracts'
 `FilesKeeper` example (its `makePlace`) is such a contract.
 
-Tracked in contracts-v2 issue TBD.
+Tracked in [contracts-v2 issue 45](https://github.com/efs-project/contracts-v2/issues/45).
 
 Everything else builds without via-IR on the same combinations: `EfsRead`, `EfsProperties` and the other libraries
 as the examples use them, the contracts' `PropertyKeeper` and `PayoutBoard` (properties and labels) and `ConfigUser`.
@@ -121,8 +121,10 @@ again from an empty continuation. `maxRows` bounds the rows the reader returns, 
 hold fewer rows than asked, even none, while the listing goes on: only an empty `next` ends it. `0` sets no row bound,
 and the page then ends where gas runs short; a page that stops short without a continuation reverts
 (`E_EFS_READ(WHAT_FOLDER, UNKNOWN)`). A place whose index does not vouch for every author's list reverts
-`E_EFS_NOT_WHOLE` rather than return part of it. This is contracts-v2 issue 32; the issue text is not vendored here,
-so this paragraph describes `EfsRead.list` as it is at the pinned commit.
+`E_EFS_NOT_WHOLE` rather than return part of it. `EfsRead.list` fixes the gas reserve at zero, so a caller cannot
+budget a page: with many masked or silent authors ahead of a visible entry, even `maxRows = 1` can fail to finish
+under a sub-call gas cap where direct paging through `FilesPageReader.listDirectory` with a `gasReserve` reaches it.
+Caller-budgeted paging is contracts-v2 issue 32 and will arrive here only with the pin.
 
 ## Example: save a file and load it back
 
