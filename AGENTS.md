@@ -39,7 +39,7 @@ locally; each is one of `gates:solidity`, `gates:integration`, `gates:solidity-p
 | anything | `pnpm lint` and `pnpm typecheck` |
 | TypeScript source or exports | `pnpm test`, `pnpm build`, `pnpm pack:all`, `pnpm lint:package`, `pnpm test:package` |
 | Solidity | in `packages/solidity`: `forge soldeer install && forge fmt --check && forge build --sizes && forge test`, then return to the root (`cd ../..`) for `node tools/checks.mjs solidity` |
-| Solidity packaging | `node tools/pack.mjs --only solidity && node tools/consumers.mjs --only foundry` |
+| Solidity packaging | `node tools/pack.mjs --only solidity && node tools/consumers.mjs --only foundry && node tools/solidity-consumers.mjs --via-ir false` (`--matrix` for every compat.json entry, via-IR both ways) |
 | everything | `pnpm check` (TypeScript lanes) plus the Solidity lane above |
 
 ## Rules

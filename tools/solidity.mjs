@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // @efs/solidity re-exports the contracts' Solidity consumer closure, byte for byte, from the vendored snapshot
 // (protocol-inputs/contracts, see tools/inputs.mjs): src/interfaces/ outside internal/, and the compile-in
-// libraries Keys, EfsNative, EfsFiles and EfsTopics. Files keep their relative paths, so their relative imports still
-// resolve.
+// libraries Keys, EfsNative, EfsFiles, EfsTopics, EfsRead, EfsProperties and EfsFolders. Files keep their relative
+// paths, so their relative imports still resolve.
 // It also generates the Keys golden vectors as Solidity constants for the package's own tests.
 //   node tools/solidity.mjs           write
 //   node tools/solidity.mjs --check   fail if anything differs from the snapshot
@@ -22,7 +22,17 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 const closure = {};
 for (const f of readdirSync(join(IN, "src/interfaces")).sort())
   if (f.endsWith(".sol")) closure[`interfaces/${f}`] = `src/interfaces/${f}`;
-for (const f of ["Keys.sol", "EfsNative.sol", "EfsFiles.sol", "EfsTopics.sol"])
+// These libraries move only with the pin (protocol-inputs/lock.json `commit`): one contracts-owned implementation,
+// copied byte for byte, never edited here. Adding or updating one means re-syncing the snapshot (tools/inputs.mjs).
+for (const f of [
+  "Keys.sol",
+  "EfsNative.sol",
+  "EfsFiles.sol",
+  "EfsTopics.sol",
+  "EfsRead.sol",
+  "EfsProperties.sol",
+  "EfsFolders.sol",
+])
   closure[`lib/${f}`] = `src/lib/${f}`;
 
 // Every closure file must be exactly the bytes lock.json pins (tools/inputs.mjs), whatever ran before: the

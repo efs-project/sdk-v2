@@ -99,11 +99,12 @@ const checks = {
 
   compat() {
     // Supported solc × EVM combinations: explicit list with a policy check.
-    const { supported } = JSON.parse(
+    const { supported, viaIrRequired = [] } = JSON.parse(
       readFileSync(join(ROOT, "packages/solidity/compat.json"), "utf8"),
     );
     const minor = (v) => Number(v.split(".")[2]);
-    const minFor = { cancun: 25, prague: 27, osaka: 37 }; // osaka: our policy claims it only from 0.8.37
+    // shanghai: the Humanode profile (solc supports it from 0.8.20); osaka: our policy claims it only from 0.8.37
+    const minFor = { shanghai: 20, cancun: 25, prague: 27, osaka: 37 };
     let n = 0;
     for (const { solc, evm } of supported) {
       if (!/^0\.8\.\d+$/.test(solc)) fail(`compat.json: unsupported solc ${solc}`);
@@ -114,7 +115,23 @@ const checks = {
           fail(`compat.json: ${solc} × ${e} is not a supported combination`);
       }
     }
-    ok(`compat.json: ${n} solc × EVM combinations, all within policy`);
+    if (!supported.some(({ evm }) => evm.includes("shanghai")))
+      fail("compat.json: no entry covers shanghai (the Humanode profile)");
+    // A via-IR mark names a vendored example contract and the error its non-IR build must give
+    // (tools/solidity-consumers.mjs holds both to it).
+    const { files } = JSON.parse(
+      readFileSync(join(ROOT, "protocol-inputs/lock.json"), "utf8"),
+    ).contracts;
+    for (const m of viaIrRequired) {
+      for (const k of ["source", "contract", "library", "function", "error"])
+        if (typeof m[k] !== "string" || m[k] === "")
+          fail(`compat.json: viaIrRequired entry lacks ${k}`);
+      if (!/^examples\/\w+\.sol$/.test(m.source) || !(m.source in files))
+        fail(`compat.json: viaIrRequired source ${m.source} is not a vendored example`);
+    }
+    ok(
+      `compat.json: ${n} solc × EVM combinations, all within policy; ${viaIrRequired.length} contract(s) marked as needing via-IR`,
+    );
   },
 
   solidity() {

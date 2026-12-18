@@ -33,6 +33,9 @@
     "lib/Keys.sol": "5b8bc6d8240d68378ee84ff21a0b44217585c52c5244f629ae739e068071e2ab",
     "lib/EfsNative.sol": "142caed2af755a3e4c070e892f53a2c86cea4be7e45eb4362d8eea6ef174a272",
     "lib/EfsFiles.sol": "b4669091b01c754e61f125487ce2699d492b2290a352cc2931e400f7e2a4f45b",
-    "lib/EfsTopics.sol": "6666e2fcaf63777f1d7be8953267679be4977ab608cdc96c92350ca0215c0fde"
+    "lib/EfsTopics.sol": "6666e2fcaf63777f1d7be8953267679be4977ab608cdc96c92350ca0215c0fde",
+    "lib/EfsRead.sol": "8408dd9741d21863b5fab2b42f7e5d4462dcdc5a60e6fa47328f588b526e6ef5",
+    "lib/EfsProperties.sol": "563bdffa74fb41ad9f85b374f79ebd5dd415902fcdce90e5d5c2203e8e67fb2c",
+    "lib/EfsFolders.sol": "adc42b9eb754fc6f395adb01eea9d34863fcce18060d113679e27ac1c639e57d"
   }
 }

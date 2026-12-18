@@ -1,8 +1,18 @@
 {
-  "//": "Supported consumer combinations: a list, not a Cartesian product. solc changelog: Prague support from 0.8.27, Osaka support from 0.8.29 (default from 0.8.31). We claim Osaka only from 0.8.37. tools/checks.mjs validates this policy; compat.yml compiles every entry with via_ir false and true.",
+  "//": "Supported consumer combinations: a list, not a Cartesian product. solc changelog: Shanghai support from 0.8.20, Prague support from 0.8.27, Osaka support from 0.8.29 (default from 0.8.31). We claim Osaka only from 0.8.37. Shanghai is the Humanode profile (contracts deploy/shanghai). tools/checks.mjs validates this policy; compat.yml compiles every entry with via_ir false and true, the package sources and the vendored examples (tools/solidity-consumers.mjs).",
   "supported": [
-    { "solc": "0.8.27", "evm": ["cancun", "prague"] },
-    { "solc": "0.8.30", "evm": ["cancun", "prague"] },
-    { "solc": "0.8.37", "evm": ["cancun", "prague", "osaka"] }
+    { "solc": "0.8.27", "evm": ["shanghai", "cancun", "prague"] },
+    { "solc": "0.8.30", "evm": ["shanghai", "cancun", "prague"] },
+    { "solc": "0.8.37", "evm": ["shanghai", "cancun", "prague", "osaka"] }
+  ],
+  "viaIrRequired": [
+    {
+      "//": "Without via-IR the legacy code generator runs out of stack in EfsFolders.newFolder, on every supported solc and EVM. Every other example contract builds without it. Tracked in contracts-v2 issue TBD.",
+      "source": "examples/OnchainFiles.sol",
+      "contract": "FilesKeeper",
+      "library": "EfsFolders",
+      "function": "newFolder",
+      "error": "Stack too deep"
+    }
   ]
 }

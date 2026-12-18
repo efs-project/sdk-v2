@@ -17,8 +17,25 @@ install commands below work once it is.
 | `forge install` | `forge install efs-project/sdk-v2@solidity-v0.1.0-alpha.0` | `@efs/solidity/=lib/sdk-v2/packages/solidity/src/` |
 | Release archive | unpack `efs-solidity-<version>.tar` into `lib/` | `@efs/solidity/=lib/efs-solidity-<version>/src/` (its `remappings.example.txt`) |
 
-Supported compilers: solc 0.8.27 to 0.8.37 (`pragma ^0.8.27`), EVM cancun and prague, and osaka from 0.8.37
-(`compat.json` in the repository lists every combination; each is compiled with and without via-IR).
+Supported compilers: solc 0.8.27 to 0.8.37 (`pragma ^0.8.27`), EVM shanghai (the Humanode profile), cancun and
+prague, and osaka from 0.8.37 (`compat.json` in the repository lists every combination; each is compiled with and
+without via-IR, the package sources and the contracts' own examples built against the packed package).
+
+## Compiler settings: via-IR
+
+**A contract that calls `EfsFolders.newFolder` must be compiled with via-IR** (`viaIR: true` in standard JSON,
+`via_ir = true` in Foundry, `viaIR: true` in Hardhat's solidity settings). Without it, the legacy code generator
+stops with `Stack too deep` inside `EfsFolders.newFolder` (`lib/EfsFolders.sol` line 258). This holds on every
+supported solc (0.8.27, 0.8.30, 0.8.37) and every supported EVM (shanghai, cancun, prague, osaka), with the optimizer
+on at 200 runs; with via-IR it builds on all of them. One call of `newFolder` is enough to need it; the contracts'
+`FilesKeeper` example (its `makePlace`) is such a contract.
+
+Tracked in contracts-v2 issue TBD.
+
+Everything else builds without via-IR on the same combinations: `EfsRead`, `EfsProperties` and the other libraries
+as the examples use them, the contracts' `PropertyKeeper` and `PayoutBoard` (properties and labels) and `ConfigUser`.
+Keep via-IR off where it is not needed if you want the legacy pipeline; turn it on for the whole project if any
+contract in it calls `newFolder`.
 
 ## Import paths
 
@@ -29,6 +46,9 @@ import {ILedgerHot} from "@efs/solidity/interfaces/ILedgerHot.sol";  // the ledg
 import {EfsNative} from "@efs/solidity/lib/EfsNative.sol";          // write as your contract
 import {EfsFiles} from "@efs/solidity/lib/EfsFiles.sol";            // files, names, folders
 import {EfsTopics} from "@efs/solidity/lib/EfsTopics.sol";          // topics, tags, labels, properties
+import {EfsRead} from "@efs/solidity/lib/EfsRead.sol";              // read as a contract: names, files, pages
+import {EfsProperties} from "@efs/solidity/lib/EfsProperties.sol";  // properties and labels, set and read
+import {EfsFolders} from "@efs/solidity/lib/EfsFolders.sol";        // New folder, the walk, unpin (needs via-IR)
 import {Keys} from "@efs/solidity/lib/Keys.sol";                    // every id derivation
 ```
 
@@ -39,6 +59,12 @@ import {Keys} from "@efs/solidity/lib/Keys.sol";                    // every id 
 | `lib/EfsNative.sol` | writing as your contract on the native lane: principal, nonce, bind (execution set + acceptance profile), action builders, one-shot writes, retry classes |
 | `lib/EfsFiles.sol` | Files bodies and recipes: create a file or folder, edit, rename/move, remove, hide, restore, names, large files (chunks, spans, content and external descriptors) |
 | `lib/EfsTopics.sol` | topics as paths of words, tags and "not this", labels, properties, `SAME` and `BROADER` |
+| `lib/EfsRead.sol` | reads under an ordered list of authors: an entry, a file and its bytes, a path, a byte range, your own statement at a position, a page of a folder, the sub-folders at a shared place |
+| `lib/EfsProperties.sol` | properties and labels: set an address, "not this", take back, your own statement; read one value, an address, a label or text under a list of authors, every author's value, a page of a subject's properties |
+| `lib/EfsFolders.sol` | folder marks: New folder, the walk on save, unpin and the cascade (any contract calling `newFolder` needs via-IR) |
+
+These libraries move only with the pin: each is the contracts' own file at the commit in `PROVENANCE.json`, never
+edited here, and a newer version comes in only when the whole snapshot moves to a new commit.
 
 Every file is copied byte for byte from `efs-project/contracts-v2` at the commit named in
 [`PROVENANCE.json`](PROVENANCE.json), which lists every file's sha256. The repository's `generate:check` fails if any
@@ -57,12 +83,26 @@ under any mount point.
 - names: the `files-name/3` record is published with the file (`withName`);
 - folders: `EfsFiles.createFolder`, `move`, `remove`, `hide`, `restore`; a place may be a folder you created, any
   home (an address) or a registered topic;
-- topics and tags: `EfsTopics.registerPath`, `tag`, `deny`, `label`, `property`, `same`, `broader`.
+- topics and tags: `EfsTopics.registerPath`, `tag`, `deny`, `label`, `property`, `same`, `broader`;
+- properties: `EfsProperties.setAddress`, `deny` ("not this"), `release` (take it back);
+- shared places: `EfsFolders.newFolder` (New folder: the registrations, the walk's marks and the pinned mark),
+  `walk`, `unpin` and the cascade (see via-IR above).
 
 The Type ids are inputs (`EfsFiles.Types`, `EfsTopics.Types`): take them from the deployment document's `typeIds`.
 They are the same on every Realm for one declaration key.
 
-**Read**, through interfaces only (no library helpers yet):
+**Read** with the libraries, as your contract, under an ordered list of authors you pass (your trust decision; a
+contract's own principal is `EfsNative.myPrincipal`, never its bare address):
+
+- `EfsRead`: `exists`, `entry`, `file`, `read` and `readRevision` (a file's bytes, bounded), `resolvePath` and
+  `readPath` (a path of names), `readRange`, `content` and `location` (bytes kept outside the record), `own` and
+  `ownEntry` (your own statement and its revision, which a write must expect), `list` (a page of a folder),
+  `children` (the sub-folders at a shared place), `tagged`, `taggedByAny` and `first`;
+- `EfsProperties`: `value`, `addressOf`, `subjectOf`, `label`, `text`, `readText`, `displayName`, `anyOf`, `list` (a
+  page of a subject's properties) and `own`.
+
+Each returns its answer or reverts with an error that says why; "could not tell" is never returned as "no".
+Or call the interfaces yourself:
 
 - the ledger's own getters, with no other address: `ILedgerHot.head(bindingKey)`, `recordHeader`, `bodyWord`,
   `nonceOf`, `subjectCreatedAt`, `publicationAt`. With `Keys.binding` and `EfsFiles.folderPosition`/`headPosition`
@@ -74,9 +114,15 @@ They are the same on every Realm for one declaration key.
   `web3://` content server (`IWeb3Content.serveRevision`). Their addresses are in the deployment document (the
   ledger's `readerDirectory()` lists readers too, advisory).
 
-**Waits for the read half** (a library in the contracts' places release): helpers that walk a path of names under a
-Lens, open a file and assemble a large file's chunks and spans with its sha256 checked, page a folder or a topic, and
-read a tag's fold. Until then a contract calls the read interfaces above itself.
+**Paging a folder from a contract (`EfsRead.list`).** The page is read as the chain is now (unpinned), so a
+listing a contract walks across several calls is not one snapshot: a continuation passed back after any listed
+author's entries at the place changed is refused (`E_EFS_READ(WHAT_FOLDER, BASIS_STALE)`), and the caller starts
+again from an empty continuation. `maxRows` bounds the rows the reader returns, skipped ones included, so a page may
+hold fewer rows than asked, even none, while the listing goes on: only an empty `next` ends it. `0` sets no row bound,
+and the page then ends where gas runs short; a page that stops short without a continuation reverts
+(`E_EFS_READ(WHAT_FOLDER, UNKNOWN)`). A place whose index does not vouch for every author's list reverts
+`E_EFS_NOT_WHOLE` rather than return part of it. This is contracts-v2 issue 32; the issue text is not vendored here,
+so this paragraph describes `EfsRead.list` as it is at the pinned commit.
 
 ## Example: save a file and load it back
 

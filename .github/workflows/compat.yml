@@ -105,3 +105,14 @@ jobs:
         working-directory: packages/solidity
         run: |
           forge build --skip test --skip script --use ${{ matrix.solc }} --evm-version ${{ matrix.evm }} ${{ matrix.viaIr && '--via-ir' || '' }} --force
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.6.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: compile the contracts' examples against the packed package for this combination
+        # solc standard JSON, import callback off, optimizer 200, bytecodeHash none; compat.json viaIrRequired is held
+        run: |
+          node tools/pack.mjs --only solidity
+          node tools/solidity-consumers.mjs --solc ${{ matrix.solc }} --evm ${{ matrix.evm }} --via-ir ${{ matrix.viaIr }}

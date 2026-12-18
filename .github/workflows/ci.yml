@@ -105,3 +105,5 @@ jobs:
           version: v1.8.3
       - run: node tools/pack.mjs --only solidity
       - run: node tools/consumers.mjs --only foundry
+      # the contracts' examples against the packed package (issue 68): solc 0.8.37, prague, without and with via-IR
+      - run: node tools/solidity-consumers.mjs --via-ir false && node tools/solidity-consumers.mjs --via-ir true

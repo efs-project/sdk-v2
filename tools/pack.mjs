@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Pack once: @efs/sdk, @efs/fixture and @efs/solidity tarballs plus the deterministic Solidity
 // source archive, with a file-list check, SHA256SUMS and .packs/pack.json. Packages stay private;
-// packing is not publishing. Usage: node tools/pack.mjs [--only sdk,fixture,solidity]
+// packing is not publishing. Usage: node tools/pack.mjs [--only sdk,fixture,solidity] [--dest <dir>]
+// --dest packs into another directory (default .packs/), so a test packs its own copy without touching .packs/.
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { missingExports } from "./lib/exports.mjs";
 import { npmIntegrity, readTar, sha256, writeTar } from "./lib/tar.mjs";
 import { fail, ok, PACKS, ROOT, run, walk } from "./lib/util.mjs";
 
-const { values } = parseArgs({ options: { only: { type: "string" } } });
+const { values } = parseArgs({ options: { only: { type: "string" }, dest: { type: "string" } } });
+const OUT = values.dest ? resolve(values.dest) : PACKS;
 const only = values.only
   ? new Set(values.only.split(","))
   : new Set(["sdk", "fixture", "solidity"]);
@@ -36,7 +38,7 @@ const PACKAGES = {
   },
 };
 
-mkdirSync(PACKS, { recursive: true });
+mkdirSync(OUT, { recursive: true });
 const artifacts = [];
 
 for (const key of only) {
@@ -44,11 +46,11 @@ for (const key of only) {
   if (!spec) throw new Error(`unknown package: ${key}`);
   const pkg = JSON.parse(readFileSync(join(ROOT, spec.dir, "package.json"), "utf8"));
   const expected = `${pkg.name.replace(/^@/, "").replace("/", "-")}-${pkg.version}.tgz`;
-  rmSync(join(PACKS, expected), { force: true });
-  run("pnpm", ["pack", "--pack-destination", PACKS], { cwd: join(ROOT, spec.dir), capture: true });
-  const file = readdirSync(PACKS).find((f) => f === expected);
+  rmSync(join(OUT, expected), { force: true });
+  run("pnpm", ["pack", "--pack-destination", OUT], { cwd: join(ROOT, spec.dir), capture: true });
+  const file = readdirSync(OUT).find((f) => f === expected);
   if (!file) throw new Error(`pnpm pack did not produce ${expected} for ${pkg.name}`);
-  const data = readFileSync(join(PACKS, file));
+  const data = readFileSync(join(OUT, file));
   const entries = [...readTar(data).keys()].map((p) => p.replace(/^package\//, ""));
   const unexpected = entries.filter((p) => !spec.allowed(p));
   if (unexpected.length) fail(`${pkg.name}: unexpected files in tarball: ${unexpected.join(", ")}`);
@@ -90,7 +92,7 @@ for (const key of only) {
     });
     const archive = writeTar(tarEntries);
     const archiveFile = `${base}.tar`;
-    writeFileSync(join(PACKS, archiveFile), archive);
+    writeFileSync(join(OUT, archiveFile), archive);
     const mismatch = srcFiles
       .filter((p) => p !== "package.json")
       .filter(
@@ -113,6 +115,6 @@ for (const key of only) {
   }
 }
 
-writeFileSync(join(PACKS, "SHA256SUMS"), artifacts.map((a) => `${a.sha256}  ${a.file}\n`).join(""));
-writeFileSync(join(PACKS, "pack.json"), `${JSON.stringify({ artifacts }, null, 2)}\n`);
+writeFileSync(join(OUT, "SHA256SUMS"), artifacts.map((a) => `${a.sha256}  ${a.file}\n`).join(""));
+writeFileSync(join(OUT, "pack.json"), `${JSON.stringify({ artifacts }, null, 2)}\n`);
 ok(`wrote ${artifacts.length} artifacts to .packs/`);
