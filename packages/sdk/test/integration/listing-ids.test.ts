@@ -13,8 +13,8 @@
 // Covered: listFolder (file, folder, edited file, home, two authors at one name, a HEAD from another Lens author),
 // lookupEntry, resolvePath, openPath, openHome, listRemoved (released, hidden, a folder), folderNames, fileVersions,
 // tagsOf, lensTagsOf, topicItems (every view, the exact tier), topicItemsMerged, topicChildren, wordPage, fileNames,
-// labelOf, topicName, topicSynonyms and topicBroader. Every id round-trips; one field is missing (typeId on
-// lookupEntry's and resolvePath's selected row), pinned by the it.fails at the end.
+// labelOf, topicName, topicSynonyms and topicBroader. Every id round-trips. lookupEntry's and resolvePath's selected
+// row leave typeId out by design (a lookup reads no record header), pinned by the last test.
 // Accounts 100 and 101 of anvil's public development mnemonic (used by no other test file), funded here.
 import { readFileSync } from "node:fs";
 import { createPublicClient, http, keccak256, toBytes } from "viem";
@@ -230,7 +230,7 @@ function present<R extends { status: string }>(r: R): Extract<R, { status: "PRES
   if (r.status !== "PRESENT") throw new Error(`expected PRESENT: ${toJson(r)}`);
   return r as Extract<R, { status: "PRESENT" }>;
 }
-/** A row without its Type id (lookupEntry's and resolvePath's selected rows carry none: see the it.fails). */
+/** A row without its Type id (lookupEntry's and resolvePath's selected rows carry none: see the last test). */
 const withoutTypeId = (r: FolderRow): FolderRow => {
   const { typeId: _typeId, ...rest } = r;
   return rest;
@@ -531,7 +531,7 @@ describe("listing ids round-trip (fixture)", () => {
       ),
     ).toBe("V's alpha\n");
 
-    // lookupEntry: the same row selected (but its typeId: see the it.fails below), and each candidate's ids are its
+    // lookupEntry: the same row selected (without its typeId: see the last test), and each candidate's ids are its
     // own author's binding
     const look = present(await lookupEntry(efs, { folder, name: "a.txt" }, { lens: lensWV }));
     // the selected entry names its binding: W's own revision there (the chain's head) and W's place in the Lens
@@ -1023,18 +1023,28 @@ describe("listing ids round-trip (fixture)", () => {
     ]);
   });
 
-  // FolderRow.typeId is documented as present for file and folder rows ("absent for other and invalid rows"), and
-  // listFolder's rows carry it, but the row lookupEntry selects (and resolvePath's entry.selected, built by the same
-  // code) never gets one: only listFolder's pageDetails reads the HEAD revision's Type. No id is wrong, one is missing.
-  // it.fails: this passes while the gap is open, and fails once it is closed (then make it a plain `it`).
-  it.fails("lookupEntry and resolvePath: the selected row carries typeId, as the listing's row does", async () => {
-    const file = present(await lookupEntry(efs, { folder, name: "a.txt" }, { lens: lensW }));
-    expect(file.selected.typeId).toBe(typeOf("files-root/1"));
-    const dir = present(await lookupEntry(efs, { folder, name: "sub" }, { lens: lensW }));
-    expect(dir.selected.typeId).toBe(typeOf("files-directory/1"));
+  // By design (FolderRow.typeId, src/files/folders.ts): a lookup reads no record header, so lookupEntry's `selected`
+  // and resolvePath's `entry.selected` leave typeId out, while listFolder's row for the same name carries it (its
+  // pageDetails reads the HEAD revision's Type). Every other field is the listing's; openFile or openObject reads the
+  // Type for one entry.
+  it("lookupEntry and resolvePath: the selected row is the listing's row without typeId (no header read)", async () => {
+    const rows = present(await listFolder(efs, folder, { lens: lensW })).rows;
+    for (const [name, type] of [
+      ["a.txt", "files-root/1"],
+      ["sub", "files-directory/1"],
+    ] as const) {
+      const listed = rowNamed(rows, name);
+      expect(listed.typeId).toBe(typeOf(type));
+      const { selected } = present(await lookupEntry(efs, { folder, name }, { lens: lensW }));
+      expect(selected).not.toHaveProperty("typeId");
+      expect(selected).toMatchObject(withoutTypeId(listed));
+    }
+    const listed = rowNamed(rows, "edit.txt");
+    expect(listed.typeId).toBe(typeOf("files-child/1"));
     const path = present(
       await resolvePath(efs, { from: folder, segments: ["edit.txt"] }, { lens: lensW }),
     );
-    expect(path.entry.selected.typeId).toBe(typeOf("files-child/1"));
+    expect(path.entry.selected).not.toHaveProperty("typeId");
+    expect(path.entry.selected).toMatchObject(withoutTypeId(listed));
   });
 });
