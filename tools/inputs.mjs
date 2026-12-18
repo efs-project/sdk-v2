@@ -55,12 +55,24 @@ const SNAPSHOT = [
   "schemas",
   // The Solidity consumer closure, re-exported by @efs/solidity (tools/solidity.mjs): interfaces outside
   // internal/ and the compile-in libraries. The closure probe is vendored as the reference for what it must cover.
+  // These libraries move only with the pin: they are the contracts' own files at `commit`, copied byte for byte and
+  // never edited here. A newer library comes in only by re-syncing the whole snapshot at a new commit (issue 68).
   "src/interfaces",
   "src/lib/Keys.sol",
   "src/lib/EfsNative.sol",
   "src/lib/EfsFiles.sol",
   "src/lib/EfsTopics.sol",
+  // EfsRead (reads as a contract: own statements, entries, pages), EfsProperties (properties and labels, set and
+  // read) and EfsFolders (New folder, the walk, unpin and the cascade). Their imports are interfaces plus Keys,
+  // EfsFiles and EfsTopics, all above.
+  "src/lib/EfsRead.sol",
+  "src/lib/EfsProperties.sol",
+  "src/lib/EfsFolders.sol",
   "test/closure",
+  // The contracts' own consumer examples, vendored unchanged as @efs/solidity's packed-consumer fixtures
+  // (tools/solidity-consumers.mjs compiles them against the packed tarball; never shipped in @efs/solidity).
+  "examples/OnchainFiles.sol",
+  "examples/OnchainProperties.sol",
   "LICENSE",
 ];
 
