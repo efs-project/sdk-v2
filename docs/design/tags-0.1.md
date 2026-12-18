@@ -1106,8 +1106,12 @@ What a contract can do (James's north star: vital things work on chain):
 | the typed form's write | contract-capable: a text/1 PUBLISH and `EfsTopics.property(wordPage, labelKey("und"), text, expected)`, the label path | `test/integration/typed-names.test.ts` writes it through the SDK |
 | folding what was typed, and when to keep the typed form (different, a text, trimmed, not yours already) | TypeScript only, and it decides meaning: which word a typing names is the fold's (the chain admits only folded words and never folds), and whether a typed form is kept is the planner's. A contract writer passes the folded word and, if it wants, the typed text | `foldTyped`, `typedLabelsOf`; `test/typed-words.test.ts` |
 
-No Solidity read helper exists yet (a contract calls the readers directly), and no production contract reads a
-property today; the Foundry test contract above is the chain test.
+The Solidity read helpers ship in `@efs/solidity` from issue 68: `EfsProperties` (`value`, `addressOf`, `label`,
+`text`, `displayName`, `anyOf`, `list`, `own`, and `setAddress`, `deny`, `release` for writes) over `EfsRead`. The
+contracts' `examples/OnchainProperties.sol`, built from the packed tarball without via-IR, is the chain test from the
+SDK's side: `test/integration/solidity-properties.test.ts` has its `PropertyKeeper` save and edit a 32-byte value and
+a label as its contract principal, its `PayoutBoard` read both on chain, and `propertyOf` and `labelOf` read the same
+values under that principal (and nothing under the contract's bare address).
 
 ### 5.11 Texts at a topic (`planTextTag`, `textsAt`, `textAuthorsAt`)
 
