@@ -18,10 +18,6 @@ depend on anything in this repository yet.
   and topic names; file names in a topic; "same as", "broader", synonym gathering and the merged read.
 
 **Not yet, and known limits:**
-- **First for the next batch: a damaged plan can throw a TypeError** (G1–G5 review, PM 2026-12-05).
-  `checkPlan` (packages/sdk/src/actions/plan.ts:75-76) lower-cases `plan.ledger`, `plan.realmId` and `plan.principal`
-  before it checks they are strings, so a journal record or app-supplied plan with a non-string there throws a
-  TypeError instead of RECORD_DAMAGED. Nothing is sent either way; the account field is already checked first.
 - **A stalled chain refuses every save until it makes a block** (client dev / PM 2026-12-06). A part's deadline is its
   basis block's timestamp + its window, so once this device's clock is past it the send is refused before signing
   (CHAIN_STALLED, with how long since the last block) instead of paying a fee for E_EXPIRED. Every plan's basis is the

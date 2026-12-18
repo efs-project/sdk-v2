@@ -715,6 +715,7 @@ export type ReasonCode =
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
   | "INVALID"                   // the caller's input can never work as given
   | "NOT_IN_JOURNAL"            // reconcile: no attempt with that plan id
+  | "RECORD_DAMAGED"            // reconcile, UNKNOWN, never: the attempt's record is damaged (principal or nonce don't encode)
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
