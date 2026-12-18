@@ -4,7 +4,8 @@ The TypeScript SDK for EFS: portable ESM for browsers, Workers, Node servers and
 
 **Status: EFS SDK 0.1 in development.** The package is `private` and has never been published. It pins
 deployments, reads and streams verified files, lists and edits folders and homes, tags, labels and names topics,
-and writes exactly once through a durable journal. The API is documented in
+and journals each write before it can broadcast; the ledger admits a plan at most once (see "What a save
+guarantees" in api-0.1). The API is documented in
 [`docs/design/api-0.1.md`](../../docs/design/api-0.1.md) (its appendix lists every export) and
 [`docs/design/tags-0.1.md`](../../docs/design/tags-0.1.md); what is missing is listed in
 [`LIMITATIONS.md`](../../LIMITATIONS.md).
@@ -132,7 +133,7 @@ if (edit.status === "BASE_CHANGED") {
 | `@efs/sdk` | `createEfs`, pinning, names, links, ids, `principalDisplay` (and `efs.lens.displayOf`), the JSON codec, memory caches |
 | `@efs/sdk/links` | the route and link grammar alone, with no runtime dependencies (for startup routers) |
 | `@efs/sdk/files` | `openFile`, `readBytes`, `readRange`, `fileChunks`, `unverifiedChunks`, `readPath` / `readText` / `readJson` (a file by path in one call), `planEditFile`, `fileVersions` (everyone's versions of a file), `revisionHistory` (one file's revisions, newest first), `checkRetrieval`, `planAddLocation`, `planWithdrawLocation` and `otherLocations` (external locations); folders and homes (an address as a parent): `listFolder`, `walkFolder` / `listFolderAll` (every page), `lookupEntry`, `resolvePath`, `openObject`, `openPath`, `openHome`, `listRemoved`, `findReadme` / `planReadme` (a folder's README, by convention), and the planners `planCreateFile`, `planCreateFolder`, `planMoveEntries`, `planRemoveEntries`, `planRestoreEntries`, `planHideEntries`, `planUnhideEntries` |
-| `@efs/sdk/actions` | `createWriter`: plan, review, send and reconcile writes, exactly once |
+| `@efs/sdk/actions` | `createWriter`: plan, review, send and reconcile writes, journaled; each plan admitted at most once |
 | `@efs/sdk/tags` | topics, tags and homes: `planTag`, `planDeny`, `planUntag`, `planLabel`, `planSame`, `planBroader`, `topicItems`, `tagsOf`, `topicChildren`, `wordPage`, `labelOf`, `topicName`, `fileNames`, `topicSynonyms`, `topicBroader`, `lensTagsOf`, `tagAt` (one stance at a place and thing) |
 | `@efs/sdk/records` | records of any Type (the DATA layer, not files or tags), every author: `planPublishRecords` (typed references, checked before signing, each Type's own rule asked by simulation), `readRecords` (Type, body, references and header by id; no author), `recordsReferencing` (records of a Type whose reference in one slot is one record), `recordsOfType` (every record of a Type, once) |
 | `@efs/sdk/swarm` | `uploadToSwarm`, `swarmStamp`: bytes onto Swarm through the app's own Bee |

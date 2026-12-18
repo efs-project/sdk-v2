@@ -1,6 +1,7 @@
 # Contributing
 
-The repository is at **S0 (initialization)**. See `LIMITATIONS.md` before starting anything.
+EFS SDK 0.1 is in development, and client-v2 already runs on it (`README.md`, "Packages and releases"). See
+`LIMITATIONS.md` before starting anything.
 
 ## Toolchain
 

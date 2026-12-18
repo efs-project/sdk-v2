@@ -3,22 +3,33 @@
 Software development kits for **EFS v2**, the Ethereum File System, for browser and server
 JavaScript/TypeScript, for Solidity contracts, and later for native applications and agents.
 
-> **Status: EFS SDK 0.1 in development.** `@efs/sdk` pins deployments, reads and streams verified files,
-> writes exactly once through a durable journal, and parses links. See [`packages/sdk/README.md`](packages/sdk/README.md)
-> for a quick start, [`examples/getting-started`](examples/getting-started/README.md) for the guide (pin, read, edit,
-> recover, and what to say for each outcome), and [`LIMITATIONS.md`](LIMITATIONS.md) for what is missing. `@efs/sdk`
-> and `@efs/fixture` are private and unpublished; `@efs/solidity` (the on-chain SDK, `0.1.0-alpha.0`) is publishable
-> but not yet published.
+> **Status: EFS SDK 0.1 in development.** `@efs/sdk` pins deployments, reads and streams verified files, edits
+> folders, files and tags, journals each write before it can broadcast (a plan is admitted at most once; see
+> [What a save guarantees](docs/design/api-0.1.md#what-a-save-guarantees-01)), and parses links. client-v2 already runs
+> on it, from a packed tarball it vendors. See [`packages/sdk/README.md`](packages/sdk/README.md) for a quick start,
+> [`examples/getting-started`](examples/getting-started/README.md) for the guide (pin, read, edit, recover, and what to
+> say for each outcome), and [`LIMITATIONS.md`](LIMITATIONS.md) for what is missing.
 
-## Install paths (none published yet)
+## Packages and releases
 
-| You are building… | You will install | Status |
-| --- | --- | --- |
-| A browser app, Worker, server or script | `@efs/sdk` (portable ESM; one package, subpath entry points) | in development (0.1) |
-| Live-chain tests of an EFS app (Node) | `@efs/fixture`: a local chain with the deployment and seed, from the same contracts snapshot as `@efs/sdk` | in development (0.1) |
-| A Solidity contract that reads or writes EFS | `@efs/solidity` source (npm), a release archive, or a git tag; compiled into your contract ([`packages/solidity/src/README.md`](packages/solidity/src/README.md)) | in development (0.1); writes files, folders, names and tags; reads through interfaces |
-| A CLI or an MCP-speaking agent | `@efs/cli`, `@efs/mcp` | planned |
-| A native application | the Node service, CLI or MCP server first; other options only for a measured need | planned |
+Nothing is published. Five states, kept apart:
+
+- **Locally packable:** `pnpm pack:all` (`tools/pack.mjs`) writes each package's tarball, the Solidity source
+  archive, `SHA256SUMS` and `pack.json` to `.packs/`. Packing is not publishing.
+- **Private:** `"private": true` in the package's `package.json`; npm refuses to publish it.
+- **Publishable source:** a manifest without `private` (`packages/solidity/src/package.json`, `publishConfig.access`
+  public). Publishable is a manifest state, not a release.
+- **Dry run:** `pnpm release:dry-run` (`tools/release-dry-run.mjs`, the `release-dry-run` workflow) writes
+  `.packs/release-manifest.draft.json` with `"published": false`. It has no publish step, id-token or secrets.
+- **Published:** a version on the npm registry. None exists: no release tags, no changelogs, no pending changesets.
+  Agents never publish (`AGENTS.md`, Authority).
+
+| Package | Version | Manifest | How apps get it today |
+| --- | --- | --- | --- |
+| `@efs/sdk` (browser, Worker, server or script) | `0.0.0` | private | a packed tarball vendored by the app (client-v2 `vendor/`, pinned by sha256 and lockfile integrity) |
+| `@efs/fixture` (live-chain tests, Node; needs anvil) | `0.0.0` | private | a packed tarball, beside `@efs/sdk` |
+| `@efs/solidity` (contracts that write files, folders, names and tags, and read through interfaces; [`packages/solidity/src/README.md`](packages/solidity/src/README.md)) | `0.1.0-alpha.0` | publishable source, unpublished | the packed tarball or source archive, or a git checkout |
+| `@efs/cli`, `@efs/mcp`, native apps | — | planned | — |
 
 ## Repository layout
 

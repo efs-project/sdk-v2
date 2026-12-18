@@ -10,9 +10,10 @@ The EFS v2 SDKs: a portable TypeScript package (`@efs/sdk`) and a Solidity sourc
 release bundles belong to the **contracts** repository. User interfaces belong to the
 **client**. This repository must not redefine either.
 
-**Current stage: S0, repository initialization.** There is no SDK behavior yet. Every
-placeholder is listed in `LIMITATIONS.md`. Do not add SDK behavior without an explicitly
-authorized task.
+**Current stage: EFS SDK 0.1 in development.** Apps use `@efs/sdk` today: client-v2 runs on a packed tarball of a
+named `main` commit, so treat the exports it uses as public API (Pushing, below). Nothing is published. Package states: `README.md`, "Packages and
+releases". Write guarantees: `docs/design/api-0.1.md`, "What a save guarantees". Gaps and every placeholder:
+`LIMITATIONS.md`. Do not add SDK behavior without an explicitly authorized task.
 
 ## Package map and import rules
 
@@ -50,5 +51,5 @@ locally; each is one of `gates:solidity`, `gates:integration`, `gates:solidity-p
 - **Dependencies:** no dependency lifecycle scripts (`strictDepBuilds`). New runtime dependencies need an ADR and a permissive license.
 - **Pushing** (owner decision, 2026-11-25, recorded in the planning Decisions log; for the MVP push only): push to `main` directly, and keep PRs for really big things (a release rehearsal, an npm publish), asking the integration owner first. Low-risk work (docs, tests, internal fixes) goes to `main` once the gates in Commands pass; CI runs on every push to `main`. Higher-risk work (exports the client uses, the write, journal and reconcile path, re-vendors of the contracts inputs) goes to a branch first, gets the integration owner's review, and is then pushed to `main` without a PR. Never force-push or rewrite `main`. Once the MVP is finished, return to the standard model: every change to `main` through a reviewed PR.
 - **Authority:** agents never publish packages, create registry tokens, change repository settings or deploy contracts. The release workflow is a dry run with no publish path.
-- **Local processes:** do not start long-lived chains or servers from this repo at S0. Never kill processes by port or by name; other work may share the machine.
+- **Local processes:** do not start long-lived chains or servers from this repo. Never kill processes by port or by name; other work may share the machine.
 - **Decisions:** record consequential choices as a short ADR in `docs/adr/`.
