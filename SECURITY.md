@@ -1,6 +1,8 @@
 # Security policy
 
-This repository is pre-alpha and contains no SDK functionality yet (see `LIMITATIONS.md`).
+This repository is pre-alpha, and apps already run on it: client-v2 vendors a packed `@efs/sdk` tarball that reads,
+writes and sends wallet transactions. Nothing is published to npm (`README.md`, "Packages and releases"); known gaps
+are in `LIMITATIONS.md`.
 
 To report a vulnerability, please use GitHub's **private vulnerability reporting**
 (the "Report a vulnerability" button under this repository's *Security* tab). Do not open a

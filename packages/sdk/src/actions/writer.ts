@@ -55,7 +55,7 @@ export interface EfsWriter {
   /**
    * Plan the parts of one save (for example the output of splitPublications) as consecutive native nonces: part 0
    * takes the next nonce, part i that nonce + i. Send them in order; each part is its own plan, journal record and
-   * exactly-once identity, so a failure anywhere is reconciled part by part.
+   * ledger nonce, admitted at most once, so a failure anywhere is reconciled part by part.
    */
   planSequence(
     parts: readonly Omit<PlanInput, "account" | "nonce">[],
@@ -103,8 +103,9 @@ function floorOf(
 
 /**
  * A writer for one account: plan, review, send and reconcile publications, and run split saves (runSequence,
- * resume), each sent exactly once through the durable journal. The authorizer is a wallet (EIP-1193) or a local
- * account.
+ * resume), each plan journaled before it can broadcast and admitted by the ledger at most once. A lost response is
+ * AMBIGUOUS until reconcile settles it from the ledger (api-0.1, "What a save guarantees"). The authorizer is a
+ * wallet (EIP-1193) or a local account.
  */
 export async function createWriter(
   efs: Efs,
