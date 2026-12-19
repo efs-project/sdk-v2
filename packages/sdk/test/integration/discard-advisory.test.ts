@@ -807,13 +807,20 @@ describe("what clears a discarded attempt (issue 90, §4)", () => {
     expect(sent.status).toBe("SUBMITTED");
     expect(wl.sends()).toBe(sends + 1);
     if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    // The advisory as it is now ({B}): a cleared A is no longer in the risk set, so it needs no review.
+    const now = await onePlan(tab);
+    expect(unknownOf(now.advisory)).toEqual([B.planId]);
+    const sent2 = await tab.send(now.plan, { reviewedAdvisory: now.advisory });
+    expect(sent2.status).toBe("SUBMITTED");
+    expect(wl.sends()).toBe(sends + 2);
+    if (sent2.status === "SUBMITTED") await receipt(sent2.txHash);
     // {A} reviewed, and B is new to it.
     const last = await onePlan(tab);
     expect(await tab.send(last.plan, { reviewedAdvisory: onlyA })).toMatchObject({
       status: "NOT_SENT",
       reason: { code: "ADVISORY_CHANGED" },
     });
-    expect(wl.sends()).toBe(sends + 1);
+    expect(wl.sends()).toBe(sends + 2);
   });
 
   it("(b) DEADLINE_PASSED: a finalized block past its nonzero deadline with no admission; a zero deadline never clears by time (10)", async () => {
