@@ -1583,6 +1583,8 @@ export interface EfsWriter {
   /** This journal's discarded attempts of this account that may still land (see "Discarded attempts"). One local
    *  read: no prompt, no chain read, never throws (UNREAD when the journal can't be read). */
   discardAdvisory(): Promise<DiscardAdvisory>;
+  /** Hide or show again one discarded attempt's warning (proves nothing only); no evidence changes. */
+  hideDiscardWarning(planId: Hex, o: { hidden: boolean; waitForLock?: boolean | number }): Promise<HideResult>;
 }
 
 export interface Planner {
@@ -1839,6 +1841,13 @@ interface DiscardedAttempt {
   retry "after-reconcile". Nothing runs this on its own: call it for attempts whose `proves` is set. An attempt that
   proves nothing (`proves: null`) is never read and never cleared: no receipt, nonce, clock, later send or abandon
   does. The save stays abandon-only after a clear. A clear shrinks the set, and a shrink needs no new review.
+- **Hide this warning.** `writer.hideDiscardWarning(planId, { hidden })` hides, or shows again, the warning of one
+  discarded attempt that proves nothing (`proves: null`), under the account's lock; anything else is REFUSED with
+  nothing written. It changes no evidence: `collision` and `outcome` stay UNKNOWN and `hidden` is set. The attempt
+  leaves `active`, but a press still counts it, so a hide in another tab returns no review, and it never mutes a
+  later discard. The history keeps a line for each hide and each restore. Say `HIDE_WARNING_WORDS` before the press:
+  "The earlier transaction could still go through and cost you a fee. Hiding this warning does not cancel it. You
+  can turn the warning back on in save history." Show the last sentence only where the app has that history.
 - **A plan id another scope holds.** A plan id names no chain, and the store keys records by it alone. A send (and a
   batch, every member checked before any is written) whose id another journal scope's record holds answers NOT_SENT
   `PLAN_ID_TAKEN`, retry "after-replan": a local journal key is taken, not an on-chain refusal. Say `reason.detail`:
@@ -3822,6 +3831,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `gasLimitOf` | function | The gas limit to sign or ask the wallet for, or a refusal. |
 | `gasPlanFor` | function | The gas model and cap to split with on this deployment's chain: its (target, schedule) pair (feeScheduleOf). |
 | `headSnapshotHash` | function | ILedgerCommitments.headSnapshotHash (head-snapshot profile 2): keccak256(abi.encode(uint8 state, uint64 revision, uint64 admission, bytes32 target)), `target` the head's STORED target word. |
+| `HIDE_WARNING_WORDS` | const | What to tell the person before the hide press (Codex's words, issue 90). |
 | `isResolved` | const | True for a stage that ends an attempt (COMMITTED, NOT_COMMITTED_PROVEN, NOT_SENT); see isSettled for finality. |
 | `isSettled` | const | Nothing left to check for this attempt: NOT_SENT, NOT_COMMITTED_PROVEN, or COMMITTED at a finalized block. |
 | `kernelQuote` | function | The kernel's quote (LedgerIngress._foldAndQuote, formula 3), exactly as gas-plan.mjs `quote()` computes it: fresh slots for each new record (with its references and digest specs) and each publish's rewrites; for each BIND, UNBIND or RELEASE the work model's row of its class (classesOf), with the surcharge's row when its purpose is the work model's `surchargePurpose` (the kernel's own test: the words are equal, zero included); every WITHDRAW after the first adds the later row; and the prefix floor and final reserve they price. |
@@ -3866,6 +3876,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `GuardMode` | type | Whether a writer guards its publications (WriterConfig.guard): "never" does not; "auto" (the default) does whenever the deployment's live execution set has the guard (capability b0, as the chain's describe() gives it at the plan's pin: PinResult `live.capabilities`; the document's `activation.capabilities` is only checked against it); "always" does, and a Realm without it refuses the plan (NOT_VERIFIED_DEPLOYMENT, permanent). |
 | `GuardTerm` | type | How a guarded head is priced, by what the planner read of it before the publication and whether the publication writes it (gas/model.json profiles.<schedule>.guard.note): - `written`: one of the publication's actions writes it (except the next case); - `writtenUnread`: an UNBIND or RELEASE of a head that is MASKED or RELEASED with a kept target (targetKind ≠ 0); - `twoWords`: not written, targetKind ≠ 0 (BOUND, or MASKED or RELEASED with a kept target); - `oneWord`: not written, targetKind 0 (UNSET, or a lone no). |
 | `GuardTerms` | interface | One schedule's guard terms (gas/model.json profiles.<schedule>.guard: constants, split.executionGas or kernel). |
+| `HideResult` | type | writer.hideDiscardWarning's answer. |
 | `Journal` | interface |  |
 | `JournalView` | interface | Sequences without a wallet: settle and list them before anyone connects (resume still needs the writer). |
 | `KernelQuote` | interface | The kernel's own quote of a publication's floor (LedgerIngress.indexFloor's four numbers). |

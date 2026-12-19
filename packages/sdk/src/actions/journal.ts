@@ -103,6 +103,8 @@ export interface AttemptRecord {
      * (another plan's is), DEADLINE_PASSED (past its nonzero deadline, with none). Never removed (issue 90).
      */
     cleared?: DiscardClear;
+    /** Set while the person hides its warning (writer.hideDiscardWarning; kind (a) only). Changes no evidence. */
+    hidden?: { at: number };
   };
   /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the

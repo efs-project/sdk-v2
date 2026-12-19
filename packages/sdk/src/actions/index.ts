@@ -6,8 +6,10 @@ export type {
   DiscardAdvisory,
   DiscardClearedBy,
   DiscardedAttempt,
+  HideResult,
   PlannerWriter,
 } from "./advisory.js";
+export { HIDE_WARNING_WORDS } from "./advisory.js";
 export type { BatchSendResult } from "./batch.js";
 export { atomicBatchSupport } from "./batch.js";
 export type { GasLimit, GasLimitInput } from "./gaslimit.js";

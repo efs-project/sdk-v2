@@ -48,6 +48,7 @@ interface AttemptRecord {
       by: "ADMITTED" | "NONCE_TAKEN" | "DEADLINE_PASSED";
       at: { blockNumber: bigint; blockHash: Hex }; // the finalized block read
     };
+    hidden?: { at: number /* ms epoch */ }; // the person hid its warning (hideDiscardWarning); no evidence
   };
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite

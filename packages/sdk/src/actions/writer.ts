@@ -4,7 +4,12 @@ import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault } from "../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { keyPrincipal } from "../protocol/keys.js";
-import { type DiscardAdvisory, readAdvisory } from "./advisory.js";
+import {
+  type DiscardAdvisory,
+  type HideResult,
+  hideDiscardWarning,
+  readAdvisory,
+} from "./advisory.js";
 import { planGasLimit } from "./gaslimit.js";
 import { type GuardMode, headsOfGuardBytes } from "./guard.js";
 import { type AttemptRecord, isDiscarded, type Journal, lockKey } from "./journal.js";
@@ -104,6 +109,16 @@ export interface EfsWriter {
    * it for its PLANNED answer; a writer-shaped object passed to a planner must have it too.
    */
   discardAdvisory(): Promise<DiscardAdvisory>;
+  /**
+   * Hide (`hidden: true`) or show again the warning of one discarded attempt that proves nothing (`proves: null`: no
+   * ledger read can ever clear it), under this account's lock (waitForLock as for send; default false). Changes no
+   * evidence: its `collision` and `outcome` stay UNKNOWN, `hidden` is set, and it leaves `active`, but a press still
+   * counts it, and it never mutes another discard. Say HIDE_WARNING_WORDS before the press. Never prompts or sends.
+   */
+  hideDiscardWarning(
+    planId: Hex,
+    o: { hidden: boolean; waitForLock?: boolean | number },
+  ): Promise<HideResult>;
 }
 
 /** V for a plan's actions alone (no shapes or rows known): every bind a first statement, so an upper bound. */
@@ -184,6 +199,7 @@ export async function createWriter(
       return r.status === "PLANNED" ? { ...r, advisory: await writer.discardAdvisory() } : r;
     },
     discardAdvisory: () => readAdvisory(config.journal, lock),
+    hideDiscardWarning: (planId, o) => hideDiscardWarning(config.journal, lock, planId, o),
     async planSequence(parts, opts) {
       const r = await planParts(parts, opts);
       return r.status === "PLANNED" ? { ...r, advisory: await writer.discardAdvisory() } : r;

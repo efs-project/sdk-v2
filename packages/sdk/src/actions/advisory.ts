@@ -13,6 +13,8 @@ import { changeAttempt, sameRecord } from "./attempt-write.js";
 import type { GuardMode } from "./guard.js";
 import {
   type AttemptRecord,
+  attemptIn,
+  attemptLock,
   type BlockRef,
   clearOf,
   type DiscardClear,
@@ -21,6 +23,7 @@ import {
   isSettled,
   type Journal,
   type SequenceRecord,
+  scopeOfLock,
   withOwnerLock,
 } from "./journal.js";
 import { lookupOf } from "./lookup.js";
@@ -282,3 +285,95 @@ export const advisoryChanged = (advisory: DiscardAdvisory, fresh: readonly strin
   ),
   advisory,
 });
+
+/**
+ * What to tell the person before the hide press (Codex's words, issue 90). Show the last sentence only where the app
+ * has a save history that can turn the warning back on.
+ */
+export const HIDE_WARNING_WORDS =
+  "The earlier transaction could still go through and cost you a fee. Hiding this warning does not cancel it. You can turn the warning back on in save history.";
+
+/**
+ * writer.hideDiscardWarning's answer. HIDDEN or SHOWN: the attempt's warning is now hidden or shown (now, or already).
+ * REFUSED: nothing changed (NOT_IN_JOURNAL: no discarded attempt of this account with this plan id; INVALID: not
+ * discarded, or its calldata proves its lookup, so reconcile can clear it instead). BUSY: another call held this
+ * account's lock past the wait.
+ */
+export type HideResult =
+  | { kind: "efs.hideDiscardWarning"; planId: Hex; status: "HIDDEN" | "SHOWN" }
+  | { kind: "efs.hideDiscardWarning"; planId: Hex; status: "REFUSED"; reason: Reason }
+  | { kind: "efs.hideDiscardWarning"; planId: Hex; status: "BUSY" };
+
+/** A discarded record with its warning hidden (`hidden`) or shown again, and one history line; nothing else changes. */
+const withHidden = (cur: AttemptRecord, hidden: boolean, at: number): AttemptRecord => {
+  const { hidden: _was, ...rest } = cur.discarded as { at: number; hidden?: unknown };
+  void _was;
+  return {
+    ...cur,
+    discarded: hidden ? { ...rest, hidden: { at } } : rest,
+    history: [
+      ...cur.history,
+      {
+        stage: cur.stage,
+        at,
+        detail: hidden
+          ? "discarded attempt's warning hidden by the person: it may still land, and nothing was cancelled"
+          : "discarded attempt's warning shown again by the person",
+      },
+    ],
+  };
+};
+
+/**
+ * @internal writer.hideDiscardWarning: hide (or show again) the warning of one discarded attempt of kind (a), whose
+ * calldata proves nothing, so no ledger read can ever clear it. Under the account's lock. It changes no evidence: the
+ * collision and outcome stay UNKNOWN, and the press still counts it (a hide in another tab returns no review). It
+ * never mutes another attempt.
+ */
+export async function hideDiscardWarning(
+  journal: Journal,
+  lock: string,
+  planId: Hex,
+  o: { hidden: boolean; waitForLock?: boolean | number },
+): Promise<HideResult> {
+  if (!isWord(planId))
+    throw new EfsFault(
+      "MISUSE",
+      `hideDiscardWarning takes a plan id (a 32-byte hex word); got ${String(planId)}`,
+    );
+  if (typeof o?.hidden !== "boolean")
+    throw new EfsFault("MISUSE", "hideDiscardWarning takes { hidden: true } or { hidden: false }");
+  const kind = "efs.hideDiscardWarning" as const;
+  const refused = (code: "INVALID" | "NOT_IN_JOURNAL", detail: string): HideResult => ({
+    kind,
+    planId,
+    status: "REFUSED",
+    reason: reason(code, "never", `${detail}; nothing was changed`),
+  });
+  const got = await journal.withLock(
+    lock,
+    o.waitForLock ?? false,
+    async (): Promise<HideResult> => {
+      const record = await attemptIn(journal, planId, scopeOfLock(lock));
+      if (!record || attemptLock(record) !== lock)
+        return refused(
+          "NOT_IN_JOURNAL",
+          "this account's journal holds no attempt with this plan id",
+        );
+      if (!isDiscarded(record)) return refused("INVALID", "this attempt is not discarded");
+      if (lookupOf(record, lock, planId).status !== "unrecoverable")
+        return refused(
+          "INVALID",
+          "this attempt's calldata proves its lookup: reconcile clears it from the ledger",
+        );
+      const status = o.hidden ? "HIDDEN" : "SHOWN";
+      if ((hiddenOf(record) !== undefined) === o.hidden) return { kind, planId, status };
+      const at = Date.now();
+      const w = await changeAttempt(journal, planId, scopeOfLock(lock), { held: true }, (cur) =>
+        sameRecord(cur, record) ? withHidden(cur, o.hidden, at) : undefined,
+      );
+      return w.status === "written" ? { kind, planId, status } : { kind, planId, status: "BUSY" };
+    },
+  );
+  return got === "BUSY" ? { kind, planId, status: "BUSY" } : got;
+}
