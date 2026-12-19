@@ -30,9 +30,9 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0x1fe5f6b56621989bc9614caa30bd69b8c9ba6d3d9d530a0c8647e3a94865b78d",
+      "blockHash": "0xccf43f129ef77756b952ced734d0c7e45b31055fbd296faec515c9e99b29de0e",
       "timestamp": {
-        "$efs:bigint": "1797674790"
+        "$efs:bigint": "1797682027"
       },
       "executionSet": "0x78740c907260040f008d27732f64b5dbd5c14c50b13dad7b494f56ff5930532b",
       "admissions": {

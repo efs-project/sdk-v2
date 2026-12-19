@@ -23,7 +23,7 @@
     },
     "txHash": "0xcf9af3764124f1beeffe82284e58c1e4dc428e4afdf058cf1bc970f272e56606",
     "blockNumber": 44,
-    "blockHash": "0x8390c77c1bd1f464ec6299c3e28e6789ca20cf1dde720a898d82eb65810d374b"
+    "blockHash": "0xeeeddb6a890725774aa68437db290eb6e132c27b1ebed5028142a49c86d6f398"
   },
   "activation": {
     "revision": 2,
@@ -1718,7 +1718,7 @@
     "snapshot": "taken when the instance was deployed; read live values from the chain"
   },
   "rpc": {
-    "url": "http://127.0.0.1:8602",
+    "url": "http://127.0.0.1:8600",
     "chainId": 31337,
     "hardfork": "osaka"
   },
