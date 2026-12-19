@@ -92,7 +92,8 @@ export interface AttemptRecord {
    *
    * `lock`: the lock the discard ran under (the save's own lock for a part; the attempt's for a standalone one), so a
    * record whose plan lock fields are damaged is still found under its owner (attemptLock). Absent on a discard
-   * written before 0.1 had it, until it is backfilled from its open save (issue 90).
+   * written before 0.1 had it: that record is found by its plan's lock, and a discard written before the owner lock
+   * whose plan scope is unusable is not reliably discoverable (issue 90).
    */
   discarded?: {
     at: number;
@@ -253,8 +254,9 @@ export const attemptLock = (r: Pick<AttemptRecord, "plan" | "discarded">): strin
 };
 
 /**
- * @internal A legacy discard (`discarded` with no owner lock) gaining its owner: the lock of the open save that holds
- * it (issue 90). Only the lock is added: the plan, stage, hash and history stay as they are.
+ * @internal A discard from before the owner lock (`discarded` with no lock) gaining its owner when the person discards
+ * it again from its open save: that save's lock (issue 90). Only the lock is added: the plan, stage, hash and history
+ * stay as they are.
  */
 export const withOwnerLock = (r: AttemptRecord, lock: string): AttemptRecord => ({
   ...r,

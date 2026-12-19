@@ -2,8 +2,7 @@
 // Who owns a discarded attempt, and whose plan id it is (issue 90; docs/design/discarded-attempt-advisory.md §2 and
 // "The journal format"), offline.
 //   - The discard captures the lock it ran under (`discarded.lock`), so a part whose plan lock fields are damaged stays
-//     findable after its save is abandoned, and after a restart between the discard's two writes. A legacy discard
-//     (no lock) is backfilled from its open save; with no open save no scope is invented.
+//     findable after its save is abandoned, and after a restart between the discard's two writes.
 //   - A plan id is not unique across scopes, and the store keys records by plan id alone: a send whose id another
 //     scope's record holds answers NOT_SENT PLAN_ID_TAKEN, before any wallet request, and that record stays as it was.
 //   - Back-compat: what this code writes reads under a frozen copy of the 402e5faf reader's rules.
@@ -121,41 +120,6 @@ describe("the discard captures its owner lock (issue 90, §2)", () => {
       // The discard again completes the part write.
       expect(await fresh.discardDamagedAttempt(rec.planId)).toMatchObject({ status: "DISCARDED" });
       expect((await s.reopen().getSequence(S.sequenceId))?.parts[0]?.discarded).toBe(true);
-    });
-
-    it(`a legacy discard (no lock) of a damaged part: backfilled from its open save and found; after abandon, not found and nothing invented (12c, ${name})`, async () => {
-      const s = make();
-      const open = { ...damagedPart(82n), discarded: { at: 5 } };
-      const S = saveOf(open.planId);
-      await s.inner.putSequence({
-        ...S,
-        parts: S.parts.map((p) => ({ ...p, discarded: true as const })),
-      });
-      await s.inner.put(open);
-      const w = await writerOver(s.reopen());
-      const adv = await w.discardAdvisory();
-      expect(adv).toMatchObject({ risk: "UNKNOWN", active: [open.planId] });
-      expect(adv.attempts[0]?.sequenceId).toBe(S.sequenceId);
-      const back = await s.reopen().get(open.planId);
-      expect(back?.discarded).toEqual({ at: 5, lock: S.lock });
-      expect(toJson(back?.plan)).toBe(toJson(open.plan));
-      // Found by its owner lock from now on, its save closed or not.
-      expect((await s.reopen().unresolved(S.lock)).map((r) => r.planId)).toEqual([open.planId]);
-
-      const closed = { ...damagedPart(83n), discarded: { at: 6 } };
-      const T = saveOf(closed.planId);
-      await s.inner.putSequence({
-        ...T,
-        parts: T.parts.map((p) => ({ ...p, discarded: true as const })),
-        state: "ABANDONED",
-      });
-      await s.inner.put(closed);
-      const before = encodeJournalRecord((await s.reopen().get(closed.planId)) as AttemptRecord);
-      const again = await (await writerOver(s.reopen())).discardAdvisory();
-      expect(again.attempts.map((a) => a.planId)).toEqual([open.planId]);
-      expect(encodeJournalRecord((await s.reopen().get(closed.planId)) as AttemptRecord)).toBe(
-        before,
-      );
     });
   }
 });

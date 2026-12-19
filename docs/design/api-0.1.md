@@ -1824,20 +1824,18 @@ interface DiscardedAttempt {
   it to every send of the save, a batch included). Under the account's lock, after the twin rule and before the nonce
   rule, the send goes only when every attempt with collision UNKNOWN was at risk in the reviewed advisory, and every
   attempt whose warning shows now (`active`) was in its `active`: a warning hidden when reviewed and turned back on
-  since, in any tab, is reviewed again. It reads the attempts as a review does: the account's unsettled attempts and
-  its open saves, read once for the twin, advisory and nonce rules, so a discard written before 0.1 had the owner lock
-  is found through its open save and given that lock there, under the held lock; a press never depends on an earlier
-  review's write. Otherwise NOT_SENT `ADVISORY_CHANGED`, retry
-  "after-review", with the current advisory on `reason.advisory`: no wallet request, no record written; a save stays
-  NOT_STARTED or PARTIAL, its paid parts intact. Show the review again with it, and send it back on the person's press
-  (a save: `resume`, never a new `runSequence`). A set that only shrank (a clear, or a warning hidden since) never
-  answers this. A read that fails under the
-  lock is NOT_SENT `JOURNAL_UNAVAILABLE`.
+  since, in any tab, is reviewed again. It compares the one read of the account's unsettled attempts the send already
+  makes; a clean press reads no saves. Otherwise NOT_SENT `ADVISORY_CHANGED`, retry "after-review", with the current
+  advisory on `reason.advisory`: no wallet request, no record written; a save stays NOT_STARTED or PARTIAL, its paid
+  parts intact. Show the review again with it, and send it back on the person's press (a save: `resume`, never a new
+  `runSequence`). A set that only shrank (a clear, or a warning hidden since) never answers this. A read that fails
+  under the lock is NOT_SENT `JOURNAL_UNAVAILABLE`.
 - **The owner.** A discard records the lock it ran under (`discarded.lock`); the journals list a record under
   `attemptLock(record)` (that lock, else the plan's), so a part whose plan lock fields are damaged stays in its save's
-  advisory after the save is closed. A discard written before 0.1 had the lock is found through its open save, by a
-  review and by a press alike, and given that save's lock then; with no open save it is found only by its plan's lock,
-  if that is well formed, and no scope is invented.
+  advisory after the save is closed. Reading the advisory never writes. A discard written before the owner lock is found
+  by its plan's lock when that lock is well formed. **A discard written before the owner lock whose plan scope is
+  unusable is not reliably discoverable**: neither the advisory nor the press's recheck is sure to see it, and no
+  scope is invented for it.
 - **What clears it.** Only finalized ledger evidence, and only for an attempt whose own calldata proves its lookup
   (`proves` is set: the save's part is what was damaged). `writer.reconcile(planId)` reads it at the finalized block
   and records `discarded.cleared: { by, at }` once: `ADMITTED` (its admission is there: outcome COMMITTED),

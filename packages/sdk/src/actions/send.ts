@@ -29,7 +29,6 @@ import {
   advisoryFrom,
   checkReviewed,
   type DiscardAdvisory,
-  pressRecords,
   unreviewed,
 } from "./advisory.js";
 import { ownWrite } from "./attempt-write.js";
@@ -47,7 +46,6 @@ import {
   planIdTaken,
   type ReceiptSeen,
   rawJournal,
-  type SequenceRecord,
   storedNotices,
 } from "./journal.js";
 import { lookupOf } from "./lookup.js";
@@ -903,7 +901,6 @@ export async function inFlightTwin(
   plan: Plan,
   content?: ContentTypes,
   records?: readonly AttemptRecord[],
-  saves?: readonly SequenceRecord[],
 ): Promise<
   { record: AttemptRecord; sequenceId?: Hex; relation: "same-save" | "shared-part" } | undefined
 > {
@@ -919,7 +916,7 @@ export async function inFlightTwin(
       storedPublication(r.plan) === mine, // a record's damaged actions or bodies make it no twin, never a throw
   );
   if (!record) return undefined;
-  const open = saves ?? (await journal.openSequences(lock));
+  const open = await journal.openSequences(lock);
   const saveOf = (id: Hex) => open.find((q) => q.parts.some((p) => p.planId === id));
   const seq = saveOf(record.planId);
   const own = saveOf(plan.id);
@@ -992,7 +989,6 @@ export async function nonceInFlight(
   lock: string,
   plan: Plan,
   unresolved?: readonly AttemptRecord[],
-  saves?: readonly SequenceRecord[],
 ): Promise<NonceCandidate[]> {
   const principal = lower(plan.principal);
   const records: Omit<NonceCandidate, "sequenceId">[] = [];
@@ -1016,7 +1012,7 @@ export async function nonceInFlight(
     );
   }
   if (records.length === 0) return [];
-  const open = saves ?? (await journal.openSequences(lock));
+  const open = await journal.openSequences(lock);
   return records.map((c) => {
     const seq = open.find((q) => q.parts.some((p) => p.planId === c.record.planId));
     return { ...c, ...(seq ? { sequenceId: seq.sequenceId } : {}) };
@@ -1106,11 +1102,8 @@ export async function nonceHolds(
   plans: readonly Plan[],
   o: SendOpts = {},
   unresolved?: readonly AttemptRecord[],
-  saves?: readonly SequenceRecord[],
 ): Promise<{ hold?: NonceHold; passed?: Hex }[]> {
-  const each = await Promise.all(
-    plans.map((p) => nonceInFlight(journal, lock, p, unresolved, saves)),
-  );
+  const each = await Promise.all(plans.map((p) => nonceInFlight(journal, lock, p, unresolved)));
   if (each.every((c) => c.length === 0)) return plans.map(() => ({}));
   // A damaged candidate's hash is not trusted: never read, never written back.
   const hashes = [
@@ -1289,34 +1282,26 @@ export async function sendPlan(
                 : {}),
             };
       }
-      // This account's unsettled attempts and open saves, read once under the lock for the twin rule, the advisory and
-      // the nonce rule.
+      // This account's unsettled attempts, read once under the lock for the twin rule, the advisory and the nonce rule.
       const open = await journal.unresolved(lock);
-      const saves = await journal.openSequences(lock);
       // The same publication under another plan, still in flight: nothing is sent, and the wallet is never asked.
-      const twin = await inFlightTwin(
-        journal,
-        lock,
-        plan,
-        contentTypesOf(efs.deployment),
-        open,
-        saves,
-      );
+      const twin = await inFlightTwin(journal, lock, plan, contentTypesOf(efs.deployment), open);
       if (twin)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: twinReason(twin) };
-      // A discarded attempt that may still land and that the person's review did not show: review again first. Found
-      // as the review finds it (a legacy discard through its open save, too).
-      const seen = await pressRecords(journal, open, saves);
-      const fresh = unreviewed(seen, o.reviewedAdvisory);
+      // A discarded attempt that may still land and that the person's review did not show: review again first.
+      const fresh = unreviewed(open, o.reviewedAdvisory);
       if (fresh.length > 0)
         return {
           kind: "efs.send",
           status: "NOT_SENT",
           planId: plan.id,
-          reason: advisoryChanged(advisoryFrom(lock, seen, saves), fresh),
+          reason: advisoryChanged(
+            advisoryFrom(lock, open, await journal.openSequences(lock)),
+            fresh,
+          ),
         };
       // Another publication of this account still unmined with this plan's ledger nonce: only one could land.
-      const [nonce] = await nonceHolds(efs, journal, lock, [plan], o, open, saves);
+      const [nonce] = await nonceHolds(efs, journal, lock, [plan], o, open);
       if (nonce?.hold)
         return {
           kind: "efs.send",
