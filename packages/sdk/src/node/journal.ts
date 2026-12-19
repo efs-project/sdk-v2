@@ -133,6 +133,29 @@ const alive = (pid: number): boolean => {
  * The journal for Node clients. `dir` is created if missing and holds `attempts/` and `locks/`. Keep one directory
  * per user and machine; a network filesystem is not supported (its rename and lock-file semantics vary).
  */
+/**
+ * `read` of every name, the results in the names' order, at most READ_WIDTH files open at once (a bound on open file
+ * handles, not on the count: every name is read). The first failure rejects, as a loop would.
+ */
+async function inOrder<T>(
+  names: readonly string[],
+  read: (name: string) => Promise<T>,
+): Promise<T[]> {
+  const out = new Array<T>(names.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < names.length) {
+      const i = next++;
+      out[i] = await read(names[i] as string);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READ_WIDTH, names.length) }, worker));
+  return out;
+}
+
+/** Files read at once by inOrder: enough to overlap the reads' waits, few enough to stay far under a process's limit. */
+const READ_WIDTH = 16;
+
 export function fileJournal(dir: string, options: FileJournalOptions = {}): Journal {
   const attempts = join(dir, "attempts");
   const sequences = join(dir, "sequences");
@@ -339,12 +362,12 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
       } catch (e) {
         throw unavailable(e, `cannot list ${sequences}`);
       }
-      const out: SequenceRecord[] = [];
-      for (const f of files.filter((n) => /^0x[0-9a-f]{64}\.json$/.test(n)).sort()) {
-        const r = await readSequence(f);
-        if (r && (lock === undefined || r.lock === lock) && isOpenSequence(r)) out.push(r);
-      }
-      return out;
+      // Read side by side, in name order: every press reads this (issue 90), and a closed save stays on disk.
+      const names = files.filter((n) => /^0x[0-9a-f]{64}\.json$/.test(n)).sort();
+      return (await inOrder(names, readSequence)).filter(
+        (r): r is SequenceRecord =>
+          r !== undefined && (lock === undefined || r.lock === lock) && isOpenSequence(r),
+      );
     },
     async put(record) {
       const id = record.planId.toLowerCase();
