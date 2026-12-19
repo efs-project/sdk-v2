@@ -53,6 +53,7 @@ import {EfsRead} from "@efs/solidity/lib/EfsRead.sol";              // read as a
 import {EfsProperties} from "@efs/solidity/lib/EfsProperties.sol";  // properties and labels, set and read
 import {EfsFolders} from "@efs/solidity/lib/EfsFolders.sol";        // New folder, the walk, unpin
 import {Keys} from "@efs/solidity/lib/Keys.sol";                    // every id derivation
+import {BindingIds} from "@efs/solidity/lib/BindingIds.sol";        // a CUSTOM Type's two binding ids
 ```
 
 | Path | What |
@@ -65,6 +66,7 @@ import {Keys} from "@efs/solidity/lib/Keys.sol";                    // every id 
 | `lib/EfsRead.sol` | reads under an ordered list of authors: an entry, a file and its bytes, a path, a byte range, your own statement at a position, a page of a folder, the sub-folders at a shared place |
 | `lib/EfsProperties.sol` | properties and labels: set an address, "not this", take back, your own statement; read one value, an address, a label or text under a list of authors, every author's value, a page of a subject's properties |
 | `lib/EfsFolders.sol` | folder marks: New folder, the walk on save, unpin and the cascade |
+| `lib/BindingIds.sol` | a CUSTOM Type's two binding ids: `authorizationId` (what a creator signs; names the chain and the registry; `ITypeRegistry.bindingDigest` takes it) and `bindingId` (what the registry stores and `binding()` returns; no chain). Never interchangeable |
 
 These libraries move only with the pin: each is the contracts' own file at the commit in `PROVENANCE.json`, never
 edited here, and a newer version comes in only when the whole snapshot moves to a new commit.
@@ -130,21 +132,30 @@ authors you trust.
 
 **Paging with a gas budget (`EfsRead.listWithin`).** A contract that lists, inside a transaction, a folder an author
 it does not control can write to calls `listWithin(r, place, authors, continuation, maxRows, gasReserve)`: `list`
-with the same rows and checks, where the reader stops before the next entry once its gas left is below `gasReserve`,
-and hands back one page, `next`, `skipped` and `done`. Only `done` ends the folder: a page that is not `done` may
-have no rows and still move on, and a page that has no row and passed no entry at all reverts
-`E_EFS_READ(WHAT_FOLDER, LIMIT_EXCEEDED)`. Two caveats:
+with the same rows and checks, where the reader stops "before the next thing it would read (a live entry, or a word
+of 256 places of an author's list)" once its gas left is below `gasReserve`, and hands back one page, `next`,
+`skipped` and `done`. Only `done` ends the folder: a page that is not `done` may have no rows and still move on (a
+page that stops inside a released stretch is one), and a page that has no row and passed nothing at all reverts
+`E_EFS_READ(WHAT_FOLDER, LIMIT_EXCEEDED)`.
 
-- **Count `skipped` before you call a page or a folder empty.** A row the library drops (one the reader marks as
-  breaking a file law) is counted in `skipped` and is not in `rows`, and it can be the only row a folder has. A folder
-  is empty only when every page, through the `done` one, had no row and `skipped` 0.
-- **The reserve is checked before each live entry, not across empty stretches of a list.** Between two live entries
-  the reader passes an author's released places with no check, so a long released stretch, which any listed author
-  can make, is walked whatever the reserve says, and a page can come back with less gas left than `gasReserve`, or run
-  out as `list` does. The reserve must also cover one more entry, returning the page and your own work after it.
+**Count `skipped` before you call a page or a folder empty.** A row the library drops (one the reader marks as
+breaking a file law) is counted in `skipped` and is not in `rows`, and it can be the only row a folder has. A folder
+is empty only when every page, through the `done` one, had no row and `skipped` 0.
 
-Caller-budgeted paging is contracts-v2 issue 32, which stays open for the second caveat; the library's comments on
-`listWithin` give the measured costs.
+**`gasReserve` is a stop threshold, not gas you get back.** The reader tests it before each read and then does that
+read whatever it costs. The library's comment says it must cover, with room to spare:
+
+1. one more read after the test passed: one word of a list (one storage read in the index's bitmap store, about
+   5,700 gas cold, 7,900 for the first), or one entry (a handful of cold storage reads, growing with the number of
+   authors listed before the one who holds it);
+2. what the scan does between two tests besides the read: closing an author's list and opening the next;
+3. returning the page (the reader encodes every row found so far; `maxRows` bounds it);
+4. whatever your contract does after the call returns, plus the 1/64 the EVM keeps back at each call.
+
+Because the reserve is tested before every word, a released stretch of any length costs a page at most one word past
+the threshold. That holds for the files page reader of this release. **A files page reader deployed before it tests
+the reserve only at a live entry and walks a whole stretch first**: against such a reader, add the stretch (22 gas a
+released entry). The library's comments on `listWithin` give the measured costs (contracts-v2 issues 32 and 53).
 
 ## Example: save a file and load it back
 
