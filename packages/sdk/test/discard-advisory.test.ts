@@ -31,6 +31,8 @@ import { actionsHash, checkPlan } from "../src/actions/plan.ts";
 import { partsHashOf } from "../src/actions/sequence.ts";
 import type { Plan } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
+import { toJson } from "../src/core/json.ts";
+import { utf8Encode } from "../src/core/platform.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Address, Hex } from "../src/core/hex.ts";
 import { ledgerAbi } from "../src/generated/abis.ts";
@@ -277,8 +279,11 @@ describe("the advisory is read from this journal (issue 90)", () => {
     const d1 = damaged(31n);
     await discard(s.inner, w, d1);
     const one = await w.discardAdvisory();
-    // D2 is a part of save S: discarding it marks the part too (abandon-only).
-    const d2 = damaged(32n);
+    // D2 is a part of save S: discarding it marks the part too (abandon-only). Its planId sorts before D1's, so the
+    // discard order is not the planId order.
+    let k = 32n;
+    while (damaged(k).planId > d1.planId) k++;
+    const d2 = damaged(k);
     const S = saveOf(d2.planId);
     await s.inner.putSequence(S);
     await new Promise((r) => setTimeout(r, 2)); // a later discardedAt
@@ -288,6 +293,10 @@ describe("the advisory is read from this journal (issue 90)", () => {
     expect(two.attempts[0]).not.toHaveProperty("sequenceId");
     expect(two.attempts[1]?.sequenceId).toBe(S.sequenceId);
     expect(two.id).not.toBe(one.id);
+    // The id is keccak256 of the lock, the risk and the UNKNOWN planIds sorted (§1), whatever the discard order.
+    expect(two.id).toBe(
+      keccak256(utf8Encode(toJson([LOCK, "UNKNOWN", [d1.planId, d2.planId].sort()]))),
+    );
     // The same set read in the other order has the same id.
     const recs = await s.inner.unresolved(LOCK);
     const open = await s.inner.openSequences(LOCK);
