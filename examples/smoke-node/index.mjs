@@ -32,8 +32,13 @@ assert.equal(await journal.withLock("efs:smoke", false, async () => "locked"), "
 // damaged past recovery (the packed fixtures' recorded attempt, with no principal, nonce or calldata), discarded.
 const fixture = (name) =>
   JSON.parse(readFileSync(new URL(import.meta.resolve(`@efs/sdk/fixtures/${name}`)), "utf8"));
-const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment: fixture("rpc/deployment.json") });
-const recorded = decodeJournalRecord(JSON.stringify(fixture("journal-ambiguous-before.json").result));
+const efs = createEfs({
+  rpcs: ["http://127.0.0.1:9/"],
+  deployment: fixture("rpc/deployment.json"),
+});
+const recorded = decodeJournalRecord(
+  JSON.stringify(fixture("journal-ambiguous-before.json").result),
+);
 const plan = { ...recorded.plan, genesisBlockHash: efs.deployment.genesisBlockHash };
 const { principal: _principal, nonce: _nonce, ...rest } = plan;
 const damaged = memoryJournal();
