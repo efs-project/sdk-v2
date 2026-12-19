@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrincipalId, RecordId } from "../src/core/hex.ts";
+import { planner } from "./planner-writer.ts";
 
 /** Set to make the next loads fail as a chunk that didn't arrive (a TypeError, as a dynamic import gives). */
 const failing = vi.hoisted(() => ({ loads: 0 }));
@@ -113,7 +114,7 @@ describe("switched on: every async read and planner loads the data itself", SLOW
   const lens = { principals: [ME] };
   // client.ts EVERYONE, spelled out: a static import would load the module graph each case imports fresh
   const tokenLens = { principals: [ME, "everyone" as const] };
-  const writer = { principal: ME };
+  const writer = planner({ principal: ME });
   const cases: [string, (efs: never) => Promise<unknown>][] = [
     ["tagAt", async (efs) => (await import("../src/tags/at.ts")).tagAt(efs, W, THING, { lens })],
     [
@@ -423,7 +424,7 @@ describe("switched on: every async read and planner loads the data itself", SLOW
 });
 
 describe("poll decisions: fold before deriving either position", SLOW, () => {
-  const writer = { principal: ME };
+  const writer = planner({ principal: ME });
   const poll = { kind: "revision" as const, recordId: THING as RecordId };
   const variants = [
     { subject: ["notes"], key: "Clé" },
@@ -482,7 +483,7 @@ describe("switched on: a load that fails", SLOW, () => {
   // Reads and planners whose result can say "nothing decided" return UNKNOWN, reason FOLD_UNAVAILABLE (transient).
   const W = ["École"];
   const lens = { principals: [ME] };
-  const writer = { principal: ME };
+  const writer = planner({ principal: ME });
   const unknown: [string, (efs: never) => Promise<unknown>][] = [
     [
       "planProperty (lowercase named key)",

@@ -4,6 +4,7 @@ import type { Efs } from "../client.js";
 import { type CallOpts, EfsFault } from "../core/errors.js";
 import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { keyPrincipal } from "../protocol/keys.js";
+import { type DiscardAdvisory, readAdvisory } from "./advisory.js";
 import { planGasLimit } from "./gaslimit.js";
 import { type GuardMode, headsOfGuardBytes } from "./guard.js";
 import { type AttemptRecord, isDiscarded, type Journal, lockKey } from "./journal.js";
@@ -96,6 +97,13 @@ export interface EfsWriter {
     planId: Hex,
     o?: { waitForLock?: boolean | number },
   ): Promise<DiscardResult>;
+  /**
+   * This journal's discarded-attempt advisory for this account on this deployment: the attempts the person discarded
+   * that may still land (docs/design/discarded-attempt-advisory.md). One local journal read; never prompts, never
+   * reads a chain, never throws (UNREAD when the journal can't be read). Every planner that takes this writer calls
+   * it for its PLANNED answer; a writer-shaped object passed to a planner must have it too.
+   */
+  discardAdvisory(): Promise<DiscardAdvisory>;
 }
 
 /** V for a plan's actions alone (no shapes or rows known): every bind a first statement, so an upper bound. */
@@ -144,30 +152,41 @@ export async function createWriter(
   void o;
   const principal = keyPrincipal(account);
   const lock = lockKey({ ...efs.deployment, account });
+  const planParts = async (
+    parts: readonly Omit<PlanInput, "account" | "nonce">[],
+    opts?: CallOpts,
+  ): Promise<PlanSequenceResult> => {
+    if (parts.length === 0) throw new EfsFault("MISUSE", "planSequence needs at least one part");
+    const plans: Plan[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const first = plans[0];
+      const r = await planPublication(
+        efs,
+        {
+          ...(parts[i] as Omit<PlanInput, "account">),
+          account,
+          ...(first ? { nonce: first.nonce + BigInt(i) } : {}),
+        },
+        opts,
+      );
+      if (r.status !== "PLANNED")
+        return { kind: "efs.planSequence", status: r.status, reason: r.reason, at: i };
+      plans.push(r.plan);
+    }
+    return { kind: "efs.planSequence", status: "PLANNED", plans };
+  };
   const writer: EfsWriter = {
     account,
     principal,
     guard: config.guard ?? "auto",
-    planActions: (input, opts) => planPublication(efs, { ...input, account }, opts),
+    async planActions(input, opts) {
+      const r = await planPublication(efs, { ...input, account }, opts);
+      return r.status === "PLANNED" ? { ...r, advisory: await writer.discardAdvisory() } : r;
+    },
+    discardAdvisory: () => readAdvisory(config.journal, lock),
     async planSequence(parts, opts) {
-      if (parts.length === 0) throw new EfsFault("MISUSE", "planSequence needs at least one part");
-      const plans: Plan[] = [];
-      for (let i = 0; i < parts.length; i++) {
-        const first = plans[0];
-        const r = await planPublication(
-          efs,
-          {
-            ...(parts[i] as Omit<PlanInput, "account">),
-            account,
-            ...(first ? { nonce: first.nonce + BigInt(i) } : {}),
-          },
-          opts,
-        );
-        if (r.status !== "PLANNED")
-          return { kind: "efs.planSequence", status: r.status, reason: r.reason, at: i };
-        plans.push(r.plan);
-      }
-      return { kind: "efs.planSequence", status: "PLANNED", plans };
+      const r = await planParts(parts, opts);
+      return r.status === "PLANNED" ? { ...r, advisory: await writer.discardAdvisory() } : r;
     },
     async review(plan, opts) {
       const est = await estimate(efs, plan, opts);
@@ -185,6 +204,8 @@ export async function createWriter(
         wouldRevert: "revert" in est ? est.revert : null,
         stale,
         atomic: true,
+        // The plan's own lock (its account and deployment), read last: the freshest part of the review.
+        advisory: await readAdvisory(config.journal, lockKey(plan)),
       };
     },
     send: (plan, opts) => sendPlan(efs, config.journal, a, plan, opts),
@@ -209,7 +230,8 @@ export async function createWriter(
       account,
       lock,
       plan: (input, opts) => planPublication(efs, { ...input, account }, opts),
-      planSequence: (parts, opts) => writer.planSequence(parts, opts),
+      // A save's own planning reads no advisory: its send checks the reviewed one under the lock.
+      planSequence: planParts,
     }),
   };
   return writer;

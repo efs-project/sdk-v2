@@ -10,8 +10,10 @@
 //     with a notice: the new publication can't be withdrawn.
 //   - planWithdrawLocation: withdraw a location you published first (one WITHDRAW of that admission). The record
 //     stays; otherLocations lists it last, `withdrawn`, unless other publications of it keep it live.
+
 import { sha256 as sha256Hasher } from "@noble/hashes/sha2";
 import { numberToHex } from "viem";
+import type { AdvisoryWriter, DiscardAdvisory } from "../actions/advisory.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import { atomicApprovals, batchGasOf, splitPublications } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -391,6 +393,12 @@ export type AddLocationPlanResult =
       review: AddLocationReview;
       /** The block the record was read at (the review's notice). */
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   /** The location did not read as these bytes now (see RetrievalCheck); pass `verify: false` to publish it anyway. */
   | { kind: "efs.addLocationPlan"; status: "LOCATION_UNVERIFIED"; check: RetrievalCheck }
@@ -414,7 +422,7 @@ const WITHDRAWN_BEFORE_TEXT =
  */
 export async function planAddLocation(
   efs: Efs,
-  writer: { readonly principal: PrincipalId },
+  writer: { readonly principal: PrincipalId } & AdvisoryWriter,
   input: AddLocationInput,
   o: AddLocationOpts = {},
 ): Promise<AddLocationPlanResult> {
@@ -532,7 +540,14 @@ export async function planAddLocation(
       ...batchGasOf(p),
     }),
   );
-  return { kind: "efs.addLocationPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.addLocationPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }
 
 // ---- withdraw a location you published
@@ -615,6 +630,12 @@ export type WithdrawLocationPlanResult =
       parts: SequencePartInput[];
       review: WithdrawLocationReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | {
       kind: "efs.withdrawLocationPlan";
@@ -838,7 +859,7 @@ type Decided =
  */
 export async function planWithdrawLocation(
   efs: Efs,
-  writer: { readonly principal: PrincipalId },
+  writer: { readonly principal: PrincipalId } & AdvisoryWriter,
   input: WithdrawLocationInput,
   o: WithdrawLocationOpts = {},
 ): Promise<WithdrawLocationPlanResult> {
@@ -941,7 +962,14 @@ export async function planWithdrawLocation(
       ...batchGasOf(p),
     }),
   );
-  return { kind: "efs.withdrawLocationPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.withdrawLocationPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }
 
 /**

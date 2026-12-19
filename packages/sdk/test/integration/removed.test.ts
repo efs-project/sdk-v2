@@ -28,6 +28,7 @@ import {
 } from "../../src/files/removed.ts";
 import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
+import { planner } from "../planner-writer.ts";
 import { hideEntry, releaseEntry } from "./recipes.ts";
 import { type Edit, sel, tampered } from "./tamper.ts";
 
@@ -78,7 +79,7 @@ const historyEdited = (f: (found: number, head: Record<string, unknown>) => [num
 };
 
 /** The same writer without the guard (WriterConfig.guard "never"): its restores rest on the history walk too. */
-const unguarded = () => ({ principal: w.principal, guard: "never" as const });
+const unguarded = () => planner({ principal: w.principal, guard: "never" as const });
 
 const run = async (planned: Promise<{ status: string } & Record<string, unknown>>) => {
   const p = (await planned) as {

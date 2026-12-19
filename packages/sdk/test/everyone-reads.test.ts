@@ -40,6 +40,7 @@ import { subFolders } from "../src/tags/subfolders.ts";
 import { topicBroader, topicSynonyms } from "../src/tags/synonyms.ts";
 import { textsAt } from "../src/tags/texts.ts";
 import { pathIds, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
+import { planner } from "./planner-writer.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -52,7 +53,7 @@ const fetch: FetchLike = async () => {
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch, timeoutMs: 50 });
 const pid = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as PrincipalId;
 const W = `0x${"ab".repeat(32)}` as Hex;
-const writer = { principal: pid(1) };
+const writer = planner({ principal: pid(1) });
 const file = { kind: "file" as const, subject: W as never };
 const folder = { kind: "folder" as const, directory: W as never };
 const A = pid(7);

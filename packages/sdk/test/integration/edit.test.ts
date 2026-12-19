@@ -13,6 +13,7 @@ import { EfsFault } from "../../src/core/errors.ts";
 import type { Hex, RecordId, SubjectId } from "../../src/core/hex.ts";
 import { openFile, readBytes } from "../../src/files/bytes.ts";
 import { planEditFile } from "../../src/files/edit.ts";
+import { planner } from "../planner-writer.ts";
 import { putInline } from "./recipes.ts";
 
 type SeedFile = { name: string; subjectId: SubjectId; headRecordId: RecordId; length: number };
@@ -140,16 +141,12 @@ describe("planEditFile (fixture)", () => {
       await w.run(created.plan);
       const base = (await revisionOf(put.file, lens)).revision;
       const edit = (s: string) =>
-        planEditFile(
-          efs,
-          { principal: w.principal, guard: mode },
-          {
-            file: { kind: "file", subject: put.file },
-            base: { kind: "revision", recordId: base },
-            content: text(s),
-            lens,
-          },
-        );
+        planEditFile(efs, planner({ principal: w.principal, guard: mode }), {
+          file: { kind: "file", subject: put.file },
+          base: { kind: "revision", recordId: base },
+          content: text(s),
+          lens,
+        });
       const [a, b] = await Promise.all([edit("tab A\n"), edit("tab B\n")]);
       if (a.status !== "PLANNED" || b.status !== "PLANNED") throw new Error("not planned");
       expect(a.review.expectedRevision).toBe(b.review.expectedRevision);

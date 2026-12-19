@@ -10,6 +10,7 @@ import type { Hex, PrincipalId, RecordId } from "../src/core/hex.ts";
 import { planEditFile } from "../src/files/edit.ts";
 import { planCreateFile } from "../src/files/entries.ts";
 import { checkLocator, createEfs } from "../src/index.ts";
+import { planner } from "./planner-writer.ts";
 
 const CID = "bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
 const AR = "Z1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p7q8r9s0t1u";
@@ -70,7 +71,7 @@ describe("the planners refuse an unreadable locator before anything is read or s
     readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
   ) as { root: { directoryRecordId: RecordId } };
   const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment }); // never reached
-  const writer = { principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId };
+  const writer = planner({ principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId });
   const external = (locator: string) => ({
     kind: "external" as const,
     length: 1n,

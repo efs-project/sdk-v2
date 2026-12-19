@@ -11,8 +11,10 @@
 //   - parts by the planning rule (splitPublications), never a shortened path.
 // A batch plans every statement or none, listing each refusal by index. Words are checked against the chain's own
 // grammar after the caller's fold (efs/fold/1 is not ruled yet): a refused word is MISUSE, never a revert.
+
 import { decodeFunctionResult, encodeFunctionData } from "viem";
-import type { GuardHead, GuardMode } from "../actions/guard.js";
+import type { DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
+import type { GuardHead } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
@@ -194,6 +196,12 @@ export type TagPlanResult =
       parts: SequencePartInput[];
       review: TagReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | { kind: "efs.tagPlan"; status: "REFUSED"; refused: readonly TagRefusal[]; basis: Basis }
   | { kind: "efs.tagPlan"; status: "TOO_LARGE"; reason: Reason }
@@ -217,21 +225,21 @@ export interface TagExtra {
 /** Plan "each target is in this topic (or home), with number n ≥ 0" (default 0). */
 export const planTag = (
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: TagInput,
   o: PositiveTagPlanOpts = {},
 ): Promise<TagPlanResult> => plan(efs, writer, input, "tag", o);
 /** Plan "not this" for each target at this topic (or home), with number n < 0 (default −1). */
 export const planDeny = (
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: TagInput,
   o: TagPlanOpts = {},
 ): Promise<TagPlanResult> => plan(efs, writer, input, "deny", o);
 /** Plan taking your statements back (RELEASE): you say nothing about these targets there any more. */
 export const planUntag = (
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: Omit<TagInput, "number">,
   o: TagPlanOpts = {},
 ): Promise<TagPlanResult> => plan(efs, writer, input, "untag", o);
@@ -393,7 +401,7 @@ export const READ_IDS = 64;
 /** @internal planTag with planTextTag's additions (TagExtra). */
 export const planTagWith = (
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: TagInput,
   extra: TagExtra,
   o: PositiveTagPlanOpts = {},
@@ -401,7 +409,7 @@ export const planTagWith = (
 
 async function plan(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: TagInput,
   mode: Mode,
   o: PositiveTagPlanOpts,
@@ -1014,5 +1022,12 @@ async function plan(
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
-  return { kind: "efs.tagPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.tagPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }

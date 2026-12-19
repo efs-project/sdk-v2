@@ -15,8 +15,10 @@
 //      descriptor carries the media type. The records are split into publications under the per-transaction gas cap,
 //      the finish (descriptor, revision, HEAD bind) kept in one publication.
 // The result is always a list of parts for writer.runSequence, one part in the common case.
+
 import { decodeFunctionResult, encodeFunctionData } from "viem";
-import type { GuardHead, GuardMode } from "../actions/guard.js";
+import type { DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
+import type { GuardHead } from "../actions/guard.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
@@ -185,6 +187,12 @@ export type EditPlanResult =
       parts: SequencePartInput[];
       review: EditReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   /** HEAD under the Lens is no longer `base`. `head` is what it is now; null when the file has no HEAD there. */
   | {
@@ -235,7 +243,7 @@ const FINISH = 1;
  */
 export async function planEditFile(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: EditFileInput,
   o: EditFileOpts = {},
 ): Promise<EditPlanResult> {
@@ -651,7 +659,14 @@ export async function planEditFile(
       ...batchGasOf(p),
     }),
   );
-  return { kind: "efs.editPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.editPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }
 
 /** `files.edit`: stage "content" stores bytes only; stage "finish" moves the file's HEAD (the edit appears). */

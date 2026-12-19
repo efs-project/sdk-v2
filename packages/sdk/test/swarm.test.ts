@@ -16,6 +16,7 @@ import { unverifiedChunks } from "../src/files/unverified.ts";
 import { swarmStamp, uploadToSwarm } from "../src/swarm/index.ts";
 import { mockBee } from "../src/testing/bee.ts";
 import { held } from "./held.ts";
+import { planner } from "./planner-writer.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -418,7 +419,7 @@ describe("checkRetrieval, the review's cases", () => {
   });
 
   it("planning an https location under the default policy names the option, and allowOrigins on the planner lifts it", async () => {
-    const writer = { principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId };
+    const writer = planner({ principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId });
     const folder = { kind: "folder" as const, directory: deployment.root.directoryRecordId };
     const fetch = (async (url: string) =>
       url.startsWith("https://files.example/")
@@ -464,7 +465,7 @@ describe("checkRetrieval, the review's cases", () => {
 });
 
 describe("planning reads an external location first (verify, default true)", () => {
-  const writer = { principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId };
+  const writer = planner({ principal: `0x${"0".repeat(24)}${"11".repeat(20)}` as PrincipalId });
   const folder = { kind: "folder" as const, directory: deployment.root.directoryRecordId };
 
   it("LOCATION_UNVERIFIED with the check, before the chain is read; verify: false goes on to the chain", async () => {

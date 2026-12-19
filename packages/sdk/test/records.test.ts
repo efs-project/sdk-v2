@@ -18,6 +18,7 @@ import {
   type TypeFacts,
   typeRegistryReadsAbi,
 } from "../src/records/registry.ts";
+import { planner } from "./planner-writer.ts";
 
 const ROOT = join(import.meta.dirname, "../../..");
 const W = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
@@ -215,10 +216,10 @@ describe("planPublishRecords: caller errors are MISUSE before any request", () =
     readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
   );
   const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
-  const writer = {
+  const writer = planner({
     account: "0x1111111111111111111111111111111111111111" as const,
     principal: W(0x11) as PrincipalId,
-  };
+  });
   const plan = (records: unknown) => planPublishRecords(efs, writer, { records } as never);
   it.each([
     ["no records", []],

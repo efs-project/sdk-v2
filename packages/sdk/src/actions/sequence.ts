@@ -26,6 +26,7 @@ import {
 import { type Address, type Hex, isTransactionHash, isWord, lower } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { clone, setTimer, utf8Encode } from "../core/platform.js";
+import { checkReviewed, type DiscardAdvisory, readAdvisory } from "./advisory.js";
 import { changeAttempt, type LockBudget, lockBudget, sameRecord } from "./attempt-write.js";
 import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
 import { EMPTY_GUARD, encodeGuard } from "./guard.js";
@@ -230,6 +231,14 @@ export interface SequenceProgress {
    * hold new saves of that file. Display only, never what resume sends. Absent on saves started before 0.1 had it.
    */
   effect?: SequenceEffect;
+  /**
+   * This journal's discarded-attempt advisory for the save's lock (docs/design/discarded-attempt-advisory.md): on the
+   * progress a call returns for a save still open to Continue (NOT_STARTED, IN_FLIGHT, PARTIAL), read when the progress
+   * was built, once per lock in a listing. Show its line above Continue while `active` is not empty, and hand it back
+   * as SequenceOpts.reviewedAdvisory on the press. Absent on a COMPLETE or ABANDONED save and on every onProgress
+   * snapshot (built with no journal read): absent never means NONE.
+   */
+  advisory?: DiscardAdvisory;
   /**
    * What the save's sends met that the app should show or fix (TIP_OVER_CEILING, FIXED_FEE_CHANGED; see the "notice"
    * SequenceEvent): its parts' notices as the journal records them (SequencePart.notices), in part order, each code and
@@ -624,6 +633,23 @@ export const unresolvedReason = (why: "link" | "older" = "link"): Reason =>
       : "this save links a part to a plan this device cannot check: no attempt is recorded for it (an older SDK's record, or a journal changed by another writer). That part may already be saved on chain, so it is never sent again on its own. Check your wallet's activity. Abandoning this save and saving again publishes it anew, and if it was already saved that costs a second fee",
   );
 
+/** A save a person may still press Continue on: it carries the advisory. */
+const actionable = (r: SequenceRecord): boolean =>
+  r.state === "NOT_STARTED" || r.state === "IN_FLIGHT" || r.state === "PARTIAL";
+
+/** One advisory read per distinct lock for a listing, shared by its rows (read only when a row asks). */
+function sharedAdvisory(journal: Journal): (lock: string) => Promise<DiscardAdvisory> {
+  const reads = new Map<string, Promise<DiscardAdvisory>>();
+  return (lock) => {
+    let got = reads.get(lock);
+    if (!got) {
+      got = readAdvisory(journal, lock);
+      reads.set(lock, got);
+    }
+    return got;
+  };
+}
+
 /** The ownership generation a new save is created under (SequenceRecord.ownership). */
 const OWNERSHIP = 1 as const;
 
@@ -884,7 +910,12 @@ function sequenceCore(efs: Efs, all: Journal) {
   /** The outcome: the snapshot, with the first open part's attempt stage read from the journal. */
   const progress = async (
     r: SequenceRecord,
-    extra: { mode?: "batch" | "sequential"; reason?: Reason } = {},
+    extra: {
+      mode?: "batch" | "sequential";
+      reason?: Reason;
+      /** A listing's one read of this save's lock, shared across its rows. */
+      advisory?: () => Promise<DiscardAdvisory>;
+    } = {},
   ): Promise<SequenceProgress> => {
     // A save read back from the journal (another tab, a reload) is a read floor on this client, on its own chain
     // only: same chain id and ledger here, the genesis hash when a pin would read below it (chain/floor.ts).
@@ -920,7 +951,16 @@ function sequenceCore(efs: Efs, all: Journal) {
               ? unresolvedReason("older")
               : undefined
           : undefined);
-    return snapshot(r, { ...extra, ...(why ? { reason: why } : {}) }, stage, sentOf(attempt));
+    // An actionable save (one a person may still press Continue on) carries this journal's advisory for its lock.
+    const advisory = actionable(r)
+      ? await (extra.advisory ? extra.advisory() : readAdvisory(journal, r.lock))
+      : undefined;
+    const { advisory: _shared, ...shown } = extra;
+    void _shared;
+    return {
+      ...snapshot(r, { ...shown, ...(why ? { reason: why } : {}) }, stage, sentOf(attempt)),
+      ...(advisory ? { advisory } : {}),
+    };
   };
 
   /**
@@ -1677,6 +1717,7 @@ export function sequenceOps(d: Deps) {
       let stored: Hex | undefined;
       try {
         checkSendOpts(o);
+        checkReviewed(o.reviewedAdvisory, d.lock);
         if (parts.length === 0) throw new EfsFault("MISUSE", "runSequence needs at least one part");
         const dep = efs.deployment;
         const refusedHere = notExclusive(journal);
@@ -1753,6 +1794,7 @@ export function sequenceOps(d: Deps) {
           if (r.lock !== d.lock)
             throw new EfsFault("MISUSE", "that sequence belongs to another account or deployment");
           checkSendOpts(o);
+          checkReviewed(o.reviewedAdvisory, d.lock);
           if (r.state === "COMPLETE" || r.state === "ABANDONED") return await progress(r);
           // Before reconcileParts or a plan: no clear, assignment or wallet without an exclusive lock.
           if (notExclusive(journal)) return await progress(r, { reason: notExclusiveReason() });
@@ -1781,7 +1823,9 @@ export function sequenceOps(d: Deps) {
     },
     /** Sequences neither COMPLETE nor ABANDONED, for this account: what to offer to continue. */
     async pendingSequences(): Promise<SequenceProgress[]> {
-      return Promise.all((await journal.openSequences(d.lock)).map((r) => progress(r)));
+      const open = await journal.openSequences(d.lock);
+      const advisory = sharedAdvisory(journal);
+      return Promise.all(open.map((r) => progress(r, { advisory: () => advisory(r.lock) })));
     },
     /**
      * Stop offering to continue. Committed parts stay on chain (nothing is undone). Refused while a part is in
@@ -2083,8 +2127,11 @@ export function openJournal(efs: Efs, config: { journal: Journal }): JournalView
         ? lockKey({ ...d, account: o.account.toLowerCase() as Address })
         : undefined;
       const open = await config.journal.openSequences(lock);
+      const advisory = sharedAdvisory(config.journal);
       return Promise.all(
-        open.filter((r) => r.lock.startsWith(prefix)).map((r) => core.progress(r)),
+        open
+          .filter((r) => r.lock.startsWith(prefix))
+          .map((r) => core.progress(r, { advisory: () => advisory(r.lock) })),
       );
     },
     async reconcileSequence(sequenceId, o = {}) {

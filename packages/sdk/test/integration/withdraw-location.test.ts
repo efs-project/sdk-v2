@@ -19,6 +19,7 @@ import {
 } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
+import type { AdvisoryWriter } from "../../src/actions/advisory.ts";
 import { ACTION, createWriter, memoryJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
@@ -86,7 +87,7 @@ const writer = async (a: typeof alice) => {
 type At = { blockNumber: bigint; blockHash: Hex };
 /** planAddLocation of `locator` for `bytes`, without reading the location. */
 const planAdd = (
-  w: { readonly principal: PrincipalId },
+  w: { readonly principal: PrincipalId } & AdvisoryWriter,
   bytes: Uint8Array,
   locator: string,
   o: { atLeast?: At } = {},

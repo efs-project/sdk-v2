@@ -12,7 +12,7 @@
 //   - the text record when it is new, then the one statement, or with `remove: true` a RELEASE of your own;
 //   - parts by the planning rule, each statement priced by its measured gas row (contracts 0fb4804: bindPropertyFresh,
 //     bindSameFreshWord, restoreSame, releaseBroader, …); eth_estimateGas decides before each send.
-import type { GuardMode } from "../actions/guard.js";
+import type { DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
   atomicApprovals,
@@ -189,6 +189,12 @@ export type TopicStatementPlanResult =
       parts: SequencePartInput[];
       review: TopicStatementReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | {
       kind: "efs.topicStatementPlan";
@@ -204,7 +210,7 @@ export type TopicStatementPlanResult =
 /** Plan a label of a topic or home in one language (or, with `remove`, take yours back). */
 export async function planLabel(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: LabelInput,
   o: TagPlanOpts = {},
 ): Promise<TopicStatementPlanResult> {
@@ -292,6 +298,12 @@ export type PropertyPlanResult =
       parts: SequencePartInput[];
       review: PropertyReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | {
       kind: "efs.propertyPlan";
@@ -316,7 +328,7 @@ export type PropertyPlanResult =
  */
 export async function planProperty(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: PropertyInput,
   o: TagPlanOpts = {},
 ): Promise<PropertyPlanResult> {
@@ -344,7 +356,7 @@ export type PropertyPlanMode =
 /** @internal planProperty's core, for planProperty, planDecidedBy and planReleaseDecidedBy. */
 export async function propertyPlan(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: PropertyInput,
   o: TagPlanOpts,
   mode: PropertyPlanMode,
@@ -404,6 +416,7 @@ export async function propertyPlan(
   return {
     kind: "efs.propertyPlan",
     status: "PLANNED",
+    advisory: await writer.discardAdvisory(),
     parts: r.parts,
     basis: r.basis,
     review: {
@@ -440,7 +453,7 @@ export interface DecidedByInput {
  */
 export async function planReleaseDecidedBy(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: DecidedByInput,
   o: TagPlanOpts = {},
 ): Promise<PropertyPlanResult> {
@@ -465,7 +478,7 @@ export async function planReleaseDecidedBy(
  */
 export async function pointerPlan(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: DecidedByInput & { revision: Hex },
   texts: { texts: readonly string[]; publish: boolean },
   o: TagPlanOpts = {},
@@ -486,7 +499,7 @@ export async function pointerPlan(
 /** Plan "this topic is the same as that one" (or, with `remove`, take yours back). */
 export function planSame(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: SameInput,
   o: TagPlanOpts = {},
 ): Promise<TopicStatementPlanResult> {
@@ -501,7 +514,7 @@ export function planSame(
 /** Plan "this topic is narrower than that one" (or, with `remove`, take yours back). */
 export function planBroader(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: BroaderInput,
   o: TagPlanOpts = {},
 ): Promise<TopicStatementPlanResult> {
@@ -577,6 +590,12 @@ export type SettingPlanResult =
       parts: SequencePartInput[];
       review: SettingReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | {
       kind: "efs.settingPlan";
@@ -609,7 +628,7 @@ const SETTING_NOTICE =
  */
 export async function planSetting(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: SettingInput,
   o: Omit<TagPlanOpts, "fold"> = {},
 ): Promise<SettingPlanResult> {
@@ -703,6 +722,7 @@ export async function planSetting(
   return {
     kind: "efs.settingPlan",
     status: "PLANNED",
+    advisory: await writer.discardAdvisory(),
     parts: r.parts,
     basis: r.basis,
     review: {
@@ -809,7 +829,7 @@ type CoreResult =
  */
 async function statementPlan(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   spec:
     | (Extract<Spec, { purpose: "property" }> & { topic: TagPlace; lang: string })
     | Extract<Spec, { purpose: "same" | "broader" }>,
@@ -849,6 +869,7 @@ async function statementPlan(
   return {
     kind: "efs.topicStatementPlan",
     status: "PLANNED",
+    advisory: await writer.discardAdvisory(),
     parts: r.parts,
     review,
     basis: r.basis,
@@ -857,7 +878,7 @@ async function statementPlan(
 
 async function plan(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   spec: Spec,
   verb: Verb,
   o: TagPlanOpts,

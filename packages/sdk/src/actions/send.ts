@@ -24,6 +24,13 @@ import {
 } from "../core/hex.js";
 import { errorAbi } from "../generated/abis.js";
 import { ERROR_CATALOG } from "../generated/errors.js";
+import {
+  advisoryChanged,
+  advisoryFrom,
+  checkReviewed,
+  type DiscardAdvisory,
+  unreviewed,
+} from "./advisory.js";
 import { ownWrite } from "./attempt-write.js";
 import { planGasLimit } from "./gaslimit.js";
 import {
@@ -89,6 +96,15 @@ export interface SendOpts extends CallOpts {
    * else MISUSE. runSequence, resume and the batch pass it to every send.
    */
   passHold?: Hex;
+  /**
+   * The discarded-attempt advisory the person saw for this action (the `advisory` of the review they pressed from: a
+   * planner's PLANNED answer, writer.review, a save's progress, or an ADVISORY_CHANGED reason), never a newer
+   * background read. Under the account's lock the send goes only when every discarded attempt still at risk is one
+   * this advisory showed; otherwise it answers NOT_SENT ADVISORY_CHANGED before any wallet request. Absent: none
+   * shown. An UNREAD advisory acknowledges none. Its lock must be the send's, else MISUSE. runSequence, resume and
+   * the batch pass it to every send.
+   */
+  reviewedAdvisory?: DiscardAdvisory;
 }
 
 /**
@@ -98,8 +114,12 @@ export interface SendOpts extends CallOpts {
  */
 export const TIP_CEILING = 100_000_000_000n;
 
-/** @internal Throws MISUSE when SendOpts.tipCeiling is not a positive bigint, or passHold is not a plan id. */
+/**
+ * @internal Throws MISUSE when SendOpts.tipCeiling is not a positive bigint, passHold is not a plan id, or
+ * reviewedAdvisory is not an advisory.
+ */
 export function checkSendOpts(o: SendOpts): void {
+  checkReviewed(o.reviewedAdvisory);
   if (o.passHold !== undefined && !isWord(o.passHold))
     throw new EfsFault(
       "MISUSE",
@@ -877,6 +897,7 @@ export async function inFlightTwin(
   lock: string,
   plan: Plan,
   content?: ContentTypes,
+  records?: readonly AttemptRecord[],
 ): Promise<
   { record: AttemptRecord; sequenceId?: Hex; relation: "same-save" | "shared-part" } | undefined
 > {
@@ -884,7 +905,7 @@ export async function inFlightTwin(
   const holding: ReadonlySet<AttemptStage> = contentOnly(plan, content)
     ? new Set(["SUBMISSION_POSSIBLE", "SUBMITTED"])
     : new Set(["SUBMISSION_POSSIBLE", "SUBMITTED", "COMMITTED"]);
-  const record = (await journal.unresolved(lock)).find(
+  const record = (records ?? (await journal.unresolved(lock))).find(
     (r) =>
       r.planId !== plan.id &&
       holding.has(r.stage) &&
@@ -964,10 +985,11 @@ export async function nonceInFlight(
   journal: Journal,
   lock: string,
   plan: Plan,
+  unresolved?: readonly AttemptRecord[],
 ): Promise<NonceCandidate[]> {
   const principal = lower(plan.principal);
   const records: Omit<NonceCandidate, "sequenceId">[] = [];
-  for (const r of await journal.unresolved(lock)) {
+  for (const r of unresolved ?? (await journal.unresolved(lock))) {
     if (r.planId === plan.id || (r.stage !== "SUBMISSION_POSSIBLE" && r.stage !== "SUBMITTED"))
       continue;
     if (isDiscarded(r)) continue;
@@ -1076,8 +1098,9 @@ export async function nonceHolds(
   lock: string,
   plans: readonly Plan[],
   o: SendOpts = {},
+  unresolved?: readonly AttemptRecord[],
 ): Promise<{ hold?: NonceHold; passed?: Hex }[]> {
-  const each = await Promise.all(plans.map((p) => nonceInFlight(journal, lock, p)));
+  const each = await Promise.all(plans.map((p) => nonceInFlight(journal, lock, p, unresolved)));
   if (each.every((c) => c.length === 0)) return plans.map(() => ({}));
   // A damaged candidate's hash is not trusted: never read, never written back.
   const hashes = [
@@ -1188,6 +1211,7 @@ export async function sendPlan(
   // The calldata a wallet is asked to sign is re-derived from the plan's own fields first (a stored plan included).
   checkPlan(efs, plan);
   const lock = lockKey(plan);
+  checkReviewed(o.reviewedAdvisory, lock);
   // Set just before the first call that might broadcast. A journal fault before it means nothing was sent; after it
   // the outcome is AMBIGUOUS (the durable SUBMISSION_POSSIBLE record makes a re-send safe and reconcile decides).
   let mayHaveBroadcast = false;
@@ -1229,12 +1253,26 @@ export async function sendPlan(
                 : {}),
             };
       }
+      // This account's unsettled attempts, read once under the lock for the twin rule, the advisory and the nonce rule.
+      const open = await journal.unresolved(lock);
       // The same publication under another plan, still in flight: nothing is sent, and the wallet is never asked.
-      const twin = await inFlightTwin(journal, lock, plan, contentTypesOf(efs.deployment));
+      const twin = await inFlightTwin(journal, lock, plan, contentTypesOf(efs.deployment), open);
       if (twin)
         return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: twinReason(twin) };
+      // A discarded attempt that may still land and that the person's review did not show: review again first.
+      const fresh = unreviewed(open, o.reviewedAdvisory);
+      if (fresh.length > 0)
+        return {
+          kind: "efs.send",
+          status: "NOT_SENT",
+          planId: plan.id,
+          reason: advisoryChanged(
+            advisoryFrom(lock, open, await journal.openSequences(lock)),
+            fresh,
+          ),
+        };
       // Another publication of this account still unmined with this plan's ledger nonce: only one could land.
-      const [nonce] = await nonceHolds(efs, journal, lock, [plan], o);
+      const [nonce] = await nonceHolds(efs, journal, lock, [plan], o, open);
       if (nonce?.hold)
         return {
           kind: "efs.send",

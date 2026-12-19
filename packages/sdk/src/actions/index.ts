@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 /** `@efs/sdk/actions`: plan, review, send and reconcile publications, with a durable attempt journal. */
 
+export type {
+  AdvisoryWriter,
+  DiscardAdvisory,
+  DiscardClearedBy,
+  DiscardedAttempt,
+  PlannerWriter,
+} from "./advisory.js";
 export type { BatchSendResult } from "./batch.js";
 export { atomicBatchSupport } from "./batch.js";
 export type { GasLimit, GasLimitInput } from "./gaslimit.js";

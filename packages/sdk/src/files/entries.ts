@@ -16,7 +16,9 @@
 //                  mask: nothing shows there for a reader who ranks you above the entry's author
 //   restore        BIND(FOLDER, at → the target it had before it was removed), read from the binding's history
 //   link           the name record if new, BIND(FOLDER, at → an existing file): a hardlink, with no RELEASE anywhere
+
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
+import type { AdvisoryWriter, DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
 import type { GuardMode } from "../actions/guard.js";
 import type { PartUnit } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
@@ -186,6 +188,12 @@ export type FolderPlanResult<R> =
       parts: SequencePartInput[];
       review: R;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | { kind: "efs.folderPlan"; status: "REFUSED"; refused: readonly EntryRefusal[]; basis: Basis }
   | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
@@ -839,6 +847,7 @@ function placementWalk(efs: Efs, places: readonly Place[], guarded: boolean) {
 
 async function toParts<R extends FolderReviewBase>(
   efs: Efs,
+  writer: AdvisoryWriter,
   o: FolderPlanOpts,
   units: readonly Unit[],
   review: (base: FolderReviewBase) => R,
@@ -1003,6 +1012,7 @@ async function toParts<R extends FolderReviewBase>(
   return {
     kind: "efs.folderPlan",
     status: "PLANNED",
+    advisory: await writer.discardAdvisory(),
     parts,
     review: review({
       author: me,
@@ -1109,7 +1119,7 @@ const checkSalt = (salt: Hex | undefined): Hex => {
  */
 export async function planCreateFile(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: CreateFileInput,
   o: FolderPlanOpts = {},
 ): Promise<CreateFilePlanResult> {
@@ -1237,6 +1247,7 @@ export async function planCreateFile(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({
@@ -1287,7 +1298,7 @@ export interface CreateFolderReview extends FolderReviewBase, LensView, Placemen
 /** Plan a new, empty folder `name` in `folder`. Its shared path may take earlier parts, as for planCreateFile. */
 export async function planCreateFolder(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: CreateFolderInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<CreateFolderReview>> {
@@ -1366,6 +1377,7 @@ export async function planCreateFolder(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({
@@ -1521,7 +1533,7 @@ export interface MoveReview extends FolderReviewBase, PlacementReview {
  */
 export async function planMoveEntries(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: MoveEntriesInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<MoveReview>> {
@@ -1675,6 +1687,7 @@ export async function planMoveEntries(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.moveReview", ...base, ...walk.review, moves: items }),
@@ -1806,7 +1819,7 @@ export interface RemoveReview extends FolderReviewBase {
  */
 export async function planRemoveEntries(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: RemoveEntriesInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<RemoveReview>> {
@@ -1867,6 +1880,7 @@ export async function planRemoveEntries(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.removeReview", ...base, hide, entries: items }),
@@ -1900,7 +1914,7 @@ export interface UnhideReview extends FolderReviewBase {
  */
 export async function planUnhideEntries(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: UnhideEntriesInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<UnhideReview>> {
@@ -1959,6 +1973,7 @@ export async function planUnhideEntries(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.unhideReview", ...base, entries: items }),
@@ -2041,7 +2056,7 @@ export interface HideReview extends FolderReviewBase {
  */
 export async function planHideEntries(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: HideEntriesInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<HideReview>> {
@@ -2095,6 +2110,7 @@ export async function planHideEntries(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.hideReview", ...base, entries: items, notice: HIDE_NOTICE }),
@@ -2132,7 +2148,7 @@ export interface OtherEntryReview extends FolderReviewBase {
  */
 export async function planOtherEntry(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: OtherEntryInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<OtherEntryReview>> {
@@ -2205,6 +2221,7 @@ export async function planOtherEntry(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.otherEntryReview", ...base, entry: entryOf(p), subject }),
@@ -2243,7 +2260,7 @@ export interface FolderEntryReview extends FolderReviewBase, LensView {
  */
 export async function planFolderEntry(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: FolderEntryInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<FolderEntryReview>> {
@@ -2321,6 +2338,7 @@ export async function planFolderEntry(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({
@@ -2362,7 +2380,7 @@ export interface LoneHideReview extends FolderReviewBase {
  */
 export async function planLoneHide(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: LoneHideInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<LoneHideReview>> {
@@ -2411,6 +2429,7 @@ export async function planLoneHide(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.loneHideReview", ...base, ...item }),
@@ -2450,7 +2469,7 @@ export interface HeadStatementReview extends FolderReviewBase {
  */
 export async function planHeadNo(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: HeadStatementInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<HeadStatementReview>> {
@@ -2460,7 +2479,7 @@ export async function planHeadNo(
 /** Test-only (exported from `@efs/sdk/testing`): plan taking your HEAD on a file back (a RELEASE); see planHeadNo. */
 export async function planHeadRelease(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: HeadStatementInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<HeadStatementReview>> {
@@ -2469,7 +2488,7 @@ export async function planHeadRelease(
 
 async function planHeadStatement(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: HeadStatementInput,
   kind: number,
   o: FolderPlanOpts,
@@ -2581,6 +2600,7 @@ async function planHeadStatement(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           [unit],
           (base) => ({
@@ -2630,7 +2650,7 @@ export interface RestoreReview extends FolderReviewBase, PlacementReview {
  */
 export async function planRestoreEntries(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: RestoreEntriesInput,
   o: RestoreEntriesOpts = {},
 ): Promise<FolderPlanResult<RestoreReview>> {
@@ -2789,6 +2809,7 @@ export async function planRestoreEntries(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.restoreReview", ...base, ...walk.review, entries: items }),
@@ -2840,7 +2861,7 @@ export interface LinkReview extends FolderReviewBase, PlacementReview {
  */
 export async function planLinkEntries(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: LinkEntriesInput,
   o: FolderPlanOpts = {},
 ): Promise<FolderPlanResult<LinkReview>> {
@@ -2998,6 +3019,7 @@ export async function planLinkEntries(
       value: () =>
         toParts(
           efs,
+          writer,
           o,
           units,
           (base) => ({ kind: "efs.linkReview", ...base, ...walk.review, entries: items }),

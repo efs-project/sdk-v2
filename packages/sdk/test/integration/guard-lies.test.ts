@@ -34,6 +34,7 @@ import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import { bindingKey, positionKey } from "../../src/protocol/keys.ts";
 import { planOtherEntry } from "../../src/testing/index.ts";
+import { planner } from "../planner-writer.ts";
 import { sel, tamperedCalls } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -192,7 +193,7 @@ async function lyingAbout(
 }
 
 /** A writer of A's with the given guard mode (the planners read it; the send is the same writer's). */
-const as = (guard: GuardMode) => ({ principal: wa.principal, guard });
+const as = (guard: GuardMode) => planner({ principal: wa.principal, guard });
 const planned = async <T extends { status: string }>(p: Promise<T>) => {
   const r = await p;
   if (r.status !== "PLANNED") throw new Error(`not planned: ${JSON.stringify(r)}`);

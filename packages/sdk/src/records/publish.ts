@@ -7,7 +7,9 @@
 // simulating each part from the writer's account (eth_estimateGas): a body the rule refuses is a typed refusal
 // (RULE_REFUSED, with the decoded revert), never a send that reverts. Parts by the planning rule, in order, so a record
 // may reference one published earlier in the same save.
+
 import { decodeFunctionResult, encodeFunctionData, keccak256 } from "viem";
+import type { AdvisoryWriter, DiscardAdvisory } from "../actions/advisory.js";
 import { planGasLimit } from "../actions/gaslimit.js";
 import type { GuardMode } from "../actions/guard.js";
 import { planPublication } from "../actions/plan.js";
@@ -153,6 +155,12 @@ export type PublishRecordsResult =
       parts: SequencePartInput[];
       review: PublishRecordsReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | {
       kind: "efs.publishRecordsPlan";
@@ -305,7 +313,7 @@ export async function planPublishRecords(
     readonly account: Address;
     readonly principal: PrincipalId;
     readonly guard?: GuardMode;
-  },
+  } & AdvisoryWriter,
   input: PublishRecordsInput,
   o: PublishRecordsOpts = {},
 ): Promise<PublishRecordsResult> {
@@ -635,5 +643,12 @@ export async function planPublishRecords(
       simulated,
     },
   };
-  return { kind: "efs.publishRecordsPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.publishRecordsPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }

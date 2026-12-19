@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
-import { type GuardMode, headSnapshotHash } from "../../src/actions/guard.ts";
+import type { PlannerWriter } from "../../src/actions/advisory.ts";
+import { headSnapshotHash } from "../../src/actions/guard.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Address, Hex, PrincipalId, RecordId, SubjectId } from "../../src/core/hex.ts";
@@ -17,6 +18,7 @@ import { planEditFile } from "../../src/files/edit.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import { ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { bindingKey, keyPrincipal } from "../../src/protocol/keys.ts";
+import { planner } from "../planner-writer.ts";
 import { sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -128,7 +130,7 @@ beforeAll(async () => {
   lens = { principals: [w(B).principal, w(C).principal, w(D).principal, w(A).principal] };
 }, 120_000);
 
-const plan = (writer: { principal: PrincipalId; guard?: GuardMode }, body: string) =>
+const plan = (writer: PlannerWriter, body: string) =>
   planEditFile(efs, writer, {
     file: { kind: "file", subject: file },
     base: { kind: "revision", recordId: base },
@@ -149,7 +151,10 @@ describe("planEditFile's guard: your HEAD and the Lens up to the base's author",
     ]);
     expect(new Set(g.map((h) => h.position)).size).toBe(1);
     // unguarded: no guard, and the review says the chain doesn't check the base
-    const never = await plan({ principal: w(A).principal, guard: "never" }, "A's unguarded edit");
+    const never = await plan(
+      planner({ principal: w(A).principal, guard: "never" }),
+      "A's unguarded edit",
+    );
     expect(never.status === "PLANNED" && never.review.chainChecked).toBe(false);
     expect(never.status === "PLANNED" && never.parts.at(-1)?.guard).toBeUndefined();
   });

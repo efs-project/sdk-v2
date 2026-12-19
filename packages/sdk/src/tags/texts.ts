@@ -10,8 +10,9 @@
 //                authors who post the same text publish one record and tag it twice, so a row is one author's yes to
 //                one text, and both authors show.
 //   textAuthorsAt  a text's authors who say yes at a topic, a page at a time: reads on from a row's `authorsNext`.
+
 import { decodeFunctionResult, encodeFunctionData, hexToBytes } from "viem";
-import type { GuardMode } from "../actions/guard.js";
+import type { DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import type { CallRequest } from "../chain/basis.js";
 import type { Basis, Session, Step } from "../chain/pool.js";
@@ -211,6 +212,12 @@ export type TextTagPlanResult =
       parts: SequencePartInput[];
       review: TextTagReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   /** Refused before signing; the text's own refusals need no read (no basis). */
   | ({ kind: "efs.textTagPlan"; status: "REFUSED"; basis?: Basis } & TextRefusal)
@@ -231,7 +238,7 @@ const asRead = (w: string) => ({ ok: true as const, word: w });
  */
 export async function planTextTag(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: TextTagInput,
   o: PositiveTagPlanOpts = {},
 ): Promise<TextTagPlanResult> {
@@ -311,7 +318,14 @@ export async function planTextTag(
     prompts: r.review.prompts,
     gas: r.review.gas,
   };
-  return { kind: "efs.textTagPlan", status: "PLANNED", parts: r.parts, review, basis: r.basis };
+  return {
+    kind: "efs.textTagPlan",
+    status: "PLANNED",
+    parts: r.parts,
+    review,
+    basis: r.basis,
+    advisory: r.advisory,
+  };
 }
 
 /** The place as planTag takes it: words or a home as given; a topic by id read back to its words (topicPath). */

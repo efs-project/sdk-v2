@@ -505,7 +505,8 @@ describe("the nonce rule validates or recovers before it filters (issue 77)", ()
     // Discarded, it holds nothing: the save goes.
     expect(await writer.discardDamagedAttempt(holder.id)).toMatchObject({ status: "DISCARDED" });
     expect(w.requests).toEqual([]);
-    const sent = await writer.send(next);
+    // From a review that shows the discard (issue 90's advisory).
+    const sent = await writer.send(next, { reviewedAdvisory: await writer.discardAdvisory() });
     expect(sent.status).toBe("SUBMITTED");
     if (sent.status === "SUBMITTED") await mined(sent.txHash);
   });

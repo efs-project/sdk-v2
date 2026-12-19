@@ -44,6 +44,7 @@ import { topicItemsMerged } from "../src/tags/merged.ts";
 import { labelOf, topicName } from "../src/tags/names.ts";
 import { topicItems } from "../src/tags/read.ts";
 import { topicBroader, topicSynonyms } from "../src/tags/synonyms.ts";
+import { planner } from "./planner-writer.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -57,7 +58,7 @@ const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment, fetch });
 const pid = (n: number) => `0x${"0".repeat(24)}${String(n).repeat(40)}` as PrincipalId;
 const addr = (n: number) => `0x${String(n).repeat(40)}` as Address;
 const W = `0x${"ab".repeat(32)}` as Hex;
-const writer = { principal: pid(1) };
+const writer = planner({ principal: pid(1) });
 const file = { kind: "file" as const, subject: W as never };
 const folder = { kind: "folder" as const, directory: W as never };
 

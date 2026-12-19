@@ -15,6 +15,7 @@ import { planEditFile } from "../../src/files/edit.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import type { ParentRef } from "../../src/files/folders.ts";
 import { ledgerReadsAbi } from "../../src/generated/abis.ts";
+import { planner } from "../planner-writer.ts";
 import { lyingEfs } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -205,7 +206,7 @@ describe("planAdoptRevision (fixture)", () => {
         "r1\n",
       );
       const r2 = await edited(wa, file, r1, "r2\n");
-      const w = { principal: wb.principal, guard: mode };
+      const w = planner({ principal: wb.principal, guard: mode });
       const [a, b] = await Promise.all([
         planAdoptRevision(efs, w, { file, revision: r1 }),
         planAdoptRevision(efs, w, { file, revision: r2 }),

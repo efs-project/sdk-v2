@@ -5,11 +5,11 @@
 // revision's publisher), then pollResult at one block of the chain the poll is counted on. planDecidedBy binds D(K)
 // to a poll's revision after the same check the read makes, and publishes the poll's text choices' text/1 records
 // when the ledger does not have them yet (a contract applying the result needs each to exist: E_TARGET_MISSING).
-import type { GuardMode } from "../../actions/guard.js";
+import type { PlannerWriter } from "../../actions/advisory.js";
 import type { Basis } from "../../chain/pool.js";
 import type { Efs } from "../../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../../core/errors.js";
-import { lower, type PrincipalId } from "../../core/hex.js";
+import { lower } from "../../core/hex.js";
 import type { Evidence } from "../../deployment/pin.js";
 import { openFile, type RevisionRef, readBytes } from "../../files/bytes.js";
 import {
@@ -201,7 +201,7 @@ export type DecidedByPlanResult =
  */
 export async function planDecidedBy(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: DecidedByPlanInput,
   o: DecidedByPlanOpts = {},
 ): Promise<DecidedByPlanResult> {
@@ -209,7 +209,11 @@ export async function planDecidedBy(
     throw misuse("planDecidedBy takes { subject, key, poll }");
   // The caller may reuse the form while loading fold data or opening the file. Only primitives
   // (including an exact key's role id) and our own copies cross that boundary.
-  const owner = { principal: writer.principal, guard: writer.guard ?? "auto" };
+  const owner: PlannerWriter = {
+    principal: writer.principal,
+    guard: writer.guard ?? "auto",
+    discardAdvisory: () => writer.discardAdvisory(),
+  };
   const subject = decisionSubject(input.subject);
   const poll = { ...input.poll };
   if (poll.kind !== "revision")

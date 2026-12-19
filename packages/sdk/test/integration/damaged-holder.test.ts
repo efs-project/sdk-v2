@@ -346,7 +346,9 @@ async function heldHolder(i: number, o: { ownNonce?: boolean; heldFeeTimes?: big
 async function resumeY(h: Awaited<ReturnType<typeof heldHolder>>, settleMs = 3000) {
   const prompts = h.w.prompts;
   const broadcasts = h.w.broadcasts.length;
-  const out = await h.writer.resume(h.y.sequenceId, { ...OPTS, settleMs });
+  // The person presses Continue from a review that showed the discard (issue 90's advisory).
+  const reviewedAdvisory = await h.writer.discardAdvisory();
+  const out = await h.writer.resume(h.y.sequenceId, { ...OPTS, settleMs, reviewedAdvisory });
   return { out, prompts: h.w.prompts - prompts, broadcasts: h.w.broadcasts.slice(broadcasts) };
 }
 const receiptOf = async (hash: Hex) => {

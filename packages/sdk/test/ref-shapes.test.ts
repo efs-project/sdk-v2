@@ -45,12 +45,13 @@ import {
   wordPage,
 } from "../src/tags/index.ts";
 import { streamFile, streamUnverified } from "../src/web/stream.ts";
+import { planner } from "./planner-writer.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
 ) as unknown;
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
-const writer = { principal: `0x${"0".repeat(24)}${"61".repeat(20)}` as PrincipalId };
+const writer = planner({ principal: `0x${"0".repeat(24)}${"61".repeat(20)}` as PrincipalId });
 
 const SUBJECT = `0x${"aa".repeat(32)}` as SubjectId;
 const REVISION = `0x${"bb".repeat(32)}` as RecordId;

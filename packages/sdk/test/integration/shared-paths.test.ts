@@ -48,6 +48,7 @@ import { topicChildren } from "../../src/tags/read.ts";
 import { ROOT_PLACE } from "../../src/tags/subfolders.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
 import { planLoneHide } from "../../src/testing/index.ts";
+import { planner } from "../planner-writer.ts";
 import { lyingEfs } from "./lying.ts";
 import { tamperedCalls } from "./tamper.ts";
 
@@ -514,7 +515,7 @@ describe("a shared path as a place for named entries", () => {
     if (bits.status !== "PLANNED") throw new Error(bits.status);
     expect((await wa.run(bits.plan)).reconcile?.outcome).toBe("COMMITTED");
     const input = { folder, name: "hidden.txt", content: text("direct"), lens: both };
-    const bare = await planCreateFile(efs, { principal: A, guard: "never" }, input);
+    const bare = await planCreateFile(efs, planner({ principal: A, guard: "never" }), input);
     expect(bare).toMatchObject({
       status: "PLANNED",
       review: {
@@ -533,7 +534,9 @@ describe("a shared path as a place for named entries", () => {
         ...out.slice(1),
       ];
     });
-    expect(await planCreateFile(malformed, { principal: A, guard: "never" }, input)).toMatchObject({
+    expect(
+      await planCreateFile(malformed, planner({ principal: A, guard: "never" }), input),
+    ).toMatchObject({
       status: "PLANNED",
       review: { marks: [{ before: 3, after: 3, first: false }, { after: 0 }] },
     });
@@ -569,16 +572,12 @@ describe("a shared path as a place for named entries", () => {
       ];
     });
     expect(
-      await planCreateFile(
-        liar,
-        { principal: A, guard: "never" },
-        {
-          folder: path("sp-unknown"),
-          name: "test",
-          content: text("x"),
-          lens: both,
-        },
-      ),
+      await planCreateFile(liar, planner({ principal: A, guard: "never" }), {
+        folder: path("sp-unknown"),
+        name: "test",
+        content: text("x"),
+        lens: both,
+      }),
     ).toMatchObject({ status: "UNKNOWN" });
   });
 
@@ -708,7 +707,7 @@ describe("a shared path as a place for named entries", () => {
     expect(
       await planTag(
         efs,
-        { principal: A, guard: "never" },
+        planner({ principal: A, guard: "never" }),
         {
           topic: ["sp-tag-bare", ...topic.slice(1)],
           targets,
@@ -759,7 +758,7 @@ describe("a shared path as a place for named entries", () => {
     expect(
       p.parts.flatMap((part) => part.actions).filter((a) => a.purpose === PURPOSES.childMark),
     ).toMatchObject([{ expectedRevision: 2n }]);
-    expect(await planTextTag(efs, { principal: A, guard: "never" }, input)).toMatchObject({
+    expect(await planTextTag(efs, planner({ principal: A, guard: "never" }), input)).toMatchObject({
       status: "PLANNED",
       review: { unguarded: [{ words: words.slice(0, 1) }, { words }] },
     });
@@ -846,7 +845,7 @@ describe("a shared path as a place for named entries", () => {
     expect(
       await planMoveEntries(
         efs,
-        { principal: A, guard: "never" },
+        planner({ principal: A, guard: "never" }),
         { moves: [{ from, to: { folder } }] },
         { txGasCap: 4_000_000n },
       ),
@@ -1042,7 +1041,7 @@ describe("a shared path as a place for named entries", () => {
     expect(
       await planCreateFile(
         efs,
-        { principal: A, guard: "never" },
+        planner({ principal: A, guard: "never" }),
         {
           folder,
           name: "bare",

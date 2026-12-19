@@ -43,6 +43,7 @@ import {
   planSetting,
 } from "../../src/tags/statements.ts";
 import { pathId, topicTypesOf } from "../../src/tags/topics.ts";
+import { planner } from "../planner-writer.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Record<string, unknown>;
@@ -525,10 +526,10 @@ describe("efs-poll/2: read and adopt the same exact revision", () => {
     const key = keyOf("stable");
     const poll = await edition("stable", ballot(key));
     const bytes = new TextEncoder().encode(key);
-    const author: { principal: PrincipalId; guard: "always" | "never" } = {
+    const author = planner<{ principal: PrincipalId; guard: "always" | "never" }>({
       principal: B,
       guard: "always",
-    };
+    });
     const input = { subject: [...PLACE], key: { bytes }, poll: { ...poll } };
     const pending = planDecidedBy(efs, author, input);
     input.subject[1] = "other";
@@ -794,7 +795,9 @@ describe("efs-poll/2: read and adopt the same exact revision", () => {
       );
       expect(part.effects.every((e) => e.code === "poll.publishText")).toBe(true);
     }
-    expect(await planDecidedBy(efs, { principal: B, guard: "never" }, input)).toMatchObject({
+    expect(
+      await planDecidedBy(efs, planner({ principal: B, guard: "never" }), input),
+    ).toMatchObject({
       status: "UNKNOWN",
       reason: { code: "UNSUPPORTED_PROFILE" },
     });

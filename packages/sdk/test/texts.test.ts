@@ -31,6 +31,7 @@ import {
 } from "../src/tags/texts.ts";
 import { textRecordId, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 import { held } from "./held.ts";
+import { planner } from "./planner-writer.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
@@ -44,7 +45,7 @@ const efs = createEfs({
   },
 });
 const T = topicTypesOf(efs.deployment);
-const ME = { principal: `0x${"11".repeat(32)}` as PrincipalId };
+const ME = planner({ principal: `0x${"11".repeat(32)}` as PrincipalId });
 
 // The contracts' text vectors (vendored). The table may move (a later release names it `refused.text`): take either.
 const IN = join(import.meta.dirname, "../../../protocol-inputs/contracts/test/vectors");

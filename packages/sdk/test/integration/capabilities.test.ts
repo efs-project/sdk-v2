@@ -20,6 +20,7 @@ import type { Address, Hex } from "../../src/core/hex.ts";
 import { planCreateFolder } from "../../src/files/entries.ts";
 import { ledgerReadsAbi } from "../../src/generated/abis.ts";
 import { keyPrincipal } from "../../src/protocol/keys.ts";
+import { planner } from "../planner-writer.ts";
 import { sel, tampered } from "./tamper.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -32,7 +33,7 @@ const account = mnemonicToAccount(MNEMONIC, { addressIndex: 932 });
 const A = account.address.toLowerCase() as Address;
 const RUN = `cap${Date.now().toString(36)}`;
 const home = { kind: "home" as const, address: A };
-const writer = (guard: "auto" | "always") => ({ principal: keyPrincipal(A), guard });
+const writer = (guard: "auto" | "always") => planner({ principal: keyPrincipal(A), guard });
 
 /** The fixture's document with `activation.capabilities` set to `c`, or removed (undefined). */
 const docWith = (c: number | undefined) => {

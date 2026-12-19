@@ -3,9 +3,8 @@
 // an ordinary file named README.md directly in the folder, found in a listing like any other row. Whose README shows
 // is whose entry the Lens shows at that name, and hiding it is hiding that entry, as for any file.
 
-import type { GuardMode } from "../actions/guard.js";
+import type { PlannerWriter } from "../actions/advisory.js";
 import type { Efs, LensInput } from "../client.js";
-import type { PrincipalId } from "../core/hex.js";
 import {
   type CreateFileInput,
   type CreateFilePlanResult,
@@ -58,7 +57,7 @@ export interface ReadmeInput {
  */
 export function planReadme(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: ReadmeInput,
   o: FolderPlanOpts = {},
 ): Promise<CreateFilePlanResult> {

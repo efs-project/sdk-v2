@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
+
 import type { Basis } from "../chain/pool.js";
 import type { Reason, RevertInfo } from "../core/errors.js";
 import type { Address, Hex, PrincipalId } from "../core/hex.js";
+import type { DiscardAdvisory } from "./advisory.js";
 import type { GasLimit } from "./gaslimit.js";
 
 /** One ledger action (contracts src/interfaces/Actions.sol), as plain data. */
@@ -69,12 +71,28 @@ export interface Plan {
 }
 
 export type PlanSequenceResult =
-  | { kind: "efs.planSequence"; status: "PLANNED"; plans: readonly Plan[] }
+  | {
+      kind: "efs.planSequence";
+      status: "PLANNED";
+      plans: readonly Plan[];
+      /** This journal's discarded-attempt advisory for the account (writer.planSequence sets it; see Review). */
+      advisory?: DiscardAdvisory;
+    }
   /** `at`: the part that could not be planned. Nothing is sent by planning. */
   | { kind: "efs.planSequence"; status: "REFUSED" | "UNKNOWN"; reason: Reason; at: number };
 
 export type PlanResult =
-  | { kind: "efs.planResult"; status: "PLANNED"; plan: Plan }
+  | {
+      kind: "efs.planResult";
+      status: "PLANNED";
+      plan: Plan;
+      /**
+       * This journal's discarded-attempt advisory for the account (see Review): set by writer.planActions, outside the
+       * plan (no id or calldata depends on it). planPublication alone reads no journal and leaves it absent, which
+       * never means NONE.
+       */
+      advisory?: DiscardAdvisory;
+    }
   | { kind: "efs.planResult"; status: "REFUSED" | "UNKNOWN"; reason: Reason };
 
 export interface Review {
@@ -95,6 +113,13 @@ export interface Review {
   wouldRevert: RevertInfo | null;
   stale: boolean;
   atomic: boolean;
+  /**
+   * This journal's discarded-attempt advisory for the plan's account and deployment, read for this review
+   * (docs/design/discarded-attempt-advisory.md): an attempt the person discarded may still land, and this send could
+   * then revert and still cost a fee. Show its line above the press while `active` is not empty, and hand this object
+   * to the send (SendOpts.reviewedAdvisory).
+   */
+  advisory: DiscardAdvisory;
 }
 
 export type SendResult =

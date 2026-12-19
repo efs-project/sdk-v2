@@ -841,7 +841,10 @@ describe("issue 82: attempt records change only by legal transitions, under the 
     await writer.reconcileSequence(id, OPTS);
     expect((await inner.get(plan.id))?.discarded).toBeDefined();
     expect((await partOf(inner, id)).discarded).toBe(true);
-    const sent = await writer.send(await planned(writer));
+    // From a review that shows the discard (issue 90's advisory).
+    const sent = await writer.send(await planned(writer), {
+      reviewedAdvisory: await writer.discardAdvisory(),
+    });
     expect(sent).toMatchObject({ status: "SUBMITTED" });
     if (sent.status === "SUBMITTED") await mined(sent.txHash);
   });

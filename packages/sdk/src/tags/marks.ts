@@ -13,7 +13,7 @@
 // Every head is the author's own, read raw at the latest block (LedgerViews.headsAt, with its revision): never through
 // a Lens reader, which gives no revision for a released head (a BIND from it fails E_CAS). A head state this SDK does
 // not know stops the plan. Each statement is priced by the row the contracts' vectors name (`pricing`), from the head.
-import type { GuardMode } from "../actions/guard.js";
+import type { DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
 import { journalScope } from "../actions/journal.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import {
@@ -156,6 +156,12 @@ export type FolderPlanResult =
       parts: SequencePartInput[];
       review: FolderReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   | {
       kind: "efs.folderPlan";
@@ -169,7 +175,7 @@ export type FolderPlanResult =
   | { kind: "efs.folderPlan"; status: "TOO_LARGE"; reason: Reason }
   | { kind: "efs.folderPlan"; status: "UNKNOWN"; reason: Reason; basis?: Basis };
 
-type Writer = { readonly principal: PrincipalId; readonly guard?: GuardMode };
+type Writer = PlannerWriter;
 type Head = {
   state: number;
   revision: bigint;
@@ -696,7 +702,14 @@ async function plan(
     prompts: { sequential: total, atomicBatch: atomicApprovals(d, parts, gas) },
     gas: { perPart: split.parts.map((p) => p.gas), schedule: gas.model.schedule },
   };
-  return { kind: "efs.folderPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.folderPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }
 
 /**

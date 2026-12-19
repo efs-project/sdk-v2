@@ -10,8 +10,10 @@
 //
 // After it lands, views through your HEAD read `author` = you (your HEAD decided) and `revisionPublisher` = whoever
 // first published the revision.
+
 import { decodeFunctionResult, encodeFunctionData } from "viem";
-import type { GuardHead, GuardMode } from "../actions/guard.js";
+import type { DiscardAdvisory, PlannerWriter } from "../actions/advisory.js";
+import type { GuardHead } from "../actions/guard.js";
 import type { SequencePartInput } from "../actions/sequence.js";
 import { batchGasOf, type GasModel, splitPublications } from "../actions/split.js";
 import type { EffectView } from "../actions/types.js";
@@ -111,6 +113,12 @@ export type AdoptPlanResult =
       parts: SequencePartInput[];
       review: AdoptReview;
       basis: Basis;
+      /**
+       * This journal's discarded-attempt advisory for the writer's account, read last (writer.discardAdvisory): outside
+       * the parts, which no advisory changes. Show its line above the save while `active` is not empty, and hand it to
+       * runSequence as `reviewedAdvisory`.
+       */
+      advisory: DiscardAdvisory;
     }
   /** Your HEAD already names this revision: nothing to save. `head` is it. */
   | { kind: "efs.adoptPlan"; status: "UNCHANGED"; head: RevisionRef; basis: Basis }
@@ -139,7 +147,7 @@ type RawHead = {
  */
 export async function planAdoptRevision(
   efs: Efs,
-  writer: { readonly principal: PrincipalId; readonly guard?: GuardMode },
+  writer: PlannerWriter,
   input: AdoptRevisionInput,
   o: AdoptRevisionOpts = {},
 ): Promise<AdoptPlanResult> {
@@ -378,7 +386,14 @@ export async function planAdoptRevision(
       ...batchGasOf(p),
     }),
   );
-  return { kind: "efs.adoptPlan", status: "PLANNED", parts, review, basis };
+  return {
+    kind: "efs.adoptPlan",
+    status: "PLANNED",
+    parts,
+    review,
+    basis,
+    advisory: await writer.discardAdvisory(),
+  };
 }
 
 /** `files.adopt`: your HEAD on the file moves to the revision (nothing is published). */

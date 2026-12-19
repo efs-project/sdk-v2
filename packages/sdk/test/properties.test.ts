@@ -17,6 +17,7 @@ import { labelOf } from "../src/tags/names.ts";
 import { propertiesAt, propertyAuthors, propertyOf } from "../src/tags/properties.ts";
 import { langTag, planLabel, planProperty } from "../src/tags/statements.ts";
 import { labelKey, propertyKey } from "../src/tags/topics.ts";
+import { planner } from "./planner-writer.ts";
 
 /** The ruled fold is in (its data vendored): a non-ASCII named key is folded, not refused. */
 const RULED = (FOLD_RULE as string) === "efs/fold/1";
@@ -24,7 +25,7 @@ const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
 ) as unknown;
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
-const ME = { principal: `0x${"11".repeat(32)}` as PrincipalId };
+const ME = planner({ principal: `0x${"11".repeat(32)}` as PrincipalId });
 const FILE = { kind: "file", subject: `0x${"aa".repeat(32)}` as Hex } as const;
 
 describe("planProperty's input (MISUSE before any request)", () => {

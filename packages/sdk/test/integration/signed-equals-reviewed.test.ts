@@ -71,6 +71,7 @@ import {
   topicTypesOf,
 } from "../../src/tags/index.ts";
 import { wordPageId } from "../../src/tags/topics.ts";
+import { planner } from "../planner-writer.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
@@ -1003,7 +1004,10 @@ beforeAll(async () => {
 describe("folders and files: every planner, signed as reviewed", () => {
   it("planCreateFolder", async () => {
     const r = planned(
-      await planCreateFolder(efs, { principal: ME }, { folder: home, name: named(`${tag}-docs`) }),
+      await planCreateFolder(efs, planner({ principal: ME }), {
+        folder: home,
+        name: named(`${tag}-docs`),
+      }),
     );
     const { progress, asked } = await run(r.parts);
     signedIsReviewed(r.parts, asked, known());
@@ -1014,7 +1018,11 @@ describe("folders and files: every planner, signed as reviewed", () => {
   it("planCreateFile, inline (one part)", async () => {
     const content = utf8Encode("hello, reviewed\n");
     const r = planned(
-      await planCreateFile(efs, { principal: ME }, { folder, name: named("hello.txt"), content }),
+      await planCreateFile(efs, planner({ principal: ME }), {
+        folder,
+        name: named("hello.txt"),
+        content,
+      }),
     );
     const { progress, asked } = await run(r.parts);
     signedIsReviewed(r.parts, asked, known());
@@ -1026,7 +1034,11 @@ describe("folders and files: every planner, signed as reviewed", () => {
   it("planCreateFile, chunked over several parts: each content part stores this file's bytes", async () => {
     const content = bytesOf(40_000, 7);
     const r = planned(
-      await planCreateFile(efs, { principal: ME }, { folder, name: named("big.bin"), content }),
+      await planCreateFile(efs, planner({ principal: ME }), {
+        folder,
+        name: named("big.bin"),
+        content,
+      }),
     );
     expect(r.parts.length).toBeGreaterThan(1);
     const { progress, asked } = await run(r.parts);
@@ -1040,20 +1052,16 @@ describe("folders and files: every planner, signed as reviewed", () => {
     const bytes = bytesOf(1_000, 11);
     const locator = `bzz://${"c0".repeat(32)}/`;
     const r = planned(
-      await planAddLocation(
-        efs,
-        { principal: ME },
-        {
-          content: {
-            kind: "external",
-            length: 1_000n,
-            sha256: sha256(bytes),
-            locator: `BZZ://${"C0".repeat(32)}`, // published in its one spelling
-            verify: false, // what is signed, not whether a Bee serves it (test/integration/swarm.test.ts)
-          },
-          mediaType: "Application/Octet-Stream",
+      await planAddLocation(efs, planner({ principal: ME }), {
+        content: {
+          kind: "external",
+          length: 1_000n,
+          sha256: sha256(bytes),
+          locator: `BZZ://${"C0".repeat(32)}`, // published in its one spelling
+          verify: false, // what is signed, not whether a Bee serves it (test/integration/swarm.test.ts)
         },
-      ),
+        mediaType: "Application/Octet-Stream",
+      }),
     );
     expect(r.review).toMatchObject({ locator, mediaType: "application/octet-stream", records: 2 });
     const { progress, asked } = await run(r.parts);
@@ -1070,7 +1078,9 @@ describe("folders and files: every planner, signed as reviewed", () => {
   });
 
   it("planWithdrawLocation: one WITHDRAW of the location's first publication, yours", async () => {
-    const r = planned(await planWithdrawLocation(efs, { principal: ME }, { descriptor: located }));
+    const r = planned(
+      await planWithdrawLocation(efs, planner({ principal: ME }), { descriptor: located }),
+    );
     expect(r.review).toMatchObject({
       descriptor: located,
       locator: `bzz://${"c0".repeat(32)}/`,
@@ -1092,19 +1102,15 @@ describe("folders and files: every planner, signed as reviewed", () => {
 
   it("planMoveEntries: a rename and a move to another folder", async () => {
     const r = planned(
-      await planMoveEntries(
-        efs,
-        { principal: ME },
-        {
-          moves: [
-            { from: { folder, name: "hello.txt" }, to: { name: named("hi.txt") } },
-            {
-              from: { folder, name: "big.bin" },
-              to: { folder: home, name: named(`${tag}-big.bin`) },
-            },
-          ],
-        },
-      ),
+      await planMoveEntries(efs, planner({ principal: ME }), {
+        moves: [
+          { from: { folder, name: "hello.txt" }, to: { name: named("hi.txt") } },
+          {
+            from: { folder, name: "big.bin" },
+            to: { folder: home, name: named(`${tag}-big.bin`) },
+          },
+        ],
+      }),
     );
     const { progress, asked } = await run(r.parts);
     signedIsReviewed(r.parts, asked, known());
@@ -1117,23 +1123,26 @@ describe("folders and files: every planner, signed as reviewed", () => {
 
   it("planRemoveEntries, then planRestoreEntries, then a hiding remove", async () => {
     const rm = planned(
-      await planRemoveEntries(efs, { principal: ME }, { entries: [{ folder, name: "hi.txt" }] }),
+      await planRemoveEntries(efs, planner({ principal: ME }), {
+        entries: [{ folder, name: "hi.txt" }],
+      }),
     );
     let out = await run(rm.parts);
     signedIsReviewed(rm.parts, out.asked, known());
     expect(out.progress.state).toBe("COMPLETE");
     const back = planned(
-      await planRestoreEntries(efs, { principal: ME }, { entries: [{ folder, name: "hi.txt" }] }),
+      await planRestoreEntries(efs, planner({ principal: ME }), {
+        entries: [{ folder, name: "hi.txt" }],
+      }),
     );
     out = await run(back.parts);
     signedIsReviewed(back.parts, out.asked, known());
     expect(out.progress.state).toBe("COMPLETE");
     const hide = planned(
-      await planRemoveEntries(
-        efs,
-        { principal: ME },
-        { entries: [{ folder: home, name: `${tag}-big.bin` }], hide: true },
-      ),
+      await planRemoveEntries(efs, planner({ principal: ME }), {
+        entries: [{ folder: home, name: `${tag}-big.bin` }],
+        hide: true,
+      }),
     );
     out = await run(hide.parts);
     signedIsReviewed(hide.parts, out.asked, known());
@@ -1143,17 +1152,13 @@ describe("folders and files: every planner, signed as reviewed", () => {
   it("planLinkEntries: one file placed in two more folders under one new name, nothing released", async () => {
     const name = named(`${tag}-hi-link.txt`);
     const r = planned(
-      await planLinkEntries(
-        efs,
-        { principal: ME },
-        {
-          entries: [
-            { folder: home, name, target: { kind: "file", subject: hello } },
-            { folder, name, target: { kind: "file", subject: hello } },
-          ],
-          lens: { principals: [ME] }, // a Lens that shows the file (the default Lens doesn't: NOT_IN_LENS)
-        },
-      ),
+      await planLinkEntries(efs, planner({ principal: ME }), {
+        entries: [
+          { folder: home, name, target: { kind: "file", subject: hello } },
+          { folder, name, target: { kind: "file", subject: hello } },
+        ],
+        lens: { principals: [ME] }, // a Lens that shows the file (the default Lens doesn't: NOT_IN_LENS)
+      }),
     );
     expect(r.review).toMatchObject({ records: 1, entries: [{ alsoPlaced: 1 }, { alsoPlaced: 1 }] });
     const { progress, asked } = await run(r.parts);
@@ -1164,30 +1169,28 @@ describe("folders and files: every planner, signed as reviewed", () => {
 
   it("planHideEntries and planUnhideEntries over another author's entry", async () => {
     const theirs = planned(
-      await planCreateFile(
-        efs,
-        { principal: OTHER },
-        { folder, name: named("theirs.txt"), content: utf8Encode("theirs\n") },
-      ),
+      await planCreateFile(efs, planner({ principal: OTHER }), {
+        folder,
+        name: named("theirs.txt"),
+        content: utf8Encode("theirs\n"),
+      }),
     );
     const made = await run(theirs.parts, { account: O });
     expect(made.progress.state).toBe("COMPLETE");
     const hide = planned(
-      await planHideEntries(
-        efs,
-        { principal: ME },
-        { entries: [{ folder, name: "theirs.txt" }], lens: lensWO },
-      ),
+      await planHideEntries(efs, planner({ principal: ME }), {
+        entries: [{ folder, name: "theirs.txt" }],
+        lens: lensWO,
+      }),
     );
     let out = await run(hide.parts);
     signedIsReviewed(hide.parts, out.asked, known());
     expect(out.progress.state).toBe("COMPLETE");
     const unhide = planned(
-      await planUnhideEntries(
-        efs,
-        { principal: ME },
-        { entries: [{ folder, name: "theirs.txt" }], lens: lensWO },
-      ),
+      await planUnhideEntries(efs, planner({ principal: ME }), {
+        entries: [{ folder, name: "theirs.txt" }],
+        lens: lensWO,
+      }),
     );
     out = await run(unhide.parts);
     signedIsReviewed(unhide.parts, out.asked, known());
@@ -1214,32 +1217,24 @@ describe("folders and files: every planner, signed as reviewed", () => {
     }) as unknown as [[Head]];
     const base = lower(h.target);
     const small = planned(
-      await planEditFile(
-        efs,
-        { principal: ME },
-        {
-          file: { kind: "file", subject: hello as never },
-          base: { kind: "revision", recordId: base as never },
-          content: utf8Encode("hello again\n"),
-          lens: { principals: [ME] },
-        },
-      ),
+      await planEditFile(efs, planner({ principal: ME }), {
+        file: { kind: "file", subject: hello as never },
+        base: { kind: "revision", recordId: base as never },
+        content: utf8Encode("hello again\n"),
+        lens: { principals: [ME] },
+      }),
     );
     let out = await run(small.parts);
     signedIsReviewed(small.parts, out.asked, known());
     expect(out.progress.state).toBe("COMPLETE");
     const big = planned(
-      await planEditFile(
-        efs,
-        { principal: ME },
-        {
-          file: { kind: "file", subject: hello as never },
-          base: { kind: "revision", recordId: small.review.revision as never },
-          content: bytesOf(36_000, 3),
-          mediaType: "application/octet-stream",
-          lens: { principals: [ME] },
-        },
-      ),
+      await planEditFile(efs, planner({ principal: ME }), {
+        file: { kind: "file", subject: hello as never },
+        base: { kind: "revision", recordId: small.review.revision as never },
+        content: bytesOf(36_000, 3),
+        mediaType: "application/octet-stream",
+        lens: { principals: [ME] },
+      }),
     );
     expect(big.parts.length).toBeGreaterThan(1);
     out = await run(big.parts);
@@ -1277,21 +1272,17 @@ describe("topics and homes: every planner, signed as reviewed", () => {
       topics,
     );
     const made = planned(
-      await planCreateFile(
-        efs,
-        { principal: OTHER },
-        {
-          folder: { kind: "home", address: O },
-          name: named(`${tag}-choice.json`),
-          content,
-        },
-      ),
+      await planCreateFile(efs, planner({ principal: OTHER }), {
+        folder: { kind: "home", address: O },
+        name: named(`${tag}-choice.json`),
+        content,
+      }),
     );
     expect((await run(made.parts, { account: O })).progress.state).toBe("COMPLETE");
     const plan = planned(
       await planDecidedBy(
         efs,
-        { principal: ME },
+        planner({ principal: ME }),
         {
           subject,
           key,
@@ -1358,49 +1349,43 @@ describe("topics and homes: every planner, signed as reviewed", () => {
 
   it("planTag (registration and statements), planDeny, planUntag", async () => {
     const t = planned(
-      await planTag(
-        efs,
-        { principal: ME },
-        {
-          topic: deep,
-          targets: [
-            { kind: "address", address: A1 },
-            { kind: "address", address: A2 },
-          ],
-          number: 4,
-        },
-      ),
+      await planTag(efs, planner({ principal: ME }), {
+        topic: deep,
+        targets: [
+          { kind: "address", address: A1 },
+          { kind: "address", address: A2 },
+        ],
+        number: 4,
+      }),
     );
     let out = await run(t.parts, { path: deep });
     signedIsReviewed(t.parts, out.asked, known({ words: [deep], path: deep }));
     expect(out.progress.state).toBe("COMPLETE");
     const n = planned(
-      await planDeny(
-        efs,
-        { principal: ME },
-        { topic: deep, targets: [{ kind: "address", address: A2 }], number: -3 },
-      ),
+      await planDeny(efs, planner({ principal: ME }), {
+        topic: deep,
+        targets: [{ kind: "address", address: A2 }],
+        number: -3,
+      }),
     );
     out = await run(n.parts);
     signedIsReviewed(n.parts, out.asked, known({ words: [deep] }));
     expect(out.progress.state).toBe("COMPLETE");
     const u = planned(
-      await planUntag(
-        efs,
-        { principal: ME },
-        { topic: deep, targets: [{ kind: "address", address: A1 }] },
-      ),
+      await planUntag(efs, planner({ principal: ME }), {
+        topic: deep,
+        targets: [{ kind: "address", address: A1 }],
+      }),
     );
     out = await run(u.parts);
     signedIsReviewed(u.parts, out.asked, known({ words: [deep] }));
     expect(out.progress.state).toBe("COMPLETE");
     // A home is a place too.
     const h = planned(
-      await planTag(
-        efs,
-        { principal: ME },
-        { topic: { kind: "home", address: W }, targets: [{ kind: "address", address: A1 }] },
-      ),
+      await planTag(efs, planner({ principal: ME }), {
+        topic: { kind: "home", address: W },
+        targets: [{ kind: "address", address: A1 }],
+      }),
     );
     out = await run(h.parts);
     signedIsReviewed(h.parts, out.asked, known());
@@ -1412,7 +1397,12 @@ describe("topics and homes: every planner, signed as reviewed", () => {
     const path = [`${tag}split`, "one", "two", "three", "four"];
     const targets = [A1, A2].map((address) => ({ kind: "address" as const, address }));
     const p = planned(
-      await planTag(efs, { principal: ME }, { topic: path, targets }, { txGasCap: 2_100_000n }),
+      await planTag(
+        efs,
+        planner({ principal: ME }),
+        { topic: path, targets },
+        { txGasCap: 2_100_000n },
+      ),
     );
     expect(p.parts.length).toBeGreaterThan(1);
     const result = await run(p.parts, { path });
@@ -1420,7 +1410,7 @@ describe("topics and homes: every planner, signed as reviewed", () => {
     signedIsReviewed(p.parts, result.asked, known({ words: [path], path }));
     const topic = { kind: "topic" as const, id: pathIds(topics, path).at(-1) as Hex };
     const text = planned(
-      await planTextTag(efs, { principal: ME }, { topic, text: `${tag} comment` }),
+      await planTextTag(efs, planner({ principal: ME }), { topic, text: `${tag} comment` }),
     );
     const post = await run(text.parts, { path });
     expect(post.progress.state).toBe("COMPLETE");
@@ -1433,12 +1423,13 @@ describe("topics and homes: every planner, signed as reviewed", () => {
     const w = [tag, "w"];
     const words = [x, z, w, deep];
     for (const plan of [
-      () => planLabel(efs, { principal: ME }, { topic: x, lang: "en", text: "Ex, reviewed" }),
-      () => planSame(efs, { principal: ME }, { topic: x, other: z }),
-      () => planBroader(efs, { principal: ME }, { topic: deep, broader: w }),
-      () => planLabel(efs, { principal: ME }, { topic: x, lang: "en", remove: true }),
-      () => planSame(efs, { principal: ME }, { topic: x, other: z, remove: true }),
-      () => planBroader(efs, { principal: ME }, { topic: deep, broader: w, remove: true }),
+      () =>
+        planLabel(efs, planner({ principal: ME }), { topic: x, lang: "en", text: "Ex, reviewed" }),
+      () => planSame(efs, planner({ principal: ME }), { topic: x, other: z }),
+      () => planBroader(efs, planner({ principal: ME }), { topic: deep, broader: w }),
+      () => planLabel(efs, planner({ principal: ME }), { topic: x, lang: "en", remove: true }),
+      () => planSame(efs, planner({ principal: ME }), { topic: x, other: z, remove: true }),
+      () => planBroader(efs, planner({ principal: ME }), { topic: deep, broader: w, remove: true }),
     ]) {
       const r = planned(await plan());
       const out = await run(r.parts);
@@ -1459,7 +1450,7 @@ describe("where a part is planned again just in time", () => {
     const r = planned(
       await planTag(
         efs,
-        { principal: ME },
+        planner({ principal: ME }),
         { topic, targets },
         { txGasCap: 4_500_000n, unlisted: true },
       ),
@@ -1473,11 +1464,11 @@ describe("where a part is planned again just in time", () => {
 
   it("a part the wallet refused is asked again on resume: the same reviewed actions, planned anew", async () => {
     const r = planned(
-      await planCreateFile(
-        efs,
-        { principal: ME },
-        { folder, name: named("resumed.bin"), content: bytesOf(30_000, 13) },
-      ),
+      await planCreateFile(efs, planner({ principal: ME }), {
+        folder,
+        name: named("resumed.bin"),
+        content: bytesOf(30_000, 13),
+      }),
     );
     expect(r.parts.length).toBeGreaterThan(1);
     const first = await run(r.parts, { refuseSend: 2 });
@@ -1507,7 +1498,7 @@ describe("where a part is planned again just in time", () => {
       address: `0x${(0xc0de00 + i).toString(16).padStart(40, "0")}` as Address,
     }));
     const t = planned(
-      await planTag(efs, { principal: ME }, { topic: words, targets }, { unlisted: true }),
+      await planTag(efs, planner({ principal: ME }), { topic: words, targets }, { unlisted: true }),
     );
     // The merged part keeps every part's guarded heads, re-indexed to its actions: each piece the cut makes must
     // carry exactly its own actions' heads, never the merged part's (PM condition 2), which the oracle checks on each

@@ -25,13 +25,14 @@ import { labelKey, textRecordId, topicTypesOf, wordPageId } from "../src/tags/to
 import { foldTyped } from "../src/tags/typed.ts";
 import { TYPED_LANG, typedLabelActions, typedLabelsOf } from "../src/tags/typedlabels.ts";
 import { foldData } from "./fold-data.ts";
+import { planner } from "./planner-writer.ts";
 
 const deployment = JSON.parse(
   readFileSync(join(import.meta.dirname, "../fixtures/rpc/deployment.json"), "utf8"),
 ) as unknown;
 const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
 const T = topicTypesOf(efs.deployment);
-const ME = { principal: `0x${"11".repeat(32)}` as PrincipalId };
+const ME = planner({ principal: `0x${"11".repeat(32)}` as PrincipalId });
 const FILE = { kind: "file", subject: `0x${"aa".repeat(32)}` } as never;
 const ZERO = `0x${"00".repeat(32)}` as Hex;
 const misuse = (details: Record<string, unknown>) => ({ code: "MISUSE", details });

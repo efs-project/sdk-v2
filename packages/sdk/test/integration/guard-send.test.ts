@@ -24,6 +24,7 @@ import {
 import { ingressAbi, ledgerAbi, ledgerViewsAbi } from "../../src/generated/abis.ts";
 import { PURPOSES } from "../../src/generated/constants.ts";
 import { bindingKey, nativeIntentDigest, positionKey } from "../../src/protocol/keys.ts";
+import { planner } from "../planner-writer.ts";
 import { lyingEfs } from "./lying.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
@@ -119,13 +120,13 @@ describe("the read-set guard on the fixture (its Realm has the guard)", () => {
     expect((await wa.runSequence(f.plan.parts)).state).toBe("COMPLETE");
     const never = await planCreateFolder(
       efs,
-      { principal: wa.principal, guard: "never" },
+      planner({ principal: wa.principal, guard: "never" }),
       { folder: home(A), name: `${tag}-never` },
     );
     expect(never.status === "PLANNED" && never.parts[0]?.guard).toBeUndefined();
     const always = await planCreateFolder(
       efs,
-      { principal: wa.principal, guard: "always" },
+      planner({ principal: wa.principal, guard: "always" }),
       { folder: home(A), name: `${tag}-always` },
     );
     expect(always.status === "PLANNED" && always.parts[0]?.guard?.length).toBe(1);
@@ -257,11 +258,10 @@ describe("the guard's consistency check: an endpoint's snapshots are compared, n
     // unguarded, the snapshots are never read
     expect(
       (
-        await planCreateFolder(
-          lying,
-          { principal: wa.principal, guard: "never" },
-          { folder: home(A), name: `${tag}-c2` },
-        )
+        await planCreateFolder(lying, planner({ principal: wa.principal, guard: "never" }), {
+          folder: home(A),
+          name: `${tag}-c2`,
+        })
       ).status,
     ).toBe("PLANNED");
   });

@@ -686,6 +686,7 @@ export interface Reason {
     unanswered?: true;            // no transaction hash was recorded; broadcast is unknown
     damaged?: true;               // the holder's record is damaged: recovered, it holds `nonce`; past recovery, every nonce
   };
+  advisory?: DiscardAdvisory;     // on ADVISORY_CHANGED: this journal's discarded-attempt advisory, read under the lock
 }
 export interface RevertInfo {
   selector: Hex;                // always
@@ -712,6 +713,7 @@ export type ReasonCode =
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
+  | "ADVISORY_CHANGED"          // NOT_SENT, after-review: a discarded attempt that may still land was not in the reviewed advisory (advisory)
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
   | "UNRESOLVED"                // after-review: a part links a plan with no attempt its owner did not assign, or an older save has work no record proves safe; never sent on its own
   | "JOURNAL_NOT_EXCLUSIVE"     // never: the journal's lock can't exclude other contexts (no Web Locks); no paid step, reads work
@@ -1577,6 +1579,9 @@ export interface EfsWriter {
   /** Stop tracking an attempt whose record is damaged past recovery (reconcile: RECORD_DAMAGED). Evidence kept, a
    *  local disposition recorded (never a ledger verdict), idempotent; its save becomes abandon-only. */
   discardDamagedAttempt(planId: Hex, o?: { waitForLock?: boolean | number }): Promise<DiscardResult>;
+  /** This journal's discarded attempts of this account that may still land (see "Discarded attempts"). One local
+   *  read: no prompt, no chain read, never throws (UNREAD when the journal can't be read). */
+  discardAdvisory(): Promise<DiscardAdvisory>;
 }
 
 export interface Planner {
@@ -1610,6 +1615,11 @@ export interface SendOpts extends CallOpts {
    *  reconcile; reject any still-open request before choosing to send anyway. The new attempt records the override
    *  (passedHold). A 32-byte hex word, else MISUSE. */
   passHold?: Hex;
+  /** The advisory the person's review showed (a planner's PLANNED answer, writer.review, a save's progress, or an
+   *  ADVISORY_CHANGED reason), never a newer background read. Under the lock the send goes only when every discarded
+   *  attempt still at risk is one it showed; else NOT_SENT ADVISORY_CHANGED, before any wallet request. Absent: none
+   *  shown. UNREAD acknowledges none. Another lock's: MISUSE. */
+  reviewedAdvisory?: DiscardAdvisory;
 }
 export interface RunProgress { planIndex: number; of: number; planId: Hex; stage: "SENDING" | "SUBMITTED" | "RECONCILING" | "DONE" }
 
@@ -1774,6 +1784,50 @@ Then the nonce and deadline come from the calldata:
   transient UNKNOWN: never show "checking" for it.
 
 This detects inconsistent fields, not a whole record rewritten consistently by a party who can write the journal.
+
+**Discarded attempts (issue 90, `docs/design/discarded-attempt-advisory.md`).** A discard stops local tracking, not the
+transaction: a discarded attempt may still land, and a later send at its ledger nonce then reverts and still pays its
+fee. The SDK keeps no hard hold for it. It shows the risk, and checks it again on the press:
+
+```ts
+interface DiscardAdvisory {
+  kind: "efs.discardAdvisory";
+  lock: string;                          // lockKey: chain and genesis, realm, ledger, account
+  risk: "NONE" | "UNKNOWN" | "UNREAD";   // UNREAD: the journal could not be read, nothing is known (never NONE)
+  active: readonly Hex[];                // the planIds to show the line for: collision UNKNOWN
+  id: Hex;                               // a memo key for a UI (lock, risk, sorted UNKNOWN planIds); never compared
+  attempts: readonly DiscardedAttempt[]; // every discarded attempt of the lock in this journal, oldest discard first
+}
+interface DiscardedAttempt {
+  planId: Hex;
+  discardedAt: number;
+  stage: "SUBMISSION_POSSIBLE" | "SUBMITTED";
+  untrustedTxHash?: Hex;                 // the damaged record's hash: shown, never used to decide
+  sequenceId?: Hex;                      // its open save, when the journal knows it
+  proves: { nonce: bigint; deadline: bigint } | null; // what its own calldata proves; null: nothing
+  collision: { state: "UNKNOWN" } | { state: "CLEARED"; by: DiscardClearedBy; at: BlockRef };
+  outcome: "UNKNOWN" | "COMMITTED" | "NOT_COMMITTED_PROVEN";
+}
+```
+
+- **Where it is.** `writer.discardAdvisory()`; `advisory` on every EFS planner's PLANNED answer (`writer.planActions`,
+  `writer.planSequence` and the folder, file, tag, property, setting, text and record planners), on `writer.review`,
+  and on the progress of a save still open to Continue (`runSequence`, `resume`, `reconcileSequence`,
+  `pendingSequences`, `openJournal`), read once per lock for a listing. Outside the plan: no id, digest or calldata
+  depends on it. An `onProgress` snapshot carries none, and absent never means NONE.
+- **The planners' writer.** A planner takes an `EfsWriter` or any object with `principal`, `guard?` and
+  `discardAdvisory()` (`PlannerWriter`): a plain `{ principal }` no longer type-checks.
+- **The press.** Hand the advisory the person saw back as `SendOpts.reviewedAdvisory` (`runSequence` and `resume` pass
+  it to every send of the save, a batch included). Under the account's lock, after the twin rule and before the nonce
+  rule, from the one read of the account's unsettled attempts the send already makes, the send goes only when every
+  attempt with collision UNKNOWN is one the reviewed advisory showed. Otherwise NOT_SENT `ADVISORY_CHANGED`, retry
+  "after-review", with the current advisory on `reason.advisory`: no wallet request, no record written; a save stays
+  NOT_STARTED or PARTIAL, its paid parts intact. Show the review again with it, and send it back on the person's press
+  (a save: `resume`, never a new `runSequence`). A set that only shrank never answers this. A read that fails under the
+  lock is NOT_SENT `JOURNAL_UNAVAILABLE`.
+- **The words.** Above a paying press while `active` is not empty: "An earlier transaction from this account may still
+  go through. If it does, this save could fail and still cost a fee." While `risk` is UNREAD: "If you discarded an
+  earlier transaction, it could still go through. Trying again could cost another fee."
 
 **One owner per save (issues 81 and 82, ADR 0006).** Every call that changes a split save (`runSequence`, `resume`,
 `reconcileSequence` on the writer and on `openJournal`, `abandon`, a re-split, a batch, `discardDamagedAttempt`) holds
@@ -3765,6 +3819,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `txGasCapOf` | const | The cap of this deployment's chain (efs-deployment.chain.txGasCap). |
 | `WALLET_ANSWER_CODES` | const | The reasons a "wallet-answer" event carries: exactly these, the ones meaning the wallet or its node answered. |
 | `ActionData` | interface | One ledger action (contracts src/interfaces/Actions.sol), as plain data. |
+| `AdvisoryWriter` | interface | What a planner needs of a writer to attach the advisory to its PLANNED answer: an EfsWriter has it. |
 | `AttemptRecord` | interface |  |
 | `AttemptStage` | type |  |
 | `Authorizer` | type |  |
@@ -3772,6 +3827,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BatchSendResult` | type |  |
 | `BindRow` | type | The gas-model row a BIND, UNBIND or RELEASE is priced at. |
 | `BlockRef` | interface | A block by height and hash: where something was seen, so a read at or after it (on the same chain) sees it too. |
+| `DiscardAdvisory` | interface | What this journal knows of discarded attempts that may still land, for one lock (writer.discardAdvisory, and the `advisory` of every planner's PLANNED answer, a review and an open save's progress). |
+| `DiscardClearedBy` | type | How a discarded attempt was proven unable to land: the ledger evidence, at a finalized block. |
+| `DiscardedAttempt` | interface | One discarded attempt, as this journal records it. |
 | `DiscardResult` | type | writer.discardDamagedAttempt's answer. |
 | `EffectView` | interface | Stable codes for the client's message catalog. |
 | `EfsWriter` | interface |  |
@@ -3797,6 +3855,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Plan` | interface | Plain, journal-safe data. |
 | `PlanInput` | interface |  |
 | `PlannedAction` | interface |  |
+| `PlannerWriter` | interface | The writer a planner takes: an EfsWriter, or any object with these members. |
 | `PlanResult` | type |  |
 | `PlanSequenceResult` | type |  |
 | `ReconcileOpts` | interface |  |
