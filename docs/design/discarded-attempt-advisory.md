@@ -351,7 +351,9 @@ hands that one array to the twin rule, the nonce rule and the recheck (each read
 candidate). In the common case (no open save has a discarded part the attempts missed) the recheck adds no `get`; a
 legacy part adds one `get` and, the first time, one write. The build reads `unresolved(lock)` once per call and hands
 the same array to all three, which removes reads. There is no way to skip `openSequences` without new storage beside
-the journal or a new journal method: only the save names a legacy part. The recheck adds no RPC, no head read and no `lookupOf` decode. The one RPC that can come before it is
+the journal or a new journal method: only the save names a legacy part. The read's cost grows with the account's
+stored saves, closed ones included (the file journal reads every save file; the IndexedDB journal reads the lock's
+rows), so the file journal reads its save files side by side, in name order. The recheck adds no RPC, no head read and no `lookupOf` decode. The one RPC that can come before it is
 the funds resend's `resendWindow` (§3).
 
 **The gate.** Before this is accepted, a timed press trace measures press to `onWalletRequest`, before and after the
