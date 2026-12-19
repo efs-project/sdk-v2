@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { planGasLimit } from "../../src/actions/gaslimit.ts";
 import {
   ACTION,
@@ -15,20 +15,26 @@ import {
   type Plan,
 } from "../../src/actions/index.ts";
 import type { Eip1193Like } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, type Efs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { openFile, readBytes } from "../../src/files/bytes.ts";
 import { fileJournal } from "../../src/node/journal.ts";
+import { ownChain } from "./own-chain.ts";
 import { putInline } from "./recipes.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { root: { directoryRecordId: Hex } };
-};
-const docs = deployment.seed.root.directoryRecordId;
-const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("writes");
+type Deployment = { seed: { root: { directoryRecordId: Hex } } };
+let deployment: Deployment;
+let docs: Hex;
+let efs: Efs;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Deployment;
+  docs = deployment.seed.root.directoryRecordId;
+  efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+});
 // anvil's well-known development accounts #1 and #2 (public test keys; never use them with value)
 const alice = privateKeyToAccount(
   "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d",

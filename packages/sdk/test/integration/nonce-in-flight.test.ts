@@ -14,18 +14,24 @@
 import { readFileSync } from "node:fs";
 import { type Hex, keccak256, type TransactionSerializable } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { beforeAll, describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { sendPlansAsBatch } from "../../src/actions/batch.ts";
 import { createWriter, type Journal, memoryJournal, type Plan } from "../../src/actions/index.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import { ZERO_WORD } from "../../src/core/hex.ts";
 import { planTag } from "../../src/tags/index.ts";
 import { recordingFetch } from "../../src/testing/index.ts";
+import { ownChain } from "./own-chain.ts";
 import { rewrittenReplies } from "./tamper.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
-const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("nonce-in-flight");
+let deployment: ReturnType<typeof JSON.parse>; // what JSON.parse gives, as before
+let efs: Efs;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+  efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+});
 const MNEMONIC = "test test test test test test test test test test test junk";
 const RUN = Date.now().toString(36);
 const fast = { settleMs: 300, pollMs: 50 };
@@ -381,7 +387,7 @@ describe("the earlier transaction's receipt decides the hold, and a save reports
       code: "NONCE_IN_FLIGHT",
       nonceHolder: { planId: one.current?.planId, why: "pending" },
     });
-    // Small: the suite shares one chain, and planning refuses a chain clock 900 s ahead of the device's (CLOCK_SKEW_SECONDS).
+    // Small: later saves plan on this chain, and planning refuses a chain clock 900 s ahead of the device's (CLOCK_SKEW_SECONDS).
     await rpc("evm_increaseTime", [30]);
     await wallet.land();
     const mined = (await rpc("eth_getTransactionReceipt", [one.current?.txHash])) as {
@@ -706,7 +712,7 @@ describe("a holder that can't take the nonce, and one the person may pass (fixtu
     const one = await w.runSequence([{ ...a, deadlineSeconds: 20 }], fast);
     expect(one.state).toBe("IN_FLIGHT");
     // The chain moves past its deadline (the device's clock doesn't: the chain is ahead of it); nothing reconciles it.
-    // Small: the suite shares one chain, and planning refuses a chain clock 900 s ahead of the device's (CLOCK_SKEW_SECONDS).
+    // Small: later saves plan on this chain, and planning refuses a chain clock 900 s ahead of the device's (CLOCK_SKEW_SECONDS).
     await rpc("evm_increaseTime", [30]);
     await rpc("evm_mine", []);
     expect((await journal.get(one.current?.planId as Hex))?.stage).toBe("SUBMITTED");

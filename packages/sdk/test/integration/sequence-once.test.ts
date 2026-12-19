@@ -10,16 +10,21 @@
 import { readFileSync } from "node:fs";
 import { getAbiItem, keccak256, type TransactionSerializable, toFunctionSelector } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { beforeAll, describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { createEfs } from "../../src/client.ts";
 import type { Hex } from "../../src/core/hex.ts";
 import { ingressAbi } from "../../src/generated/abis.ts";
 import { planTag, textRecordAction, topicTypesOf } from "../../src/tags/index.ts";
 import { recordingFetch } from "../../src/testing/index.ts";
+import { ownChain } from "./own-chain.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("sequence-once");
+let deployment: ReturnType<typeof JSON.parse>; // what JSON.parse gives, as before
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+});
 const MNEMONIC = "test test test test test test test test test test test junk";
 /** planPublication's one ingress read (acceptanceProfileOf): one per plan. */
 const PLAN_CALL = toFunctionSelector(

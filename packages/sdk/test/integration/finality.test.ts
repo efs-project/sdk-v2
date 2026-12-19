@@ -3,23 +3,28 @@
 // it back to SUBMISSION_POSSIBLE (re-sending is the user's choice, never automatic); sequences say "Saved ·
 // confirming" until final; and a wallet-free journal view settles and lists them before anyone connects.
 // The chain's view is steered through an endpoint wrapper (finalized → genesis, a publication "forgotten"), so the
-// shared fixture chain is never rewound.
+// chain is never rewound.
 import { readFileSync } from "node:fs";
 import { decodeFunctionData, encodeFunctionResult, keccak256, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createWriter, type Journal, memoryJournal, openJournal } from "../../src/actions/index.ts";
 import type { FetchLike } from "../../src/chain/rpc.ts";
 import { createEfs } from "../../src/client.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { ledgerReadsAbi } from "../../src/generated/abis.ts";
+import { ownChain } from "./own-chain.ts";
 import { putInline } from "./recipes.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { root: { directoryRecordId: Hex } };
-};
-const docs = deployment.seed.root.directoryRecordId;
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("finality");
+type Deployment = { seed: { root: { directoryRecordId: Hex } } };
+let deployment: Deployment;
+let docs: Hex;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Deployment;
+  docs = deployment.seed.root.directoryRecordId;
+});
 const heidi = privateKeyToAccount(
   "0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356",
 ); // anvil #7

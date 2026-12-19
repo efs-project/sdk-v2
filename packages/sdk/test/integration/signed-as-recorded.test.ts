@@ -8,22 +8,28 @@
 import { readFileSync } from "node:fs";
 import { encodeFunctionData, keccak256 } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { beforeAll, describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { sendPlansAsBatch } from "../../src/actions/batch.ts";
 import { encodeGuard } from "../../src/actions/guard.ts";
 import { createWriter, memoryJournal } from "../../src/actions/index.ts";
 import { actionsHash } from "../../src/actions/plan.ts";
 import type { Plan } from "../../src/actions/types.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, type Efs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
 import { type Hex, type PrincipalId, ZERO_WORD } from "../../src/core/hex.ts";
 import { ledgerAbi } from "../../src/generated/abis.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 import { nativeIntentDigest } from "../../src/protocol/keys.ts";
+import { ownChain } from "./own-chain.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
-const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("signed-as-recorded");
+let deployment: ReturnType<typeof JSON.parse>; // what JSON.parse gives, as before
+let efs: Efs;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+  efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+});
 const ME = mnemonicToAccount("test test test test test test test test test test test junk", {
   addressIndex: 48,
 }).address.toLowerCase() as Hex;

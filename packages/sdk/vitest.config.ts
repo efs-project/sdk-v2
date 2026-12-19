@@ -19,6 +19,8 @@ export default defineConfig({
           environment: "node",
           include: ["test/integration/**/*.test.ts"],
           globalSetup: ["test/integration/setup.ts"],
+          // Before and after every file: the shared chain's clock tracks this machine's (no file warps it).
+          setupFiles: ["test/integration/clock-guard.ts"],
           // The files share one fixture chain, and several switch its automine off and on: run them one at a time.
           fileParallelism: false,
           testTimeout: 60_000,

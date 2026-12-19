@@ -48,9 +48,10 @@ const latestTimestamp = async () =>
  * A wallet over the fixture node. With `holdFor` seconds, the prompt "sits open" while the chain moves on: blocks are
  * mined until the latest one is more than `holdFor` seconds past the one the prompt opened at, so the block that
  * includes the part is past any deadline planned `holdFor` seconds from then. The chain's clock is never warped
- * (evm_increaseTime): the fixture chain is shared by every file in a run, and the suite's other warps already use most
- * of the planner's 900 s skew allowance. Mining a few blocks moves it a few seconds at most, whatever anvil's timestamp
- * rule, so the test needs no wall-clock wait.
+ * (evm_increaseTime, a block timestamp set by hand): this file runs on the shared fixture chain, which no file warps,
+ * since every file plans on it and the planner refuses a basis more than CLOCK_SKEW_SECONDS (900 s) ahead of this
+ * device's clock; clock-guard.ts fails the run if its clock gets ahead. A file that must warp starts a chain of its
+ * own (own-chain.ts). anvil mines plain blocks at the current second, so the wait is `holdFor` seconds of wall clock.
  */
 function wallet() {
   const w = {

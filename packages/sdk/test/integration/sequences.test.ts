@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { getAbiItem, keccak256, toFunctionSelector, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   ACTION,
   createWriter,
@@ -16,20 +16,26 @@ import {
 import { actionsHash } from "../../src/actions/plan.ts";
 import { gasPlanFor, packBatches, TX_GAS_CAP } from "../../src/actions/split.ts";
 import type { Eip1193Like } from "../../src/chain/rpc.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, type Efs } from "../../src/client.ts";
 import { CHUNK_PAYLOAD } from "../../src/content/codec.ts";
 import { EfsFault } from "../../src/core/errors.ts";
 import type { Hex } from "../../src/core/hex.ts";
 import { planCreateFile } from "../../src/files/entries.ts";
 import { ledgerReadsAbi } from "../../src/generated/abis.ts";
+import { ownChain } from "./own-chain.ts";
 import { putInline } from "./recipes.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { root: { directoryRecordId: Hex } };
-};
-const docs = deployment.seed.root.directoryRecordId;
-const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("sequences");
+type Deployment = { seed: { root: { directoryRecordId: Hex } } };
+let deployment: Deployment;
+let docs: Hex;
+let efs: Efs;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Deployment;
+  docs = deployment.seed.root.directoryRecordId;
+  efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+});
 const dave = privateKeyToAccount(
   "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
 ); // anvil #3 (no other test file uses it)
@@ -195,8 +201,8 @@ describe("runSequence (fixture)", () => {
     const r = await w.runSequence(parts(w.principal, "seq-local"));
     expect(r).toMatchObject({ state: "COMPLETE", total: 3, committed: 3, mode: "sequential" });
     expect(r.current).toBeUndefined();
-    // COMPLETE but not yet final: still listed ("Saved · confirming") until a finalized block confirms it. Other test
-    // files mine blocks on this shared chain, so the save may already be final, and then it is no longer listed.
+    // COMPLETE but not yet final: still listed ("Saved · confirming") until a finalized block confirms it. Blocks mined
+    // meanwhile may already have made the save final, and then it is no longer listed.
     expect((await w.pendingSequences()).map((x) => [x.state, x.final])).toEqual(
       r.final ? [] : [["COMPLETE", false]],
     );

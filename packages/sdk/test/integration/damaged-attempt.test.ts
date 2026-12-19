@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 // @ts-expect-error tools/fixture.mjs is plain JS without declarations
 import { down, up } from "../../../../tools/fixture.mjs";
 import { EMPTY_GUARD } from "../../src/actions/guard.ts";
@@ -36,7 +36,7 @@ import { actionsHash, checkPlan } from "../../src/actions/plan.ts";
 import { nonceHolds } from "../../src/actions/send.ts";
 import { partsHashOf } from "../../src/actions/sequence.ts";
 import type { Plan } from "../../src/actions/types.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, type Efs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { planCreateFolder } from "../../src/files/entries.ts";
@@ -44,10 +44,16 @@ import { ledgerAbi } from "../../src/generated/abis.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 import { fileJournal } from "../../src/node/journal.ts";
 import { nativeIntentDigest } from "../../src/protocol/keys.ts";
+import { ownChain } from "./own-chain.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
-const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("damaged-attempt");
+let deployment: ReturnType<typeof JSON.parse>; // what JSON.parse gives, as before
+let efs: Efs;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8"));
+  efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+});
 const MNEMONIC = "test test test test test test test test test test test junk";
 const acct = (i: number) =>
   mnemonicToAccount(MNEMONIC, { addressIndex: i }).address.toLowerCase() as Hex;
@@ -72,7 +78,7 @@ async function rpcAt(url: string, method: string, params: unknown[] = []): Promi
   if (j.error) throw Object.assign(new Error(j.error.message), { code: j.error.code });
   return j.result;
 }
-/** The shared fixture chain: plain mining and the file's small warps only (see OWN_NAME for the rest). */
+/** This file's chain: plain mining and the file's small warps (see OWN_NAME for the rewind test's own). */
 const rpc = (method: string, params: unknown[] = []) => rpcAt(fixture.rpcUrl, method, params);
 const mined = async (txHash: Hex, url = fixture.rpcUrl) => {
   for (let i = 0; i < 200; i++) {
@@ -360,8 +366,8 @@ describe("no release on a journal's deadline alone (issue 77)", () => {
 });
 
 // This test rewinds a chain (evm_snapshot, evm_revert) and sets block timestamps: it runs on a chain of its own, as
-// read-floor's chain B does, never on the shared fixture chain whose clock every file's warps add to (the planner
-// allows the chain at most CLOCK_SKEW_SECONDS ahead of the device's clock).
+// read-floor's chain B does, apart from the file's other tests (and never on the shared fixture chain, which no file
+// warps: the planner allows a chain at most CLOCK_SKEW_SECONDS ahead of the device's clock).
 const OWN_NAME = `sdk-it-issue77-${process.pid}`;
 describe("a recovered holder's deadline release is the nonce hold's only (call 3; a chain of its own)", () => {
   let own: { rpcUrl: string; doc: unknown; efs: typeof efs };

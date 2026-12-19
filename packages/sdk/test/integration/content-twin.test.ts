@@ -20,7 +20,7 @@ import {
   toHex,
 } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { beforeAll, describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   ACTION,
   createWriter,
@@ -28,7 +28,7 @@ import {
   type SequencePartInput,
 } from "../../src/actions/index.ts";
 import { gasPlanFor } from "../../src/actions/split.ts";
-import { createEfs } from "../../src/client.ts";
+import { createEfs, type Efs } from "../../src/client.ts";
 import { CHUNK_PAYLOAD } from "../../src/content/codec.ts";
 import type { SubjectId } from "../../src/core/hex.ts";
 import { openFile, readBytes } from "../../src/files/bytes.ts";
@@ -38,16 +38,23 @@ import { revisionOf } from "../../src/files/index.ts";
 import { indexAbi } from "../../src/generated/abis.ts";
 import { recordId } from "../../src/protocol/keys.ts";
 import { readRecords } from "../../src/records/read.ts";
+import { ownChain } from "./own-chain.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  seed: { root: { directoryRecordId: Hex } };
-};
-const docs = deployment.seed.root.directoryRecordId;
-const efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+// A chain of this file's own: it warps time (evm_increaseTime), which the shared fixture chain never sees.
+const fixture = ownChain("content-twin");
+type Deployment = { seed: { root: { directoryRecordId: Hex } } };
+let deployment: Deployment;
+let docs: Hex;
+let efs: Efs;
+let BYTES_TYPE: string;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Deployment;
+  docs = deployment.seed.root.directoryRecordId;
+  efs = createEfs({ rpcs: [fixture.rpcUrl], deployment });
+  BYTES_TYPE = (efs.deployment.typeIds["files-bytes/1"] as Hex).toLowerCase();
+});
 const MNEMONIC = "test test test test test test test test test test test junk";
 const RUN = Date.now().toString(36);
-const BYTES_TYPE = (efs.deployment.typeIds["files-bytes/1"] as Hex).toLowerCase();
 
 async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
   const res = await fetch(fixture.rpcUrl, {

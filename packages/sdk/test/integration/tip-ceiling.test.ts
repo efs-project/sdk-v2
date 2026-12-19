@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, parseTransaction, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
-import { beforeAll, describe, expect, inject, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   createWriter,
   type Journal,
@@ -33,12 +33,17 @@ import { EfsFault } from "../../src/core/errors.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 import { fileJournal } from "../../src/node/journal.ts";
+import { ownChain } from "./own-chain.ts";
 import { rewrittenReplies } from "./tamper.ts";
 
-const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
-const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
-  chain: Record<string, unknown>;
-};
+// A chain of this file's own: it mines a block at a timestamp of its choosing (evm_mine with a timestamp), which moves
+// the chain's clock for good, so the shared fixture chain never sees it.
+const fixture = ownChain("tip-ceiling");
+type Deployment = { chain: Record<string, unknown> };
+let deployment: Deployment;
+beforeAll(() => {
+  deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as Deployment;
+});
 const MNEMONIC = "test test test test test test test test test test test junk";
 const LOCAL = mnemonicToAccount(MNEMONIC, { addressIndex: 116 });
 const ME = LOCAL.address.toLowerCase() as Hex;
@@ -958,7 +963,7 @@ describe("the notices are journaled", () => {
     const first = sent?.planId;
     if (!first) throw new Error("part 1 was not sent");
     expect(sent?.notices).toEqual([notice(250n)]);
-    // Proven not committed past its deadline, as reconcile records it (the chain's clock is shared: not warped here).
+    // Proven not committed past its deadline, as reconcile records it (not warped: the clock stays near the device's).
     const attempt = await inner.get(first);
     if (!attempt) throw new Error("no attempt");
     await inner.put({
