@@ -12,13 +12,15 @@ import { keccak256, type TransactionSerializable } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { DiscardAdvisory } from "../../src/actions/advisory.ts";
+import { sendPlansAsBatch } from "../../src/actions/batch.ts";
 import {
   createWriter,
   type Journal,
   memoryJournal,
   type SequenceProgress,
 } from "../../src/actions/index.ts";
-import type { AttemptRecord } from "../../src/actions/journal.ts";
+import { type AttemptRecord, encodeJournalRecord } from "../../src/actions/journal.ts";
+import type { Plan } from "../../src/actions/types.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import type { Hex } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
@@ -412,5 +414,187 @@ describe("a save or a send after a discard in another tab (issue 90)", () => {
     expect(r.reason).toMatchObject({ code: "ADVISORY_CHANGED" });
     expect(w.sends()).toBe(1);
     expect(toJson(await journal.get(planId))).toBe(before);
+  });
+});
+
+const RESET = `0x${"5e".repeat(32)}` as Hex;
+/** Another journal scope's record under `plan`'s id: the same plan, journaled on this deployment seeded again. */
+const foreignOf = (plan: Plan): AttemptRecord => ({
+  schema: "efs-sdk-attempt/1",
+  planId: plan.id,
+  plan: { ...plan, genesisBlockHash: RESET },
+  stage: "SUBMITTED",
+  txHash: `0x${"7a".repeat(32)}` as Hex,
+  history: [{ stage: "SUBMITTED", at: 1 }],
+});
+const TAKEN =
+  "Another deployment has a saved transaction record with this plan ID. Nothing was sent for this step. Prepare a different plan and review it.";
+const stored = async (journal: Journal, id: Hex) => {
+  const r = await journal.get(id);
+  return r ? encodeJournalRecord(r) : undefined;
+};
+type TagPart = Awaited<ReturnType<typeof tagPlan>>["parts"][number];
+const inputOf = (p: TagPart) => ({
+  actions: p.actions,
+  bodies: p.bodies,
+  effects: p.effects,
+  ...(p.guard ? { guard: p.guard } : {}),
+});
+
+describe("a plan id another scope's record holds (issue 90, PLAN_ID_TAKEN)", () => {
+  it("resume of a save whose part's id is taken: NOT_STARTED PLAN_ID_TAKEN, no wallet, the other record byte-identical; again at the same head, the same answer (12d, 12f)", async () => {
+    const journal = memoryJournal();
+    const w = wallet(1608);
+    const tab = await writerOf(w, journal);
+    const planned = await tagPlan(tab);
+    // A save that stops before its part is sent (a discard since the review), so resume plans the part.
+    await discardOne(tab, journal);
+    const first = await tab.runSequence(planned.parts, {
+      ...fast,
+      reviewedAdvisory: planned.advisory,
+    });
+    expect(first.reason?.code).toBe("ADVISORY_CHANGED");
+    // The part as the save plans it at this head, journaled by another scope first.
+    const predicted = await tab.planActions(inputOf(planned.parts[0] as TagPart));
+    if (predicted.status !== "PLANNED") throw new Error(predicted.status);
+    await journal.put(foreignOf(predicted.plan));
+    const theirs = await stored(journal, predicted.plan.id);
+    for (let i = 0; i < 2; i++) {
+      const r = await tab.resume(first.sequenceId, {
+        ...fast,
+        reviewedAdvisory: first.reason?.advisory as DiscardAdvisory,
+      });
+      expect(r).toMatchObject({
+        state: "NOT_STARTED",
+        committed: 0,
+        reason: { code: "PLAN_ID_TAKEN", retry: "after-replan", detail: TAKEN },
+      });
+      expect(await stored(journal, predicted.plan.id)).toBe(theirs);
+    }
+    expect(w.sends()).toBe(0);
+    // A direct send of a plan made again at the same head: the same id, the same answer.
+    const again = await tab.planActions(inputOf(planned.parts[0] as TagPart));
+    if (again.status !== "PLANNED") throw new Error(again.status);
+    expect(again.plan.id).toBe(predicted.plan.id);
+    expect(
+      await tab.send(again.plan, { reviewedAdvisory: again.advisory as DiscardAdvisory }),
+    ).toMatchObject({ status: "NOT_SENT", reason: { code: "PLAN_ID_TAKEN" } });
+    expect(w.sends()).toBe(0);
+  });
+
+  it("a batch whose second member's id is taken, after part 1 committed: PARTIAL PLAN_ID_TAKEN, no wallet_sendCalls, no record for the first member, part 1 intact (12d)", async () => {
+    const journal = memoryJournal();
+    const w = wallet(1609, { atomic: true });
+    const tab = await writerOf(w, journal);
+    const tab2 = await writerOf(wallet(1609), journal);
+    const plans = [await tagPlan(tab), await tagPlan(tab), await tagPlan(tab)];
+    const parts = plans.flatMap((p) => p.parts);
+    // Part 1 alone; a discard during its wallet call stops the save before part 2.
+    const template = (await onePlan(tab2)).plan;
+    const id = keccak256(`0x${"7b".repeat(16)}${RUN.padStart(16, "0")}` as Hex);
+    let discarding: Promise<{ status: string }> | undefined;
+    w.onSend = async () => {
+      await journal.put({
+        schema: "efs-sdk-attempt/1",
+        planId: id,
+        plan: { ...template, id, calldata: "0x" },
+        stage: "SUBMITTED",
+        txHash: keccak256(id),
+        history: [{ stage: "SUBMITTED", at: Date.now() }],
+      });
+      discarding = tab2.discardDamagedAttempt(id, { waitForLock: true });
+    };
+    const r = await tab.runSequence(parts, {
+      ...fast,
+      batch: "never",
+      reviewedAdvisory: (plans[0] as Awaited<ReturnType<typeof tagPlan>>).advisory,
+    });
+    await discarding;
+    expect(r).toMatchObject({
+      state: "PARTIAL",
+      committed: 1,
+      reason: { code: "ADVISORY_CHANGED" },
+    });
+    const part1 = toJson(await journal.getSequence(r.sequenceId).then((s) => s?.parts[0]));
+    // Parts 2 and 3 as the save plans them, as one batch: the second member's id journaled by another scope.
+    const ahead = await tab.planSequence([parts[1] as TagPart, parts[2] as TagPart].map(inputOf));
+    if (ahead.status !== "PLANNED") throw new Error(ahead.status);
+    const [p2, p3] = ahead.plans as [Plan, Plan];
+    await journal.put(foreignOf(p3));
+    const theirs = await stored(journal, p3.id);
+    const sends = w.sends();
+    const resumed = await tab.resume(r.sequenceId, {
+      ...fast,
+      reviewedAdvisory: r.reason?.advisory as DiscardAdvisory,
+    });
+    expect(resumed).toMatchObject({
+      state: "PARTIAL",
+      committed: 1,
+      mode: "batch",
+      reason: { code: "PLAN_ID_TAKEN", detail: TAKEN },
+    });
+    expect(w.methods.filter((m) => m === "wallet_sendCalls")).toEqual([]);
+    expect(w.sends()).toBe(sends);
+    expect(await journal.get(p2.id)).toBeUndefined();
+    expect(await stored(journal, p3.id)).toBe(theirs);
+    expect(toJson((await journal.getSequence(r.sequenceId))?.parts[0])).toBe(part1);
+  });
+
+  it("another scope writes the id between the check and the write-ahead: the guarded write refuses, PLAN_ID_TAKEN, no wallet send (12e, a send)", async () => {
+    const inner = memoryJournal();
+    const w = wallet(1610);
+    const planned = await onePlan(await writerOf(wallet(1610), inner));
+    const theirs = foreignOf(planned.plan);
+    let armed = true;
+    // The check's read of the row returns what it read; the other scope's record lands right after it.
+    const racing = Object.assign(Object.create(inner) as Journal, {
+      get: async (planId: Hex) => {
+        const r = await inner.get(planId);
+        if (armed && planId === planned.plan.id) {
+          armed = false;
+          await inner.put(theirs);
+        }
+        return r;
+      },
+    });
+    const tab = await writerOf(w, racing);
+    expect(await tab.send(planned.plan, { reviewedAdvisory: planned.advisory })).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "PLAN_ID_TAKEN" },
+    });
+    expect(armed).toBe(false);
+    expect(w.sends()).toBe(0);
+    expect(await stored(inner, planned.plan.id)).toBe(encodeJournalRecord(theirs));
+  });
+
+  it("the same race on a batch's second member: the first member written ends NOT_SENT, PLAN_ID_TAKEN, no wallet_sendCalls (12e, a batch)", async () => {
+    const inner = memoryJournal();
+    const w = wallet(1611, { atomic: true });
+    const planner = await writerOf(wallet(1611), inner);
+    const ahead = await planner.planSequence(
+      [...(await tagPlan(planner)).parts, ...(await tagPlan(planner)).parts].map(inputOf),
+    );
+    if (ahead.status !== "PLANNED") throw new Error(ahead.status);
+    const [p1, p2] = ahead.plans as [Plan, Plan];
+    const theirs = foreignOf(p2);
+    let armed = true;
+    const racing = Object.assign(Object.create(inner) as Journal, {
+      get: async (planId: Hex) => {
+        const r = await inner.get(planId);
+        if (armed && planId === p2.id) {
+          armed = false;
+          await inner.put(theirs);
+        }
+        return r;
+      },
+    });
+    const sent = await sendPlansAsBatch(efs, racing, w.provider, [p1, p2], {
+      reviewedAdvisory: ahead.advisory as DiscardAdvisory,
+    });
+    expect(sent).toMatchObject({ status: "NOT_SENT", reason: { code: "PLAN_ID_TAKEN" } });
+    expect(armed).toBe(false);
+    expect((await inner.get(p1.id))?.stage).toBe("NOT_SENT");
+    expect(await stored(inner, p2.id)).toBe(encodeJournalRecord(theirs));
+    expect(w.methods.filter((m) => m === "wallet_sendCalls")).toEqual([]);
   });
 });

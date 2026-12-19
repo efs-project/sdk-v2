@@ -98,6 +98,60 @@ export function journalContract(
       expect((await j.unresolved(lockKey(foreign.plan))).length).toBe(1);
     });
 
+    it("unresolved keys a discarded record on its owner lock (discarded.lock), else on its plan's (issue 90)", async () => {
+      const j = await make();
+      const planLock = lockKey(SAMPLE.plan);
+      const owner = lockKey({
+        ...SAMPLE.plan,
+        account: "0x000000000000000000000000000000000000beef",
+      });
+      // A part whose plan lock fields are damaged, discarded under its save's lock.
+      const { chainId: _c, ...damagedPlan } = SAMPLE.plan;
+      void _c;
+      const owned = variant(SAMPLE, 41, {
+        stage: "SUBMITTED",
+        discarded: { at: 1, lock: owner },
+      });
+      const part = {
+        ...variant(SAMPLE, 42, { stage: "SUBMITTED", discarded: { at: 2, lock: owner } }),
+        plan: { ...damagedPlan, id: variant(SAMPLE, 42).planId },
+      } as AttemptRecord;
+      // A legacy discard (no lock): its plan's lock, as before. A lock that is no lockKey is ignored.
+      const legacy = variant(SAMPLE, 43, { stage: "SUBMITTED", discarded: { at: 3 } });
+      const junk = variant(SAMPLE, 44, {
+        stage: "SUBMITTED",
+        discarded: { at: 4, lock: "not a lock" },
+      });
+      for (const r of [owned, part, legacy, junk]) await j.put(r);
+      expect((await j.unresolved(owner)).map((r) => r.planId).sort()).toEqual(
+        [owned.planId, part.planId].sort(),
+      );
+      expect((await j.unresolved(planLock)).map((r) => r.planId).sort()).toEqual(
+        [legacy.planId, junk.planId].sort(),
+      );
+      // The damaged plan is stored as written, never rewritten.
+      expect(toJson((await j.get(part.planId))?.plan)).toBe(toJson(part.plan));
+    });
+
+    it("replaceIf replaces only the record it names (undefined: none), else changes nothing (issue 90)", async () => {
+      const j = await make();
+      expect(typeof j.replaceIf).toBe("function");
+      const replace = j.replaceIf as NonNullable<Journal["replaceIf"]>;
+      const a = variant(SAMPLE, 51);
+      const b = { ...a, stage: "SUBMITTED" as const };
+      expect(await replace(undefined, a)).toBe(true);
+      expect(await replace(undefined, b)).toBe(false); // a row appeared
+      expect(toJson(await j.get(a.planId))).toBe(toJson(a));
+      expect(await replace(a, b)).toBe(true);
+      expect(await replace(a, { ...a, stage: "NOT_SENT" })).toBe(false); // it changed since
+      expect((await j.get(a.planId))?.stage).toBe("SUBMITTED");
+      // An expected record equal in its stored form, read back through another handle, still matches.
+      const back = (await j.get(a.planId)) as AttemptRecord;
+      const c = { ...back, history: [...back.history, { stage: "SUBMITTED" as const, at: 9 }] };
+      expect(await replace(back, c)).toBe(true);
+      expect(toJson(await j.get(a.planId))).toBe(toJson(c));
+    });
+
     it("withLock: BUSY at once when held and wait is false; free again after release, even after a throw", async () => {
       const j = await make();
       const lock = `efs:test:${name}:busy`;

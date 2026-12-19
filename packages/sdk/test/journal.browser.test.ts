@@ -6,7 +6,8 @@ import { createWriter } from "../src/actions/index.ts";
 import { encodeJournalRecord, lockKey } from "../src/actions/journal.ts";
 import { createEfs } from "../src/client.ts";
 import { indexedDbJournal } from "../src/web/journal.ts";
-import { journalContract, SAMPLE } from "./journal-contract.ts";
+import { frozen, frozenIdbUnresolved } from "./journal-402e5faf.ts";
+import { journalContract, SAMPLE, variant } from "./journal-contract.ts";
 
 let n = 0;
 let current = "";
@@ -217,5 +218,46 @@ describe("indexedDB journal without Web Locks: paid steps are refused (PR 83 hol
     } finally {
       delete nav["locks"];
     }
+  });
+});
+
+describe("indexedDB journal: issue 90 discards read by the 402e5faf reader (15)", () => {
+  it("rows this code writes decode under the old rules, the old lock-index query finds the owned ones as discarded, and reading rewrites nothing", async () => {
+    const name = `efs-test-402e5faf-${Date.now()}`;
+    const j = indexedDbJournal({ name });
+    const lock = lockKey(SAMPLE.plan);
+    const owned = variant(SAMPLE, 0x901, { stage: "SUBMITTED", discarded: { at: 1, lock } });
+    // A part whose plan lock fields are damaged, discarded under its save's lock: its row is keyed on that lock.
+    const { chainId: _c, ...bad } = { ...SAMPLE.plan, id: owned.planId };
+    void _c;
+    const part = {
+      ...variant(SAMPLE, 0x902, { stage: "SUBMITTED", discarded: { at: 2, lock } }),
+      plan: bad as unknown as typeof SAMPLE.plan,
+    };
+    const later = variant(SAMPLE, 0x903, {
+      stage: "SUBMITTED",
+      discarded: {
+        at: 3,
+        lock,
+        cleared: { by: "ADMITTED", at: { blockNumber: 7n, blockHash: `0x${"d7".repeat(32)}` } },
+        hidden: { at: 4 },
+      },
+    } as never);
+    for (const r of [owned, part, later]) await j.put(r);
+    j.close();
+    const texts = async () =>
+      Promise.all(
+        [owned, part, later].map(async (r) =>
+          encodeJournalRecord((await j.get(r.planId)) as typeof r),
+        ),
+      );
+    const before = await texts();
+    const found = await frozenIdbUnresolved(name, lock);
+    expect(found.map((r) => r.planId).sort()).toEqual(
+      [owned.planId, part.planId, later.planId].sort(),
+    );
+    for (const r of found) expect(frozen.isDiscarded(r)).toBe(true); // every old consumer skips it (send.ts:891, :973)
+    expect(await frozenIdbUnresolved(name, frozen.lockKey(part.plan as never))).toEqual([]);
+    expect(await texts()).toEqual(before);
   });
 });
