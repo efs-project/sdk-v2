@@ -73,6 +73,46 @@ async function writeDurably(dir: string, file: string, text: string): Promise<vo
   }
 }
 
+/**
+ * Create `file` only if it does not exist, durably: a temporary file, fsynced, then hard-linked into place (atomic, and
+ * refused with EEXIST when the name is taken, across processes, with no lock), then the directory fsynced. False when
+ * the name was taken; undefined when this file system cannot link (the caller then takes the slow path).
+ */
+async function createDurably(
+  dir: string,
+  file: string,
+  text: string,
+): Promise<boolean | undefined> {
+  const tmp = join(dir, `.${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  const fh = await open(tmp, "w");
+  try {
+    await fh.writeFile(text, "utf8");
+    await fh.sync();
+  } finally {
+    await fh.close();
+  }
+  try {
+    await link(tmp, join(dir, file));
+  } catch (e) {
+    await rm(tmp, { force: true });
+    if (code(e) === "EEXIST") return false;
+    if (["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"].includes(code(e) ?? "")) return undefined;
+    throw e;
+  }
+  await rm(tmp, { force: true });
+  try {
+    const d = await open(dir, "r");
+    try {
+      await d.sync();
+    } finally {
+      await d.close();
+    }
+  } catch (e) {
+    if (!["EISDIR", "EPERM", "EINVAL", "EACCES"].includes(code(e) ?? "")) throw e;
+  }
+  return true;
+}
+
 interface Owner {
   pid: number;
   host: string;
@@ -322,12 +362,23 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
       await ensure();
       return readRecord(`${id}.json`);
     },
-    // Read, compare, write, holding this plan id's own lock (a lock file other processes respect): two callers under
-    // different account locks (two journal scopes sharing a plan id) never both write the slot. Best effort as the
-    // lock file is (see the header); a put does not take it.
+    // Two callers under different account locks (two journal scopes sharing a plan id) never both write the slot.
+    // None stored expected (a send's first write-ahead, the press path): an exclusive create, with no lock. Else read,
+    // compare, write, holding this plan id's own lock (a lock file other processes respect; best effort as the lock
+    // file is, see the header). A put takes neither.
     async replaceIf(expected, next) {
       const id = next.planId.toLowerCase();
       if (!PLAN_ID.test(id)) throw new EfsFault("MISUSE", `not a plan id: ${next.planId}`);
+      if (expected === undefined) {
+        await ensure();
+        let created: boolean | undefined;
+        try {
+          created = await createDurably(attempts, `${id}.json`, `${encodeJournalRecord(next)}\n`);
+        } catch (e) {
+          throw unavailable(e, `cannot write ${id}.json`);
+        }
+        if (created !== undefined) return created;
+      }
       const got = await withLock(`efs-sdk-plan-slot:${id}`, SLOT_WAIT_MS, async () => {
         await ensure();
         const now = await readRecord(`${id}.json`);
