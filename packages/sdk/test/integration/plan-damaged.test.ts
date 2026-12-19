@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // A plan with ledger, realmId or principal missing or not a string is RECORD_DAMAGED before any wallet is asked, never
 // a raw TypeError (issue 67): handed to send by an app, and read back from the journal by resume (a part resent after a
-// funds refusal). The valid plan still goes. The offline cases (actions, bodies, effects too) are in
-// test/plan-damaged.test.ts.
+// funds refusal). The valid plan still goes. Reconcile reads a damaged principal or nonce from the plan's calldata when
+// it proves them, and is UNKNOWN RECORD_DAMAGED only when it doesn't (issue 77; the rest is in damaged-attempt.test.ts).
+// The offline cases (actions, bodies, effects too) are in test/plan-damaged.test.ts.
 // Account 990 of anvil's public development mnemonic (used by no other test file), impersonated.
 import { readFileSync } from "node:fs";
 import { keccak256 } from "viem";
@@ -184,7 +185,7 @@ describe("a journaled plan with a field missing or not a string (resume)", () =>
 });
 
 describe("a journaled plan with a field reconcile reads missing or of the wrong type (reconcile)", () => {
-  it("is UNKNOWN with RECORD_DAMAGED, never a raw exception and never a verdict; as recorded it settles", async () => {
+  it("is read from its calldata when that proves it (issue 77), else UNKNOWN with RECORD_DAMAGED: never a raw exception, never a false verdict", async () => {
     const w = wallet();
     const { writer, journal } = await writerFor(w);
     const planned = await writer.planActions(chunkPart());
@@ -198,16 +199,23 @@ describe("a journaled plan with a field reconcile reads missing or of the wrong 
     const cases = damaged(attempt.plan, ["principal", "nonce"]).filter(
       ([what]) => what !== "nonce number", // a number encodes as a uint like the bigint it stands for
     );
-    const got: Record<string, string> = {};
-    for (const [what, plan] of cases) {
+    const answer = async (plan: Plan) => {
       await journal.put({ ...attempt, plan });
       const r = await writer.reconcile(planned.plan.id).catch((x: unknown) => x);
-      got[what] =
-        r && typeof r === "object" && "outcome" in r
-          ? `${(r as { outcome: string }).outcome} ${(r as { reason?: { code: string } }).reason?.code}`
-          : outcome(r);
-    }
-    expect(got).toEqual(
+      return r && typeof r === "object" && "outcome" in r
+        ? `${(r as { outcome: string }).outcome} ${(r as { reason?: { code: string } }).reason?.code}`
+        : outcome(r);
+    };
+    // The calldata proves the principal (with the writer's account), the nonce and the deadline: read from it, the
+    // ordinary way, on a temporary candidate (issue 77).
+    const got: Record<string, string> = {};
+    for (const [what, plan] of cases) got[what] = await answer(plan);
+    expect(got).toEqual(Object.fromEntries(cases.map(([what]) => [what, "COMMITTED undefined"])));
+    // Its calldata damaged too: nothing proves the lookup, so nothing is read.
+    const lost: Record<string, string> = {};
+    for (const [what, plan] of cases)
+      lost[what] = await answer({ ...plan, calldata: "0x" } as Plan);
+    expect(lost).toEqual(
       Object.fromEntries(cases.map(([what]) => [what, "UNKNOWN RECORD_DAMAGED"])),
     );
     await journal.put(attempt);

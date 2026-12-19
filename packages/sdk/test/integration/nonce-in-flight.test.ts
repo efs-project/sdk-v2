@@ -16,7 +16,7 @@ import { type Hex, keccak256, type TransactionSerializable } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, inject, it } from "vitest";
 import { sendPlansAsBatch } from "../../src/actions/batch.ts";
-import { createWriter, type Journal, memoryJournal } from "../../src/actions/index.ts";
+import { createWriter, type Journal, memoryJournal, type Plan } from "../../src/actions/index.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import { ZERO_WORD } from "../../src/core/hex.ts";
 import { planTag } from "../../src/tags/index.ts";
@@ -292,10 +292,11 @@ describe("a second save while the first one's transaction waits to be mined (fix
       { nonce: bigint },
     ];
     for (const nonce of [p0.nonce, p1.nonce]) {
-      // An attempt of another publication, SUBMITTED in this journal at that nonce.
-      const other = await w.planActions(asInput(c as never));
+      // An attempt of another publication, SUBMITTED in this journal at that nonce (planned at it, so its calldata
+      // and id name it: a record whose nonce its calldata doesn't prove is damaged, issue 77).
+      const other = await w.planActions({ ...asInput(c as never), nonce });
       if (other.status !== "PLANNED") throw new Error(other.status);
-      const plan = { ...other.plan, nonce };
+      const plan = other.plan;
       await journal.put({
         schema: "efs-sdk-attempt/1",
         planId: plan.id,
@@ -751,13 +752,14 @@ describe("a holder that can't take the nonce, and one the person may pass (fixtu
       };
       mined = block.transactions[0];
     }
-    const other = await w.planActions(input(c));
-    if (other.status !== "PLANNED") throw new Error(other.status);
-    const holders = batch.plans.map((p, k) => ({
-      ...other.plan,
-      id: `0x${String(k + 1).repeat(64)}` as Hex,
-      nonce: p.nonce,
-    }));
+    // Each holder planned at its part's nonce, so its calldata and id name it (issue 77: a record whose calldata
+    // doesn't prove its nonce is damaged, and holds every nonce unread).
+    const holders: Plan[] = [];
+    for (const p of batch.plans) {
+      const other = await w.planActions({ ...input(c), nonce: p.nonce });
+      if (other.status !== "PLANNED") throw new Error(other.status);
+      holders.push(other.plan);
+    }
     const hashes = [mined as Hex, `0x${"5e".repeat(32)}` as Hex];
     for (const [k, plan] of holders.entries())
       await journal.put({
