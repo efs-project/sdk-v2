@@ -8,22 +8,33 @@
 // eth_sendTransaction and wallet_sendCalls. Accounts 1600 to 1619 of anvil's public development mnemonic (used by no
 // other test file), on a chain of this file's own (step 3's clears mine blocks and move finality).
 import { readFileSync } from "node:fs";
-import { keccak256, type TransactionSerializable } from "viem";
+import { encodeFunctionData, keccak256, type TransactionSerializable, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { DiscardAdvisory } from "../../src/actions/advisory.ts";
 import { sendPlansAsBatch } from "../../src/actions/batch.ts";
+import { EMPTY_GUARD } from "../../src/actions/guard.ts";
 import {
   createWriter,
   type Journal,
   memoryJournal,
   type SequenceProgress,
 } from "../../src/actions/index.ts";
-import { type AttemptRecord, encodeJournalRecord } from "../../src/actions/journal.ts";
+import {
+  type AttemptRecord,
+  encodeJournalRecord,
+  lockKey,
+  type SequencePart,
+  type SequenceRecord,
+} from "../../src/actions/journal.ts";
+import { actionsHash } from "../../src/actions/plan.ts";
+import { partsHashOf } from "../../src/actions/sequence.ts";
 import type { Plan } from "../../src/actions/types.ts";
 import { createEfs, type Efs } from "../../src/client.ts";
 import type { Hex } from "../../src/core/hex.ts";
 import { toJson } from "../../src/core/json.ts";
+import { ledgerAbi } from "../../src/generated/abis.ts";
+import { nativeIntentDigest } from "../../src/protocol/keys.ts";
 import { planTag } from "../../src/tags/index.ts";
 import { ownChain } from "./own-chain.ts";
 
@@ -596,5 +607,308 @@ describe("a plan id another scope's record holds (issue 90, PLAN_ID_TAKEN)", () 
     expect((await inner.get(p1.id))?.stage).toBe("NOT_SENT");
     expect(await stored(inner, p2.id)).toBe(encodeJournalRecord(theirs));
     expect(w.methods.filter((m) => m === "wallet_sendCalls")).toEqual([]);
+  });
+});
+
+// Step 3: what clears a discarded attempt (§4). Kind (b): its own calldata proves its lookup (the save's part is what
+// is damaged), so reconcile reads it at the finalized block; kind (a) proves nothing and is never cleared. These warp
+// the chain's clock, so they run last, and each plans before it warps (the planner refuses a block more than
+// CLOCK_SKEW_SECONDS ahead of this machine's clock).
+const finalize = () => rpc("anvil_mine", ["0x50"]); // anvil finalizes 64 blocks behind the head
+const warp = async (seconds: number) => {
+  await rpc("evm_increaseTime", [seconds]);
+  await rpc("evm_mine");
+};
+/** The same publication signed with another deadline: calldata, digest and id derived again. */
+function withDeadline(plan: Plan, deadline: bigint): Plan {
+  const ctx = {
+    nonce: plan.nonce,
+    deadline,
+    expectedExecutionSet: plan.executionSet,
+    expectedAcceptanceProfile: plan.acceptanceProfile,
+  };
+  const guard = plan.guard ?? EMPTY_GUARD;
+  const digest = nativeIntentDigest({
+    realmId: plan.realmId,
+    principal: plan.principal,
+    nonce: plan.nonce,
+    deadline,
+    expectedExecutionSet: plan.executionSet,
+    expectedAcceptanceProfile: plan.acceptanceProfile,
+    guardHash: keccak256(guard),
+    actionsHash: actionsHash(plan.actions),
+  });
+  return {
+    ...plan,
+    deadline,
+    id: digest,
+    digest,
+    calldata: encodeFunctionData({
+      abi: ledgerAbi,
+      functionName: "execute",
+      args: [plan.actions as never, plan.bodies, ctx, guard],
+    }),
+  };
+}
+let saves = 0;
+/**
+ * Kind (b): `plan`'s own attempt, intact, as a part of a save whose part is damaged (its bodies are not the plan's),
+ * so the part's lookup fails and the person discards it; the record's own calldata still proves its lookup.
+ */
+async function discardProven(w: W, wl: Wallet, journal: Journal, part: TagPart, plan: Plan) {
+  const parts: SequencePart[] = [
+    {
+      ...inputOf(part),
+      bodies: part.bodies.map(() => "0x00" as Hex),
+      planId: plan.id,
+      deadline: plan.deadline,
+    },
+  ];
+  const seq: SequenceRecord = {
+    schema: "efs-sdk-sequence/1",
+    sequenceId: keccak256(toHex(`${RUN}-proven-${++saves}`)),
+    lock: lockKey({ ...efs.deployment, account: wl.me }),
+    chainId: efs.deployment.chainId,
+    realmId: efs.deployment.realmId,
+    ledger: efs.deployment.ledger,
+    account: wl.me,
+    parts,
+    partsHash: partsHashOf(parts),
+    state: "IN_FLIGHT",
+    history: [{ state: "IN_FLIGHT", at: 1 }],
+  };
+  await journal.putSequence(seq);
+  await journal.put({
+    schema: "efs-sdk-attempt/1",
+    planId: plan.id,
+    plan,
+    stage: "SUBMISSION_POSSIBLE",
+    history: [{ stage: "SUBMISSION_POSSIBLE", at: Date.now() }],
+  });
+  expect(await w.discardDamagedAttempt(plan.id)).toMatchObject({
+    status: "DISCARDED",
+    sequenceId: seq.sequenceId,
+  });
+  const a = (await w.discardAdvisory()).attempts.find((x) => x.planId === plan.id);
+  expect(a?.proves).toEqual({ nonce: plan.nonce, deadline: plan.deadline });
+  return seq.sequenceId;
+}
+/** `plan`'s own transaction, through the account's key: it lands. */
+async function broadcast(wl: Wallet, plan: Plan): Promise<Hex> {
+  const hash = (await wl.provider.request({
+    method: "eth_sendTransaction",
+    params: [{ to: efs.deployment.ledger, data: plan.calldata, gas: "0x2dc6c0" }],
+  })) as Hex;
+  await receipt(hash);
+  const r = (await rpc("eth_getTransactionReceipt", [hash])) as { status: Hex };
+  expect(r.status).toBe("0x1");
+  return hash;
+}
+const attemptOf = async (w: W, id: Hex) =>
+  (await w.discardAdvisory()).attempts.find((x) => x.planId === id);
+const DISCARD_WORDS_ =
+  "This may already have been saved or could still go through. Discarding stops local tracking, not the transaction. Saving again could duplicate it or cost another fee.";
+
+describe("what clears a discarded attempt (issue 90, §4)", () => {
+  it("(b) ADMITTED: UNKNOWN while its admission is only at latest; CLEARED once finalized, COMMITTED final, reason DISCARDED kept; once; the save stays abandon-only (10)", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1612);
+    const tab = await writerOf(wl, journal);
+    const part = (await tagPlan(tab)).parts[0] as TagPart;
+    const planned = await tab.planActions(inputOf(part));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const plan = planned.plan;
+    const save = await discardProven(tab, wl, journal, part, plan);
+    await broadcast(wl, plan);
+    expect(await tab.reconcile(plan.id)).toMatchObject({
+      outcome: "UNKNOWN",
+      reason: { code: "DISCARDED", retry: "after-reconcile" },
+    });
+    expect((await attemptOf(tab, plan.id))?.collision).toEqual({ state: "UNKNOWN" });
+    await finalize();
+    const before = toJson((await journal.get(plan.id))?.plan);
+    const r = await tab.reconcile(plan.id);
+    expect(r).toMatchObject({
+      outcome: "COMMITTED",
+      final: true,
+      reason: { code: "DISCARDED", retry: "never", detail: DISCARD_WORDS_ },
+    });
+    const a = await attemptOf(tab, plan.id);
+    expect(a).toMatchObject({
+      collision: { state: "CLEARED", by: "ADMITTED" },
+      outcome: "COMMITTED",
+    });
+    expect(a?.collision.state === "CLEARED" && typeof a.collision.at.blockNumber).toBe("bigint");
+    const adv = await tab.discardAdvisory();
+    expect(adv).toMatchObject({ risk: "NONE", active: [] });
+    const rec = (await journal.get(plan.id)) as AttemptRecord;
+    expect(rec.stage).toBe("SUBMISSION_POSSIBLE");
+    expect(toJson(rec.plan)).toBe(before);
+    expect(rec.history.at(-1)?.detail).toContain("cleared: ADMITTED");
+    // Once: a second reconcile reads the clear and writes nothing.
+    const stored = encodeJournalRecord(rec);
+    expect(await tab.reconcile(plan.id)).toMatchObject({ outcome: "COMMITTED", final: true });
+    expect(encodeJournalRecord((await journal.get(plan.id)) as AttemptRecord)).toBe(stored);
+    // Clearing never revives the save.
+    expect(await tab.resume(save, fast)).toMatchObject({ reason: { code: "DISCARDED" } });
+    expect(await tab.abandon(save)).toMatchObject({ state: "ABANDONED" });
+    expect((await attemptOf(tab, plan.id))?.collision.state).toBe("CLEARED");
+  });
+
+  it("(b) NONCE_TAKEN: another plan admitted at its nonce, finalized: CLEARED NONCE_TAKEN, NOT_COMMITTED_PROVEN (10)", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1613);
+    const tab = await writerOf(wl, journal);
+    const part = (await tagPlan(tab)).parts[0] as TagPart;
+    const planned = await tab.planActions(inputOf(part));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const a = planned.plan;
+    const save = await discardProven(tab, wl, journal, part, a);
+    const other = await onePlan(tab);
+    expect(other.plan.nonce).toBe(a.nonce);
+    const sent = await tab.send(other.plan, { reviewedAdvisory: await tab.discardAdvisory() });
+    expect(sent.status).toBe("SUBMITTED");
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    expect((await tab.reconcile(a.id)).outcome).toBe("UNKNOWN");
+    await finalize();
+    expect(await tab.reconcile(a.id)).toMatchObject({
+      outcome: "NOT_COMMITTED_PROVEN",
+      final: true,
+      reason: { code: "DISCARDED" },
+    });
+    expect(await attemptOf(tab, a.id)).toMatchObject({
+      collision: { state: "CLEARED", by: "NONCE_TAKEN" },
+      outcome: "NOT_COMMITTED_PROVEN",
+    });
+    expect(await tab.resume(save, fast)).toMatchObject({ reason: { code: "DISCARDED" } });
+  });
+
+  it("{A, B} reviewed, A cleared, then the press: it sends with no return; {A} reviewed and the set now {B}: ADVISORY_CHANGED (2d)", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1617);
+    const tab = await writerOf(wl, journal);
+    const part = (await tagPlan(tab)).parts[0] as TagPart;
+    const planned = await tab.planActions(inputOf(part));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const A = planned.plan;
+    await discardProven(tab, wl, journal, part, A);
+    const onlyA = await tab.discardAdvisory();
+    const B = await discardOne(tab, journal);
+    const both = await tab.discardAdvisory();
+    expect(unknownOf(both).sort()).toEqual([A.id, B.planId].sort());
+    await broadcast(wl, A);
+    await finalize();
+    expect((await tab.reconcile(A.id)).outcome).toBe("COMMITTED");
+    expect(unknownOf(await tab.discardAdvisory())).toEqual([B.planId]);
+    // A shrink needs no renewed review.
+    const next = await onePlan(tab);
+    const sends = wl.sends();
+    const sent = await tab.send(next.plan, { reviewedAdvisory: both });
+    expect(sent.status).toBe("SUBMITTED");
+    expect(wl.sends()).toBe(sends + 1);
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    // {A} reviewed, and B is new to it.
+    const last = await onePlan(tab);
+    expect(await tab.send(last.plan, { reviewedAdvisory: onlyA })).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "ADVISORY_CHANGED" },
+    });
+    expect(wl.sends()).toBe(sends + 1);
+  });
+
+  it("(b) DEADLINE_PASSED: a finalized block past its nonzero deadline with no admission; a zero deadline never clears by time (10)", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1614);
+    const tab = await writerOf(wl, journal);
+    const part = (await tagPlan(tab)).parts[0] as TagPart;
+    const planned = await tab.planActions({ ...inputOf(part), deadlineSeconds: 120 });
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    const plan = planned.plan;
+    const save = await discardProven(tab, wl, journal, part, plan);
+    // A zero-deadline twin of another part, on another account's save.
+    const wz = wallet(1615);
+    const tz = await writerOf(wz, journal);
+    const zpart = (await tagPlan(tz)).parts[0] as TagPart;
+    const zp = await tz.planActions(inputOf(zpart));
+    if (zp.status !== "PLANNED") throw new Error(zp.status);
+    const zero = withDeadline(zp.plan, 0n);
+    await discardProven(tz, wz, journal, zpart, zero);
+    await warp(600);
+    // Past the deadline at the latest block, but not at the finalized one: nothing clears.
+    expect((await tab.reconcile(plan.id)).outcome).toBe("UNKNOWN");
+    expect((await attemptOf(tab, plan.id))?.collision.state).toBe("UNKNOWN");
+    await finalize();
+    expect(await tab.reconcile(plan.id)).toMatchObject({
+      outcome: "NOT_COMMITTED_PROVEN",
+      final: true,
+      reason: { code: "DISCARDED" },
+    });
+    expect(await attemptOf(tab, plan.id)).toMatchObject({
+      collision: { state: "CLEARED", by: "DEADLINE_PASSED" },
+    });
+    expect(await tab.resume(save, fast)).toMatchObject({ reason: { code: "DISCARDED" } });
+    // The same finalized block is past any deadline the zero-deadline plan could have had: it still never clears.
+    expect(await tz.reconcile(zero.id)).toMatchObject({
+      outcome: "UNKNOWN",
+      reason: { code: "DISCARDED", retry: "after-reconcile" },
+    });
+    expect((await attemptOf(tz, zero.id))?.collision).toEqual({ state: "UNKNOWN" });
+  });
+  it("(a) never clears: past any deadline, the account's nonce advanced, a receipt for its hash, a later send, its save abandoned: UNKNOWN each time, and no nonce hold (11)", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1616);
+    const tab = await writerOf(wl, journal);
+    // A real successful transaction of this account, whose hash the damaged record holds.
+    const transfer = (await wl.provider.request({
+      method: "eth_sendTransaction",
+      params: [{ to: wl.me, data: "0x" }],
+    })) as Hex;
+    await receipt(transfer);
+    const { plan } = await onePlan(tab);
+    const id = keccak256(toHex(`${RUN}-kind-a`));
+    const S: SequenceRecord = {
+      schema: "efs-sdk-sequence/1",
+      sequenceId: keccak256(toHex(`${RUN}-kind-a-save`)),
+      lock: lockKey({ ...efs.deployment, account: wl.me }),
+      chainId: efs.deployment.chainId,
+      realmId: efs.deployment.realmId,
+      ledger: efs.deployment.ledger,
+      account: wl.me,
+      parts: [{ actions: [], bodies: [], effects: [{ code: "t", args: {} }], planId: id }],
+      state: "IN_FLIGHT",
+      history: [{ state: "IN_FLIGHT", at: 1 }],
+    };
+    S.partsHash = partsHashOf(S.parts);
+    await journal.putSequence(S);
+    await journal.put({
+      schema: "efs-sdk-attempt/1",
+      planId: id,
+      plan: { ...plan, id, calldata: "0x" },
+      stage: "SUBMITTED",
+      txHash: transfer,
+      history: [{ stage: "SUBMITTED", at: Date.now() }],
+    });
+    expect(await tab.discardDamagedAttempt(id)).toMatchObject({ status: "DISCARDED" });
+    const still = async (step: string) => {
+      expect(await tab.reconcile(id), step).toMatchObject({
+        outcome: "UNKNOWN",
+        reason: { code: "DISCARDED", retry: "never" },
+      });
+      expect((await attemptOf(tab, id))?.collision, step).toEqual({ state: "UNKNOWN" });
+      expect((await journal.get(id))?.discarded, step).not.toHaveProperty("cleared");
+    };
+    await still("discarded");
+    // A later send: no hold (it is discarded), so it goes, and the account's nonce advances.
+    const fresh = await onePlan(tab);
+    const sent = await tab.send(fresh.plan, { reviewedAdvisory: fresh.advisory });
+    expect(sent.status).toBe("SUBMITTED");
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    await finalize();
+    await still("a later send, the account's nonce advanced");
+    await warp(3600);
+    await finalize();
+    await still("past any deadline, finalized");
+    expect(await tab.abandon(S.sequenceId)).toMatchObject({ state: "ABANDONED" });
+    await still("its save abandoned");
   });
 });
