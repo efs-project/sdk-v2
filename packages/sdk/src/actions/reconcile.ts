@@ -470,7 +470,7 @@ function unwritten(planId: Hex, w: ChangeResult, basis: Basis): ReconcileResult 
       reason: reason(
         "BUSY",
         "transient",
-        "another call held this account's journal past the wait (a send, perhaps waiting on the wallet): nothing was written; reconcile again",
+        "another call held this account's journal past the wait (a send, perhaps waiting on the wallet): nothing was written; reconcile again later, not at once",
       ),
       basis,
     };

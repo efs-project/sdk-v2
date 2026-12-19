@@ -8,7 +8,8 @@ import type { Address, Hex } from "./hex.js";
  * `retry` says what can move it forward: "transient" (try the same thing again, e.g. Continue), "after-reconcile"
  * (settle from the ledger first, then try again), "after-replan" (this plan cannot proceed as it stands: plan
  * again from fresh state), "after-review" (the person must see what changed and choose to go on: RESPLIT's new
- * number of approvals, then resume), "never".
+ * number of approvals, then resume), "never". For BUSY, "transient" means later, not at once: another call holds the
+ * lock and may still be sending, and BUSY never means that call's work was cancelled.
  */
 export interface Reason {
   code: ReasonCode;

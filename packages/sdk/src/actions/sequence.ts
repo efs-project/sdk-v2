@@ -1381,7 +1381,7 @@ export function sequenceOps(d: Deps) {
                     reason: reason(
                       "BUSY",
                       "transient",
-                      "another submission for this account is in progress",
+                      "another submission for this account is in progress; try again once it finishes",
                     ),
                   }
                 : {}),
@@ -1461,7 +1461,11 @@ export function sequenceOps(d: Deps) {
           : sent.status === "STALE"
             ? staleReason(sent)
             : sent.status === "BUSY"
-              ? reason("BUSY", "transient", "another submission for this account is in progress")
+              ? reason(
+                  "BUSY",
+                  "transient",
+                  "another submission for this account is in progress; try again once it finishes",
+                )
               : undefined;
       // Refused before anything went out for a reason its size or the wallet explains (not the person): go on.
       const again = sent.status === "NOT_SENT" && limit !== undefined && sent.walletCode !== 5750;
@@ -1605,7 +1609,11 @@ export function sequenceOps(d: Deps) {
           : sent.status === "STALE"
             ? staleReason(sent)
             : sent.status === "BUSY"
-              ? reason("BUSY", "transient", "another submission for this account is in progress")
+              ? reason(
+                  "BUSY",
+                  "transient",
+                  "another submission for this account is in progress; try again once it finishes",
+                )
               : reason("NOT_YET_DECIDABLE", "after-reconcile", `part ${i + 1} is not decided yet`);
       return { done: false, reason: why };
     };
