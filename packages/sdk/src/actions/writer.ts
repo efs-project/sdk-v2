@@ -6,7 +6,7 @@ import { type Address, type Hex, lower, type PrincipalId } from "../core/hex.js"
 import { keyPrincipal } from "../protocol/keys.js";
 import { planGasLimit } from "./gaslimit.js";
 import { type GuardMode, headsOfGuardBytes } from "./guard.js";
-import { type AttemptRecord, type Journal, lockKey } from "./journal.js";
+import { type AttemptRecord, isDiscarded, type Journal, lockKey } from "./journal.js";
 import { type PlanInput, planPublication } from "./plan.js";
 import { waitForReceipt } from "./receipt.js";
 import { type ReconcileOpts, reconcileAttempt } from "./reconcile.js";
@@ -19,6 +19,7 @@ import {
 } from "./sequence.js";
 import { gasPlanFor, type PlannedAction, ruleGas } from "./split.js";
 import type {
+  DiscardResult,
   Plan,
   PlanResult,
   PlanSequenceResult,
@@ -79,8 +80,22 @@ export interface EfsWriter {
   reconcileSequence(sequenceId: Hex, o?: SequenceOpts): Promise<SequenceProgress>;
   /** Open sequences of this account (neither COMPLETE nor ABANDONED). */
   pendingSequences(): Promise<SequenceProgress[]>;
-  /** Stop offering to continue; committed parts stay on chain. Refused while a part is in flight. */
+  /**
+   * Stop offering to continue; committed parts stay on chain. Refused while a part is in flight (a discarded part
+   * does not count).
+   */
   abandon(sequenceId: Hex, o?: SequenceOpts): Promise<SequenceProgress>;
+  /**
+   * Stop tracking an attempt whose record is damaged past recovery (reconcile answers UNKNOWN RECORD_DAMAGED): a
+   * standalone attempt or a part of a save, under this account's submission lock (waitForLock as for send). Evidence
+   * kept, a local disposition recorded, never a ledger verdict; idempotent across a restart. A discarded attempt is no
+   * longer pending, holds no ledger nonce and is never sent again; its save is abandon-only. Tell the person
+   * `reason.detail`. Never prompts or sends.
+   */
+  discardDamagedAttempt(
+    planId: Hex,
+    o?: { waitForLock?: boolean | number },
+  ): Promise<DiscardResult>;
 }
 
 /** V for a plan's actions alone (no shapes or rows known): every bind a first statement, so an upper bound. */
@@ -185,7 +200,8 @@ export async function createWriter(
         reconcile: await reconcileAttempt(efs, config.journal, plan.id, opts),
       };
     },
-    pending: () => config.journal.unresolved(lock),
+    // A discarded attempt is no longer tracked.
+    pending: async () => (await config.journal.unresolved(lock)).filter((r) => !isDiscarded(r)),
     ...sequenceOps({
       efs,
       journal: config.journal,

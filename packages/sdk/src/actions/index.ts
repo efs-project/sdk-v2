@@ -74,6 +74,7 @@ export {
 } from "./split.js";
 export type {
   ActionData,
+  DiscardResult,
   EffectView,
   Plan,
   PlanResult,

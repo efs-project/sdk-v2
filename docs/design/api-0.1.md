@@ -683,6 +683,7 @@ export interface Reason {
     nonce: bigint;                // the ledger nonce both plans carry
     why: "pending" | "unchecked"; // read at the send: no receipt yet, or its receipt could not be read
     unanswered?: true;            // no transaction hash was recorded; broadcast is unknown
+    damaged?: true;               // the holder's record is damaged: recovered, it holds `nonce`; past recovery, every nonce
   };
 }
 export interface RevertInfo {
@@ -715,7 +716,8 @@ export type ReasonCode =
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
   | "INVALID"                   // the caller's input can never work as given
   | "NOT_IN_JOURNAL"            // reconcile: no attempt with that plan id
-  | "RECORD_DAMAGED"            // reconcile, UNKNOWN, never: the attempt's record is damaged (principal or nonce don't encode)
+  | "RECORD_DAMAGED"            // reconcile, UNKNOWN, never: the record is damaged past recovery (its calldata proves no lookup)
+  | "DISCARDED"                 // never: the person discarded a damaged attempt (discardDamagedAttempt); not a ledger verdict
   | "NO_RECORD"                 // INVALID, transient: no record has this id at the block read (in detail)
   | "FIXED_FEE_CHANGED"         // a notice, never a stop: the chain's fixed fee is not the document's
   | "TIP_OVER_CEILING"          // a notice, never a stop: the node's tip was over the ceiling (tip)
@@ -1569,6 +1571,9 @@ export interface EfsWriter {
   run(plan: Plan | PlanSet, o?: SendOpts & { onProgress?: (p: RunProgress) => void }): Promise<RunResult>;
   /** Unresolved attempts for this (chain, realm, deployment, account), read under the submission lock. */
   pending(o?: CallOpts): Promise<readonly AttemptRecord[]>;
+  /** Stop tracking an attempt whose record is damaged past recovery (reconcile: RECORD_DAMAGED). Evidence kept, a
+   *  local disposition recorded (never a ledger verdict), idempotent; its save becomes abandon-only. */
+  discardDamagedAttempt(planId: Hex, o?: { waitForLock?: boolean | number }): Promise<DiscardResult>;
 }
 
 export interface Planner {
@@ -1733,6 +1738,34 @@ planned again is a new plan, with its own nonce. Two parts make the guarantee.
   senders hold the same plan: a context without Web Locks (`WebJournal.crossContext` false), or processes racing for a
   stale `fileJournal` lock.
 
+**A damaged record (issue 77).** Reconcile and the nonce rule never take a record's principal, nonce or deadline on
+its word (`packages/sdk/src/actions/lookup.ts`). The record must be in the scoped lock (the writer's or the save's:
+chain, genesis, realm, ledger, account), its calldata must decode as `ledger.execute` and re-encode to the same bytes,
+and the digest of what it decodes to, with the scoped account's principal, must be the requested plan id, the record's
+`planId`, the plan's `id` and its `digest` (and, for a save's part, the part's plan id, actions, bodies and deadline).
+Then the nonce and deadline come from the calldata:
+- **Recovered** (a stored lookup field missing, of the wrong type, or well typed and wrong, such as another plan's
+  nonce or an earlier deadline): reconcile reads `publicationAt` on a temporary candidate, the ordinary way, and
+  settles COMMITTED or NOT_COMMITTED_PROVEN as for any record. The stored plan is never repaired, so it is never sent.
+  The nonce rule holds the nonce the calldata names, by the deadline it names; the record's hash and receipt are not
+  trusted, and `passHold` never passes it.
+- **Past recovery**: reconcile is UNKNOWN `RECORD_DAMAGED`, retry "never", with nothing read. The nonce rule holds
+  every nonce of the account (`nonceHolder.damaged`), whatever its other fields say, until it is settled or the
+  person discards it.
+- **No other exit.** A receipt is a lead only: a successful transaction is no proof that this plan landed, so it settles
+  nothing. A deadline is never applied from the journal alone, a zero deadline never expires (the ledger reads 0 as
+  no deadline), and nothing expires on the latest head, this device's clock or a failed read.
+- **`writer.discardDamagedAttempt(planId)`** is the person's exit for a record past recovery, standalone or a save's
+  part, under the account's lock. It keeps the record (stage, plan, hash, history) and adds `discarded`: a local
+  disposition, never a ledger verdict. The attempt is then not pending, holds no nonce and is never sent again; its save
+  is abandon-only (reason `DISCARDED`: `resume` sends nothing, `abandon` waits only for parts genuinely in flight), and
+  its other parts are untouched. It is idempotent across a restart, and REFUSED for a record reconcile can read. Say
+  `reason.detail`: "This may already have been saved or could still go through. Discarding stops local tracking, not
+  the transaction. Saving again could duplicate it or cost another fee." `DISCARDED` is not a transient UNKNOWN: never
+  show "checking" for it.
+
+This detects inconsistent fields, not a whole record rewritten consistently by a party who can write the journal.
+
 Not covered: `memoryJournal()` is not durable (a reload forgets its attempts; tests only), and a separate journal
 (another origin, device or `fileJournal` directory) never sees this one's attempts (LIMITATIONS.md, "A second save's
 ledger nonce").
@@ -1749,7 +1782,8 @@ WALLET_DISCONNECTED, INSUFFICIENT_FUNDS, JOURNAL_UNAVAILABLE after the write-ahe
 **When the app must stop** sending for that save, and only reconcile:
 - an attempt is AMBIGUOUS or SUBMITTED, or a save is IN_FLIGHT, and reconcile still answers UNKNOWN. `resume` then
   sends only a part refused for funds, as the same plan (`packages/sdk/src/actions/sequence.ts`), and `abandon` is
-  refused (IN_FLIGHT);
+  refused (IN_FLIGHT). When that UNKNOWN is `RECORD_DAMAGED` (retry "never"), waiting won't help: offer Discard
+  (`discardDamagedAttempt`), then abandon the save;
 - NOT_SENT `NONCE_IN_FLIGHT` with `nonceHolder.unanswered`: an earlier request has no hash recorded and may be open or
   broadcast. The person checks wallet activity; `passHold` is their choice, never automatic;
 - a throw whose `sequenceMayHaveSent` is not false: "We couldn't confirm this save yet", then
@@ -3701,6 +3735,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `BatchSendResult` | type |  |
 | `BindRow` | type | The gas-model row a BIND, UNBIND or RELEASE is priced at. |
 | `BlockRef` | interface | A block by height and hash: where something was seen, so a read at or after it (on the same chain) sees it too. |
+| `DiscardResult` | type | writer.discardDamagedAttempt's answer. |
 | `EffectView` | interface | Stable codes for the client's message catalog. |
 | `EfsWriter` | interface |  |
 | `FloorModel` | interface | The kernel's floor, per schedule (gas/model.json profiles.<schedule>.floor). |

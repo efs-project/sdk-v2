@@ -31,6 +31,8 @@ import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
   type AttemptRecord,
   type AttemptStage,
+  DISCARD_WORDS,
+  isDiscarded,
   type Journal,
   journalScope,
   lockKey,
@@ -44,6 +46,7 @@ import {
   scopedJournal,
   storedNotices,
 } from "./journal.js";
+import { lookupOf, recordLock } from "./lookup.js";
 import { checkWalkVersion, resolveMarkGuard } from "./mark-guard.js";
 import { actionsHash, type PlanInput } from "./plan.js";
 import { noteReceipt, readReceipts, waitForReceipt } from "./receipt.js";
@@ -57,7 +60,7 @@ import {
   sendPlan,
 } from "./send.js";
 import { gasPlanFor, packBatches } from "./split.js";
-import type { EffectView, Plan, PlanResult, PlanSequenceResult } from "./types.js";
+import type { DiscardResult, EffectView, Plan, PlanResult, PlanSequenceResult } from "./types.js";
 
 export interface SequenceOpts extends SendOpts {
   /**
@@ -557,6 +560,9 @@ export function sequenceEffect(parts: readonly SequencePartInput[]): SequenceEff
  * never committed, and is proven so past its deadline. For the last two, sending again is the person's choice.
  */
 function recordReason(r: SequenceRecord): Reason | undefined {
+  // A part the person discarded (its record damaged past recovery): the save is abandon-only, never continued.
+  if (r.parts.some((x) => x.discarded && !x.committed))
+    return reason("DISCARDED", "never", DISCARD_WORDS);
   const reorged = r.parts.find((x) => x.reorged && !x.committed);
   if (reorged)
     return reorged.planId
@@ -717,7 +723,10 @@ function sequenceCore(efs: Efs, all: Journal) {
               ...(part.planId && part.deadline !== undefined ? { deadline: part.deadline } : {}),
               ...(part.planId && part.checkedAt ? { checkedAt: part.checkedAt } : {}),
               ...(part.planId && part.deadline !== undefined && part.checkedAt
-                ? { pastDeadline: part.checkedAt.timestamp > part.deadline }
+                ? {
+                    // a zero deadline is never past (the ledger reads 0 as no deadline)
+                    pastDeadline: part.deadline !== 0n && part.checkedAt.timestamp > part.deadline,
+                  }
                 : {}),
               ...(part.planId && sent ? { txHash: sent.txHash } : {}),
               ...(part.planId && sent?.receipt ? { receipt: sent.receipt } : {}),
@@ -777,8 +786,16 @@ function sequenceCore(efs: Efs, all: Journal) {
       let open = false;
       for (const p of parts) {
         if (!p.planId) continue;
+        // Discarded by the person: no longer tracked, never reconciled, planned or sent again (abandon-only).
+        if (p.discarded) continue;
         if (p.committed && p.final !== false) continue; // committed at a finalized block: settled
         const attempt = await journal.get(p.planId);
+        // The attempt record is the discard's source of truth: a part not yet marked (a crash between the two writes)
+        // follows it.
+        if (attempt && isDiscarded(attempt) && !p.committed) {
+          p.discarded = true;
+          continue;
+        }
         if (!attempt || attempt.stage === "PLANNED" || attempt.stage === "NOT_SENT") {
           // Never broadcast: safe to plan again, and nothing it was asked with can land.
           if (!p.committed) {
@@ -824,7 +841,8 @@ function sequenceCore(efs: Efs, all: Journal) {
           const got = await readReceipts(efs, [attempt.txHash], o);
           if (got.ok) await noteReceipt(journal, p.planId, attempt.txHash, got.value[0]);
         }
-        const rec = await reconcileAttempt(efs, journal, p.planId, o);
+        // Looked up in this save's lock, as this part (lookup.ts): its plan id, actions, bodies and deadline.
+        const rec = await reconcileAttempt(efs, journal, p.planId, o, { lock: r.lock, part: p });
         // checkedAt (and so pastDeadline) only from a reconcile that read the admission at its basis: a decided
         // outcome, NOT_YET_DECIDABLE or REORGED. A failed read also carries its basis, but proves nothing about that
         // block, so it leaves the last judgement as it was (fail closed: no false "not committed there").
@@ -1046,6 +1064,8 @@ export function sequenceOps(d: Deps) {
       );
     let r = await reconcileParts(r0, o, 0);
     committedSince(o, r0, r);
+    // A discarded part makes the save abandon-only: nothing is planned, sent or retried (reason DISCARDED).
+    if (r.parts.some((p) => p.discarded && !p.committed)) return progress(r);
     if (r.state !== "COMPLETE" && r.state !== "ABANDONED") checkWalkVersion(r);
     const a = d.authorizer;
     // A part in flight because its send was refused for funds goes again as the same plan (the person's click: only
@@ -1463,7 +1483,8 @@ export function sequenceOps(d: Deps) {
      */
     async abandon(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
       const r = await reconcileParts(await load(sequenceId), o, 0);
-      if (r.state === "IN_FLIGHT")
+      // A discarded part is no longer tracked, so it never blocks abandoning; a part genuinely in flight still does.
+      if (r.state === "IN_FLIGHT" && r.parts.some((p) => p.planId && !p.committed && !p.discarded))
         return progress(r, {
           reason: reason(
             "IN_FLIGHT",
@@ -1473,6 +1494,96 @@ export function sequenceOps(d: Deps) {
         });
       if (r.state === "COMPLETE") return progress(r);
       return progress(await save({ ...r, state: "ABANDONED" }, "abandoned by the caller"));
+    },
+    /**
+     * Stop tracking an attempt whose record is damaged past recovery (reconcile answers RECORD_DAMAGED), under this
+     * account's submission lock: a standalone attempt of this account, or a part of one of its open saves. The record
+     * keeps its stage, plan, hash and history, and gains `discarded` (a local disposition, never a ledger verdict); a
+     * save's part gains `discarded` too, and the save becomes abandon-only. Its other parts are untouched. Idempotent:
+     * an attempt already discarded answers DISCARDED again, unchanged. REFUSED (INVALID) for an attempt reconcile can
+     * read or one already settled; nothing is changed then. Never prompts or sends.
+     */
+    async discardDamagedAttempt(
+      planId: Hex,
+      o: { waitForLock?: boolean | number } = {},
+    ): Promise<DiscardResult> {
+      if (!isWord(planId))
+        throw new EfsFault(
+          "MISUSE",
+          `discardDamagedAttempt takes a plan id (a 32-byte hex word); got ${String(planId)}`,
+        );
+      const refused = (detail: string, code: "INVALID" | "NOT_IN_JOURNAL" = "INVALID") =>
+        ({
+          kind: "efs.discard",
+          planId,
+          status: "REFUSED",
+          reason: reason(code, "never", `${detail}; nothing was discarded`),
+        }) as const;
+      const got = await journal.withLock(
+        d.lock,
+        o.waitForLock ?? false,
+        async (): Promise<DiscardResult> => {
+          const record = await journal.get(planId);
+          if (!record)
+            return refused("this journal holds no attempt with this plan id", "NOT_IN_JOURNAL");
+          const id = lower(planId);
+          const seq = (await journal.openSequences(d.lock)).find((q) =>
+            q.parts.some((p) => isWord(p.planId) && lower(p.planId) === id),
+          );
+          const index = seq
+            ? seq.parts.findIndex((p) => isWord(p.planId) && lower(p.planId) === id)
+            : -1;
+          const part = seq?.parts[index];
+          // A part of this account's save, or this account's own attempt: never another account's.
+          if (!seq && recordLock(record.plan) !== d.lock)
+            throw new EfsFault("MISUSE", "that attempt belongs to another account or deployment");
+          const done: DiscardResult = {
+            kind: "efs.discard",
+            planId,
+            status: "DISCARDED",
+            ...(seq ? { sequenceId: seq.sequenceId } : {}),
+            reason: reason("DISCARDED", "never", DISCARD_WORDS),
+          };
+          if (!isDiscarded(record)) {
+            if (record.stage !== "SUBMISSION_POSSIBLE" && record.stage !== "SUBMITTED")
+              return refused(
+                `this attempt is ${String(record.stage)}: there is nothing in flight to discard`,
+              );
+            if (lookupOf(record, d.lock, planId, part).status !== "unrecoverable")
+              return refused(
+                "this attempt's record proves its lookup: reconcile settles it from the ledger",
+              );
+            const at = Date.now();
+            await journal.put({
+              ...record,
+              discarded: { at },
+              history: Array.isArray(record.history)
+                ? [
+                    ...record.history,
+                    {
+                      stage: record.stage,
+                      at,
+                      detail:
+                        "discarded by the person: local tracking stopped, not a ledger verdict",
+                    },
+                  ]
+                : record.history,
+            });
+          }
+          // The save follows (again, after a restart that came between the two writes): only this part.
+          if (seq && part && !part.committed && !part.discarded) {
+            const parts = seq.parts.map((p, i) =>
+              i === index ? { ...p, discarded: true as const } : p,
+            );
+            await save(
+              { ...seq, parts },
+              `part ${index + 1} discarded by the person: local tracking stopped, not a ledger verdict`,
+            );
+          }
+          return done;
+        },
+      );
+      return got === "BUSY" ? { kind: "efs.discard", planId, status: "BUSY" } : got;
     },
   };
 }

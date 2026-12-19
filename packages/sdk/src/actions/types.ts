@@ -164,3 +164,22 @@ export interface ReconcileResult {
   reason?: Reason;
   basis?: Basis;
 }
+
+/**
+ * writer.discardDamagedAttempt's answer. DISCARDED: this device no longer tracks the attempt (now, or already): its
+ * record keeps everything it had, plus `discarded`; `sequenceId` names the save it is a part of, which is now
+ * abandon-only. `reason` is DISCARDED, retry "never", and its `detail` is what to tell the person: "This may already have
+ * been saved or could still go through. Discarding stops local tracking, not the transaction. Saving again could
+ * duplicate it or cost another fee." It is not a ledger verdict and not a transient UNKNOWN. REFUSED: nothing changed
+ * (NOT_IN_JOURNAL, or INVALID: reconcile can read the attempt, or it is settled). BUSY: another submission for this
+ * account holds the lock (waitForLock).
+ */
+export type DiscardResult =
+  | {
+      kind: "efs.discard";
+      planId: Hex;
+      status: "DISCARDED" | "REFUSED";
+      reason: Reason;
+      sequenceId?: Hex;
+    }
+  | { kind: "efs.discard"; planId: Hex; status: "BUSY"; reason?: undefined };

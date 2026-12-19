@@ -6,7 +6,9 @@
 // plan id), and nonceHoldOf decides from each one's receipt as read at the send: no receipt holds ("pending"), an
 // unreadable one holds ("unchecked", fail closed), a receipt of either status lets the plan go.
 import { readFileSync } from "node:fs";
+import { encodeFunctionData, keccak256 } from "viem";
 import { describe, expect, it } from "vitest";
+import { EMPTY_GUARD } from "../src/actions/guard.ts";
 import {
   type AttemptRecord,
   type AttemptStage,
@@ -14,6 +16,7 @@ import {
   memoryJournal,
   type SequenceRecord,
 } from "../src/actions/journal.ts";
+import { actionsHash } from "../src/actions/plan.ts";
 import {
   noteReceipt,
   readReceipts,
@@ -25,6 +28,8 @@ import { nonceHoldOf, nonceInFlight, nonceReason } from "../src/actions/send.ts"
 import type { Plan } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
 import { type Hex, ZERO_WORD } from "../src/core/hex.ts";
+import { ledgerAbi } from "../src/generated/abis.ts";
+import { nativeIntentDigest } from "../src/protocol/keys.ts";
 import { textRecordAction } from "../src/tags/topics.ts";
 
 const T = {
@@ -34,22 +39,56 @@ const T = {
 } as never;
 const account = `0x${"cc".repeat(20)}` as Hex;
 const principal = `0x${"00".repeat(12)}${"cc".repeat(20)}` as Hex;
+/**
+ * A self-consistent plan: its calldata and id are derived from its fields, as planPublication makes them, so the nonce
+ * rule can validate it (issue 77: a record whose calldata doesn't prove its lookup holds every nonce). `id` only names
+ * the case.
+ */
 const planOf = (
-  id: string,
+  _id: string,
   text: string,
   nonce: bigint,
   more: { account?: Hex; principal?: Hex; deadline?: bigint } = {},
 ): Plan => {
   const { action, body } = textRecordAction(T, text);
+  const realmId = `0x${"aa".repeat(32)}` as Hex;
+  const executionSet = `0x${"e5".repeat(32)}` as Hex;
+  const acceptanceProfile = `0x${"a9".repeat(32)}` as Hex;
+  const deadline = more.deadline ?? 1_000n;
+  const p = more.principal ?? principal;
+  const ctx = {
+    nonce,
+    deadline,
+    expectedExecutionSet: executionSet,
+    expectedAcceptanceProfile: acceptanceProfile,
+  };
+  const digest = nativeIntentDigest({
+    realmId,
+    principal: p as never,
+    nonce,
+    deadline,
+    expectedExecutionSet: executionSet,
+    expectedAcceptanceProfile: acceptanceProfile,
+    guardHash: keccak256(EMPTY_GUARD),
+    actionsHash: actionsHash([action]),
+  });
   return {
     chainId: 31337,
-    realmId: `0x${"aa".repeat(32)}`,
+    realmId,
     ledger: `0x${"bb".repeat(20)}`,
     account: more.account ?? account,
-    principal: more.principal ?? principal,
+    principal: p,
     nonce,
-    deadline: more.deadline ?? 1_000n,
-    id: `0x${id.repeat(64)}`,
+    deadline,
+    executionSet,
+    acceptanceProfile,
+    id: digest,
+    digest,
+    calldata: encodeFunctionData({
+      abi: ledgerAbi,
+      functionName: "execute",
+      args: [[action] as never, [body], ctx, EMPTY_GUARD],
+    }),
     actions: [action],
     bodies: [body],
   } as unknown as Plan;

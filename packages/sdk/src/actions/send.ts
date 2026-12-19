@@ -29,12 +29,14 @@ import {
   type AttemptRecord,
   type AttemptStage,
   attemptIn,
+  isDiscarded,
   type Journal,
   journalScope,
   lockKey,
   type ReceiptSeen,
   storedNotices,
 } from "./journal.js";
+import { lookupOf } from "./lookup.js";
 import { actionsHash, checkPlan } from "./plan.js";
 import { noteReceipt, readReceiptsAt } from "./receipt.js";
 import { scheduleCheck } from "./schedule.js";
@@ -153,6 +155,7 @@ export function fundsRefusal(r: AttemptRecord, detail: string): AttemptRecord {
  */
 export function fundsResendable(r: AttemptRecord): boolean {
   return (
+    !isDiscarded(r) && // discarded by the person: never sent again
     r.stage === "SUBMISSION_POSSIBLE" &&
     r.history.at(-1)?.refusal === "INSUFFICIENT_FUNDS" &&
     !r.history.some((h) => h.stage === "SUBMITTED")
@@ -863,6 +866,7 @@ export async function inFlightTwin(
     (r) =>
       r.planId !== plan.id &&
       holding.has(r.stage) &&
+      !isDiscarded(r) && // no longer tracked: saving again is the person's choice, said when they discarded it
       actionsHash(r.plan.actions) === mine &&
       r.plan.bodies.map((b) => b.toLowerCase()).join(",") === bodies,
   );
@@ -901,6 +905,14 @@ export const twinReason = (twin: {
 export interface NonceCandidate {
   record: AttemptRecord;
   sequenceId?: Hex;
+  /**
+   * Set when the record's lookup fields are damaged (lookup.ts). `recovered`: its calldata proves them, and it holds
+   * `nonce` by `deadline`, both from the calldata. Otherwise it holds every nonce of the lock, and `nonce` is the
+   * plan's that it holds back. Either way its recorded hash and receipt are not trusted.
+   */
+  damaged?:
+    | { recovered: true; nonce: bigint; deadline: bigint }
+    | { recovered: false; nonce: bigint };
 }
 
 /** @internal What holds a plan back under the nonce rule: the attempt, and whether it is "pending" or "unchecked". */
@@ -920,6 +932,12 @@ export interface NonceHold extends NonceCandidate {
  * 2026-12-11). Journal facts only: whether one still holds the nonce is decided by its receipt, read at the send
  * (nonceHold). A COMMITTED attempt has spent its nonce, so a plan of the same nonce is the ledger's to refuse (STALE).
  * Another journal's attempts (another app or device, a memoryJournal per tab) are not seen.
+ *
+ * Each record is validated, or its lookup recovered, before the nonces are compared (lookupOf, in this lock; issue
+ * 77): the principal and nonce compared are the ones its calldata proves, never a stored field alone. Proven but stored
+ * otherwise, it holds the proven nonce (`damaged.recovered`). Proving nothing, it holds every nonce of the lock until
+ * it is settled or discarded, whatever its other fields say: which nonce it may take is unknown. A discarded one holds
+ * nothing.
  */
 export async function nonceInFlight(
   journal: Journal,
@@ -927,19 +945,31 @@ export async function nonceInFlight(
   plan: Plan,
 ): Promise<NonceCandidate[]> {
   const principal = lower(plan.principal);
-  const records = (await journal.unresolved(lock)).filter(
-    (r) =>
-      r.planId !== plan.id &&
-      (r.stage === "SUBMISSION_POSSIBLE" || r.stage === "SUBMITTED") &&
-      r.plan.nonce === plan.nonce &&
-      typeof r.plan.principal === "string" &&
-      lower(r.plan.principal) === principal,
-  );
+  const records: Omit<NonceCandidate, "sequenceId">[] = [];
+  for (const r of await journal.unresolved(lock)) {
+    if (r.planId === plan.id || (r.stage !== "SUBMISSION_POSSIBLE" && r.stage !== "SUBMITTED"))
+      continue;
+    if (isDiscarded(r)) continue;
+    const look = lookupOf(r, lock, r.planId);
+    if (look.status === "unrecoverable") {
+      records.push({ record: r, damaged: { recovered: false, nonce: plan.nonce } });
+      continue;
+    }
+    if (look.nonce !== plan.nonce || look.principal !== principal) continue;
+    records.push(
+      look.status === "intact"
+        ? { record: r }
+        : {
+            record: r,
+            damaged: { recovered: true, nonce: look.nonce, deadline: look.deadline },
+          },
+    );
+  }
   if (records.length === 0) return [];
   const open = await journal.openSequences(lock);
-  return records.map((record) => {
-    const seq = open.find((q) => q.parts.some((p) => p.planId === record.planId));
-    return { record, ...(seq ? { sequenceId: seq.sequenceId } : {}) };
+  return records.map((c) => {
+    const seq = open.find((q) => q.parts.some((p) => p.planId === c.record.planId));
+    return { ...c, ...(seq ? { sequenceId: seq.sequenceId } : {}) };
   });
 }
 
@@ -954,21 +984,29 @@ export async function nonceInFlight(
  * (`passed`); nothing else is ever passed. A pending holder is named before an unchecked one. No head read: no
  * deadline is applied (fail closed). A zero deadline never expires:
  * the ledger's direct path reads 0 as no deadline.
+ *
+ * A damaged candidate (`damaged`, seen `{ damaged: true }`: its receipt is not read) holds "unchecked", after a pending
+ * or unreadable one and before a hashless one, and passHold never passes it. Recovered, its deadline is the one its
+ * calldata proves; past recovery, no deadline applies: it holds until it is settled or discarded.
  */
 export function nonceHoldOf(
   read: readonly {
     candidate: NonceCandidate;
-    seen: ReceiptSeen | { unread: string } | { noHash: true };
+    seen: ReceiptSeen | { unread: string } | { noHash: true } | { damaged: true };
   }[],
   at: { headTimestamp?: bigint; passHold?: Hex } = {},
 ): { hold?: NonceHold; passed?: Hex } {
-  const live = read.filter(
-    (x) =>
+  const live = read.filter((x) => {
+    const d = x.candidate.damaged;
+    if (d && !d.recovered) return true; // which deadline it was signed with is unknown: never expired by one
+    const deadline = d ? d.deadline : x.candidate.record.plan.deadline;
+    return (
       at.headTimestamp === undefined ||
-      typeof x.candidate.record.plan.deadline !== "bigint" ||
-      x.candidate.record.plan.deadline === 0n || // the ledger reads 0 as no deadline (LedgerIngress)
-      x.candidate.record.plan.deadline >= at.headTimestamp,
-  );
+      typeof deadline !== "bigint" ||
+      deadline === 0n || // the ledger reads 0 as no deadline (LedgerIngress)
+      deadline >= at.headTimestamp
+    );
+  });
   const pending = live.find((x) => "status" in x.seen && x.seen.status === "none");
   if (pending) return { hold: { ...pending.candidate, why: "pending" } };
   const unread = live.find((x) => "unread" in x.seen);
@@ -978,6 +1016,15 @@ export function nonceHoldOf(
         ...unread.candidate,
         why: "unchecked",
         detail: (unread.seen as { unread: string }).unread,
+      },
+    };
+  const damaged = live.find((x) => "damaged" in x.seen);
+  if (damaged)
+    return {
+      hold: {
+        ...damaged.candidate,
+        why: "unchecked",
+        detail: "its record is damaged",
       },
     };
   const named = at.passHold?.toLowerCase();
@@ -1011,10 +1058,13 @@ export async function nonceHolds(
 ): Promise<{ hold?: NonceHold; passed?: Hex }[]> {
   const each = await Promise.all(plans.map((p) => nonceInFlight(journal, lock, p)));
   if (each.every((c) => c.length === 0)) return plans.map(() => ({}));
+  // A damaged candidate's hash is not trusted: never read, never written back.
   const hashes = [
     ...new Set(
       each.flatMap((cs) =>
-        cs.flatMap((c) => (isTransactionHash(c.record.txHash) ? [lower(c.record.txHash)] : [])),
+        cs.flatMap((c) =>
+          !c.damaged && isTransactionHash(c.record.txHash) ? [lower(c.record.txHash)] : [],
+        ),
       ),
     ),
   ];
@@ -1023,7 +1073,9 @@ export async function nonceHolds(
     for (const [k, h] of hashes.entries()) {
       const c = each
         .flat()
-        .find((x) => isTransactionHash(x.record.txHash) && lower(x.record.txHash) === h);
+        .find(
+          (x) => !x.damaged && isTransactionHash(x.record.txHash) && lower(x.record.txHash) === h,
+        );
       if (c)
         await bestEffort(
           noteReceipt(journal, c.record.planId, h, got.value.receipts[k] as ReceiptSeen),
@@ -1036,6 +1088,7 @@ export async function nonceHolds(
     nonceHoldOf(
       candidates.map((candidate) => {
         const { txHash } = candidate.record;
+        if (candidate.damaged) return { candidate, seen: { damaged: true as const } };
         if (txHash === undefined) return { candidate, seen: { noHash: true as const } };
         // An unusable stored reply is unchecked, not pending or eligible for the hashless hold override.
         if (!isTransactionHash(txHash))
@@ -1053,7 +1106,31 @@ export async function nonceHolds(
 }
 
 /** @internal NOT_SENT's reason when the nonce rule holds a plan (nonceHolds). */
-export const nonceReason = (held: NonceHold): Reason => ({
+export const nonceReason = (held: NonceHold): Reason =>
+  held.damaged ? damagedNonceReason(held, held.damaged) : intactNonceReason(held);
+
+const damagedNonceReason = (
+  held: NonceHold,
+  d: NonNullable<NonceCandidate["damaged"]>,
+): Reason => ({
+  ...reason(
+    "NONCE_IN_FLIGHT",
+    d.recovered ? "after-reconcile" : "after-review",
+    d.recovered
+      ? `an earlier save from this account (attempt ${held.record.planId}) has a damaged record; its ledger nonce ${d.nonce} was recovered from its calldata, and it holds that nonce until reconcile settles it (its recorded transaction hash and receipt are not trusted). This call sent nothing`
+      : `an earlier save from this account (attempt ${held.record.planId}) has a record damaged past recovery: which ledger nonce it may take is unknown, so it holds every nonce of this account until it is settled or the person discards it (discardDamagedAttempt). It may already have been saved or could still go through. This call sent nothing`,
+  ),
+  nonceHolder: {
+    planId: held.record.planId,
+    stage: held.record.stage as "SUBMISSION_POSSIBLE" | "SUBMITTED",
+    ...(held.sequenceId ? { sequenceId: held.sequenceId } : {}),
+    nonce: d.nonce,
+    why: "unchecked",
+    damaged: true,
+  },
+});
+
+const intactNonceReason = (held: NonceHold): Reason => ({
   ...reason(
     "NONCE_IN_FLIGHT",
     held.unanswered ? "after-review" : "transient",

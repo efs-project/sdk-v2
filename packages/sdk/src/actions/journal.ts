@@ -85,6 +85,13 @@ export interface AttemptRecord {
    */
   passedHold?: { planId: Hex; at: number };
   /**
+   * Set by writer.discardDamagedAttempt on an attempt whose record is damaged past recovery (reconcile answers
+   * RECORD_DAMAGED): when this device stopped tracking it. A local disposition, not a ledger verdict: the stage, plan,
+   * hash and history stay as they were, and the transaction may still land. A discarded attempt is no longer pending,
+   * holds no ledger nonce, is never sent again, and its save is abandon-only. Absent otherwise.
+   */
+  discarded?: { at: number };
+  /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).
    */
@@ -228,6 +235,12 @@ export interface SequencePart {
    * deadline, without a reorg (EXPIRED). Cleared when it is planned again.
    */
   expired?: true;
+  /**
+   * True once the person discarded this part's attempt (writer.discardDamagedAttempt: its record is damaged past
+   * recovery). `planId` stays: the part is never reconciled, planned or sent again, and the save is abandon-only
+   * (DISCARDED). Other parts are untouched.
+   */
+  discarded?: true;
   /**
    * The notices of the fees its current attempt was signed or asked with: that attempt record's `notices`, copied each
    * time the save reads the attempt, so a save with no onProgress, or resumed in another process, still has them.
@@ -479,6 +492,17 @@ const isStoredNotice = (n: unknown): n is Reason => {
     typeof t?.suggested === "bigint" && typeof t.ceiling === "bigint" && typeof t.used === "bigint"
   );
 };
+
+/**
+ * @internal What the person is told when an attempt is discarded (Codex's words for issue 77, verbatim): DISCARDED's
+ * `detail`.
+ */
+export const DISCARD_WORDS =
+  "This may already have been saved or could still go through. Discarding stops local tracking, not the transaction. Saving again could duplicate it or cost another fee.";
+
+/** @internal True when the record carries a well-formed discard (AttemptRecord.discarded). */
+export const isDiscarded = (r: Pick<AttemptRecord, "discarded">): boolean =>
+  typeof (r.discarded as { at?: unknown } | null | undefined)?.at === "number";
 
 /** True for a stage that ends an attempt (COMMITTED, NOT_COMMITTED_PROVEN, NOT_SENT); see isSettled for finality. */
 export const isResolved = (stage: AttemptStage): boolean => RESOLVED.has(stage);

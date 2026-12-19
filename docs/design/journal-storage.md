@@ -41,6 +41,7 @@ interface AttemptRecord {
     | { status: "success" | "reverted"; at: { blockNumber: bigint; blockHash: Hex }; txHash: Hex }
     | { status: "none"; readAt: number /* ms epoch */; txHash: Hex };
   passedHold?: { planId: Hex; at: number /* ms epoch */ }; // sent past the nonce hold of that hashless attempt (passHold)
+  discarded?: { at: number /* ms epoch */ }; // the person stopped tracking it (discardDamagedAttempt): not a verdict
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite
 }
@@ -52,6 +53,9 @@ re-checking it. If a reorg drops it, it goes back to `SUBMISSION_POSSIBLE` with 
 Reconcile reads a `COMMITTED` attempt at or after its `committedAt`: an endpoint behind that block is UNKNOWN
 `BEHIND` and the record is left alone, and only another hash at that height (a reorg) or no `committedAt` (a record
 from before 0.1 had it) can move it back. A `final` attempt is never moved back.
+A `discarded` attempt (issue 77: a record damaged past recovery, discarded with `discardDamagedAttempt`) keeps its
+stage, plan, hash and history: it is a local disposition, never a verdict, and the SDK no longer lists, reconciles,
+sends or holds a nonce for it. A sequence part of it carries `discarded: true` too, and keeps its `planId`.
 `SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is reconciled, not
 sent again, except under the same-plan retry policy for a recorded funds refusal.
 

@@ -5,6 +5,10 @@
 //   NOT_COMMITTED_PROVEN  reorg-safe only: either a FINALIZED block is past the plan's deadline (the ledger can
 //                         never admit it afterwards), or another plan's admission of the nonce is finalized.
 //   UNKNOWN               anything else: wait, then reconcile again.
+// The lookup (principal, nonce, deadline, digest) is the one the record proves (lookup.ts), never its stored fields
+// alone: a record whose fields are damaged but whose calldata proves them is read the ordinary way, on a temporary
+// candidate (the stored plan is never repaired); one that proves nothing is UNKNOWN RECORD_DAMAGED. A zero deadline
+// never expires. A receipt is never read here: it is no proof of admission.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { callsAt, getBlock } from "../chain/basis.js";
 import { onEndpoint, type Session, type Step } from "../chain/pool.js";
@@ -14,7 +18,17 @@ import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
-import { attemptIn, type BlockRef, type Journal, journalScope, plausibleBlock } from "./journal.js";
+import {
+  attemptIn,
+  type BlockRef,
+  DISCARD_WORDS,
+  isDiscarded,
+  type Journal,
+  journalScope,
+  plausibleBlock,
+  type SequencePart,
+} from "./journal.js";
+import { lookupOf, recordLock } from "./lookup.js";
 import type { ReconcileResult } from "./types.js";
 
 export type ReconcileOpts = CallOpts;
@@ -84,6 +98,16 @@ async function admittedAt(
 }
 
 /**
+ * @internal Where an attempt is looked up from: the scoped lock (the writer's, or the save's) its record must be in,
+ * and the sequence part it must match. Without a lock, the record's own (lockKey of its plan) in this deployment's
+ * scope: the digest still binds the principal.
+ */
+export interface LookupScope {
+  lock?: string;
+  part?: SequencePart;
+}
+
+/**
  * Settle one journaled attempt from the ledger, by plan id, without a wallet (what `writer.reconcile` runs):
  * COMMITTED, NOT_COMMITTED_PROVEN or UNKNOWN, with `final`. It never sends.
  */
@@ -92,6 +116,7 @@ export async function reconcileAttempt(
   journal: Journal,
   planId: Hex,
   o: ReconcileOpts = {},
+  scope: LookupScope = {},
 ): Promise<ReconcileResult> {
   const record = await attemptIn(journal, planId, journalScope(efs.deployment));
   if (!record)
@@ -101,17 +126,26 @@ export async function reconcileAttempt(
       outcome: "UNKNOWN",
       reason: reason("NOT_IN_JOURNAL", "never", "no attempt with this plan id"),
     };
-  const plan = record.plan;
-  // The admission read names the plan's principal and nonce. A record where they don't encode (missing, or not a
-  // principal and a nonce) is damaged: never read and never decided, UNKNOWN (it may have gone out).
-  let admission: Hex;
-  try {
-    admission = encodeFunctionData({
-      abi: ledgerReadsAbi,
-      functionName: "publicationAt",
-      args: [efs.deployment.ledger, plan.principal, plan.nonce],
-    });
-  } catch {
+  // Discarded by the person (writer.discardDamagedAttempt): a local disposition, never read again here.
+  if (isDiscarded(record))
+    return {
+      kind: "efs.reconcile",
+      planId,
+      outcome: "UNKNOWN",
+      reason: reason("DISCARDED", "never", DISCARD_WORDS),
+    };
+  // The admission read names the principal and nonce the record proves (lookup.ts), and the verdict uses the deadline
+  // and digest it proves: a stored field that is damaged, or well typed and wrong (another plan's nonce, an earlier
+  // deadline), is never read from. Proven but stored otherwise, they make a temporary candidate for this read only.
+  // A record that proves nothing (no lock in this scope, calldata that doesn't re-encode, a digest that is not its plan
+  // id) is damaged past recovery: never read and never decided, UNKNOWN (it may have gone out).
+  const prefix = `${journalScope(efs.deployment)}:`;
+  const lock = scope.lock ?? recordLock(record.plan);
+  const look =
+    lock?.startsWith(prefix) === true
+      ? lookupOf(record, lock, planId, scope.part)
+      : ({ status: "unrecoverable" } as const);
+  if (look.status === "unrecoverable")
     return {
       kind: "efs.reconcile",
       planId,
@@ -119,10 +153,15 @@ export async function reconcileAttempt(
       reason: reason(
         "RECORD_DAMAGED",
         "never",
-        "this attempt's record names no principal and nonce that encode: it is damaged, and nothing was read",
+        "this attempt's record is damaged: its calldata doesn't prove the principal, nonce and deadline its plan id was signed with, so nothing was read. It may have gone out; discardDamagedAttempt stops tracking it",
       ),
     };
-  }
+  const { deadline, digest } = look;
+  const admission = encodeFunctionData({
+    abi: ledgerReadsAbi,
+    functionName: "publicationAt",
+    args: [efs.deployment.ledger, look.principal, look.nonce],
+  });
   // A COMMITTED record is read at or after the block it was seen committed at: an endpoint behind it is UNKNOWN
   // BEHIND (the record untouched), never a reorg; one at or past it whose block at that height has another hash says
   // so in basis.reorgedSince. Only while COMMITTED: an older SDK that moved the record back may have kept the field.
@@ -177,8 +216,9 @@ export async function reconcileAttempt(
         };
       }
       // No reader at a finalized block that is already past the deadline is impossible for a real deployment
-      // (the deadline was set against a live ledger): surface it, never conclude from it.
-      if (!atFinal.value.present && fin.value.timestamp > plan.deadline) {
+      // (the deadline was set against a live ledger): surface it, never conclude from it. A zero deadline is never
+      // past (the ledger reads 0 as no deadline).
+      if (!atFinal.value.present && deadline !== 0n && fin.value.timestamp > deadline) {
         return {
           ok: false,
           retryElsewhere: true,
@@ -207,14 +247,19 @@ export async function reconcileAttempt(
   let why = "not admitted, and no finalized block is past the deadline yet";
   // The pin's block can be older than the finalized one (a pin taken on a lagging endpoint, then a read that failed
   // over to a healthy one), so "not admitted at the pin" never proves anything on its own: the finalized read decides.
-  const finalHasThis = final.present && final.publication !== 0n && final.digest === plan.digest;
-  const atLatest = latest.publication !== 0n && latest.digest === plan.digest;
+  const finalHasThis = final.present && final.publication !== 0n && final.digest === digest;
+  const atLatest = latest.publication !== 0n && latest.digest === digest;
   if (atLatest) outcome = "COMMITTED";
   else if (finalHasThis)
     outcome = "COMMITTED"; // admitted at a finalized block newer than the pin
   else if (final.present && final.publication !== 0n)
     outcome = "NOT_COMMITTED_PROVEN"; // nonce finalized for another plan
-  else if (final.present && final.publication === 0n && finalTimestamp > plan.deadline)
+  else if (
+    final.present &&
+    final.publication === 0n &&
+    deadline !== 0n && // zero is no deadline (LedgerIngress): never expired, however late the block
+    finalTimestamp > deadline
+  )
     outcome = "NOT_COMMITTED_PROVEN"; // a finalized block past the deadline holds no admission
   else if (latest.publication !== 0n)
     why = "the nonce was admitted for a different plan, but that is not final yet";

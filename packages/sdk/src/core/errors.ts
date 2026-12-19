@@ -118,6 +118,11 @@ export interface Reason {
    *   to override the hashless hold, at the risk of competing with the earlier transaction and paying for a revert.
    * A receipt of either status ends the hold (a reverted transaction left the nonce unspent and can't land), and so
    * does a deadline behind the chain's latest block (the ledger refuses it in any later block).
+   * - `damaged`: the holder's record is damaged ("unchecked"). Recovered from its calldata, it holds the nonce the
+   *   calldata names (`nonce`) until reconcile settles it or its proven deadline is behind the latest block; its
+   *   recorded hash and receipt are not trusted (retry "after-reconcile"). Past recovery, it holds every nonce of the
+   *   account (`nonce` is the refused plan's) until it is discarded (writer.discardDamagedAttempt; retry
+   *   "after-review"). passHold never passes a damaged holder.
    */
   nonceHolder?: {
     planId: Hex;
@@ -126,6 +131,7 @@ export interface Reason {
     nonce: bigint;
     why: "pending" | "unchecked";
     unanswered?: true;
+    damaged?: true;
   };
 }
 
@@ -258,10 +264,20 @@ export type ReasonCode =
   /** reconcile: this journal holds no attempt with that plan id. */
   | "NOT_IN_JOURNAL"
   /**
-   * reconcile, UNKNOWN, retry "never": the attempt's record is damaged (its plan's principal or nonce don't encode), so
-   * nothing was read and nothing is decided: it may have gone out. Sending that plan is RECORD_DAMAGED too.
+   * reconcile, UNKNOWN, retry "never": the attempt's record is damaged past recovery, so nothing was read and nothing
+   * is decided: it may have gone out. A record whose principal, nonce or deadline is damaged is still read when its
+   * calldata proves them (its lock, an exact re-encoding, and a digest equal to its plan id); only one where that chain
+   * does not hold is RECORD_DAMAGED. The person's exit is writer.discardDamagedAttempt (DISCARDED). Sending that plan
+   * is RECORD_DAMAGED too.
    */
   | "RECORD_DAMAGED"
+  /**
+   * Retry "never": the person discarded this attempt (writer.discardDamagedAttempt): its record was damaged past
+   * recovery, and this device no longer tracks it. A local disposition, never a ledger verdict and never a transient
+   * UNKNOWN: the transaction may still land. On reconcile (UNKNOWN), on discardDamagedAttempt itself, and on a save
+   * holding such a part, which is then abandon-only. `detail` is what to tell the person.
+   */
+  | "DISCARDED"
   /**
    * INVALID, retry "transient": no record has this id at the block read (`detail` names it). It may be newer than that
    * block, or this endpoint may lag, so read again (with `atLeast` once a save names its block). A record of another
