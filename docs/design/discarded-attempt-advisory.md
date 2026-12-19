@@ -1,8 +1,10 @@
 # A discarded attempt that may still land: the advisory (issue 90)
 
-**Status:** design for Codex's review, 2026-12-19. Nothing is built. The client side is client-v2 issue 188.
-**Code read:** main `a44f6ac`. The send-path files there equal `402e5faf`; every `file:line` below is at that commit,
-under `packages/sdk/src/`. Ledger lines are contracts-v2 at `bf6911c`, the commit `protocol-inputs/lock.json:5` vendors.
+**Status:** design, reviewed. Codex answered "design yes, with corrections" at `7af7e11` and ruled on the five
+questions; this revision carries those rulings, which the note follows wherever the two once differed. Nothing is
+built. The client side is client-v2 issue 188.
+**Code read:** main `a44f6ac`. The SDK files there equal `402e5faf`; every `file:line` below is at that commit, under
+`packages/sdk/src/`. Ledger lines are contracts-v2 at `bf6911c`, the commit `protocol-inputs/lock.json:5` vendors.
 
 **The gap.** `discardDamagedAttempt` stops tracking a record damaged past recovery, but its transaction may still
 land. A later EFS send that takes the same principal and ledger nonce reverts with `E_NONCE`
@@ -18,7 +20,8 @@ export interface DiscardAdvisory {
   kind: "efs.discardAdvisory";
   lock: string;                     // lockKey: efs:<chain>@<genesis>:<realm>:<ledger>:<account>
   risk: "NONE" | "UNKNOWN" | "UNREAD"; // UNKNOWN: an attempt may still land. UNREAD: the journal could not be read.
-  id: Hex;                          // keccak256 of the sorted planIds whose collision is UNKNOWN: a UI memo key
+  active: readonly Hex[];           // planIds whose collision is UNKNOWN and that are not hidden: what the line shows
+  id: Hex;                          // keccak256 of (lock, risk, sorted UNKNOWN planIds): a UI memo key, never compared by the SDK
   attempts: readonly DiscardedAttempt[]; // every discarded attempt of this lock in this journal, oldest discard first
 }
 export interface DiscardedAttempt {
@@ -26,50 +29,75 @@ export interface DiscardedAttempt {
   discardedAt: number;              // discarded.at
   stage: "SUBMISSION_POSSIBLE" | "SUBMITTED"; // as recorded; the discard freezes it
   untrustedTxHash?: Hex;            // the recorded hash, when well formed; never read to decide anything
-  sequenceId?: Hex;                 // the open save it is a part of, when this journal knows it
+  sequenceId?: Hex;                 // the save it was a part of, when this journal knows it
   proves: { nonce: bigint; deadline: bigint } | null; // from its own calldata (lookupOf, no part); null: nothing
   /** The future: can a new send still collide with it? */
   collision: { state: "UNKNOWN" } | { state: "CLEARED"; by: "ADMITTED" | "NONCE_TAKEN" | "DEADLINE_PASSED"; at: BlockRef };
   /** The past: what happened to it, from finalized ledger evidence only. */
   outcome: "UNKNOWN" | "COMMITTED" | "NOT_COMMITTED_PROVEN";
+  /** Set while the person hides its warning (§4). Changes no evidence: collision and outcome stay as they are. */
+  hidden?: { at: number };
 }
 ```
 
-`collision` and `outcome` are separate fields: one says whether a new send can still collide, the other what happened
-to the discarded attempt. Every field is a string, number, bigint or plain object, so `structuredClone` keeps it.
+- `collision` and `outcome` are separate fields: one says whether a new send can still collide, the other what
+  happened to the discarded attempt.
+- Every field is a string, number, bigint or plain object, so `structuredClone` keeps it.
+- The advisory lives beside the plan, never inside it. It is not part of the `Plan`, the intent digest or any id, so a
+  plan's id and calldata are the same with or without it.
+- `id` hashes the lock and the risk state with the planIds, so UNREAD and NONE, or two accounts, never share a memo
+  key.
 
 **Results that carry `advisory`.** The advisory is read last, after the chain reads, so it is the freshest part of the
 answer. A journal read that fails gives `risk: "UNREAD"`; the plan is still PLANNED.
 - `writer.planActions`: `PlanResult` PLANNED (`actions/types.ts:77`).
 - `writer.planSequence`: `PlanSequenceResult` PLANNED (`actions/types.ts:72`).
 - `writer.review`: `Review` (`actions/types.ts:80-98`). Today it reads no journal (`actions/writer.ts:172-189`).
-- Every EFS ledger planner's PLANNED answer: files (`files/entries.ts:185`, `files/edit.ts:184`,
-  `files/location.ts:389`, `:614`, `files/adopt.ts:110`), tags (`tags/plan.ts:193`, `tags/statements.ts:188`,
-  `:291`, `:576`, `tags/texts.ts:210`, `tags/marks.ts:155`) and records (`records/publish.ts:152`). These planners
-  take a structural writer, `{ principal, guard? }` (`files/entries.ts:1112`). It gains a required
-  `discardAdvisory(): Promise<DiscardAdvisory>`, a new `EfsWriter` method.
-- `SequenceProgress` of an open save (`actions/sequence.ts:178-240`), from `runSequence`, `resume`,
-  `reconcileSequence`, `pendingSequences` and `openJournal` (`actions/sequence.ts:2081-2112`). The listing after a
-  reload is where a save shows NOT_STARTED with no reason today (`actions/sequence.ts:907-918`).
+- Every EFS ledger planner's PLANNED answer:
+  - files: `files/entries.ts:185`, `files/edit.ts:184`, `files/location.ts:389` and `:614`, `files/adopt.ts:110`;
+  - tags: `tags/plan.ts:193`, `tags/statements.ts:188`, `:291` and `:576`, `tags/texts.ts:210`, `tags/marks.ts:155`;
+  - records: `records/publish.ts:152`.
+- **The structural writer change.** These planners take a structural writer, `{ principal, guard? }`
+  (`files/entries.ts:1112`). It gains a required `discardAdvisory(): Promise<DiscardAdvisory>`, a new `EfsWriter`
+  method. An app that passes its own object must add the method. api-0.1 and each planner's doc say so.
+- `SequenceProgress` of an actionable save (`actions/sequence.ts:178-240`), from `runSequence`, `resume`,
+  `reconcileSequence`, `pendingSequences` and `openJournal` (`actions/sequence.ts:2081-2112`), reload included. The
+  listing after a reload is where a save shows NOT_STARTED with no reason today (`actions/sequence.ts:907-918`).
+- **One read per lock in a listing.** A listing reads the advisory once for each distinct lock and shares that
+  snapshot across its rows: one read for one account, never one per save.
 - `Reason.advisory`, on the new ADVISORY_CHANGED (§3): on `SendResult` NOT_SENT from `send` and `run`, and on the
   batch's NOT_SENT (`actions/batch.ts:47`). The batch path is internal; it reaches a caller as
   `SequenceProgress.reason` with `mode: "batch"`.
 
-Biomapper votes do not carry it: they touch no ledger and no journal (`integrations/biomapper/send.ts:3-4`).
-`onProgress` snapshots do not either, because they are built without a journal read (`actions/sequence.ts:1161-1163`).
+These do not carry it:
+- Biomapper votes: they touch no ledger and no journal (`integrations/biomapper/send.ts:3-4`).
+- `onProgress` snapshots: they are built without a journal read (`actions/sequence.ts:1161-1163`). A snapshot leaves
+  `advisory` absent, and an absent advisory never means NONE.
 
-**The caller hands back the set it reviewed.** `SendOpts.reviewedAdvisory?: DiscardAdvisory` is the object the review
-showed. `SequenceOpts` extends `SendOpts` (`actions/sequence.ts:71`), so `runSequence`, `resume` and the batch hand it to
-every send, as they do `passHold` (`actions/send.ts:89`). Under the lock, let *current* be the planIds whose
-`collision` is UNKNOWN now, and *reviewed* the same set from `reviewedAdvisory` (empty when it is absent). The send
-goes only when current ⊆ reviewed. `reviewedAdvisory.lock` must equal `lockKey(plan)`, or the call throws MISUSE.
-- The SDK compares members, not `id`. A digest cannot tell a shrink from a change.
+**The caller hands back what the person saw.** `SendOpts.reviewedAdvisory?: DiscardAdvisory` is the object the review
+showed for this action: never a newer background read. `SequenceOpts` extends `SendOpts` (`actions/sequence.ts:71`),
+so `runSequence`, `resume` and the batch hand it to every send, as they do `passHold` (`actions/send.ts:89`).
+
+Under the lock:
+- *Current* is the normalized (lower-case) planIds whose `collision` is UNKNOWN now, hidden ones included.
+- *Reviewed* is the same set from `reviewedAdvisory`. It is empty when `reviewedAdvisory` is absent, and empty when its
+  `risk` is UNREAD: an UNREAD review acknowledges no ids.
+- The send goes only when current ⊆ reviewed.
+- `reviewedAdvisory.lock` must equal `lockKey(plan)`, or the call throws MISUSE.
+
+The rules that follow from this:
+- The SDK compares members, never `id`. A digest cannot tell a shrink from a change.
 - **A shrink needs no renewed review.** The person accepted every member, and a subset is less risk. Asking again for
   less risk is the repeated modal the issue rules out. {A, B} becoming {B, C} is not a subset, so it returns.
 - **No loop.** An unchanged set passes. A return happens only for a member the caller has not reviewed, and it carries
   the current advisory. Each return therefore needs a new discard, and only a person can discard.
-- A client that never asked sends no `reviewedAdvisory`. When the set is not empty, the send returns before the wallet
-  is asked. Forgetting costs a round trip, never a silent fee.
+- **A hide changes nothing here.** Hidden ids stay in *current*, so a hide in another tab neither returns a review nor
+  removes a risk already on screen.
+- **A client that never asked** sends no `reviewedAdvisory`. When the set is not empty, the send returns before the
+  wallet is asked. Forgetting costs a round trip, never a silent fee.
+- **A failed read under the lock stops before the wallet with a journal error.** That is NOT_SENT JOURNAL_UNAVAILABLE,
+  the path `sendPlan` and the batch already take (`actions/send.ts:1532-1541`, `actions/batch.ts:286-297`). It is
+  never read as an empty set, and it never answers ADVISORY_CHANGED, so it cannot loop the review.
 
 ## 2. The scope
 
@@ -80,8 +108,7 @@ The scope is the journal lock, `lockKey` (`actions/journal.ts:194-198`) over `jo
 Only this journal is known. Another device's journal, or a `memoryJournal` in another tab, is not seen
 (`actions/send.ts:954-955`).
 
-**Finding the records:** `journal.unresolved(lock).filter(isDiscarded)`, together with the discarded parts of
-`openSequences(lock)` whose attempt that filter missed (see the limit below).
+**Finding the records:** `journal.unresolved(lock).filter(isDiscarded)`.
 - A discard requires stage SUBMISSION_POSSIBLE or SUBMITTED (`actions/sequence.ts:1876-1879`) and keeps the stage
   (`actions/sequence.ts:594-607`).
 - Nothing moves the stage afterwards. Reconcile answers DISCARDED before it reads anything
@@ -90,11 +117,31 @@ Only this journal is known. Another device's journal, or a `memoryJournal` in an
 - So the record is never settled (`actions/journal.ts:604-605`) and stays in `unresolved` for good.
 - `pending` does not serve: by definition it is `unresolved` minus the discarded records (`actions/writer.ts:203-204`).
 
-**Limit.** `unresolved(lock)` matches on the lock the stored plan names. The memory and file journals compute it at
-read (`actions/journal.ts:558-561`, `node/journal.ts:334`). The IndexedDB journal takes the row's lock, written at put
-(`web/journal.ts:197`, `:214-218`). A save's part can be discarded even when its plan's lock fields are damaged: the
-lock check applies only to a standalone attempt (`actions/sequence.ts:1866-1867`). Such a part is found only through
-its open save, and after `abandon` it is not found at all.
+**The owner lock is captured at the discard.** Abandon is not evidence, so a discarded record must stay findable
+after its save is abandoned.
+- **The hole today.** `unresolved(lock)` matches on the lock the stored plan names. The memory and file journals
+  compute it at read (`actions/journal.ts:558-561`, `node/journal.ts:334`). The IndexedDB journal writes the row's
+  lock from the plan at put (`web/journal.ts:165`, `:197`) and reads by that column (`web/journal.ts:214-218`). A
+  save's part can be discarded with damaged plan lock fields, because only a standalone attempt gets the lock check
+  (`actions/sequence.ts:1866-1867`). Today such a part is found only through its open save, and after `abandon`, not
+  at all.
+- **The fix.** The discard writes `discarded: { at, lock }`, where `lock` is the lock the discard ran under
+  (`actions/sequence.ts:1848`). For a part, that equals its save's own lock. Discovery keys on one helper,
+  `attemptLock(r) = r.discarded?.lock ?? lockKey(r.plan)` (a `lock` that is a well-formed lockKey only). The three
+  journals use it in `unresolved`, and the IndexedDB journal also uses it for the row's `lock` column at put. The
+  damaged plan is never rewritten.
+- **A restart between the two writes** is covered. The attempt write comes first (`actions/sequence.ts:1885-1889`), and
+  it carries the lock, so the record is findable before the part is marked (`actions/sequence.ts:1891-1899`).
+- **Legacy discards** (`discarded: { at }` with no lock, written before this change). While an open save still holds
+  the part, its lock is the save's recorded `lock`: the SDK backfills `discarded.lock` from it, under the account lock,
+  as one legal attempt-write transition. With no open save, attribution cannot be recovered. That record is found only
+  by its plan's lock, if that is well formed. The SDK never invents a scope, and api-0.1 states this limit.
+- **A plan id is not unique across scopes** (`actions/journal.ts:116-120`), and the store keys records by plan id
+  alone (`web/journal.ts:75`, the file name in `node/journal.ts`). A write-ahead from another scope with the same id
+  would replace a discarded record and erase its evidence. So the send and the batch refuse that put, under the lock,
+  when the stored record under the id is a discarded record of another lock. The answer is NOT_SENT, retry
+  "after-replan": a plan made again later has a new deadline, and so a new id. The stored record is already read
+  there (`actions/send.ts:1202`, `actions/batch.ts:123`), so this costs no extra read.
 
 **What a damaged record can still prove.** A discard requires `lookupOf(record, lock, planId, part)` to be
 unrecoverable (`actions/sequence.ts:1880-1883`), with the part. The nonce rule looks the record up without the part
@@ -109,17 +156,28 @@ one nonce would mislead. The proven nonce is used to clear (b) (§4).
 
 ## 3. The recheck
 
-In `sendPlan`, after the twin check (`actions/send.ts:1232-1234`) and before `nonceHolds` (`actions/send.ts:1237`),
-so no RPC is spent before it can return. In `sendPlansAsBatch`, after the twin loop (`actions/batch.ts:136-140`) and
-before `actions/batch.ts:143`. The sequence paths reach the wallet only through these two (`actions/sequence.ts:1346`,
-`:1424`, `:1576`). The recheck runs under the account lock, and so does a discard (`actions/sequence.ts:1848`). The set
-therefore cannot change between the recheck and the write-ahead (`actions/send.ts:1343`, `actions/batch.ts:223`).
+**Where it runs.**
+- In `sendPlan`, after the twin check (`actions/send.ts:1232-1234`) and before `nonceHolds` (`actions/send.ts:1237`).
+- In `sendPlansAsBatch`, after the twin loop (`actions/batch.ts:136-140`) and before `actions/batch.ts:143`.
+- The sequence paths reach the wallet only through these two (`actions/sequence.ts:1346`, `:1424`, `:1576`).
+- The recheck runs under the account lock, and so does a discard (`actions/sequence.ts:1848`). The set therefore
+  cannot change between the recheck and the write-ahead (`actions/send.ts:1343`, `actions/batch.ts:223`).
 
-**The answer to a newly observed risk:** status `NOT_SENT`, with
-`reason: { code: "ADVISORY_CHANGED", retry: "after-review", detail, advisory }`. No wallet request is made and the
-plan is not journaled. A save answers its progress, NOT_STARTED or PARTIAL. The part never reached a write-ahead, so
-`reconcileParts` clears its plan (`actions/sequence.ts:1004-1009`). The call never resubmits by itself, and the batch
-size is unchanged (`smallerBatch` keeps it for a NOT_SENT without a wallet code, `actions/sequence.ts:1947-1952`).
+**What RPC runs before it.** The recheck itself makes no RPC, and it runs before `nonceHolds`, the estimate and the
+wallet. One RPC can already precede it: for a funds resend, `sendPlan` calls `resendWindow` (`actions/send.ts:1204`,
+`:175-187`) before the twin check. The recheck cannot move above that point. A plan already SUBMITTED must keep
+answering SUBMITTED (`actions/send.ts:1205-1229`) rather than ask for a review.
+
+**The answer to a newly observed risk.** Status `NOT_SENT`, with
+`reason: { code: "ADVISORY_CHANGED", retry: "after-review", detail, advisory }`.
+- That step makes no wallet request and writes no attempt.
+- A save answers its progress, NOT_STARTED or PARTIAL. Parts already paid for stay as they are, committed or in
+  flight. The refused part never reached a write-ahead, so `reconcileParts` clears its plan
+  (`actions/sequence.ts:1004-1009`). The same save resumes.
+- There is no automatic batch fallback. `smallerBatch` keeps the batch size for a NOT_SENT without a wallet code
+  (`actions/sequence.ts:1947-1952`). So the save does not retry part by part, and the loop at
+  `actions/sequence.ts:1625-1646` stops with the reason.
+- The call never resubmits by itself.
 
 **Why a new code.** Callers branch on `code` (`core/errors.ts:5-6`), and none of the existing codes says "the risk you
 agreed to grew":
@@ -135,12 +193,15 @@ The retry class "after-review" already means "the person must see what changed a
 **What the caller does.** Show the review again with the line, read from `reason.advisory`. On the person's press,
 pass `reviewedAdvisory: reason.advisory`:
 - for one plan, `send(plan, …)` again; the plan stays valid until its deadline;
-- for a save, `resume(progress.sequenceId, …)`. The save already exists (`actions/sequence.ts:1725`), and
-  `runSequence` again would start a second one.
+- for a save, `resume(progress.sequenceId, …)` on the same save. The save already exists (`actions/sequence.ts:1725`),
+  and `runSequence` again would start a second one.
 
 **Beside the nonce hold.** The hold and the twin rule skip discarded records (`actions/send.ts:973`, `:891`). The
 advisory reads exactly those records, so no record answers to both. The hold refuses a send until a fact changes. The
 advisory never refuses a send whose risk set was reviewed.
+- **No new hard hold** (ruling 5). A proven nonce is not proof of a pending transaction. A zero deadline with no
+  admission would block the account for good.
+- What stays as it is: the holds before a discard, the exact-plan protection, and abandon-only after a discard.
 
 ## 4. What clears it, and what does not
 
@@ -150,6 +211,8 @@ None of these clears it:
   ledger nonce.
 - **Elapsed time.**
 - **One later send.** In B3 the later send is the one that reverted.
+- **An abandon** (§2).
+- **A hide** (below).
 
 Only verified scope (`lookupOf` holds in this lock, without a part) and **finalized** ledger evidence clear it. The
 evidence is `publicationAt(principal, nonce)`, the read reconcile already makes (`actions/reconcile.ts:171-175`):
@@ -164,45 +227,73 @@ evidence is `publicationAt(principal, nonce)`, the read reconcile already makes 
 **(a) can never be cleared.** Its nonce is unknown, so there is nothing to read. Its deadline is unknown and may be
 zero. Its hash is untrusted. It stays UNKNOWN for good.
 
-**(b) can be cleared by all three.** Today `writer.reconcile(planId)` answers DISCARDED without reading
-(`actions/reconcile.ts:136-143`). The change: for a discarded record whose own lookup holds, reconcile reads at the
-finalized block, records `discarded.cleared: { by, at }` on the record itself, and answers its outcome with reason
-DISCARDED kept. The save stays abandon-only. Nothing runs this read by itself: a client calls it for attempts whose
-`proves` is set, for example beside its `reconcileSequence` pass. The write goes through `actions/attempt-write.ts`
-like every attempt change, under the account lock, as one new legal transition: a discarded record gains
-`discarded.cleared` once, and never loses it or moves back.
+**(b) can be cleared by all three.**
+- Today `writer.reconcile(planId)` answers DISCARDED without reading (`actions/reconcile.ts:136-143`).
+- The change: for a discarded record whose own lookup holds, reconcile reads at the finalized block. It records
+  `discarded.cleared: { by, at }` on the record itself, and answers the outcome with reason DISCARDED kept.
+- The save stays abandon-only; clearing never revives it.
+- Nothing runs this read by itself. A client calls it for attempts whose `proves` is set, for example beside its
+  `reconcileSequence` pass.
+- The write goes through `actions/attempt-write.ts` like every attempt change, under the account lock, as one new
+  legal transition: a discarded record gains `discarded.cleared` once, and never loses it or moves back.
 
-**What a client shows.** One quiet inline line above every paying press while `risk` is UNKNOWN: Save from a planner
-review, Send, Send again, Continue, and a batch. No modal and no lock; the press stays enabled. A renewed review comes
-only when the set grows. The line lasts as long as the risk. For (b), evidence ends it. For (a), nothing on chain ever
-will; open question 4 proposes a person's act for it. No fixed time limit: the only clock is a proven deadline, and
-the ledger enforces that.
+**What a client shows.**
+- One quiet inline line above every paying press while `active` is not empty: Save from a planner review, Send, Send
+  again, Continue, and a batch.
+- No modal and no lock; the press stays enabled. A renewed review comes only when the set grows.
+- The line lasts as long as the risk. For (b), evidence ends it. For (a), nothing on chain ever will, so the person
+  can hide it.
+- No fixed time limit: the only clock is a proven deadline, and the ledger enforces that.
+
+**"Hide this warning"** (ruling 4) is optional and reversible.
+- `writer.hideDiscardWarning(planId, { hidden })` sets or clears `discarded.hidden: { at }`. It applies to one
+  attempt of kind (a) in this journal, and it is another legal attempt-write transition under the account lock.
+- It changes no evidence. `collision` and `outcome` stay UNKNOWN, `hidden` is exposed, and the history keeps a line
+  for each hide and each restore.
+- `active` leaves the attempt out, but the recheck still counts it (§1). It never mutes a later discard, which has
+  its own planId.
+- Another tab's hide never removes a line already on screen here. This tab shows the advisory it reviewed until its
+  next review.
+- The words, Codex's: "The earlier transaction could still go through and cost you a fee. Hiding this warning does
+  not cancel it. You can turn the warning back on in save history." Show the last sentence only where the client has
+  that history.
+- If restoring is too large to build now, the hide waits. The advisory does not.
 
 ## 5. Tests, red first
 
-Two tabs are two writers over one shared journal, which means one store and one lock. The same tests run on the
-IndexedDB journal in `test/journal.browser.test.ts`. A damaged record is written to the journal directly, as
-`test/damaged-attempt.test.ts` does. "Wallet calls" counts `eth_sendTransaction` and `wallet_sendCalls`. Chain tests
-run on a local anvil fixture of their own, as `test/integration/damaged-holder.test.ts` does.
+**How they run.**
+- Two tabs are two writers over one shared journal, which means one store and one lock.
+- A "fresh handle" is a new journal instance over the same store: a reload.
+- The same tests run on the IndexedDB journal in `test/journal.browser.test.ts`.
+- A damaged record is written to the journal directly, as `test/damaged-attempt.test.ts` does.
+- "Wallet calls" counts `eth_sendTransaction` and `wallet_sendCalls`.
+- Chain tests run on a local anvil fixture of their own, as `test/integration/damaged-holder.test.ts` does.
 
 | # | Setup | Assertion |
 |---|---|---|
-| 1 | Tab 1 plans (advisory empty). Tab 2 discards D1. Tab 1 presses with the reviewed advisory: `send`, and separately `runSequence`. | `send`: NOT_SENT, `reason.code` ADVISORY_CHANGED, retry "after-review", `reason.advisory` planIds = [D1]. `runSequence`: state NOT_STARTED, same reason. 0 wallet calls, no SUBMISSION_POSSIBLE record for the plan. |
-| 2a | {A} reviewed, then B is discarded, then the press. | ADVISORY_CHANGED, `advisory` planIds = [A, B], 0 wallet calls. |
+| 1 | Tab 1 plans (advisory empty). Tab 2 discards D1. Tab 1 presses with the reviewed advisory: `send`, and separately `runSequence`. | `send`: NOT_SENT, `reason.code` ADVISORY_CHANGED, retry "after-review", `reason.advisory` UNKNOWN planIds = [D1]. `runSequence`: state NOT_STARTED, same reason. 0 wallet calls, no SUBMISSION_POSSIBLE record for the plan. |
+| 2a | {A} reviewed, then B is discarded, then the press. | ADVISORY_CHANGED, `advisory` UNKNOWN planIds = [A, B], 0 wallet calls. |
 | 2b | Press again with {A, B} (`resume` for a save). | SUBMITTED (COMPLETE for a save), 1 wallet call. |
 | 2c | {A} reviewed, set unchanged; press twice. | Neither press returns ADVISORY_CHANGED; each makes its wallet calls. |
 | 2d | {A, B} reviewed, A cleared (test 10), then the press. | It sends, with no return. {A} reviewed and the set now {B}: ADVISORY_CHANGED. |
-| 3 | D1 discarded. A new, unrelated save on the same account. | Its planner's PLANNED answer has `risk` UNKNOWN and planIds [D1]. Pressed without `reviewedAdvisory`: ADVISORY_CHANGED, 0 wallet calls. |
+| 2e | The reviewed advisory has `risk` UNREAD, and D1 is discarded. | ADVISORY_CHANGED (UNREAD acknowledges nothing). UNREAD and NONE advisories of one lock have different `id`s. |
+| 2f | `unresolved` throws JOURNAL_UNAVAILABLE under the lock. | NOT_SENT JOURNAL_UNAVAILABLE, 0 wallet calls, no ADVISORY_CHANGED. |
+| 3 | D1 discarded. A new, unrelated save on the same account. | Its planner's PLANNED answer has `risk` UNKNOWN and planIds [D1], and the plan's id and calldata equal those planned with an empty journal. Pressed without `reviewedAdvisory`: ADVISORY_CHANGED, 0 wallet calls. |
 | 4 | Discard D1 (standalone), then D2 (a part of save S). | `attempts` = [D1, D2] by `discardedAt`; `sequenceId` = S on D2 only; `id` changes when D2 is added; the same set read in another order has the same `id`. |
 | 5 | D1 discarded on account 1. Account 2 on the same deployment; account 1 on another realm, or on a reseeded genesis. | `risk` NONE and `attempts` empty for each. Their sends go with no `reviewedAdvisory`. |
-| 6 | Reload: a new writer, `openJournal` and a new fileJournal or IndexedDB instance over the same store, with a NOT_STARTED save and D1. | `pendingSequences()` progress has `advisory.risk` UNKNOWN and planIds [D1]; so does `openJournal(...).pendingSequences()`. |
+| 6 | Reload: a fresh handle, a new writer and `openJournal`, with a NOT_STARTED save and D1. Three saves of one account listed. | `pendingSequences()` progress has `advisory.risk` UNKNOWN and planIds [D1]; so does `openJournal(...).pendingSequences()`. One journal read for the three rows. An `onProgress` snapshot has no `advisory`. |
 | 7 | Another call holds the account lock (`withLock` pending). Press, with `waitForLock: false`. A discard waits for the lock while a send holds it. | BUSY, no compare, 0 wallet calls. The discard's write lands after that send's wallet call. The next press returns ADVISORY_CHANGED. |
-| 8 | Batch: an atomic wallet stub and two or more parts. Discard between plan and press. | Progress reason ADVISORY_CHANGED, `mode` "batch", 0 `wallet_sendCalls`, `batchMax` unchanged. |
+| 8 | Batch: an atomic wallet stub and two or more parts. Discard between plan and press. | Progress reason ADVISORY_CHANGED, `mode` "batch", 0 `wallet_sendCalls`, 0 `eth_sendTransaction` (no fallback to one part at a time), `batchMax` unchanged. |
+| 8b | A part-by-part save of three parts. Part 1 commits; D1 is discarded before part 2 is planned. | PARTIAL, `committed` 1, ADVISORY_CHANGED, no record for part 2. `resume` of the same save with the new advisory sends parts 2 and 3; part 1 is not sent again. |
 | 9 | Resume: a part refused for funds (fundsResendable). Another attempt is discarded. `resume` with the old review. | ADVISORY_CHANGED, 0 wallet calls, the part's record unchanged. |
-| 10 | (b): a discarded part whose own calldata proves its lookup, on the chain. | UNKNOWN while the admission is at latest but not finalized. CLEARED ADMITTED once finalized. Variants: NONCE_TAKEN; DEADLINE_PASSED with a nonzero deadline; a zero deadline never clears by time. |
-| 11 | (a): unrecoverable and discarded. Mine past any deadline, advance the account nonce, record a receipt for its hash, make one later send. | `collision` UNKNOWN after each step. |
-| 12 | A part discarded with damaged lock fields, then `abandon`. | Found while the save is open; not found after abandon. This pins the limit. |
+| 10 | (b): a discarded part whose own calldata proves its lookup, on the chain. | UNKNOWN while the admission is at latest but not finalized. CLEARED ADMITTED once finalized. Variants: NONCE_TAKEN; DEADLINE_PASSED with a nonzero deadline; a zero deadline never clears by time. The save stays abandon-only after each. |
+| 11 | (a): unrecoverable and discarded. Mine past any deadline, advance the account nonce, record a receipt for its hash, make one later send, abandon its save. | `collision` UNKNOWN after each step. No nonce hold for it at any step. |
+| 12 | A part with damaged plan lock fields is discarded, then its save abandoned. | A fresh handle finds it in the advisory of the save's lock (`discarded.lock`). A writer of an unrelated scope does not. The plan is unchanged byte for byte. |
+| 12b | A restart between the attempt write and the part write of a discard. | A fresh handle finds the attempt by `discarded.lock` before the part is marked. |
+| 12c | A legacy discard (`discarded: { at }`, no lock) of a part with damaged plan lock fields: once while its save is open, once after abandon. | Open: backfilled with the save's lock, and found. After abandon: not found, with no scope invented. |
+| 12d | Another scope writes a plan with D1's planId. | NOT_SENT, retry "after-replan". D1's record is unchanged and still in its own scope's advisory. |
 | 13 | Shapes. | `structuredClone(x)` deep-equals x for the advisory on PlanResult, Review, progress and reason. A `reviewedAdvisory` of another lock throws MISUSE before any read. `test/reason-codes.test.ts` names ADVISORY_CHANGED. |
+| 14 | Hide (only if it is built). Hide D1, in tab 2, while tab 1 shows a review with [D1]; then a later discard D2; then restore D1. | Tab 1's press sends with its reviewed [D1]. D1's `collision` and `outcome` stay UNKNOWN, `hidden` is set, and it is not in `active`. D2 is in `active`. After the restore D1 is in `active` again, and its history has both lines. |
 
 ## 6. The press-path cost
 
@@ -210,48 +301,76 @@ run on a local anvil fixture of their own, as `test/integration/damaged-holder.t
 in `nonceInFlight` for each plan (`actions/send.ts:970`, through `:1080`). A batch of k plans reads it 2k times
 (`actions/batch.ts:137-139`, `:143`).
 
-**What the recheck needs:** the planIds of uncleared discarded records, which are records those reads already return.
-It needs no receipt, no head, no RPC and no `lookupOf` decode. The build reads `unresolved(lock)` once per call and
-hands the same array to the twin rule, the nonce rule and the recheck. That removes reads. The one addition is
-`openSequences(lock)` on every press, for the parts the limit in §2 covers: one local read.
+**What the recheck needs:** the planIds of uncleared discarded records. Since `unresolved` keys on `attemptLock`
+(§2), those reads already return them, `openSequences` is not needed, and no extra read is added. The build reads
+`unresolved(lock)` once per call and hands the same array to the twin rule, the nonce rule and the recheck, which
+removes reads. The recheck adds no RPC, no head read and no `lookupOf` decode. The one RPC that can come before it is
+the funds resend's `resendWindow` (§3).
 
 **The gate.** Before this is accepted, a timed press trace measures press to `onWalletRequest`, before and after the
 change, on the same machine: the IndexedDB journal in a browser test, and the fileJournal, each with 0, 1 and 20
 discarded records. The figures pass the benchmark checklist, as for issues 85 and 86.
 
+## The journal format
+
+The owner lock lives in the attempt record, as `discarded: { at, lock }`. It is a new optional key inside an existing
+optional object. The schema stays `efs-sdk-attempt/1`, and no IndexedDB version change is needed.
+
+**How a `402e5faf` reader handles it.** It accepts the record and ignores the key. It also never rewrites the record.
+- **Decode.** `decodeJournalRecord` checks only `schema`, `planId`, `stage`, `plan` and `history`, and returns the
+  object as stored (`actions/journal.ts:613-630`). The file journal decodes each file the same way
+  (`node/journal.ts:116-131`).
+- **Discarded test.** `isDiscarded` checks only that `discarded.at` is a number (`actions/journal.ts:593-594`), so the
+  record still reads as discarded.
+- **No old path rewrites a discarded record.**
+  - Each of these skips it: the nonce rule (`actions/send.ts:973`), the twin rule (`:891`), `fundsResendable`
+    (`:161`), reconcile (`actions/reconcile.ts:136-143`), `reconcileParts` (`actions/sequence.ts:993`), the receipt
+    report (`actions/attempt-write.ts:135`), and a repeat discard (`actions/sequence.ts:1875`).
+  - Where any of them would copy the record, it spreads the record, so the key survives (`actions/sequence.ts:594-596`).
+- **IndexedDB row.** The row's shape is unchanged: `planId`, `lock`, `stage`, `json` (`web/journal.ts:40-45`), keyed
+  by `planId`, with the `lock` index (`web/journal.ts:75-76`). For a discarded record, only the value written to `lock`
+  changes: it becomes the owner lock. A `402e5faf` reader then finds the record under the owner lock instead of the
+  plan's lock, and skips it as discarded either way.
+- **Rows already discarded.** They keep the lock they were written with, which is the legacy case in §2.
+
+**One contract change.** A custom `Journal` must key `unresolved` on `attemptLock(record)`, a new export, instead of
+`lockKey(record.plan)`. A custom journal that does not finds exactly what it finds today, so the result is no worse
+than now. The `Journal` doc (`actions/journal.ts:439`) and `docs/design/journal-storage.md` say so.
+
 ## The client's words
 
 Quoted unchanged from issue 90.
-- Scoped, keyed to `advisory.risk === "UNKNOWN"` (on PLANNED, `Review`, progress, or `reason.advisory`): "An earlier
+- Scoped, keyed to `advisory.active.length > 0` (on PLANNED, `Review`, progress, or `reason.advisory`): "An earlier
   transaction from this account may still go through. If it does, this save could fail and still cost a fee."
 - Conditional fallback, keyed to `advisory.risk === "UNREAD"`: "If you discarded an earlier transaction, it could
   still go through. Trying again could cost another fee."
 
 Neither shows for NONE. Together they replace the client's tab-memory line and the line it shows on every recovered
-retry (client-v2 issue 188).
+retry (client-v2 issue 188). The hide's words are in §4.
 
 ## Limits
 
-- No browser sidecar. No new storage beside the journal; the one new field, `discarded.cleared`, lives on the record.
+- No browser sidecar. There is no new storage beside the journal: `discarded.lock`, `.cleared` and `.hidden` live on
+  the attempt record itself.
 - No fixed limit: no cap on the number of attempts and no time cap.
 - Only this journal is known.
 - Local chains only, for the tests and the trace.
-- After `abandon`, a discarded part with damaged lock fields is not found (§2).
+- A legacy discard whose save was abandoned before this change, with damaged plan lock fields, cannot be attributed
+  (§2).
 
-## Open questions for Codex
+## Codex's rulings (`7af7e11`), as built here
 
-1. **Where the advisory rides.** Recommend every EFS planner's PLANNED answer, through the widened writer parameter,
-   because the planner's review is the screen a person presses from. The alternative is `writer.review` and the send's
-   backstop only.
-2. **The hand-back.** Recommend the whole `DiscardAdvisory` as `reviewedAdvisory`, with the subset rule and no renewed
-   review on a shrink. The alternatives are a bare planId list (the same rule, easier to get wrong) or a digest (it
-   cannot tell a shrink from a change).
-3. **The code.** Recommend a new ADVISORY_CHANGED, retry "after-review", for the reasons in §3. The alternative is
-   reusing NONCE_IN_FLIGHT, which would tell a caller to wait for a holder that holds nothing.
-4. **Ending (a).** Recommend one deliberate person's act, `writer.dismissDiscarded(planId)`. It records
-   `discarded.dismissed: { at }` behind words in the style of `DISCARD_WORDS` (`actions/journal.ts:589`) and drops the
-   attempt from the set. Without it, one corrupt record keeps a fee line above every save of that account for good.
-5. **(b) and the nonce rule.** A discarded record that proves its nonce is a known, exact collision. Recommend that
-   the nonce rule hold that nonce until it is cleared, as it does for a recovered record today (`actions/send.ts:979-985`;
-   NONCE_IN_FLIGHT damaged, retry "after-reconcile", `actions/send.ts:1142`). This narrows "a discarded attempt holds
-   nothing" (`actions/journal.ts:90-91`) to kind (a).
+1. **Yes** to every EFS planner, writer review and actionable progress, reload included. The advisory stays outside
+   the plan and its ids. A listing reads once per lock. The structural writer change is documented. A snapshot with no
+   read never implies NONE.
+2. **Yes** to handing back the reviewed object. The SDK compares normalized UNKNOWN ids under the same lock, never the
+   digest, and uses what the person saw. The memo key includes the lock and the risk. UNREAD acknowledges no ids. A
+   failed locked read is a journal error before the wallet.
+3. **Yes** to ADVISORY_CHANGED, retry "after-review", with no wallet request and no attempt for that step. Paid parts
+   are kept and the same save resumes. There is no batch fallback. The no-RPC claim is narrowed to `resendWindow`.
+4. **Yes** to an optional, reversible hide for one kind (a) attempt, with no change to evidence. It is deferred if
+   restoring does not fit; the advisory is not.
+5. **No** new hard hold for a proven nonce. Clear on finalized evidence, and never revive the discarded save.
+
+**Still open:** the refusal in §2 for a plan id another scope already holds. Recommend NOT_SENT with the existing code
+ALREADY_ATTEMPTED and retry "after-replan" (no new code), with a `detail` that names the other scope.
