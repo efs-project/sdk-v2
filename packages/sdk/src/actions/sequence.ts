@@ -26,7 +26,7 @@ import {
 import { type Address, type Hex, isTransactionHash, isWord, lower } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { clone, setTimer, utf8Encode } from "../core/platform.js";
-import { changeAttempt, RECORD_WRITE_WAIT_MS, sameRecord } from "./attempt-write.js";
+import { changeAttempt, type LockBudget, lockBudget, sameRecord } from "./attempt-write.js";
 import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
 import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
@@ -690,6 +690,19 @@ export const saveBusy = (sent: boolean): Reason =>
       : "another call is working on this save right now (in this page or another): this call asked no wallet and changed nothing. The progress shown is the save as last recorded; check again once that call finishes",
   );
 
+/**
+ * A call that met the ACCOUNT's lock held past its budget (a send waiting on the wallet, perhaps) while writing what it
+ * read: it stopped its pass there (issue 86). `sent`: this call sent something first, which stays in the journal.
+ */
+export const accountBusy = (sent: boolean): Reason =>
+  reason(
+    "BUSY",
+    "transient",
+    sent
+      ? "another call holds this account's journal (a send waiting on the wallet, perhaps): this call stopped checking there. What it sent is in the journal, and a later check settles it from the ledger; check again later, not at once"
+      : "another call holds this account's journal (a send waiting on the wallet, perhaps): this check stopped there and asked no wallet. The progress shown is the last verified; check again later, not at once",
+  );
+
 /** Rethrow out of runSequence/resume as an EfsFault that says whether the save may have gone out. */
 function sequenceFault(e: unknown, at: SequenceFault): EfsFault {
   if (e instanceof EfsFault)
@@ -960,6 +973,7 @@ function sequenceCore(efs: Efs, all: Journal) {
     r: SequenceRecord,
     o: SequenceOpts,
     settleMs: number,
+    budget: LockBudget = lockBudget(o.waitForLock),
   ): Promise<SequenceRecord> => {
     const until = Date.now() + settleMs;
     const parts = r.parts.map((p) => ({ ...p }));
@@ -967,6 +981,8 @@ function sequenceCore(efs: Efs, all: Journal) {
     for (;;) {
       let open = false;
       for (const p of parts) {
+        // The account's lock was held past this call's budget: the pass stops, every later part as last recorded.
+        if (budget.busy) break;
         if (!p.planId) continue;
         // Discarded by the person: no longer tracked, never reconciled, planned or sent again (abandon-only).
         if (p.discarded) continue;
@@ -1029,14 +1045,25 @@ function sequenceCore(efs: Efs, all: Journal) {
             lower(attempt.receipt.txHash) !== lower(attempt.txHash))
         ) {
           const got = await readReceipts(efs, [attempt.txHash], o);
-          if (got.ok)
-            await noteReceipt(journal, p.planId, attempt.txHash, got.value[0], {
+          if (
+            got.ok &&
+            (await noteReceipt(journal, p.planId, attempt.txHash, got.value[0], {
               lock: r.lock,
-              wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS,
-            });
+              budget,
+            })) === "BUSY"
+          )
+            break; // this part stays as last recorded
         }
         // Looked up in this save's lock, as this part (lookup.ts): its plan id, actions, bodies and deadline.
-        const rec = await reconcileAttempt(efs, journal, p.planId, o, { lock: r.lock, part: p });
+        const rec = await reconcileAttempt(
+          efs,
+          journal,
+          p.planId,
+          o,
+          { lock: r.lock, part: p },
+          budget,
+        );
+        if (budget.busy) break; // its verdict was not written: this part stays as last recorded
         // checkedAt (and so pastDeadline) only from a reconcile that read the admission at its basis: a decided
         // outcome, NOT_YET_DECIDABLE or REORGED. A failed read also carries its basis, but proves nothing about that
         // block, so it leaves the last judgement as it was (fail closed: no false "not committed there").
@@ -1094,7 +1121,7 @@ function sequenceCore(efs: Efs, all: Journal) {
           open = true;
         }
       }
-      if (!open || Date.now() >= until) break;
+      if (budget.busy || !open || Date.now() >= until) break; // no settle sleep after a BUSY
       firstPass = false;
       await sleep(o.pollMs ?? 1000);
     }
@@ -1250,7 +1277,7 @@ export function sequenceOps(d: Deps) {
     owner: SaveOwner,
     r0: SequenceRecord,
     o: SequenceOpts,
-    call: { sent: boolean },
+    call: { sent: boolean; budget: LockBudget },
   ): Promise<SequenceProgress> => {
     const settleMs = o.settleMs ?? 60_000;
     const sendJournal = watchWriteAhead(journal, () => {
@@ -1263,8 +1290,11 @@ export function sequenceOps(d: Deps) {
         "this save's parts in the journal are not the parts it recorded (altered, or written by another version): nothing was sent",
         { details: { sequenceId: r0.sequenceId } },
       );
-    let r = await reconcileParts(owner, r0, o, 0);
+    let r = await reconcileParts(owner, r0, o, 0, call.budget);
     committedSince(o, r0, r);
+    // The account's lock was held past this call's budget while it wrote what it read: the last verified progress, and
+    // no retry, plan or send in this call (issue 86).
+    if (call.budget.busy) return progress(r, { reason: accountBusy(call.sent) });
     // A discarded part makes the save abandon-only: nothing is planned, sent or retried (reason DISCARDED).
     if (r.parts.some((p) => p.discarded && !p.committed)) return progress(r);
     if (r.state !== "COMPLETE" && r.state !== "ABANDONED") checkWalkVersion(r);
@@ -1327,7 +1357,7 @@ export function sequenceOps(d: Deps) {
             attempt.planId,
             sent.txHash,
             await waitForReceipt(efs, sent.txHash, o, settleMs),
-            { lock: d.lock, wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS },
+            { lock: d.lock, budget: call.budget },
           );
         const sentAt = r;
         // Wait the settle window only for a send this call may have made. ALREADY_ATTEMPTED (too close to the
@@ -1336,8 +1366,10 @@ export function sequenceOps(d: Deps) {
         const mayHaveSent =
           sent.status === "SUBMITTED" ||
           (sent.status === "AMBIGUOUS" && sent.reason.code !== "ALREADY_ATTEMPTED");
-        r = await reconcileParts(owner, r, o, mayHaveSent ? settleMs : 0);
+        r = await reconcileParts(owner, r, o, mayHaveSent ? settleMs : 0, call.budget);
         committedSince(o, sentAt, r, "sequential");
+        if (call.budget.busy)
+          return progress(r, { mode: "sequential", reason: accountBusy(call.sent) });
         // Not committed and not settled by a landed original: stop here, saying why (refused again, or not decided).
         if (!(r.parts[i] as SequencePart).committed && sent.status !== "STALE")
           return progress(r, {
@@ -1359,6 +1391,8 @@ export function sequenceOps(d: Deps) {
     if (r.state === "IN_FLIGHT" || r.state === "COMPLETE" || r.state === "ABANDONED")
       return progress(r);
     let mode: "batch" | "sequential" | undefined;
+    const stopped = (): Promise<SequenceProgress> =>
+      progress(r, { ...(mode ? { mode } : {}), reason: accountBusy(call.sent) });
 
     /** One atomic request for `g`. `again`: nothing went out and a smaller batch (or part by part) can go now. */
     const sendBatch = async (
@@ -1405,6 +1439,7 @@ export function sequenceOps(d: Deps) {
         r,
         o,
         sent.status === "SUBMITTED" || sent.status === "AMBIGUOUS" ? settleMs : 0,
+        call.budget,
       );
       committedSince(o, sentAt, r, "batch");
       const done = g.every((i) => (r.parts[i] as SequencePart).committed);
@@ -1453,7 +1488,7 @@ export function sequenceOps(d: Deps) {
       if (!pieces) {
         // Not cut: settle the part as any refused send is (a plan that never went out is dropped, so the save is
         // NOT_STARTED or PARTIAL; one that may have reached a wallet stays in flight).
-        r = await reconcileParts(owner, r, o, 0);
+        r = await reconcileParts(owner, r, o, 0, call.budget);
         const single = validUnits(part) && (part.units as readonly PartUnit[]).length === 1;
         return {
           done: false,
@@ -1552,7 +1587,7 @@ export function sequenceOps(d: Deps) {
           planned.plan.id,
           sent.txHash,
           await waitForReceipt(efs, sent.txHash, o, settleMs),
-          { lock: d.lock, wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS },
+          { lock: d.lock, budget: call.budget },
         );
       const sentAt = r;
       r = await reconcileParts(
@@ -1560,6 +1595,7 @@ export function sequenceOps(d: Deps) {
         r,
         o,
         sent.status === "SUBMITTED" || sent.status === "AMBIGUOUS" ? settleMs : 0,
+        call.budget,
       );
       committedSince(o, sentAt, r, "sequential");
       if ((r.parts[i] as SequencePart).committed) return { done: true };
@@ -1582,10 +1618,12 @@ export function sequenceOps(d: Deps) {
       const remaining = r.parts.flatMap((p, i) => (p.committed ? [] : [i]));
       let again = false;
       for (const g of await groupsFor(r, remaining, o)) {
+        if (call.budget.busy) return stopped(); // no new send after a BUSY in this call
         mode = g.length > 1 ? "batch" : "sequential";
         const before = { batchMax: r.batchMax ?? Number.POSITIVE_INFINITY, parts: r.parts.length };
         const out: { done: boolean; reason?: Reason; again?: boolean; resplit?: boolean } =
           g.length > 1 ? await sendBatch(g) : await sendOne(g[0] as number);
+        if (call.budget.busy) return stopped();
         if (out.done) continue;
         const progressed = out.resplit
           ? r.parts.length > before.parts
@@ -1627,7 +1665,7 @@ export function sequenceOps(d: Deps) {
       o: SequenceOpts = {},
     ): Promise<SequenceProgress> {
       // Every throw from here says where the save stood (EfsFault.mayHaveSent and co.): never "nothing saved".
-      const call = { sent: false };
+      const call = { sent: false, budget: lockBudget(o.waitForLock) };
       let stored: Hex | undefined;
       try {
         checkSendOpts(o);
@@ -1695,7 +1733,7 @@ export function sequenceOps(d: Deps) {
      * the save, BUSY at once: the save as last recorded, no wallet asked, nothing changed.
      */
     async resume(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
-      const call = { sent: false };
+      const call = { sent: false, budget: lockBudget(o.waitForLock) };
       // What the record said before this call. Undefined while it has not been read: missing (cleared, or in another
       // journal) or unreadable proves nothing, so the save may have gone out.
       let before: boolean | undefined;
@@ -1726,9 +1764,11 @@ export function sequenceOps(d: Deps) {
      * save, BUSY: the save as last recorded, nothing changed (check it again later).
      */
     async reconcileSequence(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
-      const got = await owned(d.lock, sequenceId, async (owner) =>
-        progress(await reconcileParts(owner, load(sequenceId, owner.expected), o, 0)),
-      );
+      const budget = lockBudget(o.waitForLock);
+      const got = await owned(d.lock, sequenceId, async (owner) => {
+        const r = await reconcileParts(owner, load(sequenceId, owner.expected), o, 0, budget);
+        return progress(r, budget.busy ? { reason: accountBusy(false) } : {});
+      });
       return "value" in got ? got.value : busy(sequenceId);
     },
     /** Sequences neither COMPLETE nor ABANDONED, for this account: what to offer to continue. */
@@ -1740,8 +1780,11 @@ export function sequenceOps(d: Deps) {
      * flight: settle it first. BUSY while another call owns the save (nothing changed).
      */
     async abandon(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
+      const budget = lockBudget(o.waitForLock);
       const got = await owned(d.lock, sequenceId, async (owner) => {
-        const r = await reconcileParts(owner, load(sequenceId, owner.expected), o, 0);
+        const r = await reconcileParts(owner, load(sequenceId, owner.expected), o, 0, budget);
+        // Not checked to the end: never abandoned on a partial check (issue 86).
+        if (budget.busy) return progress(r, { reason: accountBusy(false) });
         // A discarded part is no longer tracked, so it never blocks abandoning; a part genuinely in flight (an
         // attempt journaled and not decided) still does. A part with no attempt to track (UNRESOLVED) does not.
         if (r.state === "IN_FLIGHT" && (await inFlight(r)))
@@ -2051,7 +2094,9 @@ export function openJournal(efs: Efs, config: { journal: Journal }): JournalView
       const got = await core.owned(found.lock, sequenceId, async (owner) => {
         const r = mine(owner.expected);
         if (r.lock !== found.lock) throw new SaveTaken(sequenceId);
-        return core.progress(await core.reconcileParts(owner, r, o, 0));
+        const budget = lockBudget(o.waitForLock);
+        const checked = await core.reconcileParts(owner, r, o, 0, budget);
+        return core.progress(checked, budget.busy ? { reason: accountBusy(false) } : {});
       });
       if ("value" in got) return got.value;
       // Another call owns the save: skip it this time, as last recorded (it stays eligible for a later check).

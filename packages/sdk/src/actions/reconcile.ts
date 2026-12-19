@@ -19,7 +19,7 @@ import { toJson } from "../core/json.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
-import { type ChangeResult, changeAttempt, RECORD_WRITE_WAIT_MS } from "./attempt-write.js";
+import { type ChangeResult, changeAttempt, type LockBudget, lockBudget } from "./attempt-write.js";
 import {
   type AttemptRecord,
   attemptIn,
@@ -36,8 +36,9 @@ import type { ReconcileResult } from "./types.js";
 
 export interface ReconcileOpts extends CallOpts {
   /**
-   * How long the write of a decided verdict waits for the account's submission lock (default RECORD_WRITE_WAIT_MS, 5 s;
-   * `true` waits as long as it takes). Past it the answer is UNKNOWN BUSY and nothing is written: reconcile again.
+   * How long the write of a decided verdict waits for the account's submission lock (`true`: as long as it takes).
+   * Default: RECORD_WRITE_WAIT_MS, 300 ms in all for the whole public call (one budget shared by its writes). Past it
+   * the answer is UNKNOWN BUSY and nothing is written: reconcile again later.
    */
   waitForLock?: boolean | number;
 }
@@ -126,6 +127,7 @@ export async function reconcileAttempt(
   planId: Hex,
   o: ReconcileOpts = {},
   scope: LookupScope = {},
+  budget: LockBudget = lockBudget(o.waitForLock),
 ): Promise<ReconcileResult> {
   const record = await attemptIn(journal, planId, journalScope(efs.deployment));
   if (!record)
@@ -289,7 +291,7 @@ export async function reconcileAttempt(
   // The evidence is in; the write is made under the account's lock, onto the record as it is then (attempt-write.ts):
   // a change from this read applies only when it is a legal transition from the current record. `hold` names the lock:
   // the record's own (lookup.ts), which is the account's.
-  const hold = { lock: lock as string, wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS } as const;
+  const hold = { lock: lock as string, budget } as const;
   const scopeKey = journalScope(efs.deployment);
   // Reorged out: this attempt was COMMITTED (not final), the latest block no longer shows its admission, and the block
   // it was seen at is no longer canonical. It goes back to SUBMISSION_POSSIBLE, never left as a stale COMMITTED. Sending it again is the user's choice (the same

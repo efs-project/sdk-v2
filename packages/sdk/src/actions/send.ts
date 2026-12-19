@@ -1102,7 +1102,7 @@ export async function nonceHolds(
           // Inside the send's own section: the lock is held (never taken again here).
           noteReceipt(journal, c.record.planId, h, got.value.receipts[k] as ReceiptSeen, {
             held: true,
-          }),
+          }).then(() => {}),
         );
     }
   const unread = got.ok

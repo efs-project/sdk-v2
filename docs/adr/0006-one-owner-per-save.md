@@ -49,7 +49,10 @@ SUBMITTED or wrote `final: false` over `final: true`, and a reconcile beside a s
   stale observation is never returned as the winning verdict: the answer is the record's own. The changes follow
   legal transitions, never a ranking of stages: a receipt only onto the same hash, on its way, not discarded; a
   decided verdict only onto the record as read, or a finalized one onto a record that moved on; a reorg move-back
-  only against the same current `committedAt`. Writes inside a send use the lock the send already holds. A reconcile
+  only against the same current `committedAt`. Writes inside a send use the lock the send already holds. A write that
+  takes the account's lock waits out of one budget per public call (`RECORD_WRITE_WAIT_MS`, 300 ms in all; issue 86,
+  Codex's ruling): on the first BUSY the call stops its pass and answers the last verified progress with BUSY, with
+  no further wait, settle sleep, send, retry or abandonment. An explicit `waitForLock` is used as given. A reconcile
   whose write lost answers with the winner's verdict and no basis of its own, so a save records the winner's
   `committedAt`, never the losing read's block as a check or an admission.
 - **No schema bump.** `ownedPlanId` and `ownership` are optional fields. A conditional write is a read and a compare under the

@@ -1791,6 +1791,15 @@ outcome; a ledger verdict read before another write lands only if it still appli
 reorg moves a COMMITTED back only against the same `committedAt`. A reconcile that loses answers the record's own
 outcome, never its stale read, and without its own `basis`: a save records the winner's `committedAt`.
 
+**Writes that meet a wallet prompt (issue 86).** A send holds the account's lock for its whole wallet prompt. The
+writes that record what a check read (a receipt report, a verdict) wait for that lock out of one budget per public
+call: `RECORD_WRITE_WAIT_MS`, 300 ms in all, across every write of `writer.reconcile`, `run`'s reconcile, `resume`,
+`abandon`, `runSequence` and both `reconcileSequence` paths (lock waiting only, never RPC time). On the first BUSY the
+call stops its pass: it answers the last verified progress with `reason.code` `BUSY` (`retry: "transient"`), or
+UNKNOWN BUSY for `writer.reconcile`, and makes no further wait, settle sleep, send, retry or abandonment. Nothing it
+cannot prove is written; what it already sent stays journaled. An explicit `waitForLock` is used as given for each
+write. The submission and save locks are unchanged: a send and a call on the same save still fail fast.
+
 Not covered: `memoryJournal()` is not durable (a reload forgets its attempts; tests only), and a separate journal
 (another origin, device or `fileJournal` directory) never sees this one's attempts (LIMITATIONS.md, "A second save's
 ledger nonce").

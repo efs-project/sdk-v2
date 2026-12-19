@@ -135,9 +135,11 @@ export async function noteReceipt(
   txHash: Hex,
   seen: ReceiptSeen | undefined,
   hold: LockHold,
-): Promise<void> {
-  if (!seen || !isTransactionHash(txHash)) return;
-  await changeAttempt(journal, planId, undefined, hold, receiptChange(txHash, seen));
+): Promise<"BUSY" | undefined> {
+  if (!seen || !isTransactionHash(txHash)) return undefined;
+  // BUSY: the account's lock was held past the wait (nothing written). The caller stops its pass there (issue 86).
+  const got = await changeAttempt(journal, planId, undefined, hold, receiptChange(txHash, seen));
+  return got.status === "BUSY" ? "BUSY" : undefined;
 }
 
 /**

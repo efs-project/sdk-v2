@@ -17,16 +17,36 @@ import {
 
 /**
  * Who holds the account's lock for a write: the caller already does (`held`: sendPlan and the batch send, whose nonce
- * rule notes receipts inside their own section), or the write takes it (`lock`, waiting as `wait` says).
+ * rule notes receipts inside their own section), or the write takes it: waiting as `wait` says, or out of the public
+ * call's shared `budget` (issue 86).
  */
-export type LockHold = { held: true } | { lock: string; wait: boolean | number };
+export type LockHold =
+  | { held: true }
+  | { lock: string; wait: boolean | number }
+  | { lock: string; budget: LockBudget };
 
 /**
- * How long a write waits for the account's lock by default: the write section itself takes milliseconds, so a holder
- * longer than this is a send waiting on a person's wallet, and a ledger read's result must not wait on a person. Past
- * it the write is BUSY: nothing is written, and the next reconcile reads again.
+ * The default TOTAL time one public call (a reconcile, resume, abandon, reconcileSequence, runSequence) waits for the
+ * account's lock to write what it reads (receipt reports and verdicts), across all its writes (issue 86, Codex's
+ * ruling). The write section itself takes milliseconds, so a holder longer than this is a send waiting on a person's
+ * wallet, and a ledger read's result must not wait on a person. Only lock waiting counts, never RPC time. Past it the
+ * write is BUSY: nothing is written, the call stops its pass there, and a later check reads again.
  */
-export const RECORD_WRITE_WAIT_MS = 5_000;
+export const RECORD_WRITE_WAIT_MS = 300;
+
+/**
+ * One public call's account-lock waiting for its reconciliation writes: `left` of RECORD_WRITE_WAIT_MS, and `busy` once
+ * a write met the lock held past it (the call stops its pass: no further write, wait, sleep or send). `wait`: the
+ * caller's own waitForLock, which each write uses as given (it never draws on the budget).
+ */
+export type LockBudget = { left: number; busy: boolean; wait?: boolean | number };
+
+/** A new call's budget: RECORD_WRITE_WAIT_MS in all, or the caller's own `waitForLock` for each write. */
+export const lockBudget = (waitForLock?: boolean | number): LockBudget => ({
+  left: RECORD_WRITE_WAIT_MS,
+  busy: false,
+  ...(waitForLock !== undefined ? { wait: waitForLock } : {}),
+});
 
 export type AttemptChange = (current: AttemptRecord) => AttemptRecord | undefined;
 
@@ -81,6 +101,23 @@ export async function changeAttempt(
     return { status: "kept", ...(current ? { current } : {}), conflict: true };
   };
   if ("held" in hold) return section();
+  if ("budget" in hold) {
+    const b = hold.budget;
+    if (b.busy) return { status: "BUSY" }; // this call's pass already met the lock held: it writes nothing more
+    const wait = b.wait ?? (b.left > 0 ? b.left : false);
+    const asked = Date.now();
+    let waited: number | undefined;
+    const got = await journal.withLock(hold.lock, wait, () => {
+      waited = Date.now() - asked;
+      return section();
+    });
+    if (b.wait === undefined) b.left -= waited ?? Date.now() - asked; // lock waiting only, never the section
+    if (got === "BUSY") {
+      b.busy = true;
+      return { status: "BUSY" };
+    }
+    return got;
+  }
   const got = await journal.withLock(hold.lock, hold.wait, section);
   return got === "BUSY" ? { status: "BUSY" } : got;
 }

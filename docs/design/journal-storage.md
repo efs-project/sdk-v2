@@ -133,8 +133,8 @@ cleared; reads still work.
 
 Attempt records are changed by one module (`src/actions/attempt-write.ts`): under the account's lock the record is
 read again and a pure change applied to it (with `put`; `replaceIf` on a journal whose `crossContext` is false). A receipt report or a reconcile
-waits at most `RECORD_WRITE_WAIT_MS` (5 s) for the lock, so a ledger read never waits on a wallet prompt; when it
-can't get it, nothing is written.
+waits for the lock out of one budget per public call, `RECORD_WRITE_WAIT_MS` (300 ms in all, issue 86), so a ledger
+read never waits on a wallet prompt; when it can't get it, nothing is written and the call stops its pass there.
 
 `partsHash` covers each part's actions, bodies, effects, units, gas figures, split depth, deadline window, guard and
 Unpin's `unpinAt` (never the per-attempt fields), set at `runSequence` and at a re-split. Resume refuses parts that

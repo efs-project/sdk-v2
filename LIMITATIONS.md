@@ -59,6 +59,11 @@ can still change without notice.
   while the first one's transaction is unmined"). Two journals (another origin or app, another device, a separate
   `fileJournal` directory, a `memoryJournal` per tab) still both reach the wallet: one reverts on chain with its fee
   spent and resume completes it once finality proves it EXPIRED. Tabs of one origin share the IndexedDB journal.
+- **A check beside an open wallet prompt answers BUSY** (issue 86). A send holds the account's lock through its
+  wallet prompt. A check of another save of the account (resume, abandon, reconcileSequence, writer.reconcile) waits
+  at most 300 ms in all for that lock to write what it read, then answers the last verified progress with BUSY (or
+  UNKNOWN BUSY): nothing more is checked, sent or abandoned in that call, and a later check settles it. A client
+  should not queue another blocking check at once on BUSY; its next timer tick is soon enough.
 - **One owner per save: what it covers** (issues 81 and 82, ADR 0006). A second call on a save answers BUSY while
   another call owns it, through the save's lock. The lock is only as wide as the journal's `withLock`:
   - `memoryJournal()` locks within one JavaScript context; two pages with one memory journal each are two journals.
