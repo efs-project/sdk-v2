@@ -107,10 +107,10 @@ describe("the advisory is read from this journal (issue 90)", () => {
     expect(two.attempts[0]).not.toHaveProperty("sequenceId");
     expect(two.attempts[1]?.sequenceId).toBe(S.sequenceId);
     expect(two.id).not.toBe(one.id);
-    // The id is keccak256 of the lock, the risk and the UNKNOWN planIds sorted (§1), whatever the discard order.
-    expect(two.id).toBe(
-      keccak256(utf8Encode(toJson([LOCK, "UNKNOWN", [d1.planId, d2.planId].sort()]))),
-    );
+    // The id is keccak256 of the lock, the risk, the UNKNOWN planIds sorted and the active ones sorted (§1), whatever
+    // the discard order: a display memo, so a hide or a restore changes it too.
+    const both = [d1.planId, d2.planId].sort();
+    expect(two.id).toBe(keccak256(utf8Encode(toJson([LOCK, "UNKNOWN", both, both]))));
     // The same set read in the other order has the same id.
     const recs = await s.inner.unresolved(LOCK);
     const open = await s.inner.openSequences(LOCK);

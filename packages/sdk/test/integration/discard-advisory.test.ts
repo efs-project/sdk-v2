@@ -5,7 +5,7 @@
 //
 // A damaged record is written to the journal directly (the only way a record is ever damaged) and discarded through
 // writer.discardDamagedAttempt. The wallet signs locally and broadcasts at once; "wallet calls" counts
-// eth_sendTransaction and wallet_sendCalls. Accounts 1600 to 1619 of anvil's public development mnemonic (used by no
+// eth_sendTransaction and wallet_sendCalls. Accounts 1600 to 1639 of anvil's public development mnemonic (used by no
 // other test file), on a chain of this file's own (step 3's clears mine blocks and move finality).
 import { readFileSync } from "node:fs";
 import { encodeFunctionData, keccak256, type TransactionSerializable, toHex } from "viem";
@@ -62,7 +62,7 @@ async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
 }
 const account = (i: number) => mnemonicToAccount(MNEMONIC, { addressIndex: i });
 beforeAll(async () => {
-  for (let i = 1600; i <= 1619; i++)
+  for (let i = 1600; i <= 1639; i++)
     await rpc("anvil_setBalance", [account(i).address, "0x56bc75e2d63100000"]);
 });
 
@@ -634,8 +634,8 @@ describe("hide this warning (issue 90, §4; ruling 4)", () => {
       outcome: "UNKNOWN",
       hidden: { at: expect.any(Number) },
     });
-    // The id follows the risk set, which a hide leaves as it was.
-    expect(hiddenNow.id).toBe(shown.advisory.id);
+    // The id is a display memo: it follows what the line shows, which the hide changed.
+    expect(hiddenNow.id).not.toBe(shown.advisory.id);
     // Another tab's hide removes nothing tab 1 reviewed: it sends.
     const sent = await tab1.send(shown.plan, { reviewedAdvisory: shown.advisory });
     expect(sent.status).toBe("SUBMITTED");
@@ -667,6 +667,50 @@ describe("hide this warning (issue 90, §4; ruling 4)", () => {
     expect(lines.filter((l) => l?.includes("warning hidden"))).toHaveLength(1);
     expect(lines.filter((l) => l?.includes("warning shown again"))).toHaveLength(1);
     expect(HIDE_WARNING_WORDS).toBe(HIDE_WORDS_);
+  });
+
+  it("hidden when reviewed, then restored in another tab: the press answers ADVISORY_CHANGED, no wallet; visible when reviewed, then hidden: it sends; an unchanged retry after each goes (issue 90, Codex hold 1)", async () => {
+    const journal = memoryJournal();
+    const w1 = wallet(1620);
+    const tab1 = await writerOf(w1, journal);
+    const tab2 = await writerOf(wallet(1620), journal);
+    const D1 = await discardOne(tab2, journal);
+    expect((await tab2.hideDiscardWarning(D1.planId, { hidden: true })).status).toBe("HIDDEN");
+    // Tab 1 reviews with the warning hidden: no line shown.
+    const quiet = await onePlan(tab1);
+    expect(quiet.advisory).toMatchObject({ risk: "UNKNOWN", active: [] });
+    // Tab 2 turns it back on.
+    expect((await tab2.hideDiscardWarning(D1.planId, { hidden: false })).status).toBe("SHOWN");
+    const refused = await tab1.send(quiet.plan, { reviewedAdvisory: quiet.advisory });
+    expect(refused).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "ADVISORY_CHANGED", retry: "after-review" },
+    });
+    expect(w1.sends()).toBe(0);
+    if (refused.status !== "NOT_SENT") throw new Error(refused.status);
+    expect(refused.reason.detail).not.toMatch(/discarded since/);
+    expect(refused.reason.advisory?.active).toEqual([D1.planId]);
+    // The unchanged retry, with the advisory the answer carried: it goes, once.
+    const again = await tab1.send(quiet.plan, {
+      reviewedAdvisory: refused.reason.advisory as DiscardAdvisory,
+    });
+    expect(again.status).toBe("SUBMITTED");
+    expect(w1.sends()).toBe(1);
+    if (again.status === "SUBMITTED") await receipt(again.txHash);
+    // The other way: reviewed with the line shown, then hidden in tab 2 (a shrink): the press sends.
+    const shown = await onePlan(tab1);
+    expect(shown.advisory.active).toEqual([D1.planId]);
+    expect((await tab2.hideDiscardWarning(D1.planId, { hidden: true })).status).toBe("HIDDEN");
+    const sent = await tab1.send(shown.plan, { reviewedAdvisory: shown.advisory });
+    expect(sent.status).toBe("SUBMITTED");
+    expect(w1.sends()).toBe(2);
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    // And the unchanged retry of that review on the next plan goes too.
+    const next = await onePlan(tab1);
+    const sent2 = await tab1.send(next.plan, { reviewedAdvisory: shown.advisory });
+    expect(sent2.status).toBe("SUBMITTED");
+    expect(w1.sends()).toBe(3);
+    if (sent2.status === "SUBMITTED") await receipt(sent2.txHash);
   });
 
   it("only for a discarded attempt that proves nothing (kind a): a proven one, an undiscarded one, another account's: REFUSED, nothing written", async () => {
@@ -702,6 +746,108 @@ describe("hide this warning (issue 90, §4; ruling 4)", () => {
     });
     expect((await journal.get(D.planId))?.discarded).not.toHaveProperty("hidden");
     await expect(tab.hideDiscardWarning(D.planId, {} as never)).rejects.toThrow(/hidden/);
+  });
+});
+
+/**
+ * A legacy discard (written before the owner lock: `discarded: { at }`) of a part whose plan lock fields are damaged,
+ * in an open save of `w`'s account: only that save names it (issue 90, 12c).
+ */
+async function legacyDiscard(w: W, wl: Wallet, journal: Journal) {
+  const { plan } = await onePlan(w);
+  const id = keccak256(toHex(`${RUN}-legacy-${++saves}`));
+  const { chainId: _c, ...bad } = { ...plan, id, calldata: "0x" as Hex };
+  void _c;
+  const parts: SequencePart[] = [
+    { actions: [], bodies: [], effects: [{ code: "t", args: {} }], planId: id, discarded: true },
+  ];
+  const seq: SequenceRecord = {
+    schema: "efs-sdk-sequence/1",
+    sequenceId: keccak256(toHex(`${RUN}-legacy-save-${saves}`)),
+    lock: lockKey({ ...efs.deployment, account: wl.me }),
+    chainId: efs.deployment.chainId,
+    realmId: efs.deployment.realmId,
+    ledger: efs.deployment.ledger,
+    account: wl.me,
+    parts,
+    partsHash: partsHashOf(parts),
+    state: "IN_FLIGHT",
+    history: [{ state: "IN_FLIGHT", at: 1 }],
+  };
+  await journal.putSequence(seq);
+  await journal.put({
+    schema: "efs-sdk-attempt/1",
+    planId: id,
+    plan: bad as unknown as Plan,
+    stage: "SUBMITTED",
+    txHash: keccak256(id),
+    history: [{ stage: "SUBMITTED", at: 1 }],
+    discarded: { at: 5 },
+  });
+  return { id, seq };
+}
+
+describe("a legacy discard is found under the lock, as the review finds it (issue 90, Codex hold 2)", () => {
+  it("a first direct send with no review: ADVISORY_CHANGED naming it, no wallet; it gains its owner lock under the held lock; the retry goes", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1621);
+    const tab = await writerOf(wl, journal);
+    // Planned first: nothing reads the advisory (or writes its backfill) between the legacy row and the press.
+    const { plan } = await onePlan(tab);
+    const { id, seq } = await legacyDiscard(tab, wl, journal);
+    const r = await tab.send(plan);
+    expect(r).toMatchObject({ status: "NOT_SENT", reason: { code: "ADVISORY_CHANGED" } });
+    expect(wl.sends()).toBe(0);
+    if (r.status !== "NOT_SENT") throw new Error(r.status);
+    expect(r.reason.advisory).toMatchObject({ active: [id] });
+    expect(r.reason.advisory?.attempts[0]?.sequenceId).toBe(seq.sequenceId);
+    expect((await journal.get(id))?.discarded).toEqual({ at: 5, lock: seq.lock });
+    const again = await tab.send(plan, { reviewedAdvisory: r.reason.advisory as DiscardAdvisory });
+    expect(again.status).toBe("SUBMITTED");
+    expect(wl.sends()).toBe(1);
+    if (again.status === "SUBMITTED") await receipt(again.txHash);
+  });
+
+  it("the review's backfill skipped (the account's lock held): a press with no review still answers ADVISORY_CHANGED, no wallet; with that review it goes", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1622);
+    const tab = await writerOf(wl, journal);
+    const { id } = await legacyDiscard(tab, wl, journal);
+    const lock = await lockOf(tab);
+    const { plan } = await onePlan(tab);
+    // Read while another call holds the account's lock: found, but not written.
+    const review = (await journal.withLock(lock, true, () =>
+      tab.discardAdvisory(),
+    )) as DiscardAdvisory;
+    expect(review.active).toEqual([id]);
+    expect((await journal.get(id))?.discarded).toEqual({ at: 5 });
+    expect(await tab.send(plan)).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "ADVISORY_CHANGED" },
+    });
+    expect(wl.sends()).toBe(0);
+    const sent = await tab.send(plan, { reviewedAdvisory: review });
+    expect(sent.status).toBe("SUBMITTED");
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+  });
+
+  it("a batch with no review: NOT_SENT ADVISORY_CHANGED naming it, no wallet_sendCalls", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1623, { atomic: true });
+    const tab = await writerOf(wl, journal);
+    const ahead = await tab.planSequence(
+      [...(await tagPlan(tab)).parts, ...(await tagPlan(tab)).parts].map(inputOf),
+    );
+    if (ahead.status !== "PLANNED") throw new Error(ahead.status);
+    // Written after the planning: nothing reads the advisory before the press.
+    const { id } = await legacyDiscard(tab, wl, journal);
+    const sent = await sendPlansAsBatch(efs, journal, wl.provider, ahead.plans as Plan[]);
+    expect(sent).toMatchObject({ status: "NOT_SENT", reason: { code: "ADVISORY_CHANGED" } });
+    if (sent.status !== "NOT_SENT") throw new Error(sent.status);
+    expect(sent.reason.advisory?.active).toEqual([id]);
+    expect(
+      wl.methods.filter((m) => m === "wallet_sendCalls" || m === "eth_sendTransaction"),
+    ).toEqual([]);
   });
 });
 
