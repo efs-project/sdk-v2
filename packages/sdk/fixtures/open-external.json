@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "93187802b34bfc65dfd517f8547738fb78b8f11d",
+  "contractsCommit": "bf6911cef21e4e8bf335eeb370e56847dca209a9",
   "case": "open-external",
   "note": "openFile on a files-external/1 file with a web3:// locator (remote.txt)",
   "result": {
@@ -8,7 +8,7 @@
     "status": "PRESENT",
     "file": {
       "file": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
-      "revision": "0xb47b09144c97e2cfc402dba6850697b105c8d89516ae5ac8e2683cd45bf622fe",
+      "revision": "0xe2b7b9bdd3d8dd394ccc360ad8d972ba30714bfeadcf1ec6232c4afd5fe3735b",
       "author": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
       "revisionPublisher": "0x000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266",
       "size": {
@@ -19,8 +19,8 @@
       "locations": [
         {
           "scheme": "web3",
-          "uri": "web3://0xa036d9947d9c0feac6c87e6d2be79a69e504e682:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
-          "descriptor": "0xdf0d24b229ee4adec7ed8b810a8df4f5cf9431815fa2b62f06798b6430b0c15a"
+          "uri": "web3://0x86b990dfcdcc3a118207fd694893fdb705f438ef:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+          "descriptor": "0x2b6633db73118f0e41b04ac3ad238e8c6d68caca03f85b3f07ecf6f71d1a5b69"
         }
       ],
       "mediaType": "text/plain; charset=utf-8"
@@ -30,9 +30,9 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0xccf43f129ef77756b952ced734d0c7e45b31055fbd296faec515c9e99b29de0e",
+      "blockHash": "0x6f99a34c433bacdb2187534fb204eca0f85fee973cb15a309845cca561f2e00c",
       "timestamp": {
-        "$efs:bigint": "1797682027"
+        "$efs:bigint": "1797685428"
       },
       "executionSet": "0x78740c907260040f008d27732f64b5dbd5c14c50b13dad7b494f56ff5930532b",
       "admissions": {
@@ -50,7 +50,7 @@
         {
           "endpoint": "local fixture",
           "outcome": "OK",
-          "ms": 3
+          "ms": 4
         }
       ],
       "requests": 7

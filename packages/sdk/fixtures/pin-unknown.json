@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "93187802b34bfc65dfd517f8547738fb78b8f11d",
+  "contractsCommit": "bf6911cef21e4e8bf335eeb370e56847dca209a9",
   "case": "pin-unknown",
   "note": "efs.pin() with every endpoint down",
   "result": {
@@ -21,7 +21,7 @@
             "retry": "transient",
             "detail": "fetch failed"
           },
-          "ms": 0
+          "ms": 1
         }
       ],
       "requests": 0

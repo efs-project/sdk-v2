@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "93187802b34bfc65dfd517f8547738fb78b8f11d",
+  "contractsCommit": "bf6911cef21e4e8bf335eeb370e56847dca209a9",
   "case": "open-span",
   "note": "openFile on a 20,000-byte span-tree file (big.bin)",
   "result": {
@@ -30,9 +30,9 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0xccf43f129ef77756b952ced734d0c7e45b31055fbd296faec515c9e99b29de0e",
+      "blockHash": "0x6f99a34c433bacdb2187534fb204eca0f85fee973cb15a309845cca561f2e00c",
       "timestamp": {
-        "$efs:bigint": "1797682027"
+        "$efs:bigint": "1797685428"
       },
       "executionSet": "0x78740c907260040f008d27732f64b5dbd5c14c50b13dad7b494f56ff5930532b",
       "admissions": {
