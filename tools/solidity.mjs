@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // @efs/solidity re-exports the contracts' Solidity consumer closure, byte for byte, from the vendored snapshot
 // (protocol-inputs/contracts, see tools/inputs.mjs): src/interfaces/ outside internal/, and the compile-in
-// libraries Keys, EfsNative, EfsFiles, EfsTopics, EfsRead, EfsProperties and EfsFolders. Files keep their relative
-// paths, so their relative imports still resolve.
+// libraries Keys, EfsNative, EfsFiles, EfsTopics, EfsRead, EfsProperties, EfsFolders and BindingIds. Files keep their
+// relative paths, so their relative imports still resolve.
 // It also generates the Keys golden vectors as Solidity constants for the package's own tests.
 //   node tools/solidity.mjs           write
 //   node tools/solidity.mjs --check   fail if anything differs from the snapshot
@@ -32,6 +32,7 @@ for (const f of [
   "EfsRead.sol",
   "EfsProperties.sol",
   "EfsFolders.sol",
+  "BindingIds.sol",
 ])
   closure[`lib/${f}`] = `src/lib/${f}`;
 

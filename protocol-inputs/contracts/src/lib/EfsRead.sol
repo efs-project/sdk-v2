@@ -427,7 +427,8 @@ library EfsRead {
     }
 
     /// `list` for a caller with a gas budget: the same page, the same rows and the same checks, and the reader stops
-    /// before the next entry it would examine once `gasleft()` in the reader is below `gasReserve`.
+    /// before the next thing it would read (a live entry, or a word of 256 places of an author's list) once
+    /// `gasleft()` in the reader is below `gasReserve`.
     ///
     /// What comes back is one page and never the rest of the walk; there is no loop here. Read it this way:
     ///   - `done` true: the reader passed the last entry of the last author's list. `next` is empty. Only now do the
@@ -441,36 +442,37 @@ library EfsRead {
     ///     skips) and ran short of gas before it found one. An empty page that is not `done` says nothing about the
     ///     folder.
     /// A page that is not `done`, has no row and passed no place at all reverts
-    /// `E_EFS_READ(WHAT_FOLDER, LIMIT_EXCEEDED)`: the gas left for the reader could not pay for the entry it stands
-    /// at over `gasReserve`, so calling again with the same gas would return the same continuation for ever. Every refusal of `list` is a refusal here, with the same
-    /// error (the index not vouching for every author's list; a stale continuation), so an incomplete or refused
-    /// read is never an empty page.
+    /// `E_EFS_READ(WHAT_FOLDER, LIMIT_EXCEEDED)`: the gas left for the reader was already below `gasReserve` at the
+    /// first thing it would read, so calling again with the same gas would return the same continuation for ever.
+    /// Every refusal of `list` is a refusal here, with the same error (the index not vouching for every author's
+    /// list; a stale continuation), so an incomplete or refused read is never an empty page.
     ///
-    /// `gasReserve` is what the caller needs AFTER the reader stops looking, counted inside the reader (which gets
-    /// 63/64 of this call's gas). It must cover, with room to spare:
-    ///   1. one more entry: the check is made before each entry and the entry is then read whatever it costs. An
-    ///      entry is a handful of storage reads in the index and the ledger (the author's list word, the head, the
-    ///      name record, and what each earlier author says about the name), all cold the first time in a
-    ///      transaction, so it grows with the number of authors listed before the one who holds the entry;
-    ///   2. returning the page: the reader ABI-encodes every row found so far and its continuation, and this function
+    /// `gasReserve` is a STOP THRESHOLD, counted inside the reader (which gets 63/64 of this call's gas): the reader
+    /// tests it before each read and then does that read whatever it costs. It is not a promise of gas left when
+    /// the call returns. It must cover, with room to spare:
+    ///   1. one more read after the test passed. Either one word of a list (one storage read in the index's bitmap
+    ///      store, about 5,700 gas cold, 7,900 for the first), or one entry: a handful of storage reads in the
+    ///      index and the ledger (the head, the name record, and what each earlier author says about the name), all
+    ///      cold the first time in a transaction, so it grows with the number of authors listed before the one who
+    ///      holds the entry;
+    ///   2. what the scan does between two tests besides the read: closing an author's list and opening the next;
+    ///   3. returning the page: the reader ABI-encodes every row found so far and its continuation, and this function
     ///      decodes them and copies the kept rows (memory for a row is about ten words plus its name, three times);
-    ///   3. whatever the caller does after this call returns, plus the 1/64 the EVM keeps back at each call.
+    ///   4. whatever the caller does after this call returns, plus the 1/64 the EVM keeps back at each call.
     ///
-    /// WHAT THE RESERVE DOES NOT BOUND (issue 32, still open). The reader checks the reserve only where it stands at
-    /// a live entry. Between two live entries it passes the released places of a list one word of 256 at a time
-    /// with no check, so a long released stretch is walked whatever the reserve says: about 5,700 gas for each
-    /// word after the first, 22 gas a released entry (the same test file, Prague schedule, cold, one run). Anyone in `authors` can make such
-    /// a stretch, by stating entries and releasing them (a list only grows), at two statements an entry. So this
-    /// function bounds a page's gas for lists without long released stretches, not for every history: a page that
-    /// crosses one can come back with less gas left than `gasReserve`, or run out as `list` does. A reserve that
-    /// must hold against a list an untrusted author can write to adds that author's whole list at this rate.
+    /// RELEASED STRETCHES (issues 32 and 53). A list only grows: an author who states entries and releases them
+    /// leaves places that hold nothing, and the reader passes them a word of 256 at a time. The reader tests the
+    /// reserve before every word, so a stretch of any length costs a page at most one word past the threshold, and
+    /// a page that stops inside a stretch is an empty page that moved on (`rows` empty, not `done`). That holds for
+    /// the reader this release deploys. A files page reader deployed before it tests the reserve only at a live
+    /// entry and walks a whole stretch first: against such a reader, add the stretch (22 gas a released entry).
     ///
-    /// `test/consumer/ListWithin.t.sol` measures item 1 on one folder, every account cold, on the Prague gas
+    /// `test/consumer/ListWithin.t.sol` measures an entry (item 1) on one folder, every account cold, on the Prague gas
     /// schedule, one run: an entry behind a hidden name cost about 83,000 gas with one author listed before its
     /// own and about 757,000 with 63, which is about 11,000 for each author in between. Take it as the size of the
     /// thing and measure your own list; a chain that prices cold reads higher costs more. Too small a reserve is
     /// not unsafe for the reader's answer: the call runs out of gas and reverts, as `list` does. `maxRows` is as in
-    /// `list` and bounds item 2.
+    /// `list` and bounds item 3.
     function listWithin(
         Realm memory r,
         bytes32 place,

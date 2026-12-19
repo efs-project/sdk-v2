@@ -58,17 +58,17 @@
     {
       "name": "remote.txt",
       "subjectId": "0xf9ad02bbc5ce96d4893b1357b259e0321d7ae7b0418a38f43ec323106dc88385",
-      "headRecordId": "0x56649ba1592b2d7e52dfae77170b69855fae26d2c3b0b4feb36089dda6b9c832",
+      "headRecordId": "0xdd6d6cbd7128d407ee951d15df5621b5044f1fe56dee5970f2bc3b4c7816a40b",
       "headRevision": 1,
       "form": 1,
       "nameRecordId": "0xc35764a0900a8da07f4913793e02332dbffeec512fb1b5855e750c239cfb03e9",
       "headKey": "0xc2985e61e824f8c05efcbabbe239665dacfdaaf0aae53f4d51f5e98cddac4ca8",
       "bindingKey": "0xcecb0c0fc68953256d8f5a53bb8d278c98e6ffce13ca666733c7344e6cd2deb2",
       "scopeKey": "0xf7adfcbf10185cf9acd22bef43887d0e436a5d02ff89ee29d2707570f40dd71e",
-      "externalRecordId": "0xd77affdee15e0a1bd8283358f66e7e33092f50004962da87a5714a3a98865275",
+      "externalRecordId": "0x6ca626565937eb6c34bb3440804d6c77bec0a86f085c9e1cf8448212e79c64eb",
       "sentinelRecordId": "0xbf5a2dbc18a9610675e00c4fad0055677102632721f9d2f87d3c1ae3ea2fcb52",
       "inlineRevisionId": "0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
-      "locator": "web3://0x5879fa6cde7e56cfd6cb5e74290a03d63b5b7efb:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "locator": "web3://0xe4f4fe7fc592b0150dc21bbabb1ff1a2a4324b63:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
       "media": "text/plain; charset=utf-8",
       "length": 51,
       "sha256": "0xf380db5ea46344a51cadc1c4a23bf27333ce2f315061ed1bcbf2db9d0fe2a9cc",
@@ -148,7 +148,7 @@
       "key": "0xc2985e61e824f8c05efcbabbe239665dacfdaaf0aae53f4d51f5e98cddac4ca8",
       "state": 1,
       "revision": 1,
-      "target": "0x56649ba1592b2d7e52dfae77170b69855fae26d2c3b0b4feb36089dda6b9c832",
+      "target": "0xdd6d6cbd7128d407ee951d15df5621b5044f1fe56dee5970f2bc3b4c7816a40b",
       "what": "HEAD remote.txt → files-root/1 record (form 1)"
     },
     {
@@ -203,7 +203,7 @@
       "typeId": "0xda1abbbbdcaac315756b708a21cb7bcab21bdca7ddcf994eca8597d20fa2debd"
     },
     {
-      "id": "0x56649ba1592b2d7e52dfae77170b69855fae26d2c3b0b4feb36089dda6b9c832",
+      "id": "0xdd6d6cbd7128d407ee951d15df5621b5044f1fe56dee5970f2bc3b4c7816a40b",
       "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
     },
     {
@@ -215,7 +215,7 @@
       "typeId": "0xc0cd1cb0ae8a822b60380bdc63e7359005c642c9c5b758f436e1bc8ef7bad41c"
     },
     {
-      "id": "0xd77affdee15e0a1bd8283358f66e7e33092f50004962da87a5714a3a98865275",
+      "id": "0x6ca626565937eb6c34bb3440804d6c77bec0a86f085c9e1cf8448212e79c64eb",
       "typeId": "0xb7c77ee54932f287dbd1d65f78662e9e63a8d80d9364c12616f4b76783350386"
     },
     {

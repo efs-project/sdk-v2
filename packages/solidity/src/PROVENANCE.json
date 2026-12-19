@@ -3,7 +3,7 @@
   "note": "Copied byte for byte from efs-project/contracts-v2 at `commit` by tools/solidity.mjs. Do not edit.",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "93187802b34bfc65dfd517f8547738fb78b8f11d"
+    "commit": "bf6911cef21e4e8bf335eeb370e56847dca209a9"
   },
   "files": {
     "interfaces/Actions.sol": "798d7b4eb248b54664bfbf3ccdd726918a3e8f1c87fd62d645dc0c7083e7953c",
@@ -22,7 +22,7 @@
     "interfaces/IPostingStore.sol": "f8b8f37d917745c337412839034ed35fb72cf5942ae9516e40289d59695b3ca3",
     "interfaces/IRealmController.sol": "891974418ffd484dd9bdd236e59f5c3df3567bf8b8981bfecda7074835267b19",
     "interfaces/IRealmIndex.sol": "c083580afd2f47f0e44558c557899965a856735fcfa808ac4fc370dc578ba0ea",
-    "interfaces/ITypeRegistry.sol": "765f3b7bd38fee7f10ba9a69f1d8cc8702cca54acd0743a4391a76a8541f660d",
+    "interfaces/ITypeRegistry.sol": "8e3e2d19578bbce4c4576a2cd039d7efe498445cd2df11cfd0678a8eb53b1d96",
     "interfaces/IWeb3Content.sol": "d48c566e3c816c419b5ffe6682d8556b68e92f3beb2ed66ac897805f95e67501",
     "interfaces/IWeb3Gateway.sol": "7fdbf781f32df3fa09aaa04f6790c3623e01eba96a26ab35388857dcff0f22ce",
     "interfaces/Index.sol": "75aa277c31b5f2c1f4807a43fb85ea17d6b659d820d1df404491272171e75b6c",
@@ -34,8 +34,9 @@
     "lib/EfsNative.sol": "142caed2af755a3e4c070e892f53a2c86cea4be7e45eb4362d8eea6ef174a272",
     "lib/EfsFiles.sol": "b4669091b01c754e61f125487ce2699d492b2290a352cc2931e400f7e2a4f45b",
     "lib/EfsTopics.sol": "6666e2fcaf63777f1d7be8953267679be4977ab608cdc96c92350ca0215c0fde",
-    "lib/EfsRead.sol": "da49b6622e58e663d1def4a72a85ed5bf4b4a683501e618bab53a1a0a4f3089f",
+    "lib/EfsRead.sol": "c40e4ce7603815d77e2213e40e8afd11d6699edf16c5dec952b21dd574e68c70",
     "lib/EfsProperties.sol": "563bdffa74fb41ad9f85b374f79ebd5dd415902fcdce90e5d5c2203e8e67fb2c",
-    "lib/EfsFolders.sol": "7a693537b4e3d50e4e9ef0bb61ebdde3dfa09ef6cce7c49449e3d9bf85a354d6"
+    "lib/EfsFolders.sol": "7a693537b4e3d50e4e9ef0bb61ebdde3dfa09ef6cce7c49449e3d9bf85a354d6",
+    "lib/BindingIds.sol": "92c0ddc81acd3d931684813e3dffe1f8207db02e8985f33fad5860bb92e4fcb1"
   }
 }

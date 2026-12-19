@@ -121,7 +121,8 @@ interface ITypeRegistry {
             bytes32 grammarProfile
         );
 
-    /// A CUSTOM Type's binding row. `bindingId` is the STORED id (`BindingIds.bindingId`): it names no chain, the
+    /// A CUSTOM Type's binding row. `bindingId` is the STORED id (`BindingIds.bindingId`; the library is
+    /// `src/lib/BindingIds.sol`, in the consumer closure, so a consumer imports it): it names no chain, the
     /// wrapper recomputes it at every acceptance, and it stays the same when the Realm accepts another chain id.
     /// It is not what the creator signed (`bindingDigest` takes the authorization id) and proves no consent.
     /// `authorizedChainId` is the chain id the creator's signature named at the first registration (the Realm's

@@ -2,7 +2,8 @@
 pragma solidity ^0.8.27;
 
 // The consumer-closure compile probe (design §5; `FOUNDRY_PROFILE=closure` compiles it with solc 0.8.27 and
-// without via-IR). It imports every consumer-closure file: src/interfaces/ outside internal/, and src/lib/Keys.sol.
+// without via-IR). It imports every consumer-closure file: src/interfaces/ outside internal/, src/lib/Keys.sol and
+// src/lib/BindingIds.sol.
 // It must never import src/interfaces/internal/ (kernel-internal, outside the closure).
 
 import {ActionKind, BindingNumber} from "../../src/interfaces/Actions.sol";
@@ -34,6 +35,7 @@ import {
     ITopicLookupReader,
     ITopicMineReader
 } from "../../src/interfaces/Readers.sol";
+import {BindingIds} from "../../src/lib/BindingIds.sol";
 import {Keys} from "../../src/lib/Keys.sol";
 
 /// @notice Trivial by design: it exists so the closure profile has a test root that pulls in every closure file.
@@ -73,6 +75,27 @@ contract ClosureTest {
         require(EXHAUSTED == keccak256("efs/acceptor/2/exhausted"), "EXHAUSTED");
         require(STATUS_VOCABULARY_ID == keccak256("efs/status-vocabulary/1"), "vocabulary");
         require(Keys.DOM_RECORD == keccak256("efs/record/1"), "DOM_RECORD");
+        // a library's internal function is compiled only where it is called: both binding ids, at the floor
+        bytes32 signed = BindingIds.authorizationId(
+            bytes32(uint256(1)),
+            2,
+            address(3),
+            bytes32(uint256(4)),
+            address(5),
+            bytes32(uint256(6)),
+            7,
+            address(8)
+        );
+        bytes32 stored = BindingIds.bindingId(
+            bytes32(uint256(1)),
+            address(3),
+            bytes32(uint256(4)),
+            address(5),
+            bytes32(uint256(6)),
+            7,
+            address(8)
+        );
+        require(signed != stored, "two ids");
         require(ActionKind.RELEASE == 7, "RELEASE");
         require(ClosureConstants.DESCRIPTOR_MAX == 4_096, "DESCRIPTOR_MAX");
         require(ClosureConstants.BODY_EVENT_MAX == 256, "BODY_EVENT_MAX");

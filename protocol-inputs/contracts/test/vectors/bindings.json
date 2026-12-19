@@ -1,7 +1,7 @@
 {
   "schema": "efs/vectors/bindings/1",
-  "generator": "tools/binding-vectors.mjs via tools/release.mjs (viem encodeAbiParameters + keccak256; the encodings from src/types/BindingIds.sol)",
-  "spec": "docs/DESIGN.md §9.3; BindingIds (src/types/BindingIds.sol); TypeRegistry.bindingDigest",
+  "generator": "tools/binding-vectors.mjs via tools/release.mjs (viem encodeAbiParameters + keccak256; the encodings from src/lib/BindingIds.sol)",
+  "spec": "docs/DESIGN.md §9.3; BindingIds (src/lib/BindingIds.sol); TypeRegistry.bindingDigest",
   "law": {
     "signed": "authorizationId = keccak256(abi.encode(authorizationDomain, wrapperCodehash, uint256 chainId, address registry, typeId, address custom, customHash, uint256 customAbi, address key)); the creator signs digest = keccak256(0x1901 ‖ declarationDomainSeparator ‖ keccak256(abi.encode(bindingTypehash, authorizationId)))",
     "stored": "bindingId = keccak256(abi.encode(bindingIdDomain, wrapperCodehash, address registry, typeId, address custom, customHash, uint256 customAbi, address key)); no chain id",

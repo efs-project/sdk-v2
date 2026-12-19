@@ -72,6 +72,9 @@ const SNAPSHOT = [
   "src/lib/EfsRead.sol",
   "src/lib/EfsProperties.sol",
   "src/lib/EfsFolders.sol",
+  // BindingIds (contracts issue 54, from bf6911c): the two ids of a CUSTOM Type's binding, the authorization id a
+  // creator signs and the stored binding id, so a consumer imports the encodings instead of copying them. No imports.
+  "src/lib/BindingIds.sol",
   "test/closure",
   // The contracts' own consumer examples, vendored unchanged as @efs/solidity's packed-consumer fixtures
   // (tools/solidity-consumers.mjs compiles them against the packed tarball; never shipped in @efs/solidity).
