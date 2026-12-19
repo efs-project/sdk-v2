@@ -715,6 +715,24 @@ describe("hide this warning (issue 90, §4; ruling 4)", () => {
     if (sent2.status === "SUBMITTED") await receipt(sent2.txHash);
   });
 
+  it("hidden when reviewed and still hidden at the press: it sends, and so does the unchanged retry (issue 90, Codex hold 1)", async () => {
+    const journal = memoryJournal();
+    const w1 = wallet(1624);
+    const tab = await writerOf(w1, journal);
+    const D1 = await discardOne(tab, journal);
+    expect((await tab.hideDiscardWarning(D1.planId, { hidden: true })).status).toBe("HIDDEN");
+    const quiet = await onePlan(tab);
+    expect(quiet.advisory).toMatchObject({ risk: "UNKNOWN", active: [] });
+    const sent = await tab.send(quiet.plan, { reviewedAdvisory: quiet.advisory });
+    expect(sent.status).toBe("SUBMITTED");
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    const next = await onePlan(tab);
+    const again = await tab.send(next.plan, { reviewedAdvisory: quiet.advisory });
+    expect(again.status).toBe("SUBMITTED");
+    expect(w1.sends()).toBe(2);
+    if (again.status === "SUBMITTED") await receipt(again.txHash);
+  });
+
   it("only for a discarded attempt that proves nothing (kind a): a proven one, an undiscarded one, another account's: REFUSED, nothing written", async () => {
     const journal = memoryJournal();
     const wl = wallet(1619);
