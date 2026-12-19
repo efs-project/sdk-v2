@@ -168,7 +168,9 @@ zero. Its hash is untrusted. It stays UNKNOWN for good.
 (`actions/reconcile.ts:136-143`). The change: for a discarded record whose own lookup holds, reconcile reads at the
 finalized block, records `discarded.cleared: { by, at }` on the record itself, and answers its outcome with reason
 DISCARDED kept. The save stays abandon-only. Nothing runs this read by itself: a client calls it for attempts whose
-`proves` is set, for example beside its `reconcileSequence` pass.
+`proves` is set, for example beside its `reconcileSequence` pass. The write goes through `actions/attempt-write.ts`
+like every attempt change, under the account lock, as one new legal transition: a discarded record gains
+`discarded.cleared` once, and never loses it or moves back.
 
 **What a client shows.** One quiet inline line above every paying press while `risk` is UNKNOWN: Save from a planner
 review, Send, Send again, Continue, and a batch. No modal and no lock; the press stays enabled. A renewed review comes
