@@ -190,6 +190,27 @@ describe("nonceHoldOf: a damaged holder (issue 77)", () => {
     ).toBeDefined();
   });
 
+  it("recovered: the head must be strictly later than its deadline; equal, earlier or unread keeps the hold (call 3)", () => {
+    for (const at of [{}, { headTimestamp: 999n }, { headTimestamp: 1000n }])
+      expect(nonceHoldOf([{ candidate: recovered, seen }], at).hold).toMatchObject({
+        why: "unchecked",
+        damaged: { recovered: true, nonce: 7n, deadline: 1000n },
+      });
+    expect(nonceHoldOf([{ candidate: recovered, seen }], { headTimestamp: 1001n })).toEqual({});
+  });
+
+  it("intact: the same rule, by the deadline its record proves (equal keeps the hold, zero never expires)", () => {
+    const intact = { record: attempt(holder) };
+    const none = { status: "none" as const, readAt: 1 };
+    for (const at of [{}, { headTimestamp: 1000n }])
+      expect(nonceHoldOf([{ candidate: intact, seen: none }], at).hold?.why).toBe("pending");
+    expect(nonceHoldOf([{ candidate: intact, seen: none }], { headTimestamp: 1001n })).toEqual({});
+    const zero = { record: attempt(real(7n, 0n)) };
+    expect(
+      nonceHoldOf([{ candidate: zero, seen: none }], { headTimestamp: 10n ** 12n }).hold?.why,
+    ).toBe("pending");
+  });
+
   it("unrecoverable: held past any head and any passHold", () => {
     expect(
       nonceHoldOf([{ candidate: lost, seen }], { headTimestamp: 10n ** 12n, passHold: holder.id })

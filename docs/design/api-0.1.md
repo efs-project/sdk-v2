@@ -1747,8 +1747,10 @@ Then the nonce and deadline come from the calldata:
 - **Recovered** (a stored lookup field missing, of the wrong type, or well typed and wrong, such as another plan's
   nonce or an earlier deadline): reconcile reads `publicationAt` on a temporary candidate, the ordinary way, and
   settles COMMITTED or NOT_COMMITTED_PROVEN as for any record. The stored plan is never repaired, so it is never sent.
-  The nonce rule holds the nonce the calldata names, by the deadline it names; the record's hash and receipt are not
-  trusted, and `passHold` never passes it.
+  The nonce rule holds the nonce the calldata names until settled or the current head passes its verified deadline
+  (strictly later, never a zero deadline, recomputed at each send from the latest block, kept when no head is read);
+  its outcome can still be unknown: the release settles nothing and changes no record. The record's hash and receipt
+  are not trusted, and `passHold` never passes it.
 - **Past recovery**: reconcile is UNKNOWN `RECORD_DAMAGED`, retry "never", with nothing read. The nonce rule holds
   every nonce of the account (`nonceHolder.damaged`), whatever its other fields say, until it is settled or the
   person discards it. A record whose stored actions or bodies are not well formed is no twin (`ALREADY_ATTEMPTED`):

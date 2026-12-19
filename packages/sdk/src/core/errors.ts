@@ -119,8 +119,8 @@ export interface Reason {
    * A receipt of either status ends the hold (a reverted transaction left the nonce unspent and can't land), and so
    * does a deadline behind the chain's latest block (the ledger refuses it in any later block).
    * - `damaged`: the holder's record is damaged ("unchecked"). Recovered from its calldata, it holds the nonce the
-   *   calldata names (`nonce`) until reconcile settles it or its proven deadline is behind the latest block; its
-   *   recorded hash and receipt are not trusted (retry "after-reconcile"). Past recovery, it holds every nonce of the
+   *   calldata names (`nonce`) until settled or the current head passes its verified deadline; its outcome can still
+   *   be unknown, and its recorded hash and receipt are not trusted (retry "after-reconcile"). Past recovery, it holds every nonce of the
    *   account (`nonce` is the refused plan's) until it is discarded (writer.discardDamagedAttempt; retry
    *   "after-review"). passHold never passes a damaged holder.
    */

@@ -1135,7 +1135,7 @@ const damagedNonceReason = (
     "NONCE_IN_FLIGHT",
     d.recovered ? "after-reconcile" : "after-review",
     d.recovered
-      ? `an earlier save from this account (attempt ${held.record.planId}) has a damaged record; its ledger nonce ${d.nonce} was recovered from its calldata, and it holds that nonce until reconcile settles it (its recorded transaction hash and receipt are not trusted). This call sent nothing`
+      ? `an earlier save from this account (attempt ${held.record.planId}) has a damaged record; its ledger nonce ${d.nonce} was recovered from its calldata, and it holds that nonce until settled or the current head passes its verified deadline; its outcome can still be unknown (its recorded transaction hash and receipt are not trusted). This call sent nothing`
       : `an earlier save from this account (attempt ${held.record.planId}) has a record damaged past recovery: which ledger nonce it may take is unknown, so it holds every nonce of this account until it is settled or the person discards it (discardDamagedAttempt). It may already have been saved or could still go through. This call sent nothing`,
   ),
   nonceHolder: {

@@ -31,6 +31,7 @@ import type {
 } from "../../src/actions/journal.ts";
 import { lookupOf } from "../../src/actions/lookup.ts";
 import { actionsHash, checkPlan } from "../../src/actions/plan.ts";
+import { nonceHolds } from "../../src/actions/send.ts";
 import { partsHashOf } from "../../src/actions/sequence.ts";
 import type { Plan } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
@@ -350,6 +351,49 @@ describe("no release on a journal's deadline alone (issue 77)", () => {
     for (const wr of [writer, recovering])
       expect(await wr.reconcile(plan.id)).toMatchObject({ outcome: "COMMITTED" });
     expect(w.requests).toEqual([]);
+  });
+});
+
+describe("a recovered holder's deadline release is the nonce hold's only (call 3)", () => {
+  it("recomputed from the current head at each send: equal keeps it, later releases it, an unread head or a reorg back restores it; the record is never touched", async () => {
+    const w = wallet(DEADLINE);
+    const journal = memoryJournal();
+    const writer = await writerFor(DEADLINE, w, journal);
+    const holder = await planned(writer, { deadlineSeconds: 30 }); // never sent
+    const stored = record(damage(holder, NO_PRINCIPAL_OR_NONCE), "SUBMISSION_POSSIBLE");
+    await journal.put(stored);
+    const before = structuredClone(await journal.get(holder.id));
+    const next = await planned(writer);
+    expect(next.nonce).toBe(holder.nonce);
+    const lock = lockKey(next);
+    const holdAt = async (e = efs) => (await nonceHolds(e, journal, lock, [next]))[0]?.hold;
+    const recovered = {
+      record: { planId: holder.id },
+      damaged: { recovered: true, deadline: holder.deadline },
+    };
+    expect(await holdAt()).toMatchObject(recovered);
+    const snap = await rpc("evm_snapshot");
+    // The head exactly at the deadline: the ledger still admits the plan in that block, so the hold stays.
+    await rpc("anvil_setNextBlockTimestamp", [Number(holder.deadline)]);
+    await rpc("evm_mine");
+    expect(await holdAt()).toMatchObject(recovered);
+    await warp(60);
+    expect(await holdAt()).toBeUndefined(); // strictly later: released
+    // No head read (the only endpoint down): held, whatever the chain says.
+    const dead = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
+    expect(await holdAt(dead)).toMatchObject(recovered);
+    // A reorg back to before the deadline: held again, since nothing was stored as released.
+    await rpc("evm_revert", [snap]);
+    expect(await holdAt()).toMatchObject(recovered);
+    expect(await journal.get(holder.id)).toEqual(before);
+    // Past it again, a send that passes the expired holder goes; the holder stays unresolved and untouched.
+    await warp(60);
+    const sent = await writer.send(next);
+    expect(sent.status).toBe("SUBMITTED");
+    if (sent.status === "SUBMITTED") await mined(sent.txHash);
+    expect(await journal.get(holder.id)).toEqual(before);
+    expect((await journal.unresolved(lock)).map((r) => r.planId)).toContain(holder.id);
+    expect(w.requests.filter((m) => m === "eth_sendTransaction")).toHaveLength(1);
   });
 });
 
