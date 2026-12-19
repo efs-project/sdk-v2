@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-// Packed-consumer compile of the contracts' own Solidity examples against the PACKED @efs/solidity tarball (issue 68).
+// Packed-consumer compile of the contracts' own Solidity examples against the PACKED @efs/solidity tarball (issue 68),
+// and of this repository's own consumers of it.
 //
-// The examples are vendored unchanged at the pin (protocol-inputs/contracts/examples, lock-verified). A downstream
-// app copies one and points its relative `../src/` imports at the package; that rewrite is the only change made, and
-// only to import paths. Every source the compiler sees is passed inline in solc standard JSON, with the import
+// The contracts' examples are vendored unchanged at the pin (protocol-inputs/contracts/examples, lock-verified). A
+// downstream app copies one and points its relative `../src/` imports at the package; that rewrite is the only change
+// made, and only to import paths. This repository's own consumers (`own`) already import `@efs/solidity/` and are
+// compiled as they are. Every source the compiler sees is passed inline in solc standard JSON, with the import
 // callback off (`--no-import-callback`) and an empty working directory: an import the tarball does not carry is
 // "Source not found", never a file picked up from a contracts checkout. The package is reached the way a consumer
 // reaches it, through a remapping (`@efs/solidity/=node_modules/@efs/solidity/`). Settings: optimizer 200 runs,
@@ -27,10 +29,17 @@ import { parseArgs } from "node:util";
 import { readTar } from "./lib/tar.mjs";
 import { fail, ok, PACKS, ROOT } from "./lib/util.mjs";
 
-/** The vendored examples and the contracts each defines. */
+/** The vendored examples, then this repository's own consumers (`own`: a path from the repo root), and the
+ *  contracts each defines. */
 export const CONSUMERS = [
   { source: "examples/OnchainProperties.sol", contracts: ["PropertyKeeper", "PayoutBoard"] },
   { source: "examples/OnchainFiles.sol", contracts: ["FilesKeeper", "ConfigUser"] },
+  // Both BindingIds functions through the package (contracts issue 54); the integration test runs it on the vectors.
+  {
+    source: "packages/solidity/examples/BindingIdsCheck.sol",
+    contracts: ["BindingIdsCheck"],
+    own: true,
+  },
 ];
 const PKG = "node_modules/@efs/solidity/";
 const REMAP = `@efs/solidity/=${PKG}`;
@@ -81,6 +90,15 @@ export function consumerSource(source) {
   if (rewritten.replaceAll('"@efs/solidity/', '"../src/') !== text)
     throw new Error(`${source}: the rewrite changed more than import paths`);
   return rewritten;
+}
+
+/** One of this repository's own consumers, as it is: every import through `@efs/solidity/`, none relative. */
+export function ownSource(source) {
+  const text = readFileSync(join(ROOT, source), "utf8");
+  if (!/\bfrom\s+"@efs\/solidity\//.test(text))
+    throw new Error(`${source}: imports nothing from @efs/solidity`);
+  if (/\bimport\b[^;]*"\.\.?\//s.test(text)) throw new Error(`${source}: a relative import`);
+  return text;
 }
 
 /** solc `version` from forge's svm store; installed through forge once if it is missing. */
@@ -226,9 +244,10 @@ const solcs = Object.fromEntries(
 );
 const jobs = [];
 for (const combo of combos)
-  for (const { source, contracts } of CONSUMERS) {
+  for (const { source, contracts, own } of CONSUMERS) {
     const unit = `src/${basename(source)}`;
-    const sources = { ...pkgSources, [unit]: { content: consumerSource(source) } };
+    const content = own ? ownSource(source) : consumerSource(source);
+    const sources = { ...pkgSources, [unit]: { content } };
     for (const contract of contracts) {
       if (only && !only.has(contract)) continue;
       jobs.push(async () => ({
@@ -284,5 +303,5 @@ if (values.report) writeFileSync(values.report, `${JSON.stringify(rows, null, 2)
 if (values.out) writeFileSync(values.out, `${JSON.stringify(artifacts, null, 2)}\n`);
 if (!process.exitCode)
   ok(
-    `${rows.length} packed-consumer compiles of the vendored examples, all as expected (${basename(tarball)})`,
+    `${rows.length} packed-consumer compiles of the vendored examples and own consumers, all as expected (${basename(tarball)})`,
   );
