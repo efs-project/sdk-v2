@@ -21,6 +21,8 @@ import { join } from "node:path";
 import { encodeFunctionData, keccak256, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
+// @ts-expect-error tools/fixture.mjs is plain JS without declarations
+import { down, up } from "../../../../tools/fixture.mjs";
 import { EMPTY_GUARD } from "../../src/actions/guard.ts";
 import { createWriter, type Journal, lockKey, memoryJournal } from "../../src/actions/index.ts";
 import type {
@@ -60,8 +62,8 @@ const TWIN = acct(999);
 const WORDS =
   "This may already have been saved or could still go through. Discarding stops local tracking, not the transaction. Saving again could duplicate it or cost another fee.";
 
-async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
-  const res = await fetch(fixture.rpcUrl, {
+async function rpcAt(url: string, method: string, params: unknown[] = []): Promise<unknown> {
+  const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -70,9 +72,11 @@ async function rpc(method: string, params: unknown[] = []): Promise<unknown> {
   if (j.error) throw Object.assign(new Error(j.error.message), { code: j.error.code });
   return j.result;
 }
-const mined = async (txHash: Hex) => {
+/** The shared fixture chain: plain mining and the file's small warps only (see OWN_NAME for the rest). */
+const rpc = (method: string, params: unknown[] = []) => rpcAt(fixture.rpcUrl, method, params);
+const mined = async (txHash: Hex, url = fixture.rpcUrl) => {
   for (let i = 0; i < 200; i++) {
-    const r = (await rpc("eth_getTransactionReceipt", [txHash])) as { status?: Hex } | null;
+    const r = (await rpcAt(url, "eth_getTransactionReceipt", [txHash])) as { status?: Hex } | null;
     if (r) return r;
     await new Promise((ok) => setTimeout(ok, 25));
   }
@@ -94,13 +98,13 @@ async function unrelatedSuccess(me: Hex): Promise<Hex> {
   return tx;
 }
 const finalize = () => rpc("anvil_mine", ["0x50"]); // anvil finalizes 64 blocks behind the head
-const warp = async (seconds: number) => {
-  await rpc("evm_increaseTime", [seconds]);
-  await rpc("evm_mine");
+const warp = async (seconds: number, url = fixture.rpcUrl) => {
+  await rpcAt(url, "evm_increaseTime", [seconds]);
+  await rpcAt(url, "evm_mine");
 };
 
 /** A wallet for `me` that counts every request it gets. */
-function wallet(me: Hex) {
+function wallet(me: Hex, url = fixture.rpcUrl) {
   const w = {
     requests: [] as string[],
     provider: {
@@ -109,27 +113,27 @@ function wallet(me: Hex) {
         if (method === "eth_accounts" || method === "eth_requestAccounts") return [me];
         if (method === "wallet_getCapabilities")
           throw Object.assign(new Error("no"), { code: -32601 });
-        return rpc(method, params ?? []);
+        return rpcAt(url, method, params ?? []);
       },
     },
   };
   return w;
 }
-const writerFor = (me: Hex, w: ReturnType<typeof wallet>, journal: Journal) =>
-  createWriter(efs, {
+const writerFor = (me: Hex, w: ReturnType<typeof wallet>, journal: Journal, e = efs) =>
+  createWriter(e, {
     authorizer: { kind: "eip1193", profile: "direct", provider: w.provider, account: me },
     journal,
   });
 
 let seed = 0;
 /** One chunk record: a publication any account may make. */
-function chunkPart() {
+function chunkPart(e = efs) {
   const b = encode.chunk(new Uint8Array(48).fill(++seed).map((x, i) => x ^ (i === 0 ? 0x77 : 0)));
   return {
     actions: [
       {
         kind: ACTION.PUBLISH,
-        typeId: (efs.deployment.typeIds as Record<string, Hex>)["files-bytes/1"] as Hex,
+        typeId: (e.deployment.typeIds as Record<string, Hex>)["files-bytes/1"] as Hex,
         bodyHashOrRecordId: keccak256(b),
         purpose: ZERO_WORD,
         subject: ZERO_WORD,
@@ -146,8 +150,9 @@ function chunkPart() {
 async function planned(
   writer: Awaited<ReturnType<typeof writerFor>>,
   o: { deadlineSeconds?: number } = {},
+  e = efs,
 ) {
-  const p = await writer.planActions({ ...chunkPart(), ...o });
+  const p = await writer.planActions({ ...chunkPart(e), ...o });
   if (p.status !== "PLANNED") throw new Error(`${p.status} ${p.reason.code}`);
   return p.plan;
 }
@@ -354,43 +359,61 @@ describe("no release on a journal's deadline alone (issue 77)", () => {
   });
 });
 
-describe("a recovered holder's deadline release is the nonce hold's only (call 3)", () => {
+// This test rewinds a chain (evm_snapshot, evm_revert) and sets block timestamps: it runs on a chain of its own, as
+// read-floor's chain B does, never on the shared fixture chain whose clock every file's warps add to (the planner
+// allows the chain at most CLOCK_SKEW_SECONDS ahead of the device's clock).
+const OWN_NAME = `sdk-it-issue77-${process.pid}`;
+describe("a recovered holder's deadline release is the nonce hold's only (call 3; a chain of its own)", () => {
+  let own: { rpcUrl: string; doc: unknown; efs: typeof efs };
+  beforeAll(async () => {
+    const ready = up(OWN_NAME, { ttlSeconds: 600 }) as { rpcUrl: string; deployment: string };
+    const doc = JSON.parse(readFileSync(ready.deployment, "utf8"));
+    own = { rpcUrl: ready.rpcUrl, doc, efs: createEfs({ rpcs: [ready.rpcUrl], deployment: doc }) };
+    await rpcAt(own.rpcUrl, "anvil_impersonateAccount", [DEADLINE]);
+    await rpcAt(own.rpcUrl, "anvil_setBalance", [DEADLINE, "0x56bc75e2d63100000"]);
+  }, 180_000);
+  afterAll(() => {
+    down(OWN_NAME);
+  });
+
   it("recomputed from the current head at each send: equal keeps it, later releases it, an unread head or a reorg back restores it; the record is never touched", async () => {
-    const w = wallet(DEADLINE);
+    const url = own.rpcUrl;
+    const on = (method: string, params: unknown[] = []) => rpcAt(url, method, params);
+    const w = wallet(DEADLINE, url);
     const journal = memoryJournal();
-    const writer = await writerFor(DEADLINE, w, journal);
-    const holder = await planned(writer, { deadlineSeconds: 30 }); // never sent
+    const writer = await writerFor(DEADLINE, w, journal, own.efs);
+    const holder = await planned(writer, { deadlineSeconds: 30 }, own.efs); // never sent
     const stored = record(damage(holder, NO_PRINCIPAL_OR_NONCE), "SUBMISSION_POSSIBLE");
     await journal.put(stored);
     const before = structuredClone(await journal.get(holder.id));
-    const next = await planned(writer);
+    const next = await planned(writer, {}, own.efs);
     expect(next.nonce).toBe(holder.nonce);
     const lock = lockKey(next);
-    const holdAt = async (e = efs) => (await nonceHolds(e, journal, lock, [next]))[0]?.hold;
+    const holdAt = async (e = own.efs) => (await nonceHolds(e, journal, lock, [next]))[0]?.hold;
     const recovered = {
       record: { planId: holder.id },
       damaged: { recovered: true, deadline: holder.deadline },
     };
     expect(await holdAt()).toMatchObject(recovered);
-    const snap = await rpc("evm_snapshot");
+    const snap = await on("evm_snapshot");
     // The head exactly at the deadline: the ledger still admits the plan in that block, so the hold stays.
-    await rpc("anvil_setNextBlockTimestamp", [Number(holder.deadline)]);
-    await rpc("evm_mine");
+    await on("anvil_setNextBlockTimestamp", [Number(holder.deadline)]);
+    await on("evm_mine");
     expect(await holdAt()).toMatchObject(recovered);
-    await warp(60);
+    await warp(60, url);
     expect(await holdAt()).toBeUndefined(); // strictly later: released
     // No head read (the only endpoint down): held, whatever the chain says.
-    const dead = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment });
+    const dead = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment: own.doc as never });
     expect(await holdAt(dead)).toMatchObject(recovered);
     // A reorg back to before the deadline: held again, since nothing was stored as released.
-    await rpc("evm_revert", [snap]);
+    await on("evm_revert", [snap]);
     expect(await holdAt()).toMatchObject(recovered);
     expect(await journal.get(holder.id)).toEqual(before);
     // Past it again, a send that passes the expired holder goes; the holder stays unresolved and untouched.
-    await warp(60);
+    await warp(60, url);
     const sent = await writer.send(next);
     expect(sent.status).toBe("SUBMITTED");
-    if (sent.status === "SUBMITTED") await mined(sent.txHash);
+    if (sent.status === "SUBMITTED") await mined(sent.txHash, url);
     expect(await journal.get(holder.id)).toEqual(before);
     expect((await journal.unresolved(lock)).map((r) => r.planId)).toContain(holder.id);
     expect(w.requests.filter((m) => m === "eth_sendTransaction")).toHaveLength(1);
