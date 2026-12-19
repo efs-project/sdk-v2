@@ -99,8 +99,8 @@ contract's own principal is `EfsNative.myPrincipal`, never its bare address):
 
 - `EfsRead`: `exists`, `entry`, `file`, `read` and `readRevision` (a file's bytes, bounded), `resolvePath` and
   `readPath` (a path of names), `readRange`, `content` and `location` (bytes kept outside the record), `own` and
-  `ownEntry` (your own statement and its revision, which a write must expect), `list` (a page of a folder),
-  `children` (the sub-folders at a shared place), `tagged`, `taggedByAny` and `first`;
+  `ownEntry` (your own statement and its revision, which a write must expect), `list` and `listWithin` (a page of
+  a folder; `listWithin` with a gas budget), `children` (the sub-folders at a shared place), `tagged`, `taggedByAny` and `first`;
 - `EfsProperties`: `value`, `addressOf`, `subjectOf`, `label`, `text`, `readText`, `displayName`, `anyOf`, `list` (a
   page of a subject's properties) and `own`.
 
@@ -124,10 +124,27 @@ again from an empty continuation. `maxRows` bounds the rows the reader returns, 
 hold fewer rows than asked, even none, while the listing goes on: only an empty `next` ends it. `0` sets no row bound,
 and the page then ends where gas runs short; a page that stops short without a continuation reverts
 (`E_EFS_READ(WHAT_FOLDER, UNKNOWN)`). A place whose index does not vouch for every author's list reverts
-`E_EFS_NOT_WHOLE` rather than return part of it. `EfsRead.list` fixes the gas reserve at zero, so a caller cannot
-budget a page: with many masked or silent authors ahead of a visible entry, even `maxRows = 1` can fail to finish
-under a sub-call gas cap where direct paging through `FilesPageReader.listDirectory` with a `gasReserve` reaches it.
-Caller-budgeted paging is contracts-v2 issue 32 and will arrive here only with the pin.
+`E_EFS_NOT_WHOLE` rather than return part of it. `EfsRead.list` keeps no gas back: with many masked or silent
+authors ahead of a visible entry, even `maxRows = 1` can run out of gas, so use it off chain or on a folder whose
+authors you trust.
+
+**Paging with a gas budget (`EfsRead.listWithin`).** A contract that lists, inside a transaction, a folder an author
+it does not control can write to calls `listWithin(r, place, authors, continuation, maxRows, gasReserve)`: `list`
+with the same rows and checks, where the reader stops before the next entry once its gas left is below `gasReserve`,
+and hands back one page, `next`, `skipped` and `done`. Only `done` ends the folder: a page that is not `done` may
+have no rows and still move on, and a page that has no row and passed no entry at all reverts
+`E_EFS_READ(WHAT_FOLDER, LIMIT_EXCEEDED)`. Two caveats:
+
+- **Count `skipped` before you call a page or a folder empty.** A row the library drops (one the reader marks as
+  breaking a file law) is counted in `skipped` and is not in `rows`, and it can be the only row a folder has. A folder
+  is empty only when every page, through the `done` one, had no row and `skipped` 0.
+- **The reserve is checked before each live entry, not across empty stretches of a list.** Between two live entries
+  the reader passes an author's released places with no check, so a long released stretch, which any listed author
+  can make, is walked whatever the reserve says, and a page can come back with less gas left than `gasReserve`, or run
+  out as `list` does. The reserve must also cover one more entry, returning the page and your own work after it.
+
+Caller-budgeted paging is contracts-v2 issue 32, which stays open for the second caveat; the library's comments on
+`listWithin` give the measured costs.
 
 ## Example: save a file and load it back
 
