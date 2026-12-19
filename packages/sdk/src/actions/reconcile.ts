@@ -15,7 +15,7 @@ import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
 import { attemptIn, type BlockRef, type Journal, journalScope, plausibleBlock } from "./journal.js";
-import type { Plan, ReconcileResult } from "./types.js";
+import type { ReconcileResult } from "./types.js";
 
 export type ReconcileOpts = CallOpts;
 
@@ -42,19 +42,10 @@ type Admitted = { present: true; publication: bigint; digest: Hex } | { present:
 async function admittedAt(
   s: Session,
   d: DeploymentInfo,
-  plan: Plan,
+  read: Hex,
   blockHash: Hex,
 ): Promise<Step<Admitted>> {
-  const [out] = await callsAt(s, blockHash, [
-    {
-      to: d.readers.ledgerReads,
-      data: encodeFunctionData({
-        abi: ledgerReadsAbi,
-        functionName: "publicationAt",
-        args: [d.ledger, plan.principal, plan.nonce],
-      }),
-    },
-  ]);
+  const [out] = await callsAt(s, blockHash, [{ to: d.readers.ledgerReads, data: read }]);
   if (!out?.ok)
     return {
       ok: false,
@@ -111,6 +102,27 @@ export async function reconcileAttempt(
       reason: reason("NOT_IN_JOURNAL", "never", "no attempt with this plan id"),
     };
   const plan = record.plan;
+  // The admission read names the plan's principal and nonce. A record where they don't encode (missing, or not a
+  // principal and a nonce) is damaged: never read and never decided, UNKNOWN (it may have gone out).
+  let admission: Hex;
+  try {
+    admission = encodeFunctionData({
+      abi: ledgerReadsAbi,
+      functionName: "publicationAt",
+      args: [efs.deployment.ledger, plan.principal, plan.nonce],
+    });
+  } catch {
+    return {
+      kind: "efs.reconcile",
+      planId,
+      outcome: "UNKNOWN",
+      reason: reason(
+        "RECORD_DAMAGED",
+        "never",
+        "this attempt's record names no principal and nonce that encode: it is damaged, and nothing was read",
+      ),
+    };
+  }
   // A COMMITTED record is read at or after the block it was seen committed at: an endpoint behind it is UNKNOWN
   // BEHIND (the record untouched), never a reorg; one at or past it whose block at that height has another hash says
   // so in basis.reorgedSince. Only while COMMITTED: an older SDK that moved the record back may have kept the field.
@@ -139,7 +151,7 @@ export async function reconcileAttempt(
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
     async (s) => {
-      const latest = await admittedAt(s, d, plan, basis.blockHash);
+      const latest = await admittedAt(s, d, admission, basis.blockHash);
       if (!latest.ok) return latest;
       // The pin verified the ledger at this block, so "no ledger here" (UNKNOWN or empty) is an endpoint fault: try
       // another.
@@ -157,7 +169,7 @@ export async function reconcileAttempt(
       // endpoint without the "finalized" tag, or a finalized block inside the deployment window where the reader
       // reverts), COMMITTED at the latest block is still decidable: the finalized side is then simply unknown.
       const fin = await getBlock(s, "finalized");
-      const atFinal = fin.ok ? await admittedAt(s, d, plan, fin.value.hash) : undefined;
+      const atFinal = fin.ok ? await admittedAt(s, d, admission, fin.value.hash) : undefined;
       if (!fin.ok || !atFinal?.ok) {
         return {
           ok: true,

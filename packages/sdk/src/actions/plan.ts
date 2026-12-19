@@ -93,9 +93,19 @@ export function missingUnpinReview(
         e.args["act"] !== "unhide" &&
         (e.args["act"] !== "unmark" || (stage === "input" && !input.unpinAt)),
     ) &&
-    input.actions.some((a) => a.kind === ACTION.RELEASE && lower(a.purpose) === PURPOSES.childMark)
+    input.actions.some(
+      (a) =>
+        a.kind === ACTION.RELEASE &&
+        typeof a.purpose === "string" &&
+        lower(a.purpose) === PURPOSES.childMark,
+    )
   );
 }
+
+/** A field's text lower-cased, or undefined when it is not text: a damaged field never matches. */
+const text = (v: unknown): string | undefined =>
+  typeof v === "string" ? v.toLowerCase() : undefined;
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
 /**
  * @internal Re-derive a plan's calldata and digest from its own fields and this deployment, before any wallet is
@@ -106,19 +116,28 @@ export function missingUnpinReview(
 export function checkPlan(efs: Efs, plan: Plan): void {
   const d = efs.deployment;
   const wrong: string[] = [];
-  if (missingUnpinReview(plan, "planned")) wrong.push("legacy folder release; review again");
+  // Each field is read as untrusted data: one missing or of the wrong type (a damaged record, an app's invalid plan) is
+  // RECORD_DAMAGED like any other, never a TypeError from normalizing it first (issue 67).
+  const lists =
+    Array.isArray(plan.actions) &&
+    plan.actions.every(isObject) &&
+    Array.isArray(plan.bodies) &&
+    Array.isArray(plan.effects) &&
+    plan.effects.every((e) => isObject(e) && typeof e["code"] === "string" && isObject(e["args"]));
+  if (!lists) wrong.push("actions, bodies or effects");
+  else if (missingUnpinReview(plan, "planned")) wrong.push("legacy folder release; review again");
   if (plan.chainId !== d.chainId) wrong.push("chain id");
-  if (lower(plan.ledger) !== lower(d.ledger)) wrong.push("ledger");
-  if (lower(plan.realmId) !== lower(d.realmId)) wrong.push("realm");
+  if (text(plan.ledger) !== lower(d.ledger)) wrong.push("ledger");
+  if (text(plan.realmId) !== lower(d.realmId)) wrong.push("realm");
   // The same chain id, realm and ledger on a dev chain seeded again: the deploy block tells the two chains apart.
   const gh = plan.genesisBlockHash;
   if ((typeof gh === "string" ? lower(gh) : gh) !== d.genesisBlockHash) wrong.push("genesis block");
   // A damaged account is RECORD_DAMAGED like any other field, never keyPrincipal's MISUSE.
-  if (!isAddress(plan.account) || lower(plan.principal) !== keyPrincipal(plan.account))
+  if (!isAddress(plan.account) || text(plan.principal) !== keyPrincipal(plan.account))
     wrong.push("principal");
   if (ZERO.test(plan.executionSet) || ZERO.test(plan.acceptanceProfile))
     wrong.push("an unbound expectation (0)");
-  if (plan.actions.length !== plan.bodies.length) wrong.push("bodies");
+  if (lists && plan.actions.length !== plan.bodies.length) wrong.push("bodies");
   try {
     const ctx = {
       nonce: plan.nonce,

@@ -258,6 +258,11 @@ export type ReasonCode =
   /** reconcile: this journal holds no attempt with that plan id. */
   | "NOT_IN_JOURNAL"
   /**
+   * reconcile, UNKNOWN, retry "never": the attempt's record is damaged (its plan's principal or nonce don't encode), so
+   * nothing was read and nothing is decided: it may have gone out. Sending that plan is RECORD_DAMAGED too.
+   */
+  | "RECORD_DAMAGED"
+  /**
    * INVALID, retry "transient": no record has this id at the block read (`detail` names it). It may be newer than that
    * block, or this endpoint may lag, so read again (with `atLeast` once a save names its block). A record of another
    * Type is UNSUPPORTED_PROFILE, retry "never".
