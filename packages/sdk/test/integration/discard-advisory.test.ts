@@ -688,7 +688,9 @@ describe("hide this warning (issue 90, §4; ruling 4)", () => {
     });
     expect(w1.sends()).toBe(0);
     if (refused.status !== "NOT_SENT") throw new Error(refused.status);
-    expect(refused.reason.detail).not.toMatch(/discarded since/);
+    // The words allow a restored warning: not "discarded since this was reviewed" alone.
+    expect(refused.reason.detail).not.toMatch(/discarded since this was reviewed/);
+    expect(refused.reason.detail).toMatch(/warning turned back on/);
     expect(refused.reason.advisory?.active).toEqual([D1.planId]);
     // The unchanged retry, with the advisory the answer carried: it goes, once.
     const again = await tab1.send(quiet.plan, {
@@ -812,9 +814,10 @@ describe("a legacy discard is found under the lock, as the review finds it (issu
     const journal = memoryJournal();
     const wl = wallet(1622);
     const tab = await writerOf(wl, journal);
-    const { id } = await legacyDiscard(tab, wl, journal);
-    const lock = await lockOf(tab);
+    // Planned, and the lock named, before the legacy row: no read writes its backfill first.
     const { plan } = await onePlan(tab);
+    const lock = lockKey({ ...efs.deployment, account: wl.me });
+    const { id } = await legacyDiscard(tab, wl, journal);
     // Read while another call holds the account's lock: found, but not written.
     const review = (await journal.withLock(lock, true, () =>
       tab.discardAdvisory(),
