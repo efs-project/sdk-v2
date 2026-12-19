@@ -1380,7 +1380,9 @@ async function listFolderOnce(
       const exhausted = page.scanStatus === SCAN_EXHAUSTED;
       const origin = continuation === "0x";
       const count = BigInt(page.rows.length);
-      // A continuation points to an unexamined live candidate, even if this page will exhaust.
+      // A continuation points to the first unexamined position: a live candidate, or (contracts issue 53) the start
+      // of a bitmap word not yet read, which may hold nothing live. Either way a page that passed nothing, or hands
+      // back the cursor it was given, made no progress.
       if (
         ((!origin || more) && page.scanned === 0n) ||
         (more && lower(page.next) === lower(continuation))
@@ -1393,7 +1395,9 @@ async function listFolderOnce(
         exhausted === more ||
         (!exhausted && page.scanStatus !== SCAN_LIMIT && page.scanStatus !== SCAN_GAS) ||
         page.rows.length > limit ||
-        (more && (page.scanStatus === SCAN_LIMIT) !== (page.rows.length === limit)) ||
+        // LIMIT means a full page. The converse does not hold: the reader tests the reserve before each word as well
+        // as each live entry, so a full page can stop for GAS before its next word, with more to read.
+        (page.scanStatus === SCAN_LIMIT && page.rows.length !== limit) ||
         count > page.scanned ||
         selectedBefore < 0n ||
         selectedBefore + page.scanned + (more ? 1n : 0n) > page.rawTotal ||

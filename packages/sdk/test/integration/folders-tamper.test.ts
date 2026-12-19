@@ -160,6 +160,27 @@ describe("folder reads against tampered or failing replies (fixture)", () => {
     });
   });
 
+  it("refuses a LIMIT page with fewer rows than the limit (LIMIT means a full page)", async () => {
+    const limit = 2;
+    const honest = await listFolder(efsWith({}), docs, { limit });
+    if (honest.status !== "PRESENT" || !honest.next) throw new Error("no second page");
+    expect(honest.rows).toHaveLength(limit);
+    // The same page, one row short, still LIMIT, its tally kept consistent: only the full-page rule refuses it.
+    const short = editPage((p) =>
+      p["scanStatus"] === 2
+        ? { ...p, rows: p.rows.slice(0, 1), selectedSoFar: (p["selectedSoFar"] as bigint) - 1n }
+        : p,
+    );
+    expect(await listFolder(efsWith({ [LIST]: short }), docs, { limit })).toMatchObject({
+      status: "UNKNOWN",
+      reason: {
+        code: "RPC_ERROR",
+        retry: "transient",
+        detail: "listDirectory returned inconsistent scan metadata",
+      },
+    });
+  });
+
   it.each([
     ["skip all remaining rows", { rows: [], scanned: 0n, selectedSoFar: 1n }],
     ["end two entries early", { rows: [], scanned: 1n, selectedSoFar: 1n }],
