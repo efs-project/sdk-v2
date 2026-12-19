@@ -4,18 +4,24 @@ The EFS on-chain SDK: Solidity interfaces and `internal` libraries that you comp
 contract reads and writes the Ethereum File System as itself. Nothing is deployed or linked: the ledger records
 your contract's own principal as the author of every write it makes, never the account that called it.
 
-**Status: EFS SDK 0.1, prerelease `0.1.0-alpha.0`.** The package is publishable but has not been published yet; the
-install commands below work once it is.
+**Status: EFS SDK 0.1, prerelease `0.1.0-alpha.0`.** The package is publishable but has not been published yet, and
+the `solidity-v0.1.0-alpha.0` tag does not exist yet. The npm rows below work once the package is published, and the
+Soldeer and `forge install` rows once the tag exists. Until then, pack it yourself (below the table).
 
 ## Install
 
 | Tool | Install | Remapping |
 | --- | --- | --- |
-| npm + Hardhat | `npm install @efs/solidity` | none (`import "@efs/solidity/...";` resolves through node_modules) |
-| npm + Foundry | `npm install @efs/solidity` | `@efs/solidity/=node_modules/@efs/solidity/` |
+| npm + Hardhat (once published) | `npm install @efs/solidity` | none (`import "@efs/solidity/...";` resolves through node_modules) |
+| npm + Foundry (once published) | `npm install @efs/solidity` | `@efs/solidity/=node_modules/@efs/solidity/` |
 | Foundry + Soldeer (git tag) | `forge soldeer install efs-solidity~0.1.0-alpha.0 --git https://github.com/efs-project/sdk-v2.git --tag solidity-v0.1.0-alpha.0` | `@efs/solidity/=dependencies/efs-solidity-0.1.0-alpha.0/packages/solidity/src/` |
 | `forge install` | `forge install efs-project/sdk-v2@solidity-v0.1.0-alpha.0` | `@efs/solidity/=lib/sdk-v2/packages/solidity/src/` |
 | Release archive | unpack `efs-solidity-<version>.tar` into `lib/` | `@efs/solidity/=lib/efs-solidity-<version>/src/` (its `remappings.example.txt`) |
+
+**Today: the packed tarball.** In a checkout of the sdk-v2 repository, `node tools/pack.mjs --only solidity` writes
+`.packs/efs-solidity-0.1.0-alpha.0.tgz` and the release archive `.packs/efs-solidity-0.1.0-alpha.0.tar`. In your
+project, `npm install <path to>/efs-solidity-0.1.0-alpha.0.tgz` installs the tarball as `@efs/solidity`, and the npm
+rows' remappings then apply unchanged; or unpack the archive as in the last row.
 
 Supported compilers: solc 0.8.27 to 0.8.37 (`pragma ^0.8.27`), EVM shanghai (the Humanode profile), cancun and
 prague, and osaka from 0.8.37 (`compat.json` in the repository lists every combination; each is compiled with and

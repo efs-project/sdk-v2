@@ -3,7 +3,7 @@
 The TypeScript SDK for EFS: portable ESM for browsers, Workers, Node servers and scripts.
 
 **Status: EFS SDK 0.1 in development.** The package is `private` and has never been published. It pins
-deployments, reads and streams verified files, lists and edits folders and homes, tags, labels and names topics,
+deployments, reads, checks and streams files, lists and edits folders and homes, tags, labels and names topics,
 and journals each write before it can broadcast; the ledger admits a plan at most once (see "What a save
 guarantees" in api-0.1). The API is documented in
 [`docs/design/api-0.1.md`](../../docs/design/api-0.1.md) (its appendix lists every export) and
@@ -39,9 +39,14 @@ if (t.status === "VERIFIED") show(t.text);
 else explain(t.stage, t.status); // "path", "open", "bytes" or "decode", with that step's own status
 ```
 
-Every result is plain data with a status. Bytes are handed back only after they are verified against their
-content-addressed id or the file's sha256. The SDK throws only for misuse, the caller's abort, an unavailable
-journal, a stream that cannot continue, or an internal invariant.
+Every result is plain data with a status. `readBytes` hands bytes back only after they verify against their
+content-addressed id or the file's sha256. Not every read waits for that final check: `readRange` and the verified
+streams (`fileChunks`, `streamFile`) hand back a file stored on the ledger chunk by chunk, each chunk once it
+verifies, and a whole-file stream checks the file's sha256 at the end; `streamUnverified` and `unverifiedChunks`, an
+explicit opt-in for playback, emit external bytes before they can be verified (api-0.1, "Streaming"). The SDK throws
+only for misuse (a bad caller-supplied limit included), the caller's abort, a journal that cannot be read or written,
+a damaged save record, a stream that cannot continue, word-fold data that could not load, or an internal invariant
+(api-0.1, "Errors that do throw").
 
 ### Publisher https:// locations are off by default
 
@@ -118,9 +123,9 @@ if (edit.status === "BASE_CHANGED") {
 - **Words and names keep links working.** Of ASCII, a tag word holds only a–z, 0–9, `-`, `_` and `.` after the fold
   (letters of other scripts and emoji are judged by the word rules, not refused as ASCII), never ends with `.` and
   never starts with `-` (`checkWord` gives the chain's code: "c++" is code 3, "inc." 4, "-x" 9). A
-  file or folder name can't use `# ? % / \ < > " | : * ;` or end with `.` (`checkName`: `reserved-character`,
-  `trailing-dot`): "A name can't use # ? % / \ < > " | : * ; or end with a dot." Inner spaces, `& ( ) ! @ ~` and
-  the like are fine.
+  file or folder name can't use `# ? % / \ < > " | : * ;` (`checkName`: `reserved-character`): "A name can't use
+  # ? % / \ < > " | : * ;". Control characters are `excluded-character`, and a name can't be `.` or `..`. Spaces
+  anywhere, a final `.`, `& ( ) ! @ ~` and the like are fine.
 - **UNKNOWN is never absence.** Only `ABSENT_PROVEN` means "not there under this Lens"; a failed or unvouched read is
   UNKNOWN with a reason and a `retry` class. An entry by an author outside the Lens is not shown, so a writer sharing
   a path link into a folder it doesn't own passes a `lens` naming itself to `link()`: without one, a visitor's Lens
