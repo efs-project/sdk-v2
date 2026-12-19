@@ -582,8 +582,9 @@ const isStoredNotice = (n: unknown): n is Reason => {
 };
 
 /**
- * @internal What the person is told when an attempt is discarded (Codex's words for issue 77, verbatim): DISCARDED's
- * `detail`.
+ * What the person is told when an attempt is discarded, and what to show before the Discard press: the `detail` of
+ * every DISCARDED answer (writer.discardDamagedAttempt, a discarded attempt's reconcile, and a save with a discarded
+ * part). Codex's words for issue 77, verbatim.
  */
 export const DISCARD_WORDS =
   "This may already have been saved or could still go through. Discarding stops local tracking, not the transaction. Saving again could duplicate it or cost another fee.";

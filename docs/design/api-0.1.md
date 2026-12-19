@@ -1768,8 +1768,9 @@ Then the nonce and deadline come from the calldata:
   is abandon-only (reason `DISCARDED`: `resume` sends nothing, `abandon` waits only for parts genuinely in flight), and
   its other parts are untouched. It is idempotent across a restart, and REFUSED for a record reconcile can read. Say
   `reason.detail`: "This may already have been saved or could still go through. Discarding stops local tracking, not
-  the transaction. Saving again could duplicate it or cost another fee." `DISCARDED` is not a transient UNKNOWN: never
-  show "checking" for it.
+  the transaction. Saving again could duplicate it or cost another fee." The same words are exported as
+  `DISCARD_WORDS` (`@efs/sdk/actions`), so an app can show them before the Discard press. `DISCARDED` is not a
+  transient UNKNOWN: never show "checking" for it.
 
 This detects inconsistent fields, not a whole record rewritten consistently by a party who can write the journal.
 
@@ -3737,6 +3738,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `decodeJournalRecord` | function | Parse a stored record. |
 | `decodeRevert` | function | Decode revert data as far as the vendored contracts tables allow: the selector always, the error's name only when the vendored errors table has it, its arguments only when they decode cleanly as that error. |
 | `decodeSequenceRecord` | function | Parse a stored sequence. |
+| `DISCARD_WORDS` | const | What the person is told when an attempt is discarded, and what to show before the Discard press: the `detail` of every DISCARDED answer (writer.discardDamagedAttempt, a discarded attempt's reconcile, and a save with a discarded part). |
 | `encodeJournalRecord` | function | The storage form of a record (see docs/design/journal-storage.md): JSON, bigints as tagged decimal strings. |
 | `encodeSequenceRecord` | function | The storage form of a sequence record (the same tagged JSON as encodeJournalRecord). |
 | `gasLimitOf` | function | The gas limit to sign or ask the wallet for, or a refusal. |

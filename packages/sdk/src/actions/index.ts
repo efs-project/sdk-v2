@@ -20,6 +20,7 @@ export type {
   WithLock,
 } from "./journal.js";
 export {
+  DISCARD_WORDS,
   decodeJournalRecord,
   decodeSequenceRecord,
   encodeJournalRecord,
