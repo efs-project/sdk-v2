@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { encodeFunctionData, keccak256, type TransactionSerializable, toHex } from "viem";
 import { mnemonicToAccount } from "viem/accounts";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { DiscardAdvisory } from "../../src/actions/advisory.ts";
+import { type DiscardAdvisory, HIDE_WARNING_WORDS } from "../../src/actions/advisory.ts";
 import { sendPlansAsBatch } from "../../src/actions/batch.ts";
 import { EMPTY_GUARD } from "../../src/actions/guard.ts";
 import {
@@ -607,6 +607,101 @@ describe("a plan id another scope's record holds (issue 90, PLAN_ID_TAKEN)", () 
     expect((await inner.get(p1.id))?.stage).toBe("NOT_SENT");
     expect(await stored(inner, p2.id)).toBe(encodeJournalRecord(theirs));
     expect(w.methods.filter((m) => m === "wallet_sendCalls")).toEqual([]);
+  });
+});
+
+const HIDE_WORDS_ =
+  "The earlier transaction could still go through and cost you a fee. Hiding this warning does not cancel it. You can turn the warning back on in save history.";
+
+describe("hide this warning (issue 90, §4; ruling 4)", () => {
+  it("hidden in tab 2 while tab 1 shows [D1]: tab 1's press sends; D1's evidence unchanged, out of `active`; a later D2 is in it; restored, D1 is back, its history has both lines (14)", async () => {
+    const journal = memoryJournal();
+    const w1 = wallet(1618);
+    const tab1 = await writerOf(w1, journal);
+    const tab2 = await writerOf(wallet(1618), journal);
+    const D1 = await discardOne(tab2, journal);
+    const shown = await onePlan(tab1);
+    expect(shown.advisory.active).toEqual([D1.planId]);
+    expect(await tab2.hideDiscardWarning(D1.planId, { hidden: true })).toEqual({
+      kind: "efs.hideDiscardWarning",
+      planId: D1.planId,
+      status: "HIDDEN",
+    });
+    const hiddenNow = await tab2.discardAdvisory();
+    expect(hiddenNow).toMatchObject({ risk: "UNKNOWN", active: [] });
+    expect(hiddenNow.attempts[0]).toMatchObject({
+      collision: { state: "UNKNOWN" },
+      outcome: "UNKNOWN",
+      hidden: { at: expect.any(Number) },
+    });
+    // The id follows the risk set, which a hide leaves as it was.
+    expect(hiddenNow.id).toBe(shown.advisory.id);
+    // Another tab's hide removes nothing tab 1 reviewed: it sends.
+    const sent = await tab1.send(shown.plan, { reviewedAdvisory: shown.advisory });
+    expect(sent.status).toBe("SUBMITTED");
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+    // Idempotent: hiding again writes nothing.
+    const once = encodeJournalRecord((await journal.get(D1.planId)) as AttemptRecord);
+    expect((await tab2.hideDiscardWarning(D1.planId, { hidden: true })).status).toBe("HIDDEN");
+    expect(encodeJournalRecord((await journal.get(D1.planId)) as AttemptRecord)).toBe(once);
+    // A later discard is not muted, and the hidden one still counts for the press.
+    const D2 = await discardOne(tab2, journal);
+    expect((await tab1.discardAdvisory()).active).toEqual([D2.planId]);
+    const next = await onePlan(tab1);
+    expect(
+      await tab1.send(next.plan, {
+        // Only D2 acknowledged: the hidden D1 is still in the set the press compares.
+        reviewedAdvisory: {
+          ...next.advisory,
+          attempts: next.advisory.attempts.filter((a) => a.planId === D2.planId),
+        },
+      }),
+    ).toMatchObject({ status: "NOT_SENT", reason: { code: "ADVISORY_CHANGED" } });
+    expect(await tab2.hideDiscardWarning(D1.planId, { hidden: false })).toMatchObject({
+      status: "SHOWN",
+    });
+    const back = await tab1.discardAdvisory();
+    expect([...back.active].sort()).toEqual([D1.planId, D2.planId].sort());
+    expect(back.attempts.find((a) => a.planId === D1.planId)).not.toHaveProperty("hidden");
+    const lines = ((await journal.get(D1.planId)) as AttemptRecord).history.map((h) => h.detail);
+    expect(lines.filter((l) => l?.includes("warning hidden"))).toHaveLength(1);
+    expect(lines.filter((l) => l?.includes("warning shown again"))).toHaveLength(1);
+    expect(HIDE_WARNING_WORDS).toBe(HIDE_WORDS_);
+  });
+
+  it("only for a discarded attempt that proves nothing (kind a): a proven one, an undiscarded one, another account's: REFUSED, nothing written", async () => {
+    const journal = memoryJournal();
+    const wl = wallet(1619);
+    const tab = await writerOf(wl, journal);
+    const part = (await tagPlan(tab)).parts[0] as TagPart;
+    const planned = await tab.planActions(inputOf(part));
+    if (planned.status !== "PLANNED") throw new Error(planned.status);
+    await discardProven(tab, wl, journal, part, planned.plan);
+    const before = encodeJournalRecord((await journal.get(planned.plan.id)) as AttemptRecord);
+    expect(await tab.hideDiscardWarning(planned.plan.id, { hidden: true })).toMatchObject({
+      status: "REFUSED",
+      reason: { code: "INVALID" },
+    });
+    expect(encodeJournalRecord((await journal.get(planned.plan.id)) as AttemptRecord)).toBe(before);
+    const other = await onePlan(tab);
+    await journal.put({
+      schema: "efs-sdk-attempt/1",
+      planId: other.plan.id,
+      plan: other.plan,
+      stage: "SUBMITTED",
+      history: [{ stage: "SUBMITTED", at: 1 }],
+    });
+    expect(await tab.hideDiscardWarning(other.plan.id, { hidden: true })).toMatchObject({
+      status: "REFUSED",
+      reason: { code: "INVALID" },
+    });
+    const D = await discardOne(await writerOf(wallet(1617), journal), journal);
+    expect(await tab.hideDiscardWarning(D.planId, { hidden: true })).toMatchObject({
+      status: "REFUSED",
+      reason: { code: "NOT_IN_JOURNAL" },
+    });
+    expect((await journal.get(D.planId))?.discarded).not.toHaveProperty("hidden");
+    await expect(tab.hideDiscardWarning(D.planId, {} as never)).rejects.toThrow(/hidden/);
   });
 });
 
