@@ -2,9 +2,10 @@
 
 [`index.mjs`](index.mjs) creates a folder and a file under a parent, lists the folder, renames the file, then
 removes and restores it. CI runs it against a local fixture chain, and every step is asserted. You need Foundry's
-`anvil` on PATH, then:
+`anvil` on PATH, then, from the repository root:
 
 ```bash
+pnpm install --frozen-lockfile && pnpm build
 node tools/pack.mjs --only sdk,fixture && node tools/consumers.mjs --only fixture
 ```
 

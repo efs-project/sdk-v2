@@ -2,9 +2,10 @@
 
 [`index.mjs`](index.mjs) puts a file in your home, tags it into a topic, names the topic, and reads it all back as a
 person sees it. CI runs it against a local fixture chain, and every step is asserted. You need Foundry's `anvil` on
-PATH, then:
+PATH, then, from the repository root:
 
 ```bash
+pnpm install --frozen-lockfile && pnpm build
 node tools/pack.mjs --only sdk,fixture && node tools/consumers.mjs --only fixture
 ```
 
