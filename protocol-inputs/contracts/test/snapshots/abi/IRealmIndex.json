@@ -5,9 +5,8 @@
   "methodIdentifiers": {
     "0x847696df": "afterPublication(uint64,(uint8,uint8,uint64,uint64,bytes32,bytes32,bytes32,bytes32,uint64,bytes32,bytes32,bytes32,bytes32,uint64,uint64,uint8,uint8,uint8,uint8,bool,bytes32,bytes32,uint64,bytes32)[],bytes32[])",
     "0x35424404": "backfill(bytes32,bytes32,uint64,uint16)",
-    "0x83312849": "build(bytes32,uint16)",
+    "0x9366a318": "buildUnits(uint32)",
     "0x3d20403d": "onAdmission(uint64,(uint8,uint8,uint64,uint64,bytes32,bytes32,bytes32,bytes32,uint64,bytes32,bytes32,bytes32,bytes32,uint64,uint64,uint8,uint8,uint8,uint8,bool,bytes32,bytes32,uint64,bytes32)[],bytes32[])",
-    "0xebbda789": "replayNextPublication(uint16)",
     "0x886290ce": "replayReadiness()"
   },
   "events": {},
@@ -500,17 +499,12 @@
     },
     {
       "type": "function",
-      "name": "build",
+      "name": "buildUnits",
       "inputs": [
         {
-          "name": "familyId",
-          "type": "bytes32",
-          "internalType": "bytes32"
-        },
-        {
-          "name": "maxFacts",
-          "type": "uint16",
-          "internalType": "uint16"
+          "name": "maxUnits",
+          "type": "uint32",
+          "internalType": "uint32"
         }
       ],
       "outputs": [
@@ -669,25 +663,6 @@
           "name": "",
           "type": "bytes4",
           "internalType": "bytes4"
-        }
-      ],
-      "stateMutability": "nonpayable"
-    },
-    {
-      "type": "function",
-      "name": "replayNextPublication",
-      "inputs": [
-        {
-          "name": "maxFacts",
-          "type": "uint16",
-          "internalType": "uint16"
-        }
-      ],
-      "outputs": [
-        {
-          "name": "processed",
-          "type": "uint64",
-          "internalType": "uint64"
         }
       ],
       "stateMutability": "nonpayable"

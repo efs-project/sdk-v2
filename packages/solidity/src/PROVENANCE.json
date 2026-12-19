@@ -3,11 +3,11 @@
   "note": "Copied byte for byte from efs-project/contracts-v2 at `commit` by tools/solidity.mjs. Do not edit.",
   "contracts": {
     "repo": "https://github.com/efs-project/contracts-v2",
-    "commit": "7ac91508b112055c81417c68a7d5ee5a0bd73a4c"
+    "commit": "93187802b34bfc65dfd517f8547738fb78b8f11d"
   },
   "files": {
     "interfaces/Actions.sol": "798d7b4eb248b54664bfbf3ccdd726918a3e8f1c87fd62d645dc0c7083e7953c",
-    "interfaces/Errors.sol": "ebd2d00b898fa3cbdd1bf1dbce7ce85212936f2a9283e3407ac631a0abdcd797",
+    "interfaces/Errors.sol": "e2f18125b977399efdbb4cdba9acbd2228c13fa277cc52f0ddbe478e48f93ce4",
     "interfaces/IAcceptor.sol": "7d6949f47c4a6213d8953aba8371f5bea1e07d98bde065550822ead75fd3d7e0",
     "interfaces/IBitmapStore.sol": "d80f64c9080cd88bc154f17b63e615b0e71cb1fef72b1a813c569dc234e1f107",
     "interfaces/IIndexHook.sol": "fcd1409fc84c60c4bc255bdf028965ad0bf54f27fa2b91d45f51f7a646d93632",
@@ -20,13 +20,13 @@
     "interfaces/ILedgerReads.sol": "87689135a2344dd389b91612d44e8e19a3e0f03190f7d54514c2e30cccfeeb29",
     "interfaces/ILedgerViews.sol": "687ca724473d7e3e17e3ae1897492e89ccea9c3a7906952c7831da40736e2ac5",
     "interfaces/IPostingStore.sol": "f8b8f37d917745c337412839034ed35fb72cf5942ae9516e40289d59695b3ca3",
-    "interfaces/IRealmController.sol": "66f309053ea3b5bbe85da1b9643c5ccb6f7f5130a9d75ac4458a2bec0e0be8b0",
-    "interfaces/IRealmIndex.sol": "78bade9e082cb5a86790a5e304d85a320a194f8c2edd87d2bd17ef45e84c97d1",
-    "interfaces/ITypeRegistry.sol": "0f7323f9c6f9982c1e2d37fefb2792ee04dd5bb5e7853f7928986709d594eb1c",
+    "interfaces/IRealmController.sol": "891974418ffd484dd9bdd236e59f5c3df3567bf8b8981bfecda7074835267b19",
+    "interfaces/IRealmIndex.sol": "c083580afd2f47f0e44558c557899965a856735fcfa808ac4fc370dc578ba0ea",
+    "interfaces/ITypeRegistry.sol": "765f3b7bd38fee7f10ba9a69f1d8cc8702cca54acd0743a4391a76a8541f660d",
     "interfaces/IWeb3Content.sol": "d48c566e3c816c419b5ffe6682d8556b68e92f3beb2ed66ac897805f95e67501",
     "interfaces/IWeb3Gateway.sol": "7fdbf781f32df3fa09aaa04f6790c3623e01eba96a26ab35388857dcff0f22ce",
     "interfaces/Index.sol": "75aa277c31b5f2c1f4807a43fb85ea17d6b659d820d1df404491272171e75b6c",
-    "interfaces/Limits.sol": "b66538ac9546f5baf085c8e86a5a7033400240ece9ad4208e4ae054332af9d52",
+    "interfaces/Limits.sol": "7a8d39abf96822a672c97e90128e574b204e4df0f569776799672e5bad687a10",
     "interfaces/Readers.sol": "c2f1d412cd2afbaec6669560e8d6cb1b07574349015a42e30e33ca6f9e4ecc21",
     "interfaces/Results.sol": "7c2d00946fb9f082ef07e5c23cd9284060f51ae151fdddb742c9f840c364bf5e",
     "interfaces/Views.sol": "7a51777b0972c3814e7a2d00f275a5b8a1c7de472956b4270cbc6301bae2dab2",
@@ -34,8 +34,8 @@
     "lib/EfsNative.sol": "142caed2af755a3e4c070e892f53a2c86cea4be7e45eb4362d8eea6ef174a272",
     "lib/EfsFiles.sol": "b4669091b01c754e61f125487ce2699d492b2290a352cc2931e400f7e2a4f45b",
     "lib/EfsTopics.sol": "6666e2fcaf63777f1d7be8953267679be4977ab608cdc96c92350ca0215c0fde",
-    "lib/EfsRead.sol": "8408dd9741d21863b5fab2b42f7e5d4462dcdc5a60e6fa47328f588b526e6ef5",
+    "lib/EfsRead.sol": "da49b6622e58e663d1def4a72a85ed5bf4b4a683501e618bab53a1a0a4f3089f",
     "lib/EfsProperties.sol": "563bdffa74fb41ad9f85b374f79ebd5dd415902fcdce90e5d5c2203e8e67fb2c",
-    "lib/EfsFolders.sol": "adc42b9eb754fc6f395adb01eea9d34863fcce18060d113679e27ac1c639e57d"
+    "lib/EfsFolders.sol": "7a693537b4e3d50e4e9ef0bb61ebdde3dfa09ef6cce7c49449e3d9bf85a354d6"
   }
 }

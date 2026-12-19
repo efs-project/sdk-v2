@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "7ac91508b112055c81417c68a7d5ee5a0bd73a4c",
+  "contractsCommit": "93187802b34bfc65dfd517f8547738fb78b8f11d",
   "case": "pin-mismatch",
   "note": "efs.pin() with a forged LensReader code hash in the document",
   "result": {
@@ -11,27 +11,27 @@
       "blockNumber": {
         "$efs:bigint": "80"
       },
-      "blockHash": "0x0d090e9ba92e619e559b2ba61c8570320e4af26e32ad088c7ebcecda156d4264",
+      "blockHash": "0x1fe5f6b56621989bc9614caa30bd69b8c9ba6d3d9d530a0c8647e3a94865b78d",
       "timestamp": {
-        "$efs:bigint": "1797179212"
+        "$efs:bigint": "1797674790"
       },
-      "executionSet": "0xbf0b9addd030ef94299b3443144bf6d24946549b1928e55a285ab1b9a1342e2b",
+      "executionSet": "0x78740c907260040f008d27732f64b5dbd5c14c50b13dad7b494f56ff5930532b",
       "admissions": {
         "$efs:bigint": "31"
       },
-      "endpoint": "http://127.0.0.1:8601"
+      "endpoint": "http://127.0.0.1:8602"
     },
     "mismatches": [
       {
         "what": "code: LensReader",
         "expected": "0xabababababababababababababababababababababababababababababababab",
-        "actual": "0xfade3b1dcba501c97e7be166c883bcc265fbbcaae6e71a92e94b043ad7448cfa"
+        "actual": "0xe598df6585c818443b0d17f24e5babddb39aae5a49bcd5c6d9489e5bfe660efb"
       }
     ],
     "evidence": {
       "attempts": [
         {
-          "endpoint": "http://127.0.0.1:8601",
+          "endpoint": "http://127.0.0.1:8602",
           "outcome": "FAILED",
           "reason": {
             "code": "NOT_VERIFIED_DEPLOYMENT",

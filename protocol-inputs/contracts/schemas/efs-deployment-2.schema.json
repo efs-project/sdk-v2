@@ -263,6 +263,98 @@
         ]
       }
     },
+    "typeDeclarations": {
+      "type": "object",
+      "description": "Planned and observed evidence of the Types, kept apart. Present in every document tools/efs-deploy.mjs writes; in a fixture's only when it reused a Type declarations file. A matching Type id does not say who published a record.",
+      "required": [
+        "planned",
+        "installed"
+      ],
+      "properties": {
+        "planned": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "the input: the SHA-256 of the Type declarations file this deployment was given (efs-type-declarations/1; its exact bytes are kept beside this document as type-declarations.json), and whether that digest is the one pinned for the release the tool belongs to (release) or not (other). null when the deployment signed its own Types",
+          "required": [
+            "sha256",
+            "set"
+          ],
+          "properties": {
+            "sha256": {
+              "type": "string"
+            },
+            "set": {
+              "enum": [
+                "release",
+                "other"
+              ]
+            }
+          }
+        },
+        "installed": {
+          "type": "array",
+          "minItems": 13,
+          "description": "what the chain holds for each Type, read by its id; callTxHash alone comes from the deployment's journal. The first registration fixes a Type's blob and anyone may register, so the blob and signature here can differ from profile[].blob: asPlanned is then false, and the signature is another valid one by the same declaring key",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "typeId",
+              "declarationKey",
+              "rule",
+              "ruleCodehash",
+              "blob",
+              "blobCodehash",
+              "signature",
+              "signatureHash",
+              "asPlanned",
+              "callTxHash"
+            ],
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "typeId": {
+                "type": "string"
+              },
+              "declarationKey": {
+                "type": "string"
+              },
+              "rule": {
+                "type": "string"
+              },
+              "ruleCodehash": {
+                "type": "string"
+              },
+              "blob": {
+                "type": "string"
+              },
+              "blobCodehash": {
+                "type": "string"
+              },
+              "signature": {
+                "type": "string"
+              },
+              "signatureHash": {
+                "type": "string"
+              },
+              "asPlanned": {
+                "type": "boolean"
+              },
+              "callTxHash": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "this deployment's own registerDescribed call for the Type, from its journal; null when the journal has none. NOT evidence of who installed the Type, and not checked by verify: the call also succeeds when the Type was already there. The transaction that installed it is the one whose receipt has the registry's TypeRegistered event for this typeId and blob"
+              }
+            }
+          }
+        }
+      }
+    },
     "readers": {
       "type": "object",
       "required": [

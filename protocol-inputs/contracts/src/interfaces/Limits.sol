@@ -47,8 +47,11 @@ library ClosureConstants {
     uint8 internal constant TYPE_FLAG_EMITS_BODY = 1;
     /// The saturation threshold of every 48-bit counter and ordinal (design §4.1).
     uint64 internal constant SATURATION = (uint64(1) << 48) - 64;
-    /// realm-notice/1 kinds (design §12.1, §8.10): the freeze canary, the successor notice, the migration notice.
+    /// realm-notice/1 kinds (design §12.1, §8.10): the freeze canary, the successor notice, the migration notice,
+    /// and the lane notice a signed lane publishes at a freeze. A lane notice claims nothing: any principal may
+    /// publish one at any time, so a lane record alone proves neither a freeze nor a signed write.
     bytes32 internal constant NOTICE_FROZEN = keccak256("efs/notice/frozen/1");
     bytes32 internal constant NOTICE_SUCCESSOR = keccak256("efs/notice/successor/1");
     bytes32 internal constant NOTICE_MIGRATION = keccak256("efs/notice/migration/1");
+    bytes32 internal constant NOTICE_LANE = keccak256("efs/notice/lane/1");
 }

@@ -12,9 +12,14 @@ import {Effect} from "../Index.sol";
 interface IIndexReplayDecoder {
     function LAYOUT_ID() external view returns (bytes32);
 
-    /// `abi.encode(publication, effects, refs)`: exactly the arguments of `RealmIndex.replayFold`, so a
-    /// generation forwards it with a selector and decodes nothing.
-    function payload(address ledger, uint64 publication) external view returns (bytes memory);
+    /// `abi.encode(publication, last, effects, refs)`: exactly the arguments of `RealmIndex.replayFold`, so a
+    /// generation forwards it with a selector and decodes nothing. The effects are the publication's leaves admitted
+    /// after `done` (0: from its first), at most `max` of them; `last` is the publication's last admission, whether or
+    /// not its leaf is among them. Only the leaves returned are read, so the cost follows `max`, not the publication.
+    function payload(address ledger, uint64 publication, uint64 done, uint256 max)
+        external
+        view
+        returns (bytes memory);
 
     function decode(address ledger, uint64 publication)
         external

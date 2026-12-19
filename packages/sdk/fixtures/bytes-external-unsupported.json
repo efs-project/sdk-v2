@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "7ac91508b112055c81417c68a7d5ee5a0bd73a4c",
+  "contractsCommit": "93187802b34bfc65dfd517f8547738fb78b8f11d",
   "case": "bytes-external-unsupported",
   "note": "readBytes on a web3:// location on another chain (the client has RPC endpoints for its own chain only), no other locations",
   "result": {

@@ -9,6 +9,8 @@
     "schema": { "const": "efs-deploy-plan/1" },
     "workModel": { "type": "object", "description": "the generation's work model (tools/deploy-plan.mjs WORK_MODEL): every field of src/interfaces/Index.sol WorkModel, formula 3", "required": ["formulaVersion", "freshPerPublication", "rwPerPublication", "freshPerPublishFresh", "freshPerPublishExisting", "rwPerPublish", "freshPerRef", "freshPerDigestSpec", "computeBase", "computePerAction", "finalComputeBase", "finalComputePerBind", "finalComputePerPublish", "freshPerBindFirst", "rwPerBindFirst", "computePerBindFirst", "freshPerRebind", "rwPerRebind", "computePerRebind", "freshPerBindLater", "rwPerBindLater", "computePerBindLater", "surchargePurpose", "surchargeFreshFirst", "surchargeRwFirst", "surchargeComputeFirst", "surchargeFreshRebind", "surchargeRwRebind", "surchargeComputeRebind", "surchargeFreshLater", "surchargeRwLater", "surchargeComputeLater"], "properties": { "surchargePurpose": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } }, "additionalProperties": { "type": "integer" } },
     "genesis": { "type": "object", "required": ["address", "nonces"] },
+    "declarationKey": { "type": "string", "description": "the address whose signatures declare the thirteen Types: the owner's, or with typeDeclarations the key of that file" },
+    "typeDeclarations": { "type": "object", "description": "present only in a plan that reuses a Type declarations file (efs-type-declarations/1): the file's SHA-256, and whether it is the release's pinned set", "required": ["sha256", "set"], "properties": { "sha256": { "type": "string", "pattern": "^0x[0-9a-f]{64}$" }, "set": { "enum": ["release", "other"] } } },
     "steps": {
       "type": "array",
       "items": {

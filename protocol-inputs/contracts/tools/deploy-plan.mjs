@@ -8,6 +8,8 @@
 //
 //   node tools/deploy-plan.mjs [--chain-id 31337] [--realm-salt 0x…] [--out deploy/<target>/plan.json] [--artifacts DIR]
 //                              [--factory arachnid|safe|0x…]   (default arachnid: the committed plan)
+//                              [--type-declarations FILE]      (reuse a published set of the standard Types:
+//                                                              tools/type-declarations.mjs; needs --out)
 //
 // Immutable names come from the AST of an auxiliary build (`FOUNDRY_OUT=out/release-ast forge build --ast`), whose
 // bytecode must equal the identity build's; without that build they come from release/release.json.
@@ -43,7 +45,9 @@ import {
   zeroAddress,
 } from "viem";
 import { privateKeyToAccount, sign } from "viem/accounts";
+import { EXIT, FixtureError } from "./fixture-registry.mjs";
 import { DEFAULT_TARGET, TARGETS, planPathOf, targetOfBuild } from "./targets.mjs";
+import { DECLARATIONS_FILE, blobAddressOf, blobRuntimeOf, checkDeclarations, declarationDigest, isDeclarationRefusal, ownTypesLine, parseDeclarations, plannedEvidence, readDeclarationsText, setLine } from "./type-declarations.mjs";
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const SNAPSHOT_FILE = "efs-artifacts-snapshot.json";
@@ -501,14 +505,31 @@ export function descriptor(t, key, ruleCodehash, initcodeHash, ids) {
 }
 export const refTypesOf = (t, ids) => SPECS[t].fields.map(([, , ref]) => ref(ids));
 
-/** The EIP-712 declaration digest (TypeRegistry.declarationDigest; chain-free). */
-export function declarationDigest(typeId) {
-  const domain = keccak256(enc(["bytes32", "bytes32", "bytes32"], [h("EIP712Domain(string name,string version)"), h("EFS Type Declaration"), h("1")]));
-  return keccak256(concat(["0x1901", domain, keccak256(enc(["bytes32", "bytes32"], [h("TypeDeclaration(bytes32 typeId)"), typeId]))]));
-}
+export { declarationDigest };
 export async function declare(typeId, privateKey) {
   const s = await sign({ hash: declarationDigest(typeId), privateKey });
   return concat([s.r, s.s, toHex(Number(s.v), { size: 1 })]);
+}
+
+/**
+ * The thirteen Types this source and the current artifacts give for a declaring key: everything an id depends on, and
+ * nothing else (no factory, chain, salt or owner). In TYPE_NAMES' order; each row's `args` are its rule's constructor
+ * arguments, the ids of the Types before it in RULE_ORDER.
+ */
+export function deriveTypes(declarationKey) {
+  const ids = new Array(TYPE_NAMES.length);
+  const out = new Array(TYPE_NAMES.length);
+  for (const t of RULE_ORDER) {
+    const args = RULE_ARGS[t] ? RULE_ARGS[t](ids) : [];
+    const ruleCodehash = keccak256(runtimeOf(RULES[t]));
+    const ruleInitcodeHash = keccak256(deployData(RULES[t], args));
+    const d = descriptor(t, declarationKey, ruleCodehash, ruleInitcodeHash, ids);
+    const refTypes = refTypesOf(t, ids);
+    const shape = keys.shape(d);
+    ids[t] = keys.typeId(shape, refTypes, ruleCodehash);
+    out[t] = { type: TYPE_NAMES[t], typeId: ids[t], rule: RULES[t], args, ruleCodehash, ruleInitcodeHash, refTypes, shape, descriptor: d };
+  }
+  return out;
 }
 
 // ---- ABI-typed hashing ---------------------------------------------------------------------------------------------
@@ -646,12 +667,35 @@ export function indexParts({ ledger, decoder, posting, bitmap, ids, validator, l
 }
 
 export function buildPlan(opts = {}) {
+  return withArtifacts(opts.artifacts, () => computePlan(opts));
+}
+function withArtifacts(artifacts, fn) {
   const run = planQueue.then(() => {
-    useArtifacts(opts.artifacts ?? DEFAULT_ARTIFACTS);
-    return computePlan(opts);
+    useArtifacts(artifacts ?? DEFAULT_ARTIFACTS);
+    return fn();
   });
   planQueue = run.catch(() => {});
   return run;
+}
+
+/**
+ * The check of a Type declarations file (tools/type-declarations.mjs) against this source and an artifact source, on
+ * its own: it takes no key, owner, factory, chain or RPC, so a deploy tool runs it before it touches any of them.
+ * `text` is the file's bytes, or `path` names it; `name` is what a refusal calls it. Returns the parsed file ({text, sha256, declarationKey, types}); throws
+ * a DECLARATION_* FixtureError.
+ */
+export function preflightDeclarations({ text = null, path = null, artifacts = undefined, name = path ?? "the Type declarations file" } = {}) {
+  const file = parseDeclarations(text ?? readDeclarationsText(path), { name, typeNames: TYPE_NAMES });
+  return withArtifacts(artifacts, () => matchesSource(file, name));
+}
+const matchesSource = (file, name) => checkDeclarations(file, { expected: deriveTypes(file.declarationKey), order: RULE_ORDER, name, build: `${shown(OUT)} (${ARTIFACTS_TARGET ?? "unknown"} target)` });
+
+/** The line an operator reads about a plan's Types: whose set it reuses, or, when it signs its own, how many of its
+ *  ids are the release's. It only informs: no plan byte depends on it. */
+export function typesLine(plan, declarations = null) {
+  if (declarations) return setLine(declarations);
+  const path = join(root, DECLARATIONS_FILE);
+  return ownTypesLine(Object.fromEntries(plan.profile.map((p) => [p.type, p.typeId])), existsSync(path) ? readFileSync(path, "utf8") : null);
 }
 
 /** `factory`: the CREATE2 factory every address follows from (a key of FACTORIES or an address; default Arachnid's).
@@ -661,11 +705,16 @@ export function buildPlan(opts = {}) {
  *  `key: null` with `owner` (an address) is a plan nobody can send, for a dry run without the key: every address
  *  that follows from the owner is right, but the thirteen declaration signatures are placeholders (65 zero bytes), so
  *  the descriptor blobs' addresses (G11) and the registrations that name them (G21) are not the real ones
- *  (`local.unsigned` is true). */
-async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.realmSalt, key = FIXTURE_KEY, owner: ownerOnly = null, factory = FACTORY.address, floorSchedule = "prague" } = {}) {
+ *  (`local.unsigned` is true).
+ *  `declarations`: the bytes of a Type declarations file (tools/type-declarations.mjs). The plan then installs those
+ *  Types: the file's key is the declaration key and its signatures are used, and the owner stays the owner, the
+ *  controller and the author of the seed. The file is checked whole, here too. Such a plan is complete without a key. */
+async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.realmSalt, key = FIXTURE_KEY, owner: ownerOnly = null, factory = FACTORY.address, floorSchedule = "prague", declarations = null } = {}) {
   assert.ok(key !== null || /^0x[0-9a-fA-F]{40}$/.test(ownerOnly ?? ""), "a plan without a key needs `owner`");
   const owner = key === null ? getAddress(ownerOnly) : privateKeyToAccount(key).address;
   assert.ok(key === null || ownerOnly === null || getAddress(ownerOnly) === owner, "`owner` must be the key's address");
+  const file = declarations === null ? null : await matchesSource(parseDeclarations(declarations, { name: "the Type declarations file", typeNames: TYPE_NAMES }), "the Type declarations file");
+  const declarationKey = file ? file.declarationKey : owner;
   const FAC = factoryOf(factory);
   const create2 = create2From(FAC.address);
   assert.ok(GAS_SCHEDULES[floorSchedule], `floorSchedule ${JSON.stringify(floorSchedule)}: one of ${Object.keys(GAS_SCHEDULES).join(", ")}`);
@@ -699,28 +748,25 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   // G10: the thirteen NATIVE rule instances in FilesTypes' then TopicTypes' dependency order (a rule naming a sibling
   // Type id in its initcode follows that Type)
-  const ids = new Array(TYPE_NAMES.length);
-  const descriptors = new Array(TYPE_NAMES.length);
+  const types = deriveTypes(declarationKey);
+  const ids = types.map((t) => t.typeId);
+  const descriptors = types.map((t) => t.descriptor);
   const instances = new Array(TYPE_NAMES.length);
   const profile = [];
-  const rule = (t, args) => {
+  for (const t of RULE_ORDER) {
+    const { args, ruleCodehash, ruleInitcodeHash, refTypes, shape, descriptor: d } = types[t];
     const e = add(`G10.${t}`, RULES[t], args, {}, { label: `${RULES[t]}`, type: TYPE_NAMES[t] });
-    const d = descriptor(t, owner, e.runtimeCodehash, e.initcodeHash, ids);
-    const refs = refTypesOf(t, ids);
-    ids[t] = keys.typeId(keys.shape(d), refs, e.runtimeCodehash);
-    descriptors[t] = d;
+    assert.deepEqual([e.runtimeCodehash, e.initcodeHash], [ruleCodehash, ruleInitcodeHash], `${RULES[t]}: the step's code is not the code its Type names`);
     instances[t] = e.address;
-    profile[t] = { type: TYPE_NAMES[t], typeId: ids[t], rule: RULES[t], instance: e.address, ruleCodehash: e.runtimeCodehash, ruleInitcodeHash: e.initcodeHash, refTypes: refs, shape: keys.shape(d), descriptor: d, descriptorBytes: size(d) };
-  };
-  for (const t of RULE_ORDER) rule(t, RULE_ARGS[t] ? RULE_ARGS[t](ids) : []);
+    profile[t] = { type: TYPE_NAMES[t], typeId: ids[t], rule: RULES[t], instance: e.address, ruleCodehash, ruleInitcodeHash, refTypes, shape, descriptor: d, descriptorBytes: size(d) };
+  }
   const refuseAll = add("G10.policy", "RefuseAllPolicy", [], {});
 
   // G11: the thirteen descriptor blobs (CREATE2 by the DescriptorStore at salt 0; runtime 0x00 ‖ descriptor ‖ sig)
   for (let t = 0; t < TYPE_NAMES.length; t++) {
-    const sig = key === null ? `0x${"00".repeat(65)}` : await declare(ids[t], key);
-    const blobRuntime = concat(["0x00", descriptors[t], sig]);
-    const blobInit = concat(["0x600B5981380380925939F3", blobRuntime]);
-    const blob = getContractAddress({ opcode: "CREATE2", from: store.address, salt: SALT0, bytecode: blobInit });
+    const sig = file ? file.types[t].declarationSig : key === null ? `0x${"00".repeat(65)}` : await declare(ids[t], key);
+    const blobRuntime = blobRuntimeOf(descriptors[t], sig);
+    const blob = blobAddressOf(store.address, blobRuntime);
     profile[t].declarationSig = sig;
     profile[t].blob = blob;
     profile[t].blobCodehash = keccak256(blobRuntime);
@@ -855,7 +901,9 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
 
   return {
     schema: "efs-deploy-plan/1",
-    chainId, realmSalt, owner, fixturePrincipal: owner, declarationKey: owner, factory: FAC.address,
+    chainId, realmSalt, owner, fixturePrincipal: owner, declarationKey, factory: FAC.address,
+    // the planned evidence of a reused set: which input file. Absent in a plan that signs its own Types
+    ...(file ? { typeDeclarations: plannedEvidence(file) } : {}),
     hotAbiId: HOT_ABI_ID, layoutId, executionProfileId, limits, workModel: WORK_MODEL,
     genesis: { address: G, nonces: { controller: 1, registryProxy: 2, ledgerProxy: 3 } },
     addresses: { ingress: ingress.address, apply: apply.address, control: control.address, ledgerReads: reads.address, ledgerViews: views.address, descriptorStore: store.address, indexReplayDecoder: decoder.address, readerDirectory: directory.address, filesFinalValidator: validator.address, refuseAllPolicy: refuseAll.address, ledgerImpl: core.address, registryImpl: registryImpl.address, genesis: G, controller, registryProxy, ledgerProxy, ledgerAdmin, registryAdmin, postingStore: posting.address, bitmapStore: bitmap.address, indexReads: indexReads.address, index: index.address, lensReader: lens.address, filesPageReader: page.address, topicMineReader: topicMine.address, topicEveryoneReader: topicEveryone.address, topicLookupReader: topicLookup.address, keysView: keysView.address, web3Gateway: gateway.address, web3Content: web3Content.address },
@@ -870,8 +918,8 @@ async function computePlan({ chainId = DEFAULTS.chainId, realmSalt = DEFAULTS.re
       proxyAdminImmutableOffsets: Object.values(artifact("TransparentUpgradeableProxy").refs).flat().map((r) => r.start).sort((x, y) => x - y),
       harnessFactoryRuntime: harnessFactoryRuntime(),
       repoRoot: REPO_ROOT,
-      // true for a plan made without the key (a dry run): the declaration signatures are placeholders
-      unsigned: key === null,
+      // true for a plan made with neither the key nor a declarations file (a dry run): the signatures are placeholders
+      unsigned: key === null && !file,
       // whether the registry of this build will register rule instances created through the plan's factory
       registryFactory: (() => {
         const admitted = registryFactories([...new Set([FAC.address, ...Object.values(FACTORIES).map((f) => f.address)])]);
@@ -1279,13 +1327,26 @@ export function parseArgs(argv, allowed) {
   return out;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const o = parseArgs(process.argv.slice(2), ["chain-id", "realm-salt", "out", "artifacts", "factory"]);
-  const plan = await buildPlan({ chainId: Number(o["chain-id"] ?? DEFAULTS.chainId), realmSalt: o["realm-salt"] ?? DEFAULTS.realmSalt, artifacts: o.artifacts, factory: o.factory });
+async function main() {
+  const o = parseArgs(process.argv.slice(2), ["chain-id", "realm-salt", "out", "artifacts", "factory", "type-declarations"]);
+  // the declarations first: a file that is refused is refused before a plan is begun
+  const path = o["type-declarations"];
+  if (path !== undefined && o.out === undefined) throw new FixtureError("USAGE", "--type-declarations needs --out: the committed plan of a target is the default plan, and this one is another", EXIT.USAGE);
+  const declarations = path === undefined ? null : await preflightDeclarations({ path, artifacts: o.artifacts });
+  const plan = await buildPlan({ chainId: Number(o["chain-id"] ?? DEFAULTS.chainId), realmSalt: o["realm-salt"] ?? DEFAULTS.realmSalt, artifacts: o.artifacts, factory: o.factory, declarations: declarations?.text ?? null });
   const target = ARTIFACTS_TARGET ?? DEFAULT_TARGET;
-  const path = resolve(root, o.out ?? planPathOf(target));
-  mkdirSync(dirname(path), { recursive: true });
+  const out = resolve(root, o.out ?? planPathOf(target));
+  mkdirSync(dirname(out), { recursive: true });
   const doc = planDocument(plan);
-  writeFileSync(path, toJSON(doc));
+  writeFileSync(out, toJSON(doc));
   console.log(`deploy-plan: ${doc.steps.length} steps for chain ${plan.chainId} → ${o.out ?? planPathOf(target)} (target ${target}; ledger ${plan.addresses.ledgerProxy}, executionSet ${plan.activation.expectedExecutionSet}, planHash ${doc.planHash})`);
+  console.log(`deploy-plan: ${typesLine(plan, declarations)}`);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try { await main(); } catch (e) {
+    if (!isDeclarationRefusal(e) && e.code !== "USAGE") throw e;
+    console.error(`deploy-plan: ${e.code}: ${e.message}`);
+    process.exitCode = e.exitCode;
+  }
 }

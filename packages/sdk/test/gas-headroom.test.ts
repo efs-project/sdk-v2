@@ -168,20 +168,22 @@ describe("the planning headroom covers intrinsic gas, calldata and the model's e
     // over 12.78 and 18.03; prague under 3.15, over 10.01. The build-targets release (e51cfe9, keyed by pair):
     // prague/amsterdam under 3.41 and 4.45, over 12.78 and 18.04; prague/prague under 3.14, over 10.01;
     // shanghai/shanghai under 3.02, over 9.63. The raw-text release (06c8d97, efs-gas-model/4): prague/amsterdam
-    // under 3.88 (execution) and 2.54 (all gas), over 12.78 and 18.03; the other pairs did not move.
+    // under 3.88 (execution) and 2.54 (all gas), over 12.78 and 18.03; the other pairs did not move. Contracts 93187802
+    // (from 7ac9150): prague/amsterdam over 12.80 and 18.05; prague/prague under 3.15, over 10.04; shanghai/shanghai
+    // over 9.65; every under-prediction else the same.
     expect(vendored["prague/amsterdam"]).toMatchObject({
       maxUnderExecutionErrorPercent: 3.88,
       maxUnderErrorPercent: 2.54,
-      maxAbsExecutionErrorPercent: 12.78, // an over-prediction: plans below the cap, never above it
-      maxAbsErrorPercent: 18.03,
+      maxAbsExecutionErrorPercent: 12.8, // an over-prediction: plans below the cap, never above it
+      maxAbsErrorPercent: 18.05,
     });
     expect(vendored["prague/prague"]).toMatchObject({
-      maxUnderErrorPercent: 3.14,
-      maxAbsErrorPercent: 10.01,
+      maxUnderErrorPercent: 3.15,
+      maxAbsErrorPercent: 10.04,
     });
     expect(vendored["shanghai/shanghai"]).toMatchObject({
       maxUnderErrorPercent: 3.02,
-      maxAbsErrorPercent: 9.63,
+      maxAbsErrorPercent: 9.65,
     });
     // Figures far over the headroom change nothing while the under-prediction the cap counts fits.
     const others = {

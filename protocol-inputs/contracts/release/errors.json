@@ -154,7 +154,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": "1 the generation is live or was activated 2 a store names the generation as INITIAL_WRITER but a live write has attached it (neither fresh nor carried) 3 the ledger is not idle, or a replay or build call of this generation is in flight 5 the generation has a fresh store and no decoder 6 the next publication's leaf count exceeds maxFacts (nothing was folded in this call) 7 the carried check fails (docs INDEX-BUILD §3.5): the generation's copy of the live index's manifest is not the one the kernel recorded (stale, altered or empty), a family the generation carries is not the live index's, or on an empty Realm one of its stores has already been written or names an INITIAL_WRITER other than 0 and the generation 8 a nonzero familyId (one walk builds every built family)"
+      "meaning": "1 the generation is live or was activated 2 a store names the generation as INITIAL_WRITER but a live write has attached it (neither fresh nor carried) 3 the ledger is not idle, or a build call of this generation is in flight 5 the generation has a fresh store and no decoder 6 a budget of 0 units with a publication pending 7 the carried check fails (docs INDEX-BUILD §3.5): the generation's copy of the live index's manifest is not the one the kernel recorded (stale, altered or empty), a family the generation carries is not the live index's, or on an empty Realm one of its stores has already been written or names an INITIAL_WRITER other than 0 and the generation"
     },
     "0xc41bde55": {
       "name": "E_CANARY",
@@ -652,7 +652,7 @@
       ],
       "source": "src/lib/EfsRead.sol",
       "retryClass": "none",
-      "meaning": "A reader did not answer the question: it refused the call or could not vouch for its answer. `what`: 1 a name lookup, 2 a revision's header, 3 a revision's bytes, 4 a folder page, 5 a tag, 6 a list of marks, 7 a statement under any other word. `status` is the reader's own (UNKNOWN, INVALID for an empty list of authors or an entry that breaks a file law, LIMIT_EXCEEDED past 64 authors, UNSUPPORTED). Never an answer: nothing is returned in its place."
+      "meaning": "A reader did not answer the question: it refused the call or could not vouch for its answer. `what`: 1 a name lookup, 2 a revision's header, 3 a revision's bytes, 4 a folder page, 5 a tag, 6 a list of marks, 7 a statement under any other word. `status` is the reader's own (UNKNOWN, INVALID for an empty list of authors or an entry that breaks a file law, LIMIT_EXCEEDED past 64 authors, UNSUPPORTED), or LIMIT_EXCEEDED from `listWithin` for a page that could not examine one entry with the gas it had. Never an answer: nothing is returned in its place."
     },
     "0xdac1c5b0": {
       "name": "E_EFS_TOO_DEEP",
@@ -1616,7 +1616,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": "1 stores not fresh or already live 2 foreign layout at that publication 3 not idle 5 no decoder 6 maxFacts 7 no such publication 8 unreadable row 9 bind row without an ordinal 10 a PUBLISH/REUSE record's Type: the bytes the registry returned for it (`descriptorBytes`) do not hash to its Type id (altered, truncated, another Type's or empty), so its reference count is unproved; a registry that reverts there makes the decode revert with its own error"
+      "meaning": "2 foreign layout at that publication 7 no such publication 8 unreadable row 9 bind row without an ordinal 10 a PUBLISH/REUSE record's Type: the bytes the registry returned for it (`descriptorBytes`) do not hash to its Type id (altered, truncated, another Type's or empty), so its reference count is unproved; a registry that reverts there makes the decode revert with its own error"
     },
     "0x162fbcd4": {
       "name": "E_RESERVED",
@@ -1633,7 +1633,7 @@
       ],
       "source": "src/interfaces/Errors.sol",
       "retryClass": "none",
-      "meaning": "field 32: limits.maxActions outside 1..64 (the replay ceiling); 33: a capability this build does not implement; 34: limits.maxRefs outside 1..8; 35: limits.witnessRetention not 1 or 2"
+      "meaning": "field 32: limits.maxActions outside 1..64 (the replay ceiling); 33: a capability this build does not implement; 34: limits.maxRefs outside 1..8; 35: limits.witnessRetention not 1 or 2; 36: a chain id that does not fit 64 bits, refused at genesis"
     },
     "0x322eb12b": {
       "name": "E_RETIRED",

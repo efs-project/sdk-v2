@@ -11,9 +11,7 @@ import {ScopeKey} from "../Actions.sol";
 ///         plain-runtime scan refuses it), so no `IndexBuild` delegate exists or is pinned; the interface is kept only
 ///         so the committed ABI union stays complete until the build step that replaces it is designed.
 interface IIndexBuild {
-    function replayNextPublication(uint16 maxFacts) external returns (uint64 processed);
-
-    function build(bytes32 familyId, uint16 maxFacts) external returns (uint64 through);
+    function buildUnits(uint32 maxUnits) external returns (uint64 through);
 
     function backfill(bytes32 familyId, ScopeKey scope, uint64 expectedThrough, uint16 maxEntries)
         external

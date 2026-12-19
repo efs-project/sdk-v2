@@ -40,7 +40,8 @@ interface IRealmController {
     function migrate(address successor, ActivationSet calldata set) external;
 
     /// onlyOwner; design §8.10: registry activation, terminal ledger activation, one canary per enabled lane
-    /// (laneCanaries = pre-signed executeSigned calldata for b1/b2), renounce everything.
+    /// (laneCanaries = pre-signed executeSigned calldata for b1/b2, each one PUBLISH of the terminal revision's
+    /// `realm-notice/1` lane notice, `abi.encode(NOTICE_LANE, revision, "")`), renounce everything.
     function freeze(ActivationSet calldata finalSet, bytes[] calldata laneCanaries) external;
 
     /// onlyOwner, notFrozen → registry (idle-gated).

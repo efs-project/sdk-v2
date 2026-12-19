@@ -22,7 +22,8 @@ import {Keys} from "./Keys.sol";
 /// lookup, 2 a revision's header, 3 a revision's bytes, 4 a folder page, 5 a tag, 6 a list of marks, 7 a statement
 /// under any other word. `status` is the
 /// reader's own (UNKNOWN, INVALID for an empty list of authors or an entry that breaks a file law, LIMIT_EXCEEDED
-/// past 64 authors, UNSUPPORTED). Never an answer: nothing is returned in its place.
+/// past 64 authors, UNSUPPORTED), or LIMIT_EXCEEDED from `listWithin` for a page that could not examine one entry
+/// with the gas it had. Never an answer: nothing is returned in its place.
 error E_EFS_READ(uint8 what, Status status); // none
 /// No author of the list has an entry of that name at the place.
 error E_EFS_NO_ENTRY(bytes32 position); // none
@@ -374,6 +375,17 @@ library EfsRead {
     /// `E_EFS_NOT_WHOLE` when the index does not vouch for every author's list, so a finished listing is the folder,
     /// and `E_EFS_READ(WHAT_FOLDER, status)` when the reader refuses the page (BASIS_STALE for a continuation
     /// after a listed author's list changed).
+    ///
+    /// GAS: this call keeps nothing back. The reader examines one entry of one author's list at a time and stops
+    /// only at `maxRows` rows or at the end, so the page costs as much as the entries it must pass to find its rows,
+    /// and an entry that gives no row still costs its reads: an entry of a later author whose name an earlier author
+    /// hides is read, together with what every earlier author says about that name, and gives nothing. Anyone in
+    /// `authors` can make such entries (an early author by hiding names a later one uses, a late author by adding
+    /// entries under names already hidden), so `maxRows = 1` does not bound the gas. When the gas this call is given
+    /// runs out, it reverts with no continuation: with no reason, or with the reader's `E_FILES_READ` for the read
+    /// that ran out. That is fine for an off-chain read with a node's gas limit and for a folder whose
+    /// authors the caller trusts. A contract that lists a folder an author it does not control can write to, inside
+    /// a transaction, should call `listWithin`, which stops in time and hands back where to go on.
     function list(
         Realm memory r,
         bytes32 place,
@@ -412,6 +424,96 @@ library EfsRead {
             mstore(rows, n)
         }
         return (rows, page.next, skipped);
+    }
+
+    /// `list` for a caller with a gas budget: the same page, the same rows and the same checks, and the reader stops
+    /// before the next entry it would examine once `gasleft()` in the reader is below `gasReserve`.
+    ///
+    /// What comes back is one page and never the rest of the walk; there is no loop here. Read it this way:
+    ///   - `done` true: the reader passed the last entry of the last author's list. `next` is empty. Only now do the
+    ///     pages together say what the folder holds. The folder is empty only when every page had no row AND
+    ///     `skipped` was 0 on every page: a row this function skips (one the reader marks as breaking a file law)
+    ///     is counted in `skipped` and is not in `rows`, and it can be the only row a folder has. So add `skipped`
+    ///     up across the pages before saying "empty".
+    ///   - `done` false: there is more. `next` is not empty; pass it back as `continuation`, in this transaction or
+    ///     a later one. `rows` MAY BE EMPTY on such a page: the reader moved past places that give no row (entries
+    ///     behind another author's hidden name, places of a list that hold no entry any more, rows this function
+    ///     skips) and ran short of gas before it found one. An empty page that is not `done` says nothing about the
+    ///     folder.
+    /// A page that is not `done`, has no row and passed no place at all reverts
+    /// `E_EFS_READ(WHAT_FOLDER, LIMIT_EXCEEDED)`: the gas left for the reader could not pay for the entry it stands
+    /// at over `gasReserve`, so calling again with the same gas would return the same continuation for ever. Every refusal of `list` is a refusal here, with the same
+    /// error (the index not vouching for every author's list; a stale continuation), so an incomplete or refused
+    /// read is never an empty page.
+    ///
+    /// `gasReserve` is what the caller needs AFTER the reader stops looking, counted inside the reader (which gets
+    /// 63/64 of this call's gas). It must cover, with room to spare:
+    ///   1. one more entry: the check is made before each entry and the entry is then read whatever it costs. An
+    ///      entry is a handful of storage reads in the index and the ledger (the author's list word, the head, the
+    ///      name record, and what each earlier author says about the name), all cold the first time in a
+    ///      transaction, so it grows with the number of authors listed before the one who holds the entry;
+    ///   2. returning the page: the reader ABI-encodes every row found so far and its continuation, and this function
+    ///      decodes them and copies the kept rows (memory for a row is about ten words plus its name, three times);
+    ///   3. whatever the caller does after this call returns, plus the 1/64 the EVM keeps back at each call.
+    ///
+    /// WHAT THE RESERVE DOES NOT BOUND (issue 32, still open). The reader checks the reserve only where it stands at
+    /// a live entry. Between two live entries it passes the released places of a list one word of 256 at a time
+    /// with no check, so a long released stretch is walked whatever the reserve says: about 5,700 gas for each
+    /// word after the first, 22 gas a released entry (the same test file, Prague schedule, cold, one run). Anyone in `authors` can make such
+    /// a stretch, by stating entries and releasing them (a list only grows), at two statements an entry. So this
+    /// function bounds a page's gas for lists without long released stretches, not for every history: a page that
+    /// crosses one can come back with less gas left than `gasReserve`, or run out as `list` does. A reserve that
+    /// must hold against a list an untrusted author can write to adds that author's whole list at this rate.
+    ///
+    /// `test/consumer/ListWithin.t.sol` measures item 1 on one folder, every account cold, on the Prague gas
+    /// schedule, one run: an entry behind a hidden name cost about 83,000 gas with one author listed before its
+    /// own and about 757,000 with 63, which is about 11,000 for each author in between. Take it as the size of the
+    /// thing and measure your own list; a chain that prices cold reads higher costs more. Too small a reserve is
+    /// not unsafe for the reader's answer: the call runs out of gas and reverts, as `list` does. `maxRows` is as in
+    /// `list` and bounds item 2.
+    function listWithin(
+        Realm memory r,
+        bytes32 place,
+        bytes32[] memory authors,
+        bytes memory continuation,
+        uint32 maxRows,
+        uint256 gasReserve
+    )
+        internal
+        view
+        returns (IFilesPageReader.Row[] memory rows, bytes memory next, uint256 skipped, bool done)
+    {
+        BasisCommit memory unpinned;
+        IFilesPageReader.DirectoryPage memory page = r.pages
+            .listDirectory(
+                place,
+                authors,
+                IFilesPageReader.Query(ALL_FIELDS, 0, FOLDERS_AND_FILES),
+                unpinned,
+                continuation,
+                maxRows,
+                gasReserve
+            );
+        if (page.q.status != Status.PRESENT) revert E_EFS_READ(WHAT_FOLDER, page.q.status);
+        if (!page.scopesComplete) revert E_EFS_NOT_WHOLE(place);
+        done = page.scanStatus == SCAN_EXHAUSTED;
+        // a reader that says it stopped early and gives no place to go on, or says it finished and gives one
+        if (done != (page.next.length == 0)) revert E_EFS_READ(WHAT_FOLDER, Status.UNKNOWN);
+        rows = page.rows;
+        // not done, no row and no place passed: the same call would stop at the same place again
+        if (!done && rows.length == 0 && page.scanned == 0) {
+            revert E_EFS_READ(WHAT_FOLDER, Status.LIMIT_EXCEEDED);
+        }
+        uint256 n;
+        for (uint256 i; i < rows.length; ++i) {
+            if (rows[i].rowKind != ROW_ENTRY) continue;
+            rows[n++] = rows[i];
+        }
+        skipped = rows.length - n;
+        assembly ("memory-safe") {
+            mstore(rows, n)
+        }
+        return (rows, page.next, skipped, done);
     }
 
     /// One page of the sub-folders the authors show at `parent` (`Place.ROOT` or a shared place): the folder list.

@@ -52,6 +52,10 @@ const SNAPSHOT = [
   "tools/fixture-registry.mjs",
   "tools/deploy-plan.mjs",
   "tools/targets.mjs",
+  // Imported by deploy-plan.mjs and efs-fixture.mjs from contracts a01fcd3 (the shared Type declarations, issue 28):
+  // whoever vendors those two vendors this with them (contracts tools/RELEASE.md). Its hand-kept declarations digest,
+  // RELEASE_DECLARATIONS_SHA256, is the only thing that names the release's set of standard Types.
+  "tools/type-declarations.mjs",
   "schemas",
   // The Solidity consumer closure, re-exported by @efs/solidity (tools/solidity.mjs): interfaces outside
   // internal/ and the compile-in libraries. The closure probe is vendored as the reference for what it must cover.

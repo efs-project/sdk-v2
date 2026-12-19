@@ -1,0 +1,154 @@
+{
+  "schema": "efs/vectors/bindings/1",
+  "generator": "tools/binding-vectors.mjs via tools/release.mjs (viem encodeAbiParameters + keccak256; the encodings from src/types/BindingIds.sol)",
+  "spec": "docs/DESIGN.md §9.3; BindingIds (src/types/BindingIds.sol); TypeRegistry.bindingDigest",
+  "law": {
+    "signed": "authorizationId = keccak256(abi.encode(authorizationDomain, wrapperCodehash, uint256 chainId, address registry, typeId, address custom, customHash, uint256 customAbi, address key)); the creator signs digest = keccak256(0x1901 ‖ declarationDomainSeparator ‖ keccak256(abi.encode(bindingTypehash, authorizationId)))",
+    "stored": "bindingId = keccak256(abi.encode(bindingIdDomain, wrapperCodehash, address registry, typeId, address custom, customHash, uint256 customAbi, address key)); no chain id",
+    "never": "the stored bindingId is not the input of the signed digest and proves no consent; the authorizationId is stored nowhere (the row keeps its chain id)",
+    "registration": "a first CUSTOM registration is taken only while block.chainid equals the Realm's accepted chain id; an existing row is returned without checking any binding signature"
+  },
+  "domains": {
+    "authorization": {
+      "preimage": "efs/described-binding/1",
+      "id": "0x7ed75a306ed1ef72a05d82f3ad743a1711eac59a0360801deb76156e501fa729"
+    },
+    "bindingId": {
+      "preimage": "efs/described-binding-id/1",
+      "id": "0xf528d5a1983cbd9cde63ae709c37faffb67434b4a9e4c634226f9991c5901889"
+    },
+    "bindingTypehash": {
+      "preimage": "TypeBinding(bytes32 bindingId)",
+      "id": "0x0ab7b41fef428d4c3a4d1321d50b3d1c8162c2795d7d393538b24bb0d4330e2f"
+    },
+    "declarationDomainSeparator": "0xfbfdc81e030da7c0fdd73722e6f80d8a69648f8de28d732c48389e44d4257c5b"
+  },
+  "cases": [
+    {
+      "label": "chain id 1",
+      "chainId": "1",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0xc522c64b90f1cface825d10b34faf6da2d5dc41a8f69cd3fda61469d90d6eb7f",
+      "digest": "0x699abe04ab1fa4886905d2d2b137dcbe7a214ba5653573c8524dccc421c96019",
+      "bindingId": "0xcfee30e412ea84fa398943419548a1067799a8620c57aa79b712633c647802db"
+    },
+    {
+      "label": "chain id 31337: the same registry address on another chain id signs another message and stores the same binding id",
+      "chainId": "31337",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0x30001f52553b55a33849815b6c8020fad70fff98e725fcb64b20a095a0bb9393",
+      "digest": "0x451ca044768b136cbd260e7a4cbb194882cb9554ca5111f68d6e3d2e7dcb9eee",
+      "bindingId": "0xcfee30e412ea84fa398943419548a1067799a8620c57aa79b712633c647802db"
+    },
+    {
+      "label": "the largest chain id a Realm can accept (2^64 - 1)",
+      "chainId": "18446744073709551615",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0x2c64c80cc866e99f3ff13a9edb91efaf2d33a678b59da3dfba45daa1712717bd",
+      "digest": "0x6c3999b3faee66e084d5def66a4f59fcdb1ba89d2f42ea973ddd16248fe890ea",
+      "bindingId": "0xcfee30e412ea84fa398943419548a1067799a8620c57aa79b712633c647802db"
+    },
+    {
+      "label": "another registry address",
+      "chainId": "1",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0xf0fd7d46f36029994067fbba75e36d76472c9586",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0x6571655eeca69875622cfa54fd30b63abaf077d8c6cf056095fbec405684fec0",
+      "digest": "0x980554925b7bd57d41bf1988ae7a603ff96f37b5cabd36b81c28e6820f590d90",
+      "bindingId": "0x5f6472c1bbfbc632b57006fa2e654b12e1edb9f51abda92058b6219472f32ebc"
+    },
+    {
+      "label": "another predicate instance with the same code",
+      "chainId": "1",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x726c24fe842bf39ff4577099df89c70bda99f24b",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0x4f2233e85a906feeb3b86dbf885fdfb0cb06280bf98cdd753f9f571989fca140",
+      "digest": "0x909ff930e1e48bb3f84f365144ee8628192c58e5fa5c3ef40e907dfabaf03752",
+      "bindingId": "0xd611956f1e6fb949b160e25d793b68eff85f32606175a116df5e0d88fe83ef77"
+    },
+    {
+      "label": "another wrapper build",
+      "chainId": "1",
+      "wrapperCodehash": "0x595a597990b07379ca1deed18d6155ab2c9f7f0f166dbc4579223d4441e392dc",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0x6be86e3706bdfacdb9659601027cfb21f188129bd594b2d7f3f820832c00ccc6",
+      "digest": "0xd5dceb936eb3fd8fd9983226446ab92bf71369173a7141df515c1217c4c77c83",
+      "bindingId": "0x7c35bd14ab1bf695de6c0c0f3c8c876e639facb6d83e5c734a7d39868fd8503a"
+    },
+    {
+      "label": "another creator key",
+      "chainId": "1",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x64a4dce524a9fc1d387acb06c2a4af1184b7f24b895021d3b5816c0a4e8fe22b",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0x4e47da3dffa2013865fc11d42bf45bc1f737c7fd",
+      "authorizationId": "0x7842246da2110327bc90847890d2aac96a4728e0d52387756d14d02014c97e43",
+      "digest": "0x092ddd16659da3a2df066923c5c1c91786f9c2c71a594d0edb786259306f48ad",
+      "bindingId": "0x24cfd8423a3bf7b9aeb977a4783fcb2b323a804ca16f85ce787f7bea4a48536b"
+    },
+    {
+      "label": "another Type",
+      "chainId": "1",
+      "wrapperCodehash": "0x5fb607258f5935caa7e548189a470b9486834683886519664df97ba2f7b8e9bf",
+      "registry": "0x31c1e3fb64e186a412562363d43da93d679eae93",
+      "typeId": "0x87b3f4c8656f9bea25c95311df8e5808f2652787cec895358010d7ec9c41757e",
+      "custom": "0x2d389960370a1d00c4911e086459ccd0053684c5",
+      "customHash": "0xfa12f082b5b785e0930c8882b1f12b6b71f1b6e22c9d0a0992a2a2d90b82e3f3",
+      "customAbi": 1,
+      "key": "0xa6696e2d8d7f0a326539b5fda840f93f8118b813",
+      "authorizationId": "0x5936c566137026cc2a9d76158385bd3d29f3fb6c9f2f3f6ca12bbd553d4a33fb",
+      "digest": "0xa3a39897426e1bb51aefdfe9f4b1266c9e91ef61fdc37f2ca78908a025826be0",
+      "bindingId": "0x9ea1c1ca8299bd3751503c29b8a5a7fabee4b768e81eaa7571427bc58451f3b4"
+    },
+    {
+      "label": "zero words",
+      "chainId": "0",
+      "wrapperCodehash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "registry": "0x0000000000000000000000000000000000000000",
+      "typeId": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "custom": "0x0000000000000000000000000000000000000000",
+      "customHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "customAbi": 1,
+      "key": "0x0000000000000000000000000000000000000000",
+      "authorizationId": "0x3cfdef53cd13f69f581b1e7f933bcd63d2000452b90742bfef70f2c47f283aac",
+      "digest": "0xd9ccd96a16735a3441f8439bbb40ee78864b3d2d0331fd555c35a58a312489d5",
+      "bindingId": "0x0c373bec90d5ff9d8bc6d0fe10634d14ca316d2bfbe6159fe7b882319bcfe8ca"
+    }
+  ]
+}

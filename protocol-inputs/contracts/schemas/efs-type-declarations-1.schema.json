@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "efs-type-declarations/1",
+  "title": "efs-type-declarations/1 — the public declarations of the thirteen standard Types",
+  "description": "Written by tools/release.mjs as release/type-declarations.json; read by --type-declarations of tools/deploy-plan.mjs, tools/efs-fixture.mjs and tools/efs-deploy.mjs. One file serves every target. This schema describes the form; the tools check more, in tools/type-declarations.mjs: the canonical bytes (this field order, two spaces of indentation, one final newline), every Type against the source and the compiled rules, and each signature by the registry's own rule. It holds no secret and does not say who published anything.",
+  "type": "object",
+  "required": [
+    "schema",
+    "declarationKey",
+    "types"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "efs-type-declarations/1"
+    },
+    "declarationKey": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$",
+      "description": "the address whose signatures these are, with its checksum capitals; it is part of every descriptor and so of every Type id"
+    },
+    "types": {
+      "type": "array",
+      "minItems": 13,
+      "maxItems": 13,
+      "description": "in the release's order",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "typeId",
+          "refTypes",
+          "ruleCodehash",
+          "ruleInitcodeHash",
+          "descriptor",
+          "declarationSig"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "typeId": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          },
+          "refTypes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{64}$"
+            },
+            "description": "the referenced Type ids, in field order; zero stands for any Type"
+          },
+          "ruleCodehash": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          },
+          "ruleInitcodeHash": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{64}$"
+          },
+          "descriptor": {
+            "type": "string",
+            "pattern": "^0x([0-9a-f]{2})+$"
+          },
+          "declarationSig": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]{130}$",
+            "description": "r, s, v: 65 bytes, s in the lower half of the curve order, v 27 or 28"
+          }
+        }
+      }
+    }
+  }
+}

@@ -96,6 +96,7 @@
         "abiIdRule": { "type": "string" },
         "indexProfiles": { "type": "object" },
         "declarationKey": { "type": ["string", "null"] },
+        "typeDeclarations": { "type": "object", "description": "the public file of the thirteen Types' declarations (efs-type-declarations/1), the same bytes from every target; sha256 is the digest pinned in tools/type-declarations.mjs", "required": ["path", "sha256"], "properties": { "path": { "const": "release/type-declarations.json" }, "sha256": { "$ref": "#/$defs/sha256" } } },
         "privilegedRoles": { "type": "object" },
         "idCode": {
           "type": "object",

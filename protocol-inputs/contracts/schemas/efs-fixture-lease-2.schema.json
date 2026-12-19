@@ -145,6 +145,29 @@
       ],
       "description": "the deploy/plan.json the computed plan was required to equal (up --plan), or null"
     },
+    "typeDeclarations": {
+      "type": "object",
+      "description": "up --type-declarations only: the input file, by digest, whether it is the release's pinned set, and the copy kept of it, which verify and reset use. Absent when the instance signed its own Types",
+      "required": [
+        "sha256",
+        "set",
+        "file"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string"
+        },
+        "set": {
+          "enum": [
+            "release",
+            "other"
+          ]
+        },
+        "file": {
+          "type": "string"
+        }
+      }
+    },
     "layoutId": {
       "type": "string"
     },

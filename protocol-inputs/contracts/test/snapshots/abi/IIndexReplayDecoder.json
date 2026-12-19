@@ -5,7 +5,7 @@
   "methodIdentifiers": {
     "0x69408ed6": "LAYOUT_ID()",
     "0xe6124d07": "decode(address,uint64)",
-    "0x0c7ce78e": "payload(address,uint64)"
+    "0xa7ea3e40": "payload(address,uint64,uint64,uint256)"
   },
   "events": {},
   "errors": {},
@@ -311,6 +311,16 @@
           "name": "publication",
           "type": "uint64",
           "internalType": "uint64"
+        },
+        {
+          "name": "done",
+          "type": "uint64",
+          "internalType": "uint64"
+        },
+        {
+          "name": "max",
+          "type": "uint256",
+          "internalType": "uint256"
         }
       ],
       "outputs": [

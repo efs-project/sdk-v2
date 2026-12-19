@@ -36,20 +36,21 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { concat as concatHex, createPublicClient, createWalletClient, custom, decodeAbiParameters, decodeFunctionResult, defineChain, encodeErrorResult, encodeFunctionData, getAddress, getContractAddress, hexToString, keccak256, pad, sha256, size, toHex, zeroAddress } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   ACTION, ADMIN_SLOT, DEFAULTS, FACTORY, FACTORY_RUNTIME, FIXTURE_KEY, IMPLEMENTATION_SLOT,
-  FLOOR_LIMIT_FIELDS, GLAMSTERDAM_FLOOR, buildPlan, domainSeparator, floorPrices, executionSet, factoryOf, jsonable, keys, limitsProfileId, planDocument, priceMismatches, root, toJSON, validate,
+  FLOOR_LIMIT_FIELDS, GLAMSTERDAM_FLOOR, buildPlan, domainSeparator, floorPrices, executionSet, factoryOf, jsonable, keys, limitsProfileId, planDocument, preflightDeclarations, priceMismatches, root, toJSON, typesLine, validate,
 } from "./deploy-plan.mjs";
 import {
   DEFAULT_RANGES, EXIT, FixtureError, allocate, assertName, defaultName, gc as registryGc, instanceDir, leasePath, list as registryList,
   lookup, procInfo, procMatches, registryHome, release, update,
 } from "./fixture-registry.mjs";
 import { DEFAULT_TARGET, PAIRS, artifactTargetOf, pairKey, planPathOf, releaseDirOf } from "./targets.mjs";
+import { CALL_NOTE, RETAINED_FILE, installedNotes, isDeclarationRefusal, judgeInstalled, readDeclarationsText, retainedInput } from "./type-declarations.mjs";
 
 export { DEFAULT_RANGES, EXIT, FixtureError, KINDS, allocate, gc as registryGc, lookup, registryHome, release, update } from "./fixture-registry.mjs";
 
@@ -97,7 +98,7 @@ export const DEFAULT_ACCOUNTS = [
 const DEFAULT_BALANCE_ETH = 10000;
 /** Methods the fixture never sends: it signs every transaction itself. */
 const UNSIGNED = new Set(["eth_sendTransaction", "eth_sign", "eth_signTransaction", "eth_signTypedData", "eth_signTypedData_v4", "personal_sign"]);
-const STATE_FILES = ["anvil.pid", "anvil.log", "fixture.json", "efs-deployment.json", "expected.json", "up.json"];
+const STATE_FILES = ["anvil.pid", "anvil.log", "fixture.json", "efs-deployment.json", "expected.json", "up.json", RETAINED_FILE];
 
 // ---- JSON-RPC with call counting, and the node guard ---------------------------------------------------------------
 
@@ -358,7 +359,8 @@ function requireLease(name, home, { live = true } = {}) {
  * directory: a forge build, a snapshot or a committed artifacts/ directory; default $EFS_ARTIFACTS_DIR, else out/),
  * plan (a deploy/plan.json the computed plan must equal), verify (default true: run every verify check before the
  * instance is marked ready), keepOnFail (keep a failed instance for inspection), writeRelease, home, log (a console.log-like function;
- * default: none), generation.
+ * default: none), generation, typeDeclarations (a Type declarations file whose Types are reused, tools/type-declarations.mjs;
+ * its exact bytes are kept in the state directory and used again by `verify` and `reset`), or declarationsText (its bytes).
  * @returns {Promise<object>} the `up` result (tools/RELEASE.md "JSON contract")
  */
 export async function up(o = {}) {
@@ -387,9 +389,17 @@ export async function up(o = {}) {
   if (o.writeRelease && (chainId !== DEFAULTS.chainId || realmSalt !== DEFAULTS.realmSalt)) fail("NOT_DEFAULT", "--write-release writes the committed sample, which is defined only on the default configuration (chain 31337, the default realm salt)", EXIT.USAGE);
   const stateDir = resolve(o.stateDir ?? instanceDir(name, home));
 
+  // a Type declarations file is checked whole before a port is leased or an anvil started. A --plan that was made with
+  // one needs the same one: named, or kept beside the plan (tools/efs-deploy.mjs writes both into its --out)
+  let declarationsText = o.declarationsText ?? (o.typeDeclarations ? readDeclarationsText(o.typeDeclarations) : null);
+  if (planOnDisk) declarationsText = retainedInput({ kept: planOnDisk.typeDeclarations?.sha256 ?? null, path: join(dirname(planFile), RETAINED_FILE), given: declarationsText, what: `the plan ${planFile}` });
+  const declarations = declarationsText === null ? null : await preflightDeclarations({ text: declarationsText, path: o.typeDeclarations, artifacts: o.artifacts });
+  if (o.writeRelease && declarations) fail("NOT_DEFAULT", "--write-release writes the committed sample, which signs its own Types; it cannot be combined with --type-declarations", EXIT.USAGE);
+
   // the plan first: every address and hash is known before anything is deployed (and stale artifacts fail here)
   let plan;
-  try { plan = await buildPlan({ chainId, realmSalt, artifacts: o.artifacts }); } catch (e) { fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
+  try { plan = await buildPlan({ chainId, realmSalt, artifacts: o.artifacts, declarations: declarations?.text ?? null }); } catch (e) { fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
+  log(`efs-fixture: ${typesLine(plan, declarations)}`);
   const planHash = planDocument(plan).planHash;
   if (planOnDisk && (planOnDisk.planHash !== planHash || planOnDisk.chainId !== chainId || planOnDisk.realmSalt !== realmSalt)) {
     fail("PLAN_MISMATCH", `the plan computed from ${plan.local.artifacts.dir} for chain ${chainId} / salt ${realmSalt} has planHash ${planHash}; ${planFile} says ${planOnDisk.planHash} (chain ${planOnDisk.chainId})`, EXIT.MISMATCH);
@@ -400,6 +410,8 @@ export async function up(o = {}) {
     chainId, realmSalt, realmId: plan.realm.realmId, ledger: plan.addresses.ledgerProxy, registry: plan.addresses.registryProxy,
     layoutId: plan.layoutId, checkout: root, artifacts: plan.local.artifacts.dir, artifactsMode: plan.local.artifacts.mode, plan: planFile, stateDir, unlocked, signerCapable: unlocked, hardfork, txGasCap: HARDFORKS[hardfork].txGasCap, generation: o.generation ?? 1,
     deployment: join(stateDir, "efs-deployment.json"), expected: join(stateDir, "expected.json"), journal: join(stateDir, "fixture.json"), log: join(stateDir, "anvil.log"),
+    // the input file of the Types, by digest, and the copy kept of it. Absent when the plan signs its own
+    ...(plan.typeDeclarations ? { typeDeclarations: { ...plan.typeDeclarations, file: join(stateDir, RETAINED_FILE) } } : {}),
   };
   let lease;
   let child = null;
@@ -409,6 +421,7 @@ export async function up(o = {}) {
       lease = await allocate({ kind: "chain", name, port, range: o.portRange, skipPorts, host: host === "localhost" ? "127.0.0.1" : host, ttl, meta, home });
       mkdirSync(stateDir, { recursive: true });
       for (const f of STATE_FILES) rmSync(join(stateDir, f), { force: true });
+      if (declarations) writeFileSync(meta.typeDeclarations.file, declarations.text);
       log(`efs-fixture: instance ${name} leased port ${lease.port} (${leasePath(name, home)})`);
       const started = await startAnvil({ lease, chainId, ttl, unlocked, stateDir, hardfork });
       if (started.ok) { child = started.child; break; }
@@ -590,6 +603,7 @@ function upResult(lease, plan, { home, releaseWritten }) {
     layoutId: plan.layoutId, root: plan.seed.root, seed: seedIds(plan), typeIds: Object.fromEntries(plan.profile.map((p) => [p.type, p.typeId])),
     signerCapable: lease.signerCapable, capabilities: lease.capabilities,
     ttl: lease.ttl, startedAt: lease.startedAt, expiresAt: lease.expiresAt,
+    ...(lease.typeDeclarations ? { typeDeclarations: lease.typeDeclarations } : {}),
     planHash: lease.planHash, plan: lease.plan, checkout: lease.checkout, artifacts: lease.artifacts, artifactsMode: lease.artifactsMode,
     registryHome: home, lease: leasePath(lease.name, home), releaseWritten,
   };
@@ -857,7 +871,9 @@ export async function deploymentDocument({ plan, planHash, pub, url, factoryMeth
     contracts,
     index: { address: a.index, runtimeCodehash: plan.index.runtimeCodehash, reads: { address: a.indexReads, runtimeCodehash: plan.index.reads.runtimeCodehash }, generation: Number(d.indexGeneration), manifestHash: plan.index.manifestHash, indexObligations: plan.realm.indexObligations, stores: { posting: a.postingStore, bitmap: a.bitmapStore }, families: plan.index.families, units: plan.index.units, digestSpecs: plan.index.specs, workModel: plan.workModel },
     typeIds,
+    // `blob` and `blobCodehash` here are the planned ones; typeDeclarations.installed has what the chain holds
     profile: plan.profile.map(({ descriptor, declarationSig, ...p }) => p),
+    ...(plan.typeDeclarations ? { typeDeclarations: await typeDeclarationsOf(pub, plan, tx) } : {}),
     privilegedRoles: { controllerOwner: account.address, ledgerProxyAdminOwner: a.controller, registryProxyAdminOwner: a.controller, steward: zeroAddress, noticePrincipal: plan.activation.noticePrincipal },
     readers: {
       ledgerReads: a.ledgerReads, ledgerViews: a.ledgerViews, readerDirectory: a.readerDirectory, keysView: a.keysView,
@@ -874,7 +890,7 @@ export async function deploymentDocument({ plan, planHash, pub, url, factoryMeth
     seed: { ...seedIds(plan), transactions: plan.steps.filter((s) => s.kind === "EXECUTE").map((s) => ({ id: s.id, label: s.label, txHash: s.txHash ?? tx[s.id]?.txHash ?? null, publication: s.publication ?? tx[s.id]?.publication ?? null, actions: s.actions, bodies: s.bodies })) },
     root: plan.seed.root,
     defaultLensPrincipals: [plan.seed.principalId],
-    actors: { owner: account.address, fixturePrincipal: account.address, fixturePrincipalId: plan.seed.principalId, declarationKey: account.address, fixtureKey: "anvil default account 0 (public test key; never use with value)", fundedAccounts: DEFAULT_ACCOUNTS },
+    actors: { owner: account.address, fixturePrincipal: account.address, fixturePrincipalId: plan.seed.principalId, declarationKey: plan.declarationKey, fixtureKey: "anvil default account 0 (public test key; never use with value)", fundedAccounts: DEFAULT_ACCOUNTS },
     signerCapable: signer.signerCapable,
     signing: { transactions: signer.signing, unlockedAccounts: signer.accounts, unsignedSend: signer.unsignedSend },
     capabilities: capabilitiesOf(plan, signer, chain),
@@ -882,6 +898,34 @@ export async function deploymentDocument({ plan, planHash, pub, url, factoryMeth
     rpc: { url, chainId: plan.chainId, hardfork: chain.hardfork },
     evidenceGrade: "local-fixture",
   };
+}
+
+/**
+ * What the chain holds for each Type of the plan, every id looked up by itself: the first registration fixes a Type's
+ * blob, and anyone may register, so nothing here assumes a catalog slot or the planned blob. One {faults, row} per Type
+ * (tools/type-declarations.mjs judgeInstalled).
+ */
+export async function installedTypes(pub, plan) {
+  const { read } = bind(plan);
+  const registry = (fn, p) => read(pub, plan.addresses.registryProxy, "TypeRegistry", fn, [p.typeId]);
+  const code = async (address) => (await pub.getCode({ address })) ?? "0x";
+  const out = [];
+  for (const p of plan.profile) {
+    const { mandatory, ruleId, shape, descriptorBlob } = await registry("typeInfo", p);
+    const [key, installed, signatureHash] = await registry("declaration", p);
+    const seen = { mandatory, ruleId, shape, descriptorBlob, key, installed, signatureHash, refTypes: await registry("refTypes", p), mandatoryCodehash: keccak256(await code(mandatory)), blobCode: await code(descriptorBlob) };
+    out.push(await judgeInstalled({ planned: p, seen, key: plan.declarationKey, store: plan.addresses.descriptorStore, typeIdOf: (d, refs, rule) => keys.typeId(keys.shape(d), refs, rule), shapeOf: keys.shape }));
+  }
+  return out;
+}
+
+/** The manifest's `typeDeclarations`: `planned` is the input file this deployment was given (null when it signed its
+ *  own Types), `installed` what the chain holds. `callTxHash` is not read from the chain's Types: it is this deployment's
+ *  own registration call, from its journal, or null when the journal has none. It does not say who installed the Type
+ *  (CALL_NOTE). Planned and observed evidence are never merged. */
+export async function typeDeclarationsOf(pub, plan, txOf) {
+  const rows = await installedTypes(pub, plan);
+  return { planned: plan.typeDeclarations ?? null, installed: rows.map(({ row }, t) => ({ ...row, callTxHash: txOf[`G21.${t}`]?.txHash ?? null })) };
 }
 
 async function listedReaders(pub, plan) {
@@ -980,6 +1024,8 @@ export async function verify(o = {}) {
     rules: { hardfork, feeSchedule: HARDFORKS[hardfork]?.feeSchedule, txGasCap: cap, txGasCapEnforced: cap !== null },
     probeTxGasCap: cap !== null,
     planFile: lease.plan ?? null,
+    // the exact input file of `up`, from the copy it kept; never the defaults
+    planOptions: lease.typeDeclarations ? { declarations: retainedInput({ kept: lease.typeDeclarations.sha256, path: lease.typeDeclarations.file, what: `instance ${lease.name}` }) } : {},
     extraDocuments: [[leasePath(lease.name, home), "efs-fixture-lease-2.schema.json"]],
     log: o.log,
   });
@@ -987,8 +1033,12 @@ export async function verify(o = {}) {
 
 /**
  * The checks of `verify`, against any chain: `url` and `chainId`, the plan's parameters (`realmSalt`, `artifacts`,
- * and `planOptions` for a plan that is not the fixture's: factory, key, floorSchedule), and the documents in `docDir`
- * (efs-deployment.json and expected.json). `rules` is what the deployment document must say about the chain
+ * and `planOptions` for a plan that is not the fixture's: factory, key or owner, floorSchedule, declarations), and the
+ * documents in `docDir` (efs-deployment.json and expected.json). A manifest that names a Type declarations file is
+ * verified with that file: `planOptions.declarations`, else the copy kept in `docDir`, whose digest must be the
+ * manifest's; with it a deployment is verified without its owner's key (`planOptions: {key: null, owner}`).
+ * `evidenceGrade` "local-fixture" is a closed chain nobody else writes to: its Types must be the first thirteen of the
+ * catalog, alone, with the planned blobs. On any other chain each Type is looked up by id and judged by what is there. `rules` is what the deployment document must say about the chain
  * (hardfork, feeSchedule, txGasCap, txGasCapEnforced) and `signerCapable` what the node must say about unlocked
  * accounts. `probeTxGasCap` sends one signed transaction above the cap, which must be refused: a local chain only,
  * never a network (the network deployer passes false). `strictBlockGasLimit: false` leaves the block gas limit out
@@ -1075,7 +1125,9 @@ function checkManifest(document, dep, plan, { planHash, typeIds, factory, physic
     acceptedChainId: plan.chainId, dependencyRoot: activation.dependencyRoot, set: activation,
   });
   fields("genesisActivation", dep.genesisActivation, { revision: genesisActivation.revision, executionSet: genesisActivation.expectedExecutionSet, capabilities: genesisActivation.capabilities });
-  fields("actors", dep.actors, { owner, fixturePrincipal: owner, fixturePrincipalId: plan.seed.principalId, declarationKey: owner });
+  fields("actors", dep.actors, { owner, fixturePrincipal: owner, fixturePrincipalId: plan.seed.principalId, declarationKey: plan.declarationKey });
+  // the planned evidence; the observed half is compared with the chain in section 8
+  document("typeDeclarations.planned", dep.typeDeclarations?.planned ?? null, plan.typeDeclarations ?? null);
   fields("seed", dep.seed, seedIds(plan));
   if (evidenceGrade) {
     document("evidenceGrade", dep.evidenceGrade, evidenceGrade);
@@ -1124,8 +1176,13 @@ async function verifyAtOneBlock({
   }
   const { rpc, pub } = clients(url, chainId, rpcOptions);
   seen.rpc = rpc;
+  // the input file of the Types is the one the manifest names, or the plan beside it when the manifest has lost that
+  // line (checkManifest then says so): without it every address after the Types would be another deployment's
+  const planNames = planFileOption && existsSync(planFileOption) ? JSON.parse(readFileSync(planFileOption, "utf8")).typeDeclarations?.sha256 : null;
+  const declarations = retainedInput({ kept: dep.typeDeclarations?.planned?.sha256 ?? planNames ?? null, path: join(docDir, RETAINED_FILE), given: planOptions.declarations ?? null, what: `the deployment of ${depPath}` });
   let plan;
-  try { plan = await buildPlan({ chainId, realmSalt, artifacts, ...planOptions }); } catch (e) { fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
+  try { plan = await buildPlan({ chainId, realmSalt, artifacts, ...planOptions, declarations }); } catch (e) { if (isDeclarationRefusal(e)) throw e; fail("ARTIFACTS", `the plan cannot be built: ${e.message}`, EXIT.FAILURE); }
+  const closed = evidenceGrade === "local-fixture";
   const a = plan.addresses;
   const { read, abiOf } = bind(plan);
   const REL = relDir(plan);
@@ -1173,7 +1230,7 @@ async function verifyAtOneBlock({
     if (!existsSync(planFile)) fail("NO_DOCUMENTS", `${planFile} is missing`, EXIT.NOT_FOUND);
     const onDisk = JSON.parse(readFileSync(planFile, "utf8"));
     // Only an implicit default can belong to a different deployment.
-    if (planFileOption !== null || ["chainId", "realmSalt", "factory", "owner", "limits"].every((k) => isDeepStrictEqual(onDisk[k], pristine[k]))) {
+    if (planFileOption !== null || ["chainId", "realmSalt", "factory", "owner", "limits", "typeDeclarations"].every((k) => isDeepStrictEqual(onDisk[k], pristine[k]))) {
       document(relative(plan.local.repoRoot, planFile), onDisk, pristine);
     }
   }
@@ -1258,7 +1315,7 @@ async function verifyAtOneBlock({
     chainNamespace: toHex("eip155", { size: 8 }), chainReference: pad(toHex(plan.chainId), { size: 32 }), executionSet: set.expectedExecutionSet, revision: set.revision, layoutId: plan.layoutId,
     hotAbiId: plan.hotAbiId, executionProfileId: plan.executionProfileId, capabilities: set.capabilities, ledgerImpl: a.ledgerImpl, ledgerImplCodehash: set.components.ledgerImplCodehash,
     ingress: a.ingress, ingressCodehash: set.components.ingressCodehash, applyDelegate: a.apply, applyCodehash: set.components.applyCodehash, registry: a.registryProxy,
-    registryImpl: a.registryImpl, registryImplCodehash: set.components.registryImplCodehash, catalogCount: BigInt(plan.profile.length), index: a.index, indexCodehash: set.components.indexCodehash,
+    registryImpl: a.registryImpl, registryImplCodehash: set.components.registryImplCodehash, catalogCount: closed ? BigInt(plan.profile.length) : d.catalogCount, index: a.index, indexCodehash: set.components.indexCodehash,
     indexGeneration: 1, indexManifestHash: plan.index.manifestHash, indexObligations: plan.realm.indexObligations, controller: a.controller, controllerCodehash: set.components.controllerCodehash,
     controllerOwner: plan.owner, steward: zeroAddress, frozen: false, phase: 0, readerDirectory: a.readerDirectory, thisFacet: a.ledgerReads, thisFacetCodehash: plan.units.LedgerReads.runtimeCodehash,
     facetVersion: 1, admissions: BigInt(counts.admissions), records: BigInt(counts.records), bindings: BigInt(counts.bindings), publications: BigInt(counts.publications),
@@ -1267,6 +1324,8 @@ async function verifyAtOneBlock({
     verifierProfilesRoot: pad("0x", { size: 32 }), dependencyRoot: pad("0x", { size: 32 }), noticePrincipal: pad("0x", { size: 32 }),
   };
   for (const [k, v] of Object.entries(want)) eq(`describe ${k}`, d[k], v);
+  // registration is open to anyone: on a chain that is not the closed fixture the catalog may hold other Types as well
+  if (!closed) eq("describe catalogCount holds at least the plan's Types", d.catalogCount >= BigInt(plan.profile.length), true);
   document("activation.blockNumber", dep.activation?.blockNumber, Number(d.revisionBlock));
   for (const [k, v] of Object.entries(plan.limits)) eq(`describe limits.${k}`, d.limits[k], v);
   const descriptionFields = abiOf("LedgerReads").find((i) => i.name === "describe").outputs[0].components.map((c) => c.name);
@@ -1292,20 +1351,28 @@ async function verifyAtOneBlock({
   eq("index progress", (await read(pub, a.index, "RealmIndex", "progress"))[0], BigInt(counts.admissions));
 
   // 8. Types: ids, catalog, rows, descriptor bytes, declarations
-  const catalog = [];
-  for (let i = 1n; i <= BigInt(plan.profile.length); i++) catalog.push(await read(pub, a.registryProxy, "TypeRegistry", "catalog", [i]));
-  eq("types catalog", [...catalog].sort(), plan.profile.map((p) => p.typeId).sort());
+  if (closed) {
+    const catalog = [];
+    for (let i = 1n; i <= BigInt(plan.profile.length); i++) catalog.push(await read(pub, a.registryProxy, "TypeRegistry", "catalog", [i]));
+    eq("types catalog", [...catalog].sort(), plan.profile.map((p) => p.typeId).sort());
+  }
   for (const p of plan.profile) {
     const info = await read(pub, a.registryProxy, "TypeRegistry", "typeInfo", [p.typeId]);
     eq(`types ${p.type}.mandatory`, info.mandatory, p.instance);
     eq(`types ${p.type}.ruleId`, info.ruleId, p.ruleCodehash);
     eq(`types ${p.type}.shape`, info.shape, p.shape);
-    eq(`types ${p.type}.blob`, info.descriptorBlob, p.blob);
+    if (closed) eq(`types ${p.type}.blob`, info.descriptorBlob, p.blob);
     eq(`types ${p.type}.descriptor`, await read(pub, a.registryProxy, "TypeRegistry", "descriptorBytes", [p.typeId]), p.descriptor);
     eq(`types ${p.type}.refTypes`, await read(pub, a.registryProxy, "TypeRegistry", "refTypes", [p.typeId]), p.refTypes);
     const [k, installed] = await read(pub, a.registryProxy, "TypeRegistry", "declaration", [p.typeId]);
-    eq(`types ${p.type}.declaration`, [k, installed], [plan.owner, true]);
+    eq(`types ${p.type}.declaration`, [k, installed], [plan.declarationKey, true]);
   }
+  // and what is installed, judged by itself: the blob's code at its own address, the signature it holds over the id
+  // recomputed from it, the key, the rule and the references. Another valid signature by the same key is reported
+  const installed = await installedTypes(pub, plan);
+  for (const [t, { faults }] of installed.entries()) eq(`types ${plan.profile[t].type}.installed`, faults, []);
+  const notes = [...installedNotes(installed.map((x) => x.row)), ...(dep.typeDeclarations ? [CALL_NOTE] : [])];
+  if (dep.typeDeclarations || !closed) document("typeDeclarations.installed", (dep.typeDeclarations?.installed ?? []).map(({ callTxHash, ...row }) => row), jsonable(installed.map((x) => x.row)));
 
   // 9. the seed: expected.json against the hot getters
   if (!seed) {
@@ -1575,6 +1642,7 @@ async function verifyAtOneBlock({
 
   const total = Object.values(checked).reduce((x, y) => x + y, 0);
   log(`${label} ${name}: ${total} checks (${Object.entries(checked).map(([k, v]) => `${k} ${v}`).join(", ")})`);
+  for (const note of notes) log(`${label}: NOTE: ${note}`);
   log(`${label}: documents ${pretty(docDir)}; test/harness/doubles/Factory.sol RUNTIME ${harnessNote}`);
   log(`${label}: describe() fields not compared: ${uncheckedDescribe.length ? uncheckedDescribe.join(", ") : "none"}`);
   log(`${label}: cold pin = ${coldCalls} logical calls in ${coldEnvelopes} HTTP envelopes (${Object.entries(coldCounts).map(([k, v]) => `${k}×${v}`).join(", ")}); design bound ≤ 9 calls, ≤ 2 envelopes (the verifier's own witness read in each envelope is not an SDK's call)`);
@@ -1586,7 +1654,7 @@ async function verifyAtOneBlock({
   } else log(`${label}: OK — every address, runtime, describe() field, executionSet(), manifestHash(), Type id and seed row matches`);
   return {
     ok: failures.length === 0, command: "verify", name, rpcUrl: url, chainId, documents: docDir,
-    checks: total, byGroup: checked, failures, uncheckedDescribe, harnessFactory: harnessNote,
+    checks: total, byGroup: checked, failures, notes, uncheckedDescribe, harnessFactory: harnessNote,
     block: { number: pin.number, hash: pin.hash },
     guard: { witness: factory.address, witnessCodehash: factory.runtimeCodehash, batches: pin.stats.batches, witnessReads: pin.stats.witnessReads, askedAgain: pin.stats.askedAgain, pinned: pin.stats.pinned, unpinned: pin.stats.unpinned },
     coldPin: { calls: coldCalls, envelopes: coldEnvelopes, counts: coldCounts, bound: { calls: 9, envelopes: 2 } },
@@ -1673,11 +1741,13 @@ export async function down(o = {}) {
 export async function reset(o = {}) {
   const home = o.home ?? registryHome();
   const prev = requireLease(resolveName(o.name, home), home, { live: false });
+  // the input file of the Types is read before `up` clears the state directory that holds it
+  const declarationsText = prev.typeDeclarations ? retainedInput({ kept: prev.typeDeclarations.sha256, path: prev.typeDeclarations.file, what: `instance ${prev.name}` }) : undefined;
   await down({ name: prev.name, home, log: o.log });
   return up({
     name: prev.name, home, log: o.log, port: prev.port, host: prev.host, chainId: o.chainId ?? prev.chainId,
     realmSalt: o.fresh ? undefined : o.realmSalt ?? prev.realmSalt, fresh: !!o.fresh, ttl: o.keep ? 0 : o.ttl ?? prev.ttl ?? DEFAULT_TTL,
-    unlocked: o.unlocked ?? prev.unlocked, hardfork: o.hardfork ?? prev.hardfork, stateDir: prev.stateDir, artifacts: prev.artifacts, plan: o.fresh || o.chainId !== undefined ? undefined : prev.plan ?? undefined,
+    unlocked: o.unlocked ?? prev.unlocked, hardfork: o.hardfork ?? prev.hardfork, stateDir: prev.stateDir, artifacts: prev.artifacts, plan: o.fresh || o.chainId !== undefined ? undefined : prev.plan ?? undefined, declarationsText,
     generation: (prev.generation ?? 1) + 1,
   });
 }
@@ -1685,7 +1755,7 @@ export async function reset(o = {}) {
 // ---- CLI -----------------------------------------------------------------------------------------------------------
 
 const COMMANDS = {
-  up: { values: ["name", "port", "port-range", "host", "chain-id", "realm-salt", "ttl", "state-dir", "artifacts", "plan", "home", "hardfork"], flags: ["fresh", "keep", "no-unlocked", "no-unlocked-accounts", "no-verify", "keep-on-fail", "write-release", "json"] },
+  up: { values: ["name", "port", "port-range", "host", "chain-id", "realm-salt", "ttl", "state-dir", "artifacts", "plan", "home", "hardfork", "type-declarations"], flags: ["fresh", "keep", "no-unlocked", "no-unlocked-accounts", "no-verify", "keep-on-fail", "write-release", "json"] },
   verify: { values: ["name", "documents", "home"], flags: ["release", "json"] },
   status: { values: ["name", "home", "kind"], flags: ["json"] },
   list: { values: ["home", "kind"], flags: ["json"] },
@@ -1696,6 +1766,7 @@ const COMMANDS = {
 const USAGE = `usage: node tools/efs-fixture.mjs <command> [options]   (tools/RELEASE.md)
   up      [--name N] [--port P | --port-range LO-HI] [--chain-id 31337] [--realm-salt 0x… | --fresh]
           [--ttl 900 | --ttl 0 | --keep] [--no-unlocked] [--hardfork osaka|prague] [--state-dir DIR] [--artifacts DIR] [--plan FILE]
+          [--type-declarations FILE]   reuse a published set of the standard Types (release/type-declarations.json)
           [--no-verify] [--keep-on-fail] [--write-release] [--json]
   verify  [--name N] [--documents DIR | --release] [--json]
   status  [--name N] [--json]          list [--kind chain|gateway|ui] [--json]
@@ -1738,7 +1809,7 @@ async function main() {
     if (cmd === "up") {
       result = await up({
         name: o.name, port: o.port, portRange: o["port-range"], host: o.host, chainId: o["chain-id"], realmSalt: o["realm-salt"], fresh: o.fresh,
-        ttl: o.ttl, keep: o.keep, unlocked: !(o["no-unlocked"] || o["no-unlocked-accounts"]), hardfork: o.hardfork, stateDir: o["state-dir"], artifacts: o.artifacts, plan: o.plan, verify: !o["no-verify"], keepOnFail: o["keep-on-fail"], writeRelease: o["write-release"], home, log,
+        ttl: o.ttl, keep: o.keep, unlocked: !(o["no-unlocked"] || o["no-unlocked-accounts"]), hardfork: o.hardfork, stateDir: o["state-dir"], artifacts: o.artifacts, plan: o.plan, verify: !o["no-verify"], keepOnFail: o["keep-on-fail"], writeRelease: o["write-release"], typeDeclarations: o["type-declarations"], home, log,
       });
       if (!json) log(`efs-fixture: name=${result.name} rpc=${result.rpcUrl} chainId=${result.chainId} pid=${result.pid} state=${result.stateDir}`);
     } else if (cmd === "verify") {

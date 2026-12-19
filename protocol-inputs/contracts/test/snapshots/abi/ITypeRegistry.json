@@ -249,6 +249,11 @@
           "name": "bindingId",
           "type": "bytes32",
           "internalType": "bytes32"
+        },
+        {
+          "name": "authorizedChainId",
+          "type": "uint64",
+          "internalType": "uint64"
         }
       ],
       "stateMutability": "view"
@@ -258,7 +263,7 @@
       "name": "bindingDigest",
       "inputs": [
         {
-          "name": "bindingId",
+          "name": "authorizationId",
           "type": "bytes32",
           "internalType": "bytes32"
         }

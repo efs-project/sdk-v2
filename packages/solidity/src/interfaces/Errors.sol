@@ -82,7 +82,7 @@ error E_HOT_ABI(address unit); // none; unit = hook or previous ledger implement
 error E_CODE_SHAPE(address target, uint8 reason); // none: 1 no code 2 designator 3 forbidden opcode 4 trailer malformed 5 EIP-1167 proxy 6 codehash mismatch
 error E_CONTROLLER(uint8 field); // none: 1 controller 2 codehash 3 owner
 error E_FREEZE_PRECHECK(uint8 check); // none
-error E_RESERVED(uint8 field, uint256 value); // none: field 32: limits.maxActions outside 1..64 (the replay ceiling); 33: a capability this build does not implement; 34: limits.maxRefs outside 1..8; 35: limits.witnessRetention not 1 or 2
+error E_RESERVED(uint8 field, uint256 value); // none: field 32: limits.maxActions outside 1..64 (the replay ceiling); 33: a capability this build does not implement; 34: limits.maxRefs outside 1..8; 35: limits.witnessRetention not 1 or 2; 36: a chain id that does not fit 64 bits, refused at genesis
 error E_UNSUPPORTED_ROW(uint8 row); // none
 
 // ---- registry (design §9) ----------------------------------------------------------------------------------
@@ -104,8 +104,8 @@ error E_ORDER(uint64 expected, uint64 have); // none
 error E_STAGED(uint64 expected, uint64 have); // none
 error E_FAMILY(bytes32 familyId); // none
 error E_UNIT(uint8 index); // none
-error E_REPLAY(uint8 code); // none: 1 stores not fresh or already live 2 foreign layout at that publication 3 not idle 5 no decoder 6 maxFacts 7 no such publication 8 unreadable row 9 bind row without an ordinal 10 a PUBLISH/REUSE record's Type: the bytes the registry returned for it (`descriptorBytes`) do not hash to its Type id (altered, truncated, another Type's or empty), so its reference count is unproved; a registry that reverts there makes the decode revert with its own error
-error E_BUILD(uint8 code); // none: 1 the generation is live or was activated 2 a store names the generation as INITIAL_WRITER but a live write has attached it (neither fresh nor carried) 3 the ledger is not idle, or a replay or build call of this generation is in flight 5 the generation has a fresh store and no decoder 6 the next publication's leaf count exceeds maxFacts (nothing was folded in this call) 7 the carried check fails (docs INDEX-BUILD §3.5): the generation's copy of the live index's manifest is not the one the kernel recorded (stale, altered or empty), a family the generation carries is not the live index's, or on an empty Realm one of its stores has already been written or names an INITIAL_WRITER other than 0 and the generation 8 a nonzero familyId (one walk builds every built family)
+error E_REPLAY(uint8 code); // none: 2 foreign layout at that publication 7 no such publication 8 unreadable row 9 bind row without an ordinal 10 a PUBLISH/REUSE record's Type: the bytes the registry returned for it (`descriptorBytes`) do not hash to its Type id (altered, truncated, another Type's or empty), so its reference count is unproved; a registry that reverts there makes the decode revert with its own error
+error E_BUILD(uint8 code); // none: 1 the generation is live or was activated 2 a store names the generation as INITIAL_WRITER but a live write has attached it (neither fresh nor carried) 3 the ledger is not idle, or a build call of this generation is in flight 5 the generation has a fresh store and no decoder 6 a budget of 0 units with a publication pending 7 the carried check fails (docs INDEX-BUILD §3.5): the generation's copy of the live index's manifest is not the one the kernel recorded (stale, altered or empty), a family the generation carries is not the live index's, or on an empty Realm one of its stores has already been written or names an INITIAL_WRITER other than 0 and the generation
 error E_BACKFILL(uint8 code); // none: 0 this generation declares no later family; 1 coverage not open 2 through outside [through, liveFrom]
 error E_COVERAGE(uint8 code); // none: 1 already open 2 nothing to retire
 

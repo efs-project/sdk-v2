@@ -449,18 +449,21 @@ describe("the kernel's floor (formula 3)", () => {
   // No row: take the dearest RELEASE and first-use term per action, unlike the reference's known tagReleases.
   // Contracts adc7a11 gas/model.json: K = 244,844 + (−38 + 579) + n × (61,142 + 68). At 55 the refit
   // lowers K by 672 vs cc2411b; gas-plan.mjs visible adds 10,648,648 to K, leaving just 50 gas.
+  // Contracts 93187802: K and V move by +22 and E by −24,783, as gas-plan.mjs check gives for 55 RELEASEs (K and V
+  // +22, E −23,595 with the row's first-use term once) plus 54 more of the dearest RELEASE first-use term (−22 each);
+  // V is 28 gas under the budget.
   it("a 64-entry remove is 55 + 9 on prague: the floor V rules out a 56th RELEASE", () => {
     const limits = { ...LIMITS, maxBindsPerPublication: 64 };
     const r = splitPublications(releases(64), { model: FLOORED, limits, txGasCap: CAP });
     if (!r.ok) throw new Error(r.reason.code);
     expect(r.parts.map((p) => p.actions.length)).toEqual([55, 9]);
     const rule = r.parts[0]?.rule;
-    expect(rule).toMatchObject({ E: 11_586_699, K: 3_611_935, V: 14_260_583 });
+    expect(rule).toMatchObject({ E: 11_561_916, K: 3_611_957, V: 14_260_605 });
     expect(rule?.V).toBeGreaterThan(rule?.E ?? 0);
     expect(Math.max(rule?.E ?? 0, rule?.V ?? 0)).toBeLessThanOrEqual(r.budget);
     const next = ruleGas(releases(56), FLOORED);
     expect(next.E).toBeLessThanOrEqual(r.budget);
-    expect(next.V).toBe(14_512_284);
+    expect(next.V).toBe(14_512_306);
     expect(next.V).toBeGreaterThan(r.budget);
   });
 
@@ -676,11 +679,12 @@ describe("first use (efs-gas-model/4; gas-plan.mjs firstUse)", () => {
     bind("bindFolderFreshFile"),
   ];
 
-  // Contracts adc7a11 split.executionGas: shared 8,846 + 29,982 + 10,352, publishes 60,838 + 60,829,
-  // binds 18,275 + 56,223. E from gas-plan.mjs check(withRecordLists(...)), every count unread.
+  // Contracts 93187802 split.executionGas: shared 8,844 + 29,984 + 10,388, publishes 60,838 + 60,805,
+  // binds 18,263 + 56,211 (gas-plan.mjs firstUse gives the same 245,333). The model figure moved by −2,008 from
+  // 7ac9150, as gas-plan.mjs check(withRecordLists(...)).E does on the same actions.
   it("the release's worked example: create file on prague/amsterdam's execution gas", () => {
-    expect(firstUseGas(createFile, X)).toBe(245_345);
-    expect(modelGas(createFile, X)).toBe(1_329_661);
+    expect(firstUseGas(createFile, X)).toBe(245_333);
+    expect(modelGas(createFile, X)).toBe(1_327_653);
   });
 
   it("each distinct key once; the shared terms once each; CREATE alone has none", () => {
@@ -726,6 +730,6 @@ describe("first use (efs-gas-model/4; gas-plan.mjs firstUse)", () => {
     const old = { ...X } as GasModel;
     delete (old as { first?: unknown }).first;
     expect(firstUseGas(createFile, old)).toBe(0);
-    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 245_345);
+    expect(modelGas(createFile, old)).toBe(modelGas(createFile, X) - 245_333);
   });
 });

@@ -1651,6 +1651,13 @@
                 "type": "uint8"
               },
               {
+                "name": "authorizedChainId",
+                "slot": 0,
+                "offset": 21,
+                "bytes": 8,
+                "type": "uint64"
+              },
+              {
                 "name": "bindingId",
                 "slot": 1,
                 "offset": 0,
@@ -2090,7 +2097,7 @@
       "section": "index",
       "root": "0xb5c0d2a68acfe73ade1091b3f74f29317622b434abd8d361aeac70e6ad780e00",
       "struct": "GenStorage",
-      "slots": 2,
+      "slots": 3,
       "fields": [
         {
           "name": "progress.lastProcessed",
@@ -2107,25 +2114,32 @@
           "type": "uint48"
         },
         {
-          "name": "progress.gapped",
+          "name": "progress.liveStarted",
           "slot": 0,
           "offset": 12,
           "bytes": 1,
           "type": "uint8"
         },
         {
-          "name": "progress.liveStarted",
+          "name": "progress.replayStage",
           "slot": 0,
           "offset": 13,
           "bytes": 1,
           "type": "uint8"
         },
         {
-          "name": "progress.replayStage",
+          "name": "progress.partThrough",
           "slot": 0,
           "offset": 14,
-          "bytes": 1,
-          "type": "uint8"
+          "bytes": 6,
+          "type": "uint48"
+        },
+        {
+          "name": "walkAt",
+          "slot": 2,
+          "offset": 0,
+          "bytes": 32,
+          "type": "bytes32"
         }
       ],
       "mappings": [

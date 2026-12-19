@@ -1,6 +1,6 @@
 {
   "schema": "efs-sdk-fixture/1",
-  "contractsCommit": "7ac91508b112055c81417c68a7d5ee5a0bd73a4c",
+  "contractsCommit": "93187802b34bfc65dfd517f8547738fb78b8f11d",
   "case": "bytes-web3-own-locator",
   "note": "readBytes on the seed's web3:// file at its own locator (web3://<gateway>:<chainId>/~efs/v/<revision>): VERIFIED",
   "result": {
@@ -17,12 +17,12 @@
     },
     "location": {
       "scheme": "web3",
-      "uri": "web3://0xce598d2cf95060384da7058597841d817f84bd42:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
-      "descriptor": "0xbb79e5cdd4284471c8007283d0bad3321b86d5f3129bc27649ba4703ad4ccf63"
+      "uri": "web3://0xa036d9947d9c0feac6c87e6d2be79a69e504e682:31337/~efs/v/0x71d3083f516310ba5fc490de928b93b3ac4c67a7c603a3131bed01909cc709a2",
+      "descriptor": "0xdf0d24b229ee4adec7ed8b810a8df4f5cf9431815fa2b62f06798b6430b0c15a"
     },
     "attempts": [
       {
-        "location": "web3://0xce598d2cf95060384da7058597841d817f84bd42:31337",
+        "location": "web3://0xa036d9947d9c0feac6c87e6d2be79a69e504e682:31337",
         "outcome": "VERIFIED"
       }
     ],

@@ -63,6 +63,16 @@ error E_FOLDERS_READ(Status status); // none
 ///         publication's other actions, in order, all by the author (a publication has one principal). The library
 ///         does that arithmetic itself (`hasData`): a caller passes the actions and cannot miscount them.
 /// @dev Consumer closure: internal functions only, no storage, imports only `src/interfaces/` and `src/lib/`.
+///
+///      COMPILING A CALLER. Every function here compiles from a call site with and without via-IR, at the pragma
+///      floor and at the release compiler: `test/callers/EfsFoldersCallers.sol` holds one contract for each, and CI
+///      builds them on both code generators (issue 45; before it, seven of the fourteen ran out of stack without
+///      via-IR). That is why some functions hand part of their work to a private helper or carry values in a small
+///      memory struct: keep it so, and keep both builds, since a shape that fits one generator can fail the other.
+///      Two things this does not promise. A caller that holds many values of its own can still run out of stack at
+///      its own call without via-IR: that is the caller's function, and splitting it is the cure. And only this
+///      library is held to it entry point by entry point; the other consumer libraries are held to it through the
+///      examples that call them (`test/callers/Examples.sol`).
 library EfsFolders {
     /// What the folder rules read: the ledger (raw heads, record headers), the Lens reader (an author's own lists,
     /// for Remove), the topic lookup reader (the live counts) and the Topics Type ids. (`EfsRead.Realm` is the
@@ -243,20 +253,27 @@ library EfsFolders {
         returns (Action[] memory a, bytes[] memory b, bytes32 place, Hidden[] memory hidden)
     {
         if (words.length == 0) revert E_FOLDERS_NO_WORDS();
-        bytes32[] memory above = chainOf(f, base, maxLevels);
-        uint256 depth = above.length + words.length;
-        if (depth > maxLevels) revert E_FOLDERS_TOO_DEEP(base, maxLevels);
-        bytes32[] memory ids = new bytes32[](depth);
-        for (uint256 i; i < above.length; ++i) {
-            ids[i] = above[i];
+        // the ids of the whole path: the levels above the new folder, then one slot for each word. Few locals on
+        // purpose: this function is inlined into its caller, and with one more the legacy code generator (no
+        // via-IR) runs out of stack at the call below (issue 45).
+        bytes32[] memory ids;
+        {
+            bytes32[] memory above = chainOf(f, base, maxLevels);
+            if (above.length + words.length > maxLevels) {
+                revert E_FOLDERS_TOO_DEEP(base, maxLevels);
+            }
+            ids = new bytes32[](above.length + words.length);
+            for (uint256 i; i < above.length; ++i) {
+                ids[i] = above[i];
+            }
         }
-        (Action[] memory reg, bytes[] memory regBodies) =
-            _register(f, base, words, ids, above.length);
-        place = ids[depth - 1];
+        (a, b) = _register(f, base, words, ids, ids.length - words.length);
+        place = ids[ids.length - 1];
         Action[] memory marks;
-        (marks, hidden) = _walk(f, author, ids, depth - 1);
-        Action[] memory own = _pin(f, author, depth == 1 ? Place.ROOT : ids[depth - 2], place);
-        (a, b) = EfsFiles.concat(reg, regBodies, marks, new bytes[](marks.length));
+        (marks, hidden) = _walk(f, author, ids, ids.length - 1);
+        Action[] memory own =
+            _pin(f, author, ids.length == 1 ? Place.ROOT : ids[ids.length - 2], place);
+        (a, b) = EfsFiles.concat(a, b, marks, new bytes[](marks.length));
         (a, b) = EfsFiles.concat(a, b, own, new bytes[](own.length));
     }
 
@@ -414,27 +431,58 @@ library EfsFolders {
         uint256 maxPages
     ) internal view returns (Action[] memory releases, Cursor memory next, bool more) {
         if (maxPages == 0) revert E_FOLDERS_NO_PAGES();
-        bytes32[] memory lens = new bytes32[](1);
-        lens[0] = author;
-        BasisCommit memory unpinned;
+        OwnList memory own = OwnList(f.lens, new bytes32[](1), purpose, place, budget);
+        own.lens[0] = author;
         uint256 n;
         next = cursor;
         more = true;
         for (uint256 p; p < maxPages && more; ++p) {
-            // MASK_BEATS_FALLTHROUGH over one author: exactly that author's yes heads
-            Page memory page = f.lens.list(lens, purpose, place, next, budget, 1, unpinned);
-            if (page.q.status != Status.PRESENT) revert E_FOLDERS_READ(page.q.status);
-            if (!page.scopesComplete) revert E_FOLDERS_READ(Status.UNKNOWN);
-            for (uint256 i; i < page.rows.length; ++i) {
-                Entry memory e = page.rows[i];
-                releases = _append(
-                    releases, n++, EfsFiles.release(purpose, place, e.role, e.selection.revision)
-                );
-            }
+            Page memory page = _ownPage(own, next);
+            (releases, n) = _releaseRows(page, own, releases, n);
             more = page.scanStatus != 1;
             next = page.next;
         }
         releases = _trim(releases, n);
+    }
+
+    /// What `releaseMine` asks the reader on every page: one author's own list at (`purpose`, `place`). A struct
+    /// in memory and two helpers so that `releaseMine` keeps few values live on either code generator (issue 45).
+    struct OwnList {
+        ILensReader reader;
+        bytes32[] lens;
+        bytes32 purpose;
+        bytes32 place;
+        uint32 budget;
+    }
+
+    /// One page of the list from `from`, read whole or refused.
+    function _ownPage(OwnList memory own, Cursor memory from)
+        private
+        view
+        returns (Page memory page)
+    {
+        BasisCommit memory unpinned;
+        // MASK_BEATS_FALLTHROUGH over one author: exactly that author's yes heads
+        page = own.reader.list(own.lens, own.purpose, own.place, from, own.budget, 1, unpinned);
+        if (page.q.status != Status.PRESENT) revert E_FOLDERS_READ(page.q.status);
+        if (!page.scopesComplete) revert E_FOLDERS_READ(Status.UNKNOWN);
+    }
+
+    /// A RELEASE of every row of `page`, appended to `releases` from index `n`.
+    function _releaseRows(Page memory page, OwnList memory own, Action[] memory releases, uint256 n)
+        private
+        pure
+        returns (Action[] memory, uint256)
+    {
+        for (uint256 i; i < page.rows.length; ++i) {
+            Entry memory e = page.rows[i];
+            releases = _append(
+                releases,
+                n++,
+                EfsFiles.release(own.purpose, own.place, e.role, e.selection.revision)
+            );
+        }
+        return (releases, n);
     }
 
     /// The last step of removing a folder: RELEASE the author's own mark of `place`, whatever its number (the
@@ -505,11 +553,11 @@ library EfsFolders {
     /// the same position is found in one step. A publication holds at most 64 actions (the kernel's ceiling), so
     /// the dearest cascade of eight levels is 56 names leaving one place with the 8 releases. Measured on prague
     /// (test/consumer/FolderCascade.t.sol, `test_the_count_stays_a_small_share_of_a_large_removal`): the whole
-    /// `cascade` call is 2,192,673 gas, against 11,299,290 for the publication it plans. About 1,410,000 of it is
-    /// the three counts read at each of the eight levels (176,291 a level: the readers' cost, whatever the
+    /// `cascade` call is 2,186,010 gas, against 11,271,757 for the publication it plans. About 1,410,000 of it is
+    /// the three counts read at each of the eight levels (176,534 a level: the readers' cost, whatever the
     /// publication carries) and about 590,000 the 56 heads, which the kernel then finds warm. When each counted
     /// action looked back through all the earlier ones the same call was 3,320,536 and grew with the square
-    /// (30,161,453 for 256 actions; 5,894,172 now).
+    /// (30,161,453 for 256 actions; 5,836,596 now).
     function _hasData(
         Places memory f,
         bytes32 author,
@@ -535,13 +583,7 @@ library EfsFolders {
         uint256 live;
         (known, live) = liveAt(f, author, place);
         if (!known) return (false, false);
-        uint256 total = others.length + n;
-        uint256 counted;
-        for (uint256 i; i < total; ++i) {
-            if (_counted(i < others.length ? others[i] : mine[i - others.length], place)) {
-                ++counted;
-            }
-        }
+        uint256 counted = _countedIn(others, mine, n, place);
         if (counted == 0) return (true, live > 0);
         // a power of two, at least twice the positions there can be: the probe below always ends at a free slot
         uint256 slots = 2;
@@ -549,36 +591,68 @@ library EfsFolders {
             slots <<= 1;
         }
         // 0 marks a free slot (no position's key is 0: it is a hash)
-        bytes32[] memory keys = new bytes32[](slots);
-        bool[] memory yeses = new bool[](slots);
-        int256 after_ = int256(live);
-        for (uint256 i; i < total; ++i) {
+        Seen memory seen = Seen(new bytes32[](slots), new bool[](slots), int256(live));
+        for (uint256 i; i < others.length + n; ++i) {
             Action memory x = i < others.length ? others[i] : mine[i - others.length];
-            if (!_counted(x, place)) continue;
-            bytes32 position = Keys.position(x.purpose, place, x.role);
-            uint256 slot = uint256(position) & (slots - 1);
-            while (keys[slot] != 0 && keys[slot] != position) {
-                slot = (slot + 1) & (slots - 1);
-            }
-            // the head before this action: what the last earlier action at the same position left, else the chain's
-            bool yes;
-            if (keys[slot] == position) {
-                yes = yeses[slot];
-            } else {
-                (uint8 state,,,,,,,) = ILedgerHot(f.ledger).head(Keys.binding(author, position));
-                if (state > RELEASED) revert E_FOLDERS_UNKNOWN_STATE(position, state);
-                yes = state == BOUND;
-                keys[slot] = position;
-            }
-            if (x.kind == ActionKind.BIND) {
-                if (!yes) ++after_;
-                yeses[slot] = true;
-            } else {
-                if (yes) --after_;
-                yeses[slot] = false;
+            if (_counted(x, place)) _apply(f, author, place, x, seen);
+        }
+        return (true, seen.live > 0);
+    }
+
+    /// The table of `_count`: the positions met so far (`keys`, open addressing, 0 a free slot), whether each
+    /// stands at a yes after the actions so far (`yeses`), and the author's live entries so far. A struct and two
+    /// helpers so that `_count` keeps few values live (issue 45).
+    struct Seen {
+        bytes32[] keys;
+        bool[] yeses;
+        int256 live;
+    }
+
+    /// How many of `others` then the first `n` of `mine` are counted at `place`.
+    function _countedIn(Action[] memory others, Action[] memory mine, uint256 n, bytes32 place)
+        private
+        pure
+        returns (uint256 counted)
+    {
+        uint256 total = others.length + n;
+        for (uint256 i; i < total; ++i) {
+            if (_counted(i < others.length ? others[i] : mine[i - others.length], place)) {
+                ++counted;
             }
         }
-        return (true, after_ > 0);
+    }
+
+    /// One counted action applied to the table.
+    function _apply(
+        Places memory f,
+        bytes32 author,
+        bytes32 place,
+        Action memory x,
+        Seen memory seen
+    ) private view {
+        bytes32 position = Keys.position(x.purpose, place, x.role);
+        uint256 mask = seen.keys.length - 1;
+        uint256 slot = uint256(position) & mask;
+        while (seen.keys[slot] != 0 && seen.keys[slot] != position) {
+            slot = (slot + 1) & mask;
+        }
+        // the head before this action: what the last earlier action at the same position left, else the chain's
+        bool yes;
+        if (seen.keys[slot] == position) {
+            yes = seen.yeses[slot];
+        } else {
+            (uint8 state,,,,,,,) = ILedgerHot(f.ledger).head(Keys.binding(author, position));
+            if (state > RELEASED) revert E_FOLDERS_UNKNOWN_STATE(position, state);
+            yes = state == BOUND;
+            seen.keys[slot] = position;
+        }
+        if (x.kind == ActionKind.BIND) {
+            if (!yes) ++seen.live;
+            seen.yeses[slot] = true;
+        } else {
+            if (yes) --seen.live;
+            seen.yeses[slot] = false;
+        }
     }
 
     /// Is `place` a shared place `parentOf` answers for: a `topic-word/1` record, or a `topic/1` record on the
@@ -631,23 +705,42 @@ library EfsFolders {
         for (uint256 k; k < upTo; ++k) {
             bytes32 parent = k == 0 ? Place.ROOT : ids[k - 1];
             bytes32 child = ids[k];
-            (uint8 state, uint64 revision, uint16 strength, bytes32 target, uint8 kind) =
-                markHead(f, author, parent, child);
-            _known(parent, child, state);
-            if (state == UNSET || state == RELEASED) {
-                marks[m++] = EfsTopics.mark(parent, child, revision, 0);
-            } else if (state == BOUND) {
-                if (target != child || kind != TARGET_RECORD) {
-                    marks[m++] = EfsTopics.mark(parent, child, revision, strength);
-                }
-            } else {
-                hidden[h++] = Hidden(parent, child);
-            }
+            (uint8 step, Action memory mark) = _walkLevel(f, author, parent, child);
+            if (step == STEP_MARK) marks[m++] = mark;
+            else if (step == STEP_HIDDEN) hidden[h++] = Hidden(parent, child);
         }
         assembly ("memory-safe") {
             mstore(marks, m)
             mstore(hidden, h)
         }
+    }
+
+    uint8 private constant STEP_NOTHING = 0;
+    uint8 private constant STEP_MARK = 1;
+    uint8 private constant STEP_HIDDEN = 2;
+
+    /// One level of the walk: what the author's mark of `child` in `parent` asks for. STEP_MARK with the mark to
+    /// state (never set or released: number 0; a yes that points elsewhere: its own number again), STEP_NOTHING for
+    /// a yes that already points at `child`, STEP_HIDDEN for the author's "not this". Its own function so that
+    /// `_walk` keeps few values live (issue 45).
+    function _walkLevel(Places memory f, bytes32 author, bytes32 parent, bytes32 child)
+        private
+        view
+        returns (uint8 step, Action memory mark)
+    {
+        (uint8 state, uint64 revision, uint16 strength, bytes32 target, uint8 kind) =
+            markHead(f, author, parent, child);
+        _known(parent, child, state);
+        if (state == UNSET || state == RELEASED) {
+            return (STEP_MARK, EfsTopics.mark(parent, child, revision, 0));
+        }
+        if (state == BOUND) {
+            if (target != child || kind != TARGET_RECORD) {
+                return (STEP_MARK, EfsTopics.mark(parent, child, revision, strength));
+            }
+            return (STEP_NOTHING, mark);
+        }
+        return (STEP_HIDDEN, mark);
     }
 
     /// The folder's own mark with bit 0 set (section 7.3 step 2).
@@ -682,17 +775,17 @@ library EfsFolders {
         bytes32 parent = base;
         bool fresh; // the parent is published by this list: its children cannot exist yet
         for (uint256 i; i < words.length; ++i) {
-            bytes32 page = EfsTopics.wordPageId(f.wordType, words[i]);
-            bool newPage = !_exists(f, page) && !_earlier(words, i, page, f.wordType);
+            // `child` is the word's page, then (below the root) the path record under `parent`
+            bytes32 child = EfsTopics.wordPageId(f.wordType, words[i]);
+            bool newPage = _newPage(f, words, i, child);
             if (newPage) {
                 b[n] = words[i];
                 a[n++] = EfsFiles.publish(f.wordType, words[i]);
             }
-            bytes32 child = page;
             if (parent == Place.ROOT) {
                 fresh = newPage;
             } else {
-                bytes memory body = EfsTopics.pathBody(parent, page);
+                bytes memory body = EfsTopics.pathBody(parent, child);
                 child = EfsTopics.recordId(f.topicType, body);
                 fresh = fresh || !_exists(f, child);
                 if (fresh) {
@@ -707,6 +800,16 @@ library EfsFolders {
             mstore(a, n)
             mstore(b, n)
         }
+    }
+
+    /// Whether `words[i]`'s page is published by this list: it does not exist and no earlier word is the same page.
+    /// Its own function so that `_register` keeps few values live (issue 45).
+    function _newPage(Places memory f, bytes[] memory words, uint256 i, bytes32 page)
+        private
+        view
+        returns (bool)
+    {
+        return !_exists(f, page) && !_earlier(words, i, page, f.wordType);
     }
 
     /// `xs` with `x` at index `n`, grown (doubled) when full: memory follows what is found, never a caller's bound.
