@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-// The two ids of a CUSTOM (grade 2) Type's binding (contracts issue 37, src/types/BindingIds.sol), held to the release's
-// test/vectors/bindings.json, and the registry's four-value binding() as the vendored ABIs declare it. No SDK code
-// computes either id or calls binding() today; this pins what a future caller must get right:
+// The two ids of a CUSTOM (grade 2) Type's binding (contracts issues 37 and 54, src/lib/BindingIds.sol), held to the
+// release's test/vectors/bindings.json, and the registry's four-value binding() as the vendored ABIs declare it. No SDK
+// code computes either id or calls binding() today; this pins what a future caller must get right:
 //   - the authorization id (what a creator signs; it names the chain and the registry) and the stored binding id (no
 //     chain; what binding() returns) are never interchangeable, and bindingDigest takes the AUTHORIZATION id;
 //   - the chain a binding's signature named is the row's authorizedChainId, never the chain being read;
