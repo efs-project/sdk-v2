@@ -23,19 +23,22 @@ without via-IR, the package sources and the contracts' own examples built agains
 
 ## Compiler settings: via-IR
 
-**A contract that calls `EfsFolders.newFolder` must be compiled with via-IR** (`viaIR: true` in standard JSON,
-`via_ir = true` in Foundry, `viaIR: true` in Hardhat's solidity settings). Without it, the legacy code generator
-stops with `Stack too deep` inside `EfsFolders.newFolder` (`lib/EfsFolders.sol` line 258). This holds on every
-supported solc (0.8.27, 0.8.30, 0.8.37) and every supported EVM (shanghai, cancun, prague, osaka), with the optimizer
-on at 200 runs; with via-IR it builds on all of them. One call of `newFolder` is enough to need it; the contracts'
-`FilesKeeper` example (its `makePlace`) is such a contract.
+**No library here needs via-IR.** Every `EfsFolders` entry point, `newFolder` included, compiles from a call site
+with and without via-IR (`viaIR` in standard JSON, `via_ir` in Foundry, `viaIR` in Hardhat's solidity settings), on
+every supported solc (0.8.27, 0.8.30, 0.8.37) and every supported EVM (shanghai, cancun, prague, osaka), with the
+optimizer on at 200 runs. The contracts' own examples build both ways on all of those combinations: `FilesKeeper`
+(its `makePlace` calls `newFolder`) and `ConfigUser`, and `PropertyKeeper` and `PayoutBoard` (properties and labels).
+Before [contracts-v2 issue 45](https://github.com/efs-project/contracts-v2/issues/45), a contract calling
+`newFolder` needed via-IR.
 
-Tracked in [contracts-v2 issue 45](https://github.com/efs-project/contracts-v2/issues/45).
+Two limits stay:
 
-Everything else builds without via-IR on the same combinations: `EfsRead`, `EfsProperties` and the other libraries
-as the examples use them, the contracts' `PropertyKeeper` and `PayoutBoard` (properties and labels) and `ConfigUser`.
-Keep via-IR off where it is not needed if you want the legacy pipeline; turn it on for the whole project if any
-contract in it calls `newFolder`.
+- **Your own function can still need via-IR.** A caller that holds many local values of its own around a library
+  call can run out of stack (`Stack too deep`) at that call without via-IR. That is the caller's function, and
+  splitting it (or turning via-IR on) is the cure.
+- **Only `EfsFolders` is held to this entry point by entry point** (the contracts build one caller for each of its
+  functions on both code generators). `EfsRead`, `EfsProperties` and the other libraries are held to it only
+  through the examples that call them, so a function no example calls is not promised.
 
 ## Import paths
 
@@ -48,7 +51,7 @@ import {EfsFiles} from "@efs/solidity/lib/EfsFiles.sol";            // files, na
 import {EfsTopics} from "@efs/solidity/lib/EfsTopics.sol";          // topics, tags, labels, properties
 import {EfsRead} from "@efs/solidity/lib/EfsRead.sol";              // read as a contract: names, files, pages
 import {EfsProperties} from "@efs/solidity/lib/EfsProperties.sol";  // properties and labels, set and read
-import {EfsFolders} from "@efs/solidity/lib/EfsFolders.sol";        // New folder, the walk, unpin (needs via-IR)
+import {EfsFolders} from "@efs/solidity/lib/EfsFolders.sol";        // New folder, the walk, unpin
 import {Keys} from "@efs/solidity/lib/Keys.sol";                    // every id derivation
 ```
 
@@ -61,7 +64,7 @@ import {Keys} from "@efs/solidity/lib/Keys.sol";                    // every id 
 | `lib/EfsTopics.sol` | topics as paths of words, tags and "not this", labels, properties, `SAME` and `BROADER` |
 | `lib/EfsRead.sol` | reads under an ordered list of authors: an entry, a file and its bytes, a path, a byte range, your own statement at a position, a page of a folder, the sub-folders at a shared place |
 | `lib/EfsProperties.sol` | properties and labels: set an address, "not this", take back, your own statement; read one value, an address, a label or text under a list of authors, every author's value, a page of a subject's properties |
-| `lib/EfsFolders.sol` | folder marks: New folder, the walk on save, unpin and the cascade (any contract calling `newFolder` needs via-IR) |
+| `lib/EfsFolders.sol` | folder marks: New folder, the walk on save, unpin and the cascade |
 
 These libraries move only with the pin: each is the contracts' own file at the commit in `PROVENANCE.json`, never
 edited here, and a newer version comes in only when the whole snapshot moves to a new commit.
@@ -86,7 +89,7 @@ under any mount point.
 - topics and tags: `EfsTopics.registerPath`, `tag`, `deny`, `label`, `property`, `same`, `broader`;
 - properties: `EfsProperties.setAddress`, `deny` ("not this"), `release` (take it back);
 - shared places: `EfsFolders.newFolder` (New folder: the registrations, the walk's marks and the pinned mark),
-  `walk`, `unpin` and the cascade (see via-IR above).
+  `walk`, `unpin` and the cascade.
 
 The Type ids are inputs (`EfsFiles.Types`, `EfsTopics.Types`): take them from the deployment document's `typeIds`.
 They are the same on every Realm for one declaration key.
