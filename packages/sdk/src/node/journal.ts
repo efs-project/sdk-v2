@@ -130,10 +130,6 @@ const alive = (pid: number): boolean => {
 };
 
 /**
- * The journal for Node clients. `dir` is created if missing and holds `attempts/` and `locks/`. Keep one directory
- * per user and machine; a network filesystem is not supported (its rename and lock-file semantics vary).
- */
-/**
  * `read` of every name, the results in the names' order, at most READ_WIDTH files open at once (a bound on open file
  * handles, not on the count: every name is read). The first failure rejects, as a loop would.
  */
@@ -156,6 +152,10 @@ async function inOrder<T>(
 /** Files read at once by inOrder: enough to overlap the reads' waits, few enough to stay far under a process's limit. */
 const READ_WIDTH = 16;
 
+/**
+ * The journal for Node clients. `dir` is created if missing and holds `attempts/` and `locks/`. Keep one directory
+ * per user and machine; a network filesystem is not supported (its rename and lock-file semantics vary).
+ */
 export function fileJournal(dir: string, options: FileJournalOptions = {}): Journal {
   const attempts = join(dir, "attempts");
   const sequences = join(dir, "sequences");
