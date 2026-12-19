@@ -6,7 +6,17 @@
 // pathological races (several processes taking over one stale lock in the same instant); the ledger's same-nonce
 // rule is the final guard, so even then a plan commits at most once.
 import { createHash, randomBytes } from "node:crypto";
-import { link, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import {
+  link,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import {
@@ -121,8 +131,13 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
     }
   };
 
-  /** Try once to take the lock file. Returns a release function, or null if another live owner holds it. */
-  const tryFileLock = async (path: string): Promise<(() => Promise<void>) | null> => {
+  /**
+   * Try once to take the lock file. Returns a release function and a refresh (the heartbeat: the file's `at` moved to
+   * now, only while it is still ours), or null if another live owner holds it.
+   */
+  const tryFileLock = async (
+    path: string,
+  ): Promise<{ release: () => Promise<void>; refresh: () => Promise<void> } | null> => {
     const me: Owner = {
       pid: process.pid,
       host: hostname(),
@@ -140,6 +155,19 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
         // see above
       }
     };
+    // A live owner's lock never turns stale (issue 81: a save holds its lock for the whole call, which may outlast
+    // staleLockMs): its `at` is rewritten while it is held, by an atomic rename, and only while the file is still ours.
+    const refresh = async () => {
+      try {
+        const now = await readFile(path, "utf8").catch(() => "");
+        if (!now.includes(me.token)) return;
+        const tmp = `${path}.${me.token}.${randomBytes(4).toString("hex")}.beat`;
+        await writeFile(tmp, JSON.stringify({ ...me, at: Date.now() }), "utf8");
+        await rename(tmp, path);
+      } catch {
+        // best effort: a missed beat is the next one's to make
+      }
+    };
     for (let tries = 0; tries < 3; tries++) {
       try {
         const fh = await open(path, "wx");
@@ -149,7 +177,7 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
         } finally {
           await fh.close();
         }
-        return release;
+        return { release, refresh };
       } catch (e) {
         if (code(e) !== "EEXIST") throw unavailable(e, `cannot create lock ${path}`);
       }
@@ -199,12 +227,24 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
       const name = createHash("sha256").update(lock).digest("hex").slice(0, 32);
       const path = join(lockDir, `${name}.lock`);
       for (;;) {
-        const release = await tryFileLock(path);
-        if (release) {
+        const held = await tryFileLock(path);
+        if (held) {
+          // The heartbeat: a third of staleLockMs, so a lock held by a live call is never taken over as stale.
+          // A beat still writing when the call ends is awaited first: its rename must never recreate a released lock.
+          let beating: Promise<void> = Promise.resolve();
+          const beat = setInterval(
+            () => {
+              beating = beating.then(held.refresh);
+            },
+            Math.max(10, Math.floor(staleMs / 3)),
+          );
+          beat.unref?.();
           try {
             return await fn();
           } finally {
-            await release();
+            clearInterval(beat);
+            await beating;
+            await held.release();
           }
         }
         if (Date.now() >= deadline) return "BUSY" as const;

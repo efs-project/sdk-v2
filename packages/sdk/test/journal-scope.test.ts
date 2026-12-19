@@ -262,7 +262,8 @@ describe("an attempt journaled on a chain since seeded again, under the same pla
     const lockB = lockKey({ ...scope(efsB), account: who });
     const r: SequenceRecord = {
       ...record(lockB, 9),
-      parts: [{ actions: [], bodies: [], effects: [], planId: onB.id }],
+      // Assigned by the save's owner (ownedPlanId), so a missing attempt proves no send (issue 81).
+      parts: [{ actions: [], bodies: [], effects: [], planId: onB.id, ownedPlanId: onB.id }],
       state: "IN_FLIGHT",
     };
     await journal.putSequence(r);

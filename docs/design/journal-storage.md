@@ -97,7 +97,8 @@ interface SequenceRecord {
   sequenceId: Hex;
   lock: string;               // the account's lock key
   chainId: number; realmId: Hex; ledger: Address; account: Address;
-  parts: { actions, bodies, effects, planId?: Hex, committed?: boolean, publication?: bigint, notices?: Reason[] }[];
+  parts: { actions, bodies, effects, planId?: Hex, ownedPlanId?: Hex, committed?: boolean, publication?: bigint,
+           notices?: Reason[] }[];
   partsHash?: Hex;            // keccak256 of the parts' content as the SDK last set them (0.1; absent before)
   state: "NOT_STARTED" | "IN_FLIGHT" | "PARTIAL" | "COMPLETE" | "ABANDONED";
   batchMax?: number;          // most parts per wallet request, lowered after a failed batch (1: part by part)
@@ -111,6 +112,21 @@ authority. A part's `notices` are its current attempt's, copied each time the sa
 no `onProgress`, or resumed in another process, still has them; they are cleared when the part is planned again or
 its attempt never went out, and a part without the field (written before it) has none. They are per attempt, so
 `partsHash` never covers them. COMPLETE and ABANDONED are closed, so `openSequences` never returns them.
+
+**Ownership (0.1, ADR 0006).** Every call that changes a save holds the save's lock, `sequenceLockKey(lock,
+sequenceId)` = `<lock>:sequence:<sequenceId>` (lowercase), for the whole call, and takes the account's lock (`lock`)
+only inside it, never the other way round. The owner writes the record only over the copy it read: a read and
+compare under the lock, then `putSequence`; a journal whose lock is not exclusive (`crossContext: false`) uses its
+`replaceSequenceIf` instead. A
+part's `ownedPlanId` is the plan its save's owner assigned, written with `planId` before any wallet request. A
+`planId` with no attempt record is cleared only when `ownedPlanId` equals it; without that, the part is UNRESOLVED and
+never planned again by itself. `ownedPlanId` is optional, so no schema bump: a record written before it reads as an
+older save's (its lost links are UNRESOLVED), and an older SDK ignores the field.
+
+Attempt records are changed by one module (`src/actions/attempt-write.ts`): under the account's lock the record is
+read again and a pure change applied to it (with `put`; `replaceIf` on a journal whose `crossContext` is false). A receipt report or a reconcile
+waits at most `RECORD_WRITE_WAIT_MS` (5 s) for the lock, so a ledger read never waits on a wallet prompt; when it
+can't get it, nothing is written.
 
 `partsHash` covers each part's actions, bodies, effects, units, gas figures, split depth, deadline window, guard and
 Unpin's `unpinAt` (never the per-attempt fields), set at `runSequence` and at a re-split. Resume refuses parts that
@@ -130,6 +146,7 @@ record; it is no secret, so it can't stop a party who can write the journal.
 | Upgrade 1 → 2 | adds `sequences`; `attempts` and every record in it are untouched. A v1 database read by v2 code (without a write) is not upgraded, and its sequences read as empty. The first sequence write upgrades it. |
 | Transactions | `durability: "strict"`; `put` resolves only after the transaction completes |
 | Web Lock name | the lock key itself (`efs:…`). Locks are per origin, so they cover every tab and worker |
+| Conditional write | Without Web Locks (`crossContext: false`), the SDK writes through `replaceIf` / `replaceSequenceIf`: the read, compare and put run in one `readwrite` transaction, atomic across tabs. With Web Locks, `put` and `putSequence` under the lock |
 
 Nothing is written until a submission: creating the journal, `get`, `unresolved` (so `writer.pending()`) and
 `withLock` never create the database. Reads open it without a version and abort the creating upgrade, so on a fresh
@@ -152,7 +169,9 @@ that changes this layout raises the database version and migrates. A connection 
 ```
 
 A lock file whose owner is gone is taken over. An owner is gone when the lock is on the same host and its pid no
-longer exists, or when the lock is older than `staleLockMs` (default 30 minutes). A record that does not parse
+longer exists, or when the lock is older than `staleLockMs` (default 30 minutes). A live holder refreshes its lock's `at` every third of
+`staleLockMs` (temp file and rename, only while the token is still its own), so a live operation longer than
+`staleLockMs` is never taken over; only a holder that stopped running (a frozen or killed process) ages out. A record that does not parse
 raises an `EfsFault`; it is never skipped. Use a local disk, one directory per user and machine. Network filesystems
 are not supported.
 

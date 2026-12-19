@@ -149,22 +149,46 @@ export function scopedJournal(journal: Journal, scope: string): Journal {
   return { ...bound(journal), get: (planId) => attemptIn(journal, planId, scope) };
 }
 
-const bound = (j: Journal): Journal => ({
-  durable: j.durable,
-  put: (r) => j.put(r),
-  get: (id) => j.get(id),
-  unresolved: (lock) => j.unresolved(lock),
-  putSequence: (r) => j.putSequence(r),
-  getSequence: (id) => j.getSequence(id),
-  openSequences: (lock) => j.openSequences(lock),
-  withLock: (lock, wait, fn) => j.withLock(lock, wait, fn),
-});
+/**
+ * @internal The journal's lock is not exclusive across contexts, so the SDK's conditional writes go through replaceIf
+ * and replaceSequenceIf (one atomic step in the store). Otherwise they are a read and a put under the lock, as every
+ * write was before 0.1: a journal wrapped to observe `put` or `putSequence` still sees every write.
+ */
+export const atomicWrites = (j: Journal): boolean => j.crossContext === false;
+
+/** @internal `j`'s methods bound to it, its optional conditional writes included when it has them. */
+export const bound = (j: Journal): Journal => {
+  const ifAttempt = j.replaceIf?.bind(j);
+  const ifSequence = j.replaceSequenceIf?.bind(j);
+  return {
+    durable: j.durable,
+    ...(j.crossContext !== undefined ? { crossContext: j.crossContext } : {}),
+    put: (r) => j.put(r),
+    get: (id) => j.get(id),
+    unresolved: (lock) => j.unresolved(lock),
+    putSequence: (r) => j.putSequence(r),
+    getSequence: (id) => j.getSequence(id),
+    openSequences: (lock) => j.openSequences(lock),
+    withLock: (lock, wait, fn) => j.withLock(lock, wait, fn),
+    ...(ifAttempt ? { replaceIf: ifAttempt } : {}),
+    ...(ifSequence ? { replaceSequenceIf: ifSequence } : {}),
+  };
+};
 
 /** The lock key: one submission at a time per (chain, realm, deployment, account), in the journal scope. */
 export function lockKey(
   plan: Pick<Plan, "chainId" | "realmId" | "ledger" | "genesisBlockHash" | "account">,
 ): string {
   return `${journalScope(plan)}:${plan.account}`.toLowerCase();
+}
+
+/**
+ * A save's own lock (docs/adr/0006): one owner per save, keyed by its deployment and account (the save's `lock`,
+ * lockKey) and its sequence id, lower-cased. Every call that changes the save holds it for the whole call, and takes
+ * the account's lock only inside it, never the other way round.
+ */
+export function sequenceLockKey(lock: string, sequenceId: Hex): string {
+  return `${lock}:sequence:${sequenceId}`.toLowerCase();
 }
 
 /**
@@ -211,6 +235,14 @@ export interface SequencePart {
   total?: number;
   /** The plan sent (or about to be sent) for this part; a part is planned just before it is sent. */
   planId?: Hex;
+  /**
+   * The plan id this part was given by the save's one owner (docs/adr/0006), written with `planId` before any wallet
+   * request. While it equals `planId`, an attempt record missing for that plan proves the owner stopped before the
+   * send (a refusal or a crash before its write-ahead), so the part may be planned again. Absent on records from SDKs
+   * before it, or different (another writer replaced `planId`): a missing attempt then proves nothing, and the part
+   * stays UNRESOLVED, never planned again on its own.
+   */
+  ownedPlanId?: Hex;
   /** That plan's deadline (unix seconds): the ledger refuses it in any block later than this. */
   deadline?: bigint;
   /** The latest block the last reconcile of that plan read. */
@@ -389,10 +421,30 @@ export interface Journal {
   getSequence(sequenceId: Hex): Promise<SequenceRecord | undefined>;
   /** Open sequences (isOpenSequence) for the given lock key, or for every lock when it is omitted. */
   openSequences(lock?: string): Promise<SequenceRecord[]>;
-  /** Run `fn` holding the submission lock, or return "BUSY" if `wait` is false and it is held. */
+  /**
+   * Run `fn` holding the lock named `lock`, or return "BUSY" if `wait` is false and it is held. The SDK takes two kinds
+   * of lock (docs/adr/0006): an account's submission lock (lockKey) for every attempt write, and a save's own lock
+   * (sequenceLockKey), always before the account's, for the whole of a call that changes that save. Any string may be
+   * a lock name, and the lock must exclude every caller that shares the store (every tab, worker and process).
+   */
   withLock<T>(lock: string, wait: boolean | number, fn: () => Promise<T>): Promise<T | "BUSY">;
   /** True when the store survives a crash. memoryJournal is false: tests only. */
   readonly durable: boolean;
+  /**
+   * Optional. False when `withLock` can't exclude every context sharing the store (indexedDbJournal without Web
+   * Locks): the SDK then makes its conditional writes with replaceIf and replaceSequenceIf. Absent or true: the lock
+   * is exclusive, and the SDK writes with `put` and `putSequence` from a record read under the lock.
+   */
+  readonly crossContext?: boolean;
+  /**
+   * Optional: replace the attempt `expected` (undefined: none stored for `next.planId`) with `next` in one atomic step,
+   * and resolve false, changing nothing, when the stored record is no longer `expected` (encodeJournalRecord-equal).
+   * Used only when `crossContext` is false, holding the account's lock, so that a write never lands over one it did
+   * not read.
+   */
+  replaceIf?(expected: AttemptRecord | undefined, next: AttemptRecord): Promise<boolean>;
+  /** Optional: as replaceIf, for a sequence record (encodeSequenceRecord-equal). */
+  replaceSequenceIf?(expected: SequenceRecord | undefined, next: SequenceRecord): Promise<boolean>;
 }
 
 const RESOLVED: ReadonlySet<AttemptStage> = new Set([

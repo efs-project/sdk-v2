@@ -24,6 +24,7 @@ import {
 } from "../core/hex.js";
 import { errorAbi } from "../generated/abis.js";
 import { ERROR_CATALOG } from "../generated/errors.js";
+import { ownWrite } from "./attempt-write.js";
 import { planGasLimit } from "./gaslimit.js";
 import {
   type AttemptRecord,
@@ -1096,7 +1097,10 @@ export async function nonceHolds(
         );
       if (c)
         await bestEffort(
-          noteReceipt(journal, c.record.planId, h, got.value.receipts[k] as ReceiptSeen),
+          // Inside the send's own section: the lock is held (never taken again here).
+          noteReceipt(journal, c.record.planId, h, got.value.receipts[k] as ReceiptSeen, {
+            held: true,
+          }),
         );
     }
   const unread = got.ok
@@ -1361,7 +1365,9 @@ export async function sendPlan(
               ...noticesField(feeNotices),
             };
           const hash = lower(reply);
-          await bestEffort(journal.put({ ...stamp(record, "SUBMITTED"), txHash: hash }));
+          await bestEffort(
+            ownWrite(journal, record, { ...stamp(record, "SUBMITTED"), txHash: hash }),
+          );
           return {
             kind: "efs.send",
             status: "SUBMITTED",
@@ -1374,7 +1380,9 @@ export async function sendPlan(
           if ("notSent" in how) {
             const code = (e as { code?: unknown }).code;
             await bestEffort(
-              journal.put(
+              ownWrite(
+                journal,
+                record,
                 stamp(record, "NOT_SENT", `the wallet refused it before signing (${code})`),
               ),
             );
@@ -1382,7 +1390,11 @@ export async function sendPlan(
           }
           if (how.ambiguous.code === "INSUFFICIENT_FUNDS")
             await bestEffort(
-              journal.put(fundsRefusal(record, how.ambiguous.detail ?? "insufficient funds")),
+              ownWrite(
+                journal,
+                record,
+                fundsRefusal(record, how.ambiguous.detail ?? "insufficient funds"),
+              ),
             );
           return {
             kind: "efs.send",
@@ -1480,7 +1492,9 @@ export async function sendPlan(
         const said = sent.reason.detail ?? "";
         if (FUNDS_WORDS.test(said) && !NODE_SAW_WORDS.test(said) && !lostAnEndpoint) {
           const why = insufficientFunds(gas);
-          await bestEffort(journal.put(fundsRefusal(record, why.detail ?? "insufficient funds")));
+          await bestEffort(
+            ownWrite(journal, record, fundsRefusal(record, why.detail ?? "insufficient funds")),
+          );
           return {
             kind: "efs.send",
             status: "AMBIGUOUS",
@@ -1501,7 +1515,7 @@ export async function sendPlan(
           ...noticesField(feeNotices),
         };
       }
-      await bestEffort(journal.put(stamp(record, "SUBMITTED")));
+      await bestEffort(ownWrite(journal, record, stamp(record, "SUBMITTED")));
       return {
         kind: "efs.send",
         status: "SUBMITTED",

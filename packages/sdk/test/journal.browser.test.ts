@@ -127,3 +127,54 @@ describe("indexedDB journal v1 → v2", () => {
     expect(dbs.find((d) => d.name === name)?.version).toBe(2);
   });
 });
+
+describe("indexedDB journal: conditional writes (issue 82, docs/adr/0006)", () => {
+  it("replaceIf writes only over the record it names, in one transaction: exactly one of two racers wins", async () => {
+    const name = `efs-test-cas-${Date.now()}`;
+    const a = indexedDbJournal({ name });
+    const b = indexedDbJournal({ name }); // another tab on the same database
+    await a.put(SAMPLE);
+    const read = (await a.get(SAMPLE.planId)) as typeof SAMPLE;
+    const one = { ...read, stage: "SUBMITTED" as const };
+    const two = { ...read, discarded: { at: 7 } };
+    const won = await Promise.all([a.replaceIf?.(read, one), b.replaceIf?.(read, two)]);
+    expect(won.filter(Boolean)).toHaveLength(1);
+    const now = await a.get(SAMPLE.planId);
+    expect(encodeJournalRecord(now as typeof SAMPLE)).toBe(encodeJournalRecord(won[0] ? one : two));
+    // A stale expectation (the record moved on) writes nothing.
+    expect(await b.replaceIf?.(read, { ...read, stage: "NOT_SENT" })).toBe(false);
+    expect(await a.replaceIf?.(undefined, read)).toBe(false); // not absent
+  });
+
+  it("without Web Locks (a non-secure context) the conditional write is still atomic", async () => {
+    const nav = navigator as unknown as Record<string, unknown>;
+    Object.defineProperty(nav, "locks", { value: undefined, configurable: true });
+    try {
+      const name = `efs-test-cas-nolocks-${Date.now()}`;
+      const a = indexedDbJournal({ name });
+      const b = indexedDbJournal({ name });
+      expect(a.crossContext).toBe(false);
+      const seq = {
+        schema: "efs-sdk-sequence/1" as const,
+        sequenceId: SAMPLE.planId,
+        lock: lockKey(SAMPLE.plan),
+        chainId: SAMPLE.plan.chainId,
+        realmId: SAMPLE.plan.realmId,
+        ledger: SAMPLE.plan.ledger,
+        account: SAMPLE.plan.account,
+        parts: [],
+        state: "NOT_STARTED" as const,
+        history: [],
+      };
+      expect(await a.replaceSequenceIf?.(undefined, seq)).toBe(true);
+      const read = await a.getSequence(seq.sequenceId);
+      const won = await Promise.all([
+        a.replaceSequenceIf?.(read, { ...seq, state: "ABANDONED" }),
+        b.replaceSequenceIf?.(read, { ...seq, state: "PARTIAL" }),
+      ]);
+      expect(won.filter(Boolean)).toHaveLength(1);
+    } finally {
+      delete nav["locks"];
+    }
+  });
+});

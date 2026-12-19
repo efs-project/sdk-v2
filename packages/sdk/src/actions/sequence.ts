@@ -26,13 +26,16 @@ import {
 import { type Address, type Hex, isTransactionHash, isWord, lower } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { clone, setTimer, utf8Encode } from "../core/platform.js";
+import { changeAttempt, RECORD_WRITE_WAIT_MS, sameRecord } from "./attempt-write.js";
 import { type BatchSendResult, mayBatch, sendPlansAsBatch, waitForBatch } from "./batch.js";
 import { EMPTY_GUARD, encodeGuard } from "./guard.js";
 import {
   type AttemptRecord,
   type AttemptStage,
+  atomicWrites,
   DISCARD_WORDS,
   isDiscarded,
+  isOpenSequence,
   type Journal,
   journalScope,
   lockKey,
@@ -44,6 +47,7 @@ import {
   type SequenceRecord,
   type SequenceState,
   scopedJournal,
+  sequenceLockKey,
   storedNotices,
 } from "./journal.js";
 import { lookupOf, recordLock } from "./lookup.js";
@@ -585,6 +589,37 @@ function recordReason(r: SequenceRecord): Reason | undefined {
   return undefined;
 }
 
+/** The discard's change (writer.discardDamagedAttempt): the record as it is, gaining `discarded` and a history entry. */
+const discardedFrom = (record: AttemptRecord, at: number): AttemptRecord => ({
+  ...record,
+  discarded: { at },
+  history: Array.isArray(record.history)
+    ? [
+        ...record.history,
+        {
+          stage: record.stage,
+          at,
+          detail: "discarded by the person: local tracking stopped, not a ledger verdict",
+        },
+      ]
+    : record.history,
+});
+
+/** The part's plan was assigned by the save's owner (ownedPlanId): a missing attempt for it proves no send. */
+const ownsPlan = (p: SequencePart): boolean =>
+  isWord(p.planId) && isWord(p.ownedPlanId) && lower(p.planId) === lower(p.ownedPlanId);
+
+/**
+ * @internal UNRESOLVED's reason (Codex's ruling for issue 81): a part whose sent plan this journal may have lost the
+ * link to. Retry "after-review": the person decides; the SDK never plans it again.
+ */
+export const unresolvedReason = (): Reason =>
+  reason(
+    "UNRESOLVED",
+    "after-review",
+    "this save links a part to a plan this device cannot check: no attempt is recorded for it (an older SDK's record, or a journal changed by another writer). That part may already be saved on chain, so it is never sent again on its own. Check your wallet's activity. Abandoning this save and saving again publishes it anew, and if it was already saved that costs a second fee",
+  );
+
 /** Some part of the save may be on chain: committed, or planned and past its write-ahead (in flight). */
 const recordMayHaveSent = (r: SequenceRecord): boolean =>
   r.parts.some((p) => p.committed === true || p.planId !== undefined);
@@ -605,8 +640,48 @@ function watchWriteAhead(j: Journal, mark: () => void): Journal {
     getSequence: (id) => j.getSequence(id),
     openSequences: (lock) => j.openSequences(lock),
     withLock: (lock, wait, fn) => j.withLock(lock, wait, fn),
+    ...(j.crossContext !== undefined ? { crossContext: j.crossContext } : {}),
+    ...(j.replaceIf
+      ? {
+          replaceIf: async (expected, record) => {
+            const ok = await (j.replaceIf as NonNullable<Journal["replaceIf"]>)(expected, record);
+            if (ok && record.stage === "SUBMISSION_POSSIBLE" && !record.receipt) mark();
+            return ok;
+          },
+        }
+      : {}),
+    ...(j.replaceSequenceIf ? { replaceSequenceIf: j.replaceSequenceIf.bind(j) } : {}),
   };
 }
+
+/**
+ * @internal A save's ownership while one call holds its lock (sequenceLockKey): the record as this call last read or
+ * wrote it. Every write of the save is conditional on the stored record still being that one (Journal.
+ * replaceSequenceIf where the journal's lock is not exclusive, else a read under the lock), so a write that would land over another
+ * writer's never does: the call stops with BUSY instead (SaveTaken).
+ */
+export interface SaveOwner {
+  expected: SequenceRecord | undefined;
+}
+
+/** @internal Thrown by an owner's write when the stored save is no longer the one it read (its lock did not hold). */
+export class SaveTaken extends Error {
+  readonly sequenceId: Hex;
+  constructor(sequenceId: Hex) {
+    super(`save ${sequenceId} was changed by another writer`);
+    this.sequenceId = sequenceId;
+  }
+}
+
+/** @internal BUSY's reason on a save another call owns: what this call did, never what the other one did. */
+export const saveBusy = (sent: boolean): Reason =>
+  reason(
+    "BUSY",
+    "transient",
+    sent
+      ? "another call changed this save while this one ran: this call stopped there. What it sent is in the journal, and reconcile settles it from the ledger"
+      : "another call is working on this save right now (in this page or another): this call asked no wallet and changed nothing. The progress shown is the save as last recorded; check again once that call finishes",
+  );
 
 /** Rethrow out of runSequence/resume as an EfsFault that says whether the save may have gone out. */
 function sequenceFault(e: unknown, at: SequenceFault): EfsFault {
@@ -670,7 +745,52 @@ function sequenceCore(efs: Efs, all: Journal) {
     return k > 0 ? "PARTIAL" : "NOT_STARTED";
   };
 
-  const save = async (r: SequenceRecord, detail?: string): Promise<SequenceRecord> => {
+  /** Write the save as its owner: only over the record this owner last read or wrote (else SaveTaken). */
+  const ownerPut = async (owner: SaveOwner, next: SequenceRecord): Promise<void> => {
+    const ok =
+      atomicWrites(journal) && journal.replaceSequenceIf
+        ? await journal.replaceSequenceIf(owner.expected, next)
+        : await (async () => {
+            const now = await journal.getSequence(next.sequenceId);
+            if (
+              (now ? toJson(now) : undefined) !==
+              (owner.expected ? toJson(owner.expected) : undefined)
+            )
+              return false;
+            await journal.putSequence(next);
+            return true;
+          })();
+    if (!ok) throw new SaveTaken(next.sequenceId);
+    owner.expected = next;
+  };
+
+  /**
+   * Run `fn` as the save's one owner: its lock taken first (never waited for: a save another call owns is BUSY at once),
+   * then the record read again under it. Never called holding an account's lock (sequence before account, always).
+   * "BUSY": another call owns the save, or (`sent` says whether this call sent first) its write found the save changed.
+   */
+  const owned = async <T>(
+    lock: string,
+    sequenceId: Hex,
+    fn: (owner: SaveOwner) => Promise<T>,
+  ): Promise<{ value: T } | { busy: true }> => {
+    const got = await journal.withLock(sequenceLockKey(lock, sequenceId), false, async () => {
+      const owner: SaveOwner = { expected: await journal.getSequence(sequenceId) };
+      try {
+        return { value: await fn(owner) };
+      } catch (e) {
+        if (e instanceof SaveTaken) return { busy: true as const };
+        throw e;
+      }
+    });
+    return got === "BUSY" ? { busy: true } : got;
+  };
+
+  const save = async (
+    owner: SaveOwner,
+    r: SequenceRecord,
+    detail?: string,
+  ): Promise<SequenceRecord> => {
     const state = derive(r);
     const final = state === "COMPLETE" && r.parts.every((p) => p.final !== false);
     const next: SequenceRecord =
@@ -682,7 +802,7 @@ function sequenceCore(efs: Efs, all: Journal) {
             final,
             history: [...r.history, { state, at: Date.now(), ...(detail ? { detail } : {}) }],
           };
-    await journal.putSequence(next);
+    await ownerPut(owner, next);
     return next;
   };
 
@@ -766,7 +886,30 @@ function sequenceCore(efs: Efs, all: Journal) {
     const part = r.parts.find((p) => !p.committed);
     const attempt = part?.planId ? await journal.get(part.planId) : undefined;
     const stage = part?.planId ? (attempt?.stage ?? "NOT_PLANNED") : undefined;
-    return snapshot(r, extra, stage, sentOf(attempt));
+    // A plan this save links with no attempt to show for it, that its owner did not assign (an older SDK's record, or
+    // one another writer replaced): it is never planned again on its own (UNRESOLVED), and the person is told why.
+    const why =
+      extra.reason ??
+      (r.state !== "ABANDONED" &&
+      !r.parts.some((p) => p.discarded && !p.committed) &&
+      (await hasUnresolved(r))
+        ? unresolvedReason()
+        : undefined);
+    return snapshot(r, { ...extra, ...(why ? { reason: why } : {}) }, stage, sentOf(attempt));
+  };
+
+  /** Some part links a plan the save's owner did not assign, and no attempt is journaled for it. */
+  const hasUnresolved = async (r: SequenceRecord): Promise<boolean> => {
+    for (const p of r.parts)
+      if (
+        p.planId &&
+        !p.committed &&
+        !p.discarded &&
+        !ownsPlan(p) &&
+        !(await journal.get(p.planId))
+      )
+        return true;
+    return false;
   };
 
   /**
@@ -775,6 +918,7 @@ function sequenceCore(efs: Efs, all: Journal) {
    * Waits up to `settleMs` for parts that are sent but not yet decided.
    */
   const reconcileParts = async (
+    owner: SaveOwner,
     r: SequenceRecord,
     o: SequenceOpts,
     settleMs: number,
@@ -797,9 +941,14 @@ function sequenceCore(efs: Efs, all: Journal) {
           continue;
         }
         if (!attempt || attempt.stage === "PLANNED" || attempt.stage === "NOT_SENT") {
-          // Never broadcast: safe to plan again, and nothing it was asked with can land.
-          if (!p.committed) {
+          // Never broadcast: safe to plan again, and nothing it was asked with can land. A record that says so
+          // (NOT_SENT, PLANNED) proves it; a missing record proves it only for a plan this save's owner assigned
+          // (ownedPlanId: written before any wallet request, and no other call can assign while one owns the save).
+          // Any other missing record may be a sent plan whose link was lost (issue 81): never cleared, never planned
+          // again on its own (UNRESOLVED).
+          if (!p.committed && (attempt || ownsPlan(p))) {
             delete p.planId;
+            delete p.ownedPlanId;
             delete p.notices;
           }
           continue;
@@ -814,6 +963,7 @@ function sequenceCore(efs: Efs, all: Journal) {
           if (p.committed) p.reorged = true;
           else if (!p.reorged) p.expired = true;
           delete p.planId;
+          delete p.ownedPlanId;
           delete p.committed;
           delete p.committedAt;
           continue;
@@ -839,7 +989,11 @@ function sequenceCore(efs: Efs, all: Journal) {
             lower(attempt.receipt.txHash) !== lower(attempt.txHash))
         ) {
           const got = await readReceipts(efs, [attempt.txHash], o);
-          if (got.ok) await noteReceipt(journal, p.planId, attempt.txHash, got.value[0]);
+          if (got.ok)
+            await noteReceipt(journal, p.planId, attempt.txHash, got.value[0], {
+              lock: r.lock,
+              wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS,
+            });
         }
         // Looked up in this save's lock, as this part (lookup.ts): its plan id, actions, bodies and deadline.
         const rec = await reconcileAttempt(efs, journal, p.planId, o, { lock: r.lock, part: p });
@@ -867,6 +1021,7 @@ function sequenceCore(efs: Efs, all: Journal) {
           if (p.committed) p.reorged = true;
           else if (!p.reorged) p.expired = true; // sent, never committed, past its deadline
           delete p.planId;
+          delete p.ownedPlanId;
           delete p.committed;
           delete p.committedAt;
         } else {
@@ -901,10 +1056,10 @@ function sequenceCore(efs: Efs, all: Journal) {
     // The chain a part's block belongs to, recorded with the first one (a floor for other clients on this chain only).
     const genesisHash =
       r.genesisHash ?? (parts.some((p) => p.committedAt) ? await genesisOf(efs, o) : undefined);
-    return save({ ...r, parts, ...(genesisHash ? { genesisHash } : {}) });
+    return save(owner, { ...r, parts, ...(genesisHash ? { genesisHash } : {}) });
   };
 
-  return { derive, save, progress, snapshot, reconcileParts };
+  return { derive, save, owned, progress, snapshot, reconcileParts };
 }
 
 /** An attempt's transaction hash and its kept receipt (when it is the one read for that hash), for current. */
@@ -929,7 +1084,7 @@ const staleReason = (sent: { reasons: readonly string[]; revert?: RevertInfo }):
 export function sequenceOps(d: Deps) {
   const { efs } = d;
   const journal = scopedJournal(d.journal, journalScope(efs.deployment));
-  const { save, progress, snapshot, reconcileParts } = sequenceCore(efs, journal);
+  const { save, owned, progress, snapshot, reconcileParts } = sequenceCore(efs, journal);
 
   /**
    * Deliver an advisory event. The progress is built inside the guard from the record alone (no journal read), so
@@ -1047,6 +1202,7 @@ export function sequenceOps(d: Deps) {
 
   /** Send what is left: gas-packed atomic EIP-5792 batches when the wallet runs calls atomically, else part by part. */
   const advance = async (
+    owner: SaveOwner,
     r0: SequenceRecord,
     o: SequenceOpts,
     call: { sent: boolean },
@@ -1062,7 +1218,7 @@ export function sequenceOps(d: Deps) {
         "this save's parts in the journal are not the parts it recorded (altered, or written by another version): nothing was sent",
         { details: { sequenceId: r0.sequenceId } },
       );
-    let r = await reconcileParts(r0, o, 0);
+    let r = await reconcileParts(owner, r0, o, 0);
     committedSince(o, r0, r);
     // A discarded part makes the save abandon-only: nothing is planned, sent or retried (reason DISCARDED).
     if (r.parts.some((p) => p.discarded && !p.committed)) return progress(r);
@@ -1098,7 +1254,11 @@ export function sequenceOps(d: Deps) {
             `the plan stored for part ${i + 1} is not that part's publication: nothing was sent`,
             { details: { sequenceId: r.sequenceId, planId: part.planId } },
           );
-        r = await save(r, `sending part ${i + 1} of ${r.parts.length} again after a funds refusal`);
+        r = await save(
+          owner,
+          r,
+          `sending part ${i + 1} of ${r.parts.length} again after a funds refusal`,
+        );
         const sent = await sendPlan(
           efs,
           sendJournal,
@@ -1113,6 +1273,7 @@ export function sequenceOps(d: Deps) {
             attempt.planId,
             sent.txHash,
             await waitForReceipt(efs, sent.txHash, o, settleMs),
+            { lock: d.lock, wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS },
           );
         const sentAt = r;
         // Wait the settle window only for a send this call may have made. ALREADY_ATTEMPTED (too close to the
@@ -1121,7 +1282,7 @@ export function sequenceOps(d: Deps) {
         const mayHaveSent =
           sent.status === "SUBMITTED" ||
           (sent.status === "AMBIGUOUS" && sent.reason.code !== "ALREADY_ATTEMPTED");
-        r = await reconcileParts(r, o, mayHaveSent ? settleMs : 0);
+        r = await reconcileParts(owner, r, o, mayHaveSent ? settleMs : 0);
         committedSince(o, sentAt, r, "sequential");
         // Not committed and not settled by a landed original: stop here, saying why (refused again, or not decided).
         if (!(r.parts[i] as SequencePart).committed && sent.status !== "STALE")
@@ -1158,6 +1319,7 @@ export function sequenceOps(d: Deps) {
       const parts = r.parts.map((p) => ({ ...p }));
       g.forEach((i, k) => {
         (parts[i] as SequencePart).planId = (planned.plans[k] as Plan).id;
+        (parts[i] as SequencePart).ownedPlanId = (planned.plans[k] as Plan).id;
         (parts[i] as SequencePart).deadline = (planned.plans[k] as Plan).deadline;
         delete (parts[i] as SequencePart).checkedAt;
         delete (parts[i] as SequencePart).reorged; // sent again: a new attempt, not the reorged one
@@ -1165,6 +1327,7 @@ export function sequenceOps(d: Deps) {
         delete (parts[i] as SequencePart).notices;
       });
       r = await save(
+        owner,
         { ...r, parts },
         g.length === r.parts.length
           ? "sending the remaining parts as one wallet request"
@@ -1184,6 +1347,7 @@ export function sequenceOps(d: Deps) {
           : undefined;
       const sentAt = r;
       r = await reconcileParts(
+        owner,
         r,
         o,
         sent.status === "SUBMITTED" || sent.status === "AMBIGUOUS" ? settleMs : 0,
@@ -1193,6 +1357,7 @@ export function sequenceOps(d: Deps) {
       const limit = done ? undefined : smallerBatch(g.length, sent, status);
       if (limit !== undefined && limit < (r.batchMax ?? Number.POSITIVE_INFINITY))
         r = await save(
+          owner,
           { ...r, batchMax: limit },
           sent.status === "NOT_SENT" && sent.reason.code === "OVER_TX_GAS_CAP"
             ? `part ${(g[0] as number) + 1} alone is over the per-transaction cap: part by part from here on`
@@ -1234,7 +1399,7 @@ export function sequenceOps(d: Deps) {
       if (!pieces) {
         // Not cut: settle the part as any refused send is (a plan that never went out is dropped, so the save is
         // NOT_STARTED or PARTIAL; one that may have reached a wallet stays in flight).
-        r = await reconcileParts(r, o, 0);
+        r = await reconcileParts(owner, r, o, 0);
         const single = validUnits(part) && (part.units as readonly PartUnit[]).length === 1;
         return {
           done: false,
@@ -1277,6 +1442,7 @@ export function sequenceOps(d: Deps) {
       const parts = renumber([...r.parts.slice(0, i), ...sized, ...r.parts.slice(i + 1)]);
       const before = await approvalsOf(r.parts, o);
       r = await save(
+        owner,
         { ...r, parts, partsHash: partsHashOf(parts) },
         `part ${i + 1} was too large for one transaction: split into ${pieces.length}`,
       );
@@ -1307,12 +1473,13 @@ export function sequenceOps(d: Deps) {
       if (planned.status !== "PLANNED") return { done: false, reason: planned.reason };
       const parts = r.parts.map((p) => ({ ...p }));
       (parts[i] as SequencePart).planId = planned.plan.id;
+      (parts[i] as SequencePart).ownedPlanId = planned.plan.id;
       (parts[i] as SequencePart).deadline = planned.plan.deadline;
       delete (parts[i] as SequencePart).checkedAt;
       delete (parts[i] as SequencePart).reorged; // sent again: a new attempt, not the reorged one
       delete (parts[i] as SequencePart).expired;
       delete (parts[i] as SequencePart).notices;
-      r = await save({ ...r, parts }, `sending part ${i + 1} of ${r.parts.length}`);
+      r = await save(owner, { ...r, parts }, `sending part ${i + 1} of ${r.parts.length}`);
       const sent = await sendPlan(
         efs,
         sendJournal,
@@ -1331,9 +1498,11 @@ export function sequenceOps(d: Deps) {
           planned.plan.id,
           sent.txHash,
           await waitForReceipt(efs, sent.txHash, o, settleMs),
+          { lock: d.lock, wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS },
         );
       const sentAt = r;
       r = await reconcileParts(
+        owner,
         r,
         o,
         sent.status === "SUBMITTED" || sent.status === "AMBIGUOUS" ? settleMs : 0,
@@ -1378,12 +1547,23 @@ export function sequenceOps(d: Deps) {
     return progress(r, mode ? { mode } : {});
   };
 
-  const load = async (id: Hex): Promise<SequenceRecord> => {
-    const r = await journal.getSequence(id);
+  /** The save as stored, refused when missing or another account's (MISUSE). */
+  const load = (id: Hex, r: SequenceRecord | undefined): SequenceRecord => {
     if (!r) throw new EfsFault("MISUSE", `no sequence ${id} in this journal`);
     if (r.lock !== d.lock)
       throw new EfsFault("MISUSE", "that sequence belongs to another account or deployment");
     return r;
+  };
+
+  /** BUSY's answer: the save as last recorded (a fresh read, never this call's copy), with BUSY. */
+  const busy = async (id: Hex, sent = false): Promise<SequenceProgress> =>
+    progress(load(id, await journal.getSequence(id)), { reason: saveBusy(sent) });
+
+  /** Parts whose attempt is in flight (journaled and not decided): a part that has no attempt record has none. */
+  const inFlight = async (r: SequenceRecord): Promise<boolean> => {
+    for (const p of r.parts)
+      if (p.planId && !p.committed && !p.discarded && (await journal.get(p.planId))) return true;
+    return false;
   };
 
   return {
@@ -1435,9 +1615,14 @@ export function sequenceOps(d: Deps) {
         r.partsHash = partsHashOf(r.parts);
         const effect = sequenceEffect(r.parts);
         if (effect) r.effect = effect;
-        await journal.putSequence(r);
-        stored = r.sequenceId;
-        return await advance(r, o, call);
+        // The save's lock is taken before its record exists anywhere: no other call can see it unowned.
+        const got = await owned(d.lock, r.sequenceId, async (owner) => {
+          await save(owner, r);
+          stored = r.sequenceId;
+          return advance(owner, r, o, call);
+        });
+        if ("value" in got) return got.value;
+        return stored ? await busy(stored, call.sent) : snapshot(r, { reason: saveBusy(false) });
       } catch (e) {
         throw sequenceFault(e, {
           ...(stored ? { sequenceId: stored } : {}),
@@ -1446,21 +1631,27 @@ export function sequenceOps(d: Deps) {
         });
       }
     },
-    /** Continue a sequence (settling any in-flight part first). The only call that may prompt. */
+    /**
+     * Continue a sequence (settling any in-flight part first). The only call that may prompt. While another call owns
+     * the save, BUSY at once: the save as last recorded, no wallet asked, nothing changed.
+     */
     async resume(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
       const call = { sent: false };
       // What the record said before this call. Undefined while it has not been read: missing (cleared, or in another
       // journal) or unreadable proves nothing, so the save may have gone out.
       let before: boolean | undefined;
       try {
-        const r = await journal.getSequence(sequenceId);
-        if (!r) throw new EfsFault("MISUSE", `no sequence ${sequenceId} in this journal`);
-        before = recordMayHaveSent(r); // read before the lock check: another account's save may be on chain too
-        if (r.lock !== d.lock)
-          throw new EfsFault("MISUSE", "that sequence belongs to another account or deployment");
-        checkSendOpts(o);
-        if (r.state === "COMPLETE" || r.state === "ABANDONED") return await progress(r);
-        return await advance(r, o, call);
+        const got = await owned(d.lock, sequenceId, async (owner) => {
+          const r = owner.expected;
+          if (!r) throw new EfsFault("MISUSE", `no sequence ${sequenceId} in this journal`);
+          before = recordMayHaveSent(r); // read before the lock check: another account's save may be on chain too
+          if (r.lock !== d.lock)
+            throw new EfsFault("MISUSE", "that sequence belongs to another account or deployment");
+          checkSendOpts(o);
+          if (r.state === "COMPLETE" || r.state === "ABANDONED") return await progress(r);
+          return await advance(owner, r, o, call);
+        });
+        return "value" in got ? got.value : await busy(sequenceId, call.sent);
       } catch (e) {
         throw sequenceFault(e, {
           sequenceId,
@@ -1469,9 +1660,15 @@ export function sequenceOps(d: Deps) {
         });
       }
     },
-    /** Settle a sequence from the ledger alone. Never prompts; safe on every app start. */
+    /**
+     * Settle a sequence from the ledger alone. Never prompts; safe on every app start. While another call owns the
+     * save, BUSY: the save as last recorded, nothing changed (check it again later).
+     */
     async reconcileSequence(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
-      return progress(await reconcileParts(await load(sequenceId), o, 0));
+      const got = await owned(d.lock, sequenceId, async (owner) =>
+        progress(await reconcileParts(owner, load(sequenceId, owner.expected), o, 0)),
+      );
+      return "value" in got ? got.value : busy(sequenceId);
     },
     /** Sequences neither COMPLETE nor ABANDONED, for this account: what to offer to continue. */
     async pendingSequences(): Promise<SequenceProgress[]> {
@@ -1479,21 +1676,25 @@ export function sequenceOps(d: Deps) {
     },
     /**
      * Stop offering to continue. Committed parts stay on chain (nothing is undone). Refused while a part is in
-     * flight: settle it first.
+     * flight: settle it first. BUSY while another call owns the save (nothing changed).
      */
     async abandon(sequenceId: Hex, o: SequenceOpts = {}): Promise<SequenceProgress> {
-      const r = await reconcileParts(await load(sequenceId), o, 0);
-      // A discarded part is no longer tracked, so it never blocks abandoning; a part genuinely in flight still does.
-      if (r.state === "IN_FLIGHT" && r.parts.some((p) => p.planId && !p.committed && !p.discarded))
-        return progress(r, {
-          reason: reason(
-            "IN_FLIGHT",
-            "after-reconcile",
-            "a part is still in flight; reconcile first",
-          ),
-        });
-      if (r.state === "COMPLETE") return progress(r);
-      return progress(await save({ ...r, state: "ABANDONED" }, "abandoned by the caller"));
+      const got = await owned(d.lock, sequenceId, async (owner) => {
+        const r = await reconcileParts(owner, load(sequenceId, owner.expected), o, 0);
+        // A discarded part is no longer tracked, so it never blocks abandoning; a part genuinely in flight (an
+        // attempt journaled and not decided) still does. A part with no attempt to track (UNRESOLVED) does not.
+        if (r.state === "IN_FLIGHT" && (await inFlight(r)))
+          return progress(r, {
+            reason: reason(
+              "IN_FLIGHT",
+              "after-reconcile",
+              "a part is still in flight; reconcile first",
+            ),
+          });
+        if (r.state === "COMPLETE") return progress(r);
+        return progress(await save(owner, { ...r, state: "ABANDONED" }, "abandoned by the caller"));
+      });
+      return "value" in got ? got.value : busy(sequenceId);
     },
     /**
      * Stop tracking an attempt whose record is damaged past recovery (reconcile answers RECORD_DAMAGED), under this
@@ -1501,7 +1702,8 @@ export function sequenceOps(d: Deps) {
      * keeps its stage, plan, hash and history, and gains `discarded` (a local disposition, never a ledger verdict); a
      * save's part gains `discarded` too, and the save becomes abandon-only. Its other parts are untouched. Idempotent:
      * an attempt already discarded answers DISCARDED again, unchanged. REFUSED (INVALID) for an attempt reconcile can
-     * read or one already settled; nothing is changed then. Never prompts or sends.
+     * read or one already settled; nothing is changed then. Never prompts or sends. BUSY while another call owns the
+     * save the attempt is part of, or holds the account's lock (waitForLock as for send).
      */
     async discardDamagedAttempt(
       planId: Hex,
@@ -1519,29 +1721,43 @@ export function sequenceOps(d: Deps) {
           status: "REFUSED",
           reason: reason(code, "never", `${detail}; nothing was discarded`),
         }) as const;
-      const got = await journal.withLock(
-        d.lock,
-        o.waitForLock ?? false,
-        async (): Promise<DiscardResult> => {
-          const record = await journal.get(planId);
-          if (!record)
-            return refused("this journal holds no attempt with this plan id", "NOT_IN_JOURNAL");
-          const id = lower(planId);
-          const seq = (await journal.openSequences(d.lock)).find((q) =>
-            q.parts.some((p) => isWord(p.planId) && lower(p.planId) === id),
-          );
+      const id = lower(planId);
+      const holder = async () =>
+        (await journal.openSequences(d.lock)).find((q) =>
+          q.parts.some((p) => isWord(p.planId) && lower(p.planId) === id),
+        );
+      const wait = o.waitForLock ?? false;
+      const MOVED = Symbol("moved");
+      /** Under the account's lock (and the save's, when `owner`): check, then mark the attempt and its part. */
+      const discard = async (
+        found: SequenceRecord | undefined,
+        owner: SaveOwner | undefined,
+      ): Promise<DiscardResult | typeof MOVED> => {
+        const got = await journal.withLock(d.lock, wait, async () => {
+          // The owner found first must still be the owner: the save's lock is taken before the account's, so a part
+          // that moved to another save (or out of one) since then is found again, never marked on a stale copy.
+          const seq = owner
+            ? owner.expected && isOpenSequence(owner.expected)
+              ? owner.expected
+              : undefined
+            : await holder();
           const index = seq
             ? seq.parts.findIndex((p) => isWord(p.planId) && lower(p.planId) === id)
             : -1;
-          const part = seq?.parts[index];
+          if ((found?.sequenceId ?? null) !== (index >= 0 ? (seq?.sequenceId ?? null) : null))
+            return MOVED;
+          const record = await journal.get(planId);
+          if (!record)
+            return refused("this journal holds no attempt with this plan id", "NOT_IN_JOURNAL");
+          const part = index >= 0 ? seq?.parts[index] : undefined;
           // A part of this account's save, or this account's own attempt: never another account's.
-          if (!seq && recordLock(record.plan) !== d.lock)
+          if (!part && recordLock(record.plan) !== d.lock)
             throw new EfsFault("MISUSE", "that attempt belongs to another account or deployment");
           const done: DiscardResult = {
             kind: "efs.discard",
             planId,
             status: "DISCARDED",
-            ...(seq ? { sequenceId: seq.sequenceId } : {}),
+            ...(part && seq ? { sequenceId: seq.sequenceId } : {}),
             reason: reason("DISCARDED", "never", DISCARD_WORDS),
           };
           if (!isDiscarded(record)) {
@@ -1554,36 +1770,52 @@ export function sequenceOps(d: Deps) {
                 "this attempt's record proves its lookup: reconcile settles it from the ledger",
               );
             const at = Date.now();
-            await journal.put({
-              ...record,
-              discarded: { at },
-              history: Array.isArray(record.history)
-                ? [
-                    ...record.history,
-                    {
-                      stage: record.stage,
-                      at,
-                      detail:
-                        "discarded by the person: local tracking stopped, not a ledger verdict",
-                    },
-                  ]
-                : record.history,
-            });
+            const marked = await changeAttempt(journal, planId, undefined, { held: true }, (cur) =>
+              // Only the record checked above: a record that moved on is found again, never marked from a copy.
+              sameRecord(cur, record) ? discardedFrom(cur, at) : undefined,
+            );
+            if (marked.status !== "written") return MOVED;
           }
           // The save follows (again, after a restart that came between the two writes): only this part.
-          if (seq && part && !part.committed && !part.discarded) {
+          if (seq && owner && part && !part.committed && !part.discarded) {
             const parts = seq.parts.map((p, i) =>
               i === index ? { ...p, discarded: true as const } : p,
             );
             await save(
+              owner,
               { ...seq, parts },
               `part ${index + 1} discarded by the person: local tracking stopped, not a ledger verdict`,
             );
           }
           return done;
-        },
-      );
-      return got === "BUSY" ? { kind: "efs.discard", planId, status: "BUSY" } : got;
+        });
+        return got === "BUSY" ? { kind: "efs.discard", planId, status: "BUSY" } : got;
+      };
+      // Discover the owner first, take its lock, then the account's (sequence before account, always), and check
+      // again under both. Ownership that changed in between is found again, a bounded number of times, then BUSY.
+      for (let tries = 0; tries < 3; tries++) {
+        const found = await holder();
+        let out: DiscardResult | typeof MOVED;
+        if (found) {
+          const got = await journal.withLock(
+            sequenceLockKey(found.lock, found.sequenceId),
+            wait,
+            async () => {
+              const owner: SaveOwner = { expected: await journal.getSequence(found.sequenceId) };
+              try {
+                return await discard(found, owner);
+              } catch (e) {
+                if (e instanceof SaveTaken) return MOVED;
+                throw e;
+              }
+            },
+          );
+          if (got === "BUSY") return { kind: "efs.discard", planId, status: "BUSY" };
+          out = got;
+        } else out = await discard(undefined, undefined);
+        if (out !== MOVED) return out;
+      }
+      return { kind: "efs.discard", planId, status: "BUSY" };
     },
   };
 }
@@ -1744,13 +1976,27 @@ export function openJournal(efs: Efs, config: { journal: Journal }): JournalView
       );
     },
     async reconcileSequence(sequenceId, o = {}) {
-      const r = await config.journal.getSequence(sequenceId);
-      if (!r?.lock.startsWith(prefix))
-        throw new EfsFault(
-          "MISUSE",
-          `no sequence ${sequenceId} for this deployment in this journal`,
-        );
-      return core.progress(await core.reconcileParts(r, o, 0));
+      const mine = (r: SequenceRecord | undefined): SequenceRecord => {
+        if (!r?.lock.startsWith(prefix))
+          throw new EfsFault(
+            "MISUSE",
+            `no sequence ${sequenceId} for this deployment in this journal`,
+          );
+        return r;
+      };
+      // The save's account is read from its record, then its lock taken (the same one a writer takes) and the record
+      // read again under it: a writer's call on this save and this check are never both changing it.
+      const found = mine(await config.journal.getSequence(sequenceId));
+      const got = await core.owned(found.lock, sequenceId, async (owner) => {
+        const r = mine(owner.expected);
+        if (r.lock !== found.lock) throw new SaveTaken(sequenceId);
+        return core.progress(await core.reconcileParts(owner, r, o, 0));
+      });
+      if ("value" in got) return got.value;
+      // Another call owns the save: skip it this time, as last recorded (it stays eligible for a later check).
+      return core.progress(mine(await config.journal.getSequence(sequenceId)), {
+        reason: saveBusy(false),
+      });
     },
   };
 }

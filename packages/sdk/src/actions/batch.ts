@@ -8,6 +8,7 @@ import type { Efs } from "../client.js";
 import { EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
 import type { Hex } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
+import { ownWrite } from "./attempt-write.js";
 import { planGasLimit } from "./gaslimit.js";
 import {
   type AttemptRecord,
@@ -240,7 +241,11 @@ export async function sendPlansAsBatch(
           if ("notSent" in how) {
             for (const r of records)
               await bestEffort(
-                journal.put(stamp(r, "NOT_SENT", `the wallet refused it before signing (${code})`)),
+                ownWrite(
+                  journal,
+                  r,
+                  stamp(r, "NOT_SENT", `the wallet refused it before signing (${code})`),
+                ),
               );
             return {
               kind: "efs.sendBatch",
@@ -253,7 +258,7 @@ export async function sendPlansAsBatch(
           if (how.ambiguous.code === "INSUFFICIENT_FUNDS")
             for (const r of records)
               await bestEffort(
-                journal.put(fundsRefusal(r, how.ambiguous.detail ?? "insufficient funds")),
+                ownWrite(journal, r, fundsRefusal(r, how.ambiguous.detail ?? "insufficient funds")),
               );
           return {
             kind: "efs.sendBatch",
@@ -264,7 +269,7 @@ export async function sendPlansAsBatch(
         }
         for (const r of records)
           await bestEffort(
-            journal.put({
+            ownWrite(journal, r, {
               ...stamp(r, "SUBMITTED", "wallet_sendCalls"),
               extensions: { ...r.extensions, batchId },
             }),

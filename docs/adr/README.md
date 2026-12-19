@@ -11,3 +11,4 @@ superseded records instead of deleting them.
 | [0003](0003-solidity-packaging-and-versioning.md) | Pure Foundry project; `src/` is the package root with a metadata-only `package.json`; relative imports |
 | [0004](0004-ci-and-release-dry-run.md) | Independent CI lanes, pack once, repeatability check, dry run with no publish path |
 | [0005](0005-licensing-and-notices.md) | MIT, SPDX headers, license copies, dependency allowlist |
+| [0006](0006-one-owner-per-save.md) | One owner per save (a save lock, BUSY for competitors, no clear without proof); attempt records change by legal transitions under the account lock |

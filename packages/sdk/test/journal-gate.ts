@@ -20,6 +20,8 @@ type Args = {
   get: Hex;
   putSequence: SequenceRecord;
   getSequence: Hex;
+  /** A lock's name; held "before" waits before the lock is asked for (the caller holds nothing of it yet). */
+  withLock: string;
 };
 export type Method = keyof Args;
 
@@ -105,15 +107,30 @@ export function gated(inner: Journal) {
     getSequence: (id) => pass("getSequence", id, () => inner.getSequence(id)),
     openSequences: (lock) => inner.openSequences(lock),
     withLock: async (lock, wait, fn) => {
+      const g = armed.find(
+        (a) =>
+          !a.taken &&
+          a.method === "withLock" &&
+          (a.match as (x: unknown, l: CallLog) => boolean)(lock, log),
+      );
+      if (g) {
+        g.taken = true;
+        g.arrive(lock);
+        await g.go;
+        g.land();
+      }
       const v = await inner.withLock(lock, wait, fn);
       log.push("withLock");
       return v;
     },
   };
+  /** How many writes (put, putSequence) this wrapper's callers have completed. */
+  const writes = () => log.filter((m) => m === "put" || m === "putSequence").length;
 
   return {
     journal,
     log: log as CallLog,
+    writes,
     /** Hold the next call of `method` (whose argument `match` accepts) in `mode` (default "before"). */
     hold<M extends Method>(
       method: M,

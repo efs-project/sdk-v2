@@ -11,14 +11,17 @@
 // never expires. A receipt is never read here: it is no proof of admission.
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { callsAt, getBlock } from "../chain/basis.js";
-import { onEndpoint, type Session, type Step } from "../chain/pool.js";
+import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
 import type { Efs } from "../client.js";
 import { type CallOpts, reason } from "../core/errors.js";
 import { type Hex, lower, ZERO_WORD } from "../core/hex.js";
+import { toJson } from "../core/json.js";
 import type { DeploymentInfo } from "../deployment/manifest.js";
 import { ledgerReadsAbi } from "../generated/abis.js";
 import { chainStatus } from "../protocol/status.js";
+import { type ChangeResult, changeAttempt, RECORD_WRITE_WAIT_MS } from "./attempt-write.js";
 import {
+  type AttemptRecord,
   attemptIn,
   type BlockRef,
   DISCARD_WORDS,
@@ -31,7 +34,13 @@ import {
 import { lookupOf, recordLock } from "./lookup.js";
 import type { ReconcileResult } from "./types.js";
 
-export type ReconcileOpts = CallOpts;
+export interface ReconcileOpts extends CallOpts {
+  /**
+   * How long the write of a decided verdict waits for the account's submission lock (default RECORD_WRITE_WAIT_MS, 5 s;
+   * `true` waits as long as it takes). Past it the answer is UNKNOWN BUSY and nothing is written: reconcile again.
+   */
+  waitForLock?: boolean | number;
+}
 
 type Admitted = { present: true; publication: bigint; digest: Hex } | { present: false };
 
@@ -272,6 +281,16 @@ export async function reconcileAttempt(
         ? { blockNumber: basis.blockNumber, blockHash: basis.blockHash }
         : finalBlock;
   const isFinal = outcome === "COMMITTED" ? finalHasThis : outcome === "NOT_COMMITTED_PROVEN";
+  // This read's own block for the admission, never the one the record was read with (for a write onto a record that
+  // moved on meanwhile).
+  const freshAt: BlockRef | undefined = atLatest
+    ? { blockNumber: basis.blockNumber, blockHash: basis.blockHash }
+    : finalBlock;
+  // The evidence is in; the write is made under the account's lock, onto the record as it is then (attempt-write.ts):
+  // a change from this read applies only when it is a legal transition from the current record. `hold` names the lock:
+  // the record's own (lookup.ts), which is the account's.
+  const hold = { lock: lock as string, wait: o.waitForLock ?? RECORD_WRITE_WAIT_MS } as const;
+  const scopeKey = journalScope(efs.deployment);
   // Reorged out: this attempt was COMMITTED (not final), the latest block no longer shows its admission, and the block
   // it was seen at is no longer canonical. It goes back to SUBMISSION_POSSIBLE, never left as a stale COMMITTED. Sending it again is the user's choice (the same
   // plan is safe to send: AlreadyAdmitted if the original is re-included); reconcile keeps watching meanwhile.
@@ -280,60 +299,86 @@ export async function reconcileAttempt(
   // before it) is never moved back here: it stays COMMITTED until the finalized read decides, COMMITTED final once a
   // finalized block shows it, or NOT_COMMITTED_PROVEN once one past the deadline lacks it. Never moved back either: a
   // final admission (a finalized block is not reorged out; a record without `final` is from an SDK before it, and is
-  // final by the journal's rule).
+  // final by the journal's rule). And only against the same current committedAt: the reorg was proven against the
+  // block this read started from, so a record another reconcile moved meanwhile is never moved back by this one.
   if (
     record.stage === "COMMITTED" &&
     record.final === false &&
     outcome === "UNKNOWN" &&
     basis.reorgedSince !== undefined
   ) {
-    const { committedAt: _gone, ...was } = record;
-    void _gone;
-    await journal.put({
-      ...was,
-      stage: "SUBMISSION_POSSIBLE",
-      final: false,
-      history: [
-        ...record.history,
-        {
-          stage: "SUBMISSION_POSSIBLE",
-          at: Date.now(),
-          detail: `reorged out (basis ${basis.blockNumber})`,
-        },
-      ],
+    const at = Date.now();
+    const moved = await changeAttempt(journal, planId, scopeKey, hold, (cur) => {
+      if (!reorgApplies(cur, record)) return undefined;
+      const { committedAt: _gone, ...was } = cur;
+      void _gone;
+      return {
+        ...was,
+        stage: "SUBMISSION_POSSIBLE",
+        final: false,
+        history: [
+          ...cur.history,
+          { stage: "SUBMISSION_POSSIBLE", at, detail: `reorged out (basis ${basis.blockNumber})` },
+        ],
+      };
     });
-    return {
-      kind: "efs.reconcile",
-      planId,
-      outcome: "UNKNOWN",
-      final: false,
-      reason: reason(
-        "REORGED",
-        "after-reconcile",
-        "the admission is no longer at the latest block",
-      ),
-      basis,
-    };
+    if (moved.status === "written")
+      return {
+        kind: "efs.reconcile",
+        planId,
+        outcome: "UNKNOWN",
+        final: false,
+        reason: reason(
+          "REORGED",
+          "after-reconcile",
+          "the admission is no longer at the latest block",
+        ),
+        basis,
+      };
+    return unwritten(planId, moved, basis);
   }
   if (outcome !== "UNKNOWN") {
-    const { final: _drop, committedAt: _at, ...rest } = record;
-    void _drop;
-    void _at;
-    await journal.put({
-      ...rest,
-      stage: outcome,
-      ...(outcome === "COMMITTED"
-        ? { publication, final: isFinal, ...(committedAt ? { committedAt } : {}) }
-        : {}),
-      history: [
-        ...record.history,
-        {
-          stage: outcome,
-          at: Date.now(),
-          detail: `basis ${basis.blockNumber}${isFinal ? " (final)" : ""}`,
-        },
-      ],
+    const at = Date.now();
+    const decided = await changeAttempt(journal, planId, scopeKey, hold, (cur) => {
+      if (!settleApplies(cur, record, outcome, isFinal)) return undefined;
+      const same = sameObservation(cur, record);
+      // The block the admission is seen at: this read's (from the record it read) when the record is as it was read;
+      // else the current record's own, or this read's own block (never one derived from an older copy).
+      const at2 =
+        outcome !== "COMMITTED"
+          ? undefined
+          : same
+            ? committedAt
+            : cur.stage === "COMMITTED" && plausibleBlock(cur.committedAt)
+              ? cur.committedAt
+              : freshAt;
+      const { final: _drop, committedAt: _at, ...rest } = cur;
+      void _drop;
+      void _at;
+      return {
+        ...rest,
+        stage: outcome,
+        ...(outcome === "COMMITTED"
+          ? { publication, final: isFinal, ...(at2 ? { committedAt: at2 } : {}) }
+          : {}),
+        history: [
+          ...cur.history,
+          { stage: outcome, at, detail: `basis ${basis.blockNumber}${isFinal ? " (final)" : ""}` },
+        ],
+      };
     });
+    // Not written: a BUSY lock, or a record that moved on to something this read can't change (settled, discarded, or
+    // changed meanwhile). The answer is then the current record's, never this read's alone; except a settled record
+    // this read agrees with, answered as before.
+    if (decided.status !== "written") {
+      const cur = decided.status === "kept" ? decided.current : undefined;
+      const agrees =
+        cur !== undefined &&
+        !isDiscarded(cur) &&
+        cur.stage === outcome &&
+        (outcome === "NOT_COMMITTED_PROVEN" || (cur.final !== false && isFinal));
+      if (!agrees) return unwritten(planId, decided, basis);
+    }
   }
   return {
     kind: "efs.reconcile",
@@ -344,6 +389,115 @@ export async function reconcileAttempt(
     ...(outcome === "UNKNOWN"
       ? { reason: reason("NOT_YET_DECIDABLE", "after-reconcile", why) }
       : {}),
+    basis,
+  };
+}
+
+/**
+ * The current record is as the reconcile read it, for what its verdict was derived from: the stage, finality, block
+ * seen at, discard and transaction hash.
+ */
+const sameObservation = (cur: AttemptRecord, read: AttemptRecord): boolean =>
+  samePlan(cur, read) &&
+  cur.stage === read.stage &&
+  cur.final === read.final &&
+  sameBlock(cur.committedAt, read.committedAt) &&
+  isDiscarded(cur) === isDiscarded(read);
+
+/** The plan the verdict was looked up from (its principal, nonce, deadline and digest) is the current record's. */
+const samePlan = (cur: AttemptRecord, read: AttemptRecord): boolean =>
+  toJson(cur.plan) === toJson(read.plan);
+
+const sameBlock = (a: BlockRef | undefined, b: BlockRef | undefined): boolean =>
+  a === undefined || b === undefined
+    ? a === b
+    : a.blockNumber === b.blockNumber && lower(a.blockHash) === lower(b.blockHash);
+
+/**
+ * @internal The legal transitions for a decided verdict (issue 82: transitions, never a ranking of stages). Never over a
+ * discard; over a settled outcome (NOT_COMMITTED_PROVEN, or COMMITTED at a finalized block, a record without `final`
+ * from an SDK before it included) only the same outcome again, onto the record as read. Over a record still on its way (or NOT_SENT) or COMMITTED not yet final: yes when the
+ * record is as it was read; when it moved on meanwhile, only a verdict that holds whatever it moved to, a finalized one
+ * (COMMITTED final, or NOT_COMMITTED_PROVEN, which only finalized reads decide).
+ */
+export function settleApplies(
+  cur: AttemptRecord,
+  read: AttemptRecord,
+  outcome: "COMMITTED" | "NOT_COMMITTED_PROVEN",
+  final: boolean,
+): boolean {
+  if (isDiscarded(cur) || !samePlan(cur, read)) return false;
+  // A settled outcome takes only itself again, from the record as read (as before 0.1: a check of a settled record
+  // records that check), never another verdict.
+  if (cur.stage === "NOT_COMMITTED_PROVEN" || (cur.stage === "COMMITTED" && cur.final !== false))
+    return (
+      sameObservation(cur, read) && outcome === cur.stage && (outcome !== "COMMITTED" || final)
+    );
+  if (sameObservation(cur, read)) return true;
+  return outcome === "NOT_COMMITTED_PROVEN" || final;
+}
+
+/**
+ * @internal A proven reorg moves a provisional COMMITTED back only from the same current committedAt the reorg was
+ * proven against (the record as the reconcile read it), never one another reconcile moved meanwhile, never a final
+ * one, never a discarded one.
+ */
+export function reorgApplies(cur: AttemptRecord, read: AttemptRecord): boolean {
+  return (
+    !isDiscarded(cur) &&
+    samePlan(cur, read) &&
+    cur.stage === "COMMITTED" &&
+    cur.final === false &&
+    plausibleBlock(cur.committedAt) &&
+    sameBlock(cur.committedAt, read.committedAt)
+  );
+}
+
+/**
+ * A reconcile whose write did not land: the answer from the record as it is now (re-read under the lock), or, when the
+ * lock was BUSY or the record is still undecided, UNKNOWN with nothing written. Never this read's verdict alone.
+ */
+function unwritten(planId: Hex, w: ChangeResult, basis: Basis): ReconcileResult {
+  if (w.status === "BUSY")
+    return {
+      kind: "efs.reconcile",
+      planId,
+      outcome: "UNKNOWN",
+      reason: reason(
+        "BUSY",
+        "transient",
+        "another call held this account's journal past the wait (a send, perhaps waiting on the wallet): nothing was written; reconcile again",
+      ),
+      basis,
+    };
+  const cur = w.status === "kept" ? w.current : w.after;
+  if (cur && isDiscarded(cur))
+    return {
+      kind: "efs.reconcile",
+      planId,
+      outcome: "UNKNOWN",
+      reason: reason("DISCARDED", "never", DISCARD_WORDS),
+    };
+  if (cur?.stage === "COMMITTED")
+    return {
+      kind: "efs.reconcile",
+      planId,
+      outcome: "COMMITTED",
+      final: cur.final !== false,
+      ...(cur.publication !== undefined ? { publication: cur.publication } : {}),
+      basis,
+    };
+  if (cur?.stage === "NOT_COMMITTED_PROVEN")
+    return { kind: "efs.reconcile", planId, outcome: "NOT_COMMITTED_PROVEN", final: true, basis };
+  return {
+    kind: "efs.reconcile",
+    planId,
+    outcome: "UNKNOWN",
+    reason: reason(
+      "NOT_YET_DECIDABLE",
+      "after-reconcile",
+      "the attempt changed while it was read: nothing was written; reconcile again",
+    ),
     basis,
   };
 }

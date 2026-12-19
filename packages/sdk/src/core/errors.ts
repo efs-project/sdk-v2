@@ -229,7 +229,20 @@ export type ReasonCode =
   | "INSUFFICIENT_FUNDS"
   /** A part that was sent was never committed and is proven so past its deadline. Sending again is the person's call. */
   | "EXPIRED"
+  /**
+   * Transient: another call holds what this one needs. On a save (runSequence, resume, reconcileSequence, abandon, and
+   * openJournal's reconcileSequence), another call owns it right now: this call asked no wallet and changed nothing, and
+   * the progress is the save as last recorded (a background check: show nothing, check later). On a send or a reconcile's
+   * write, another call held the account's lock: nothing was sent or written.
+   */
   | "BUSY"
+  /**
+   * Retry "after-review": a part of the save links a plan with no attempt record that its owner did not assign (a save
+   * from an SDK before 0.1's ownership rule, or a journal another writer changed). It may already be on chain, so it is
+   * never planned or sent again on its own; `detail` says so and names the possible second fee. The person's exits:
+   * check the wallet's activity, then abandon (allowed) and save again if it never landed.
+   */
+  | "UNRESOLVED"
   | "NOT_YET_DECIDABLE"
   /**
    * Every endpoint offered a block older than one this client has already read (or than the read's `atLeast`), and

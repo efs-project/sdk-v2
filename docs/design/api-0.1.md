@@ -712,6 +712,7 @@ export type ReasonCode =
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
+  | "UNRESOLVED"                // after-review: a part links a plan with no attempt its owner did not assign; never sent again on its own
   | "RESPONSE_LOST"             // AMBIGUOUS: the answer to a send was lost; reconcile decides
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
   | "INVALID"                   // the caller's input can never work as given
@@ -1768,6 +1769,21 @@ Then the nonce and deadline come from the calldata:
   show "checking" for it.
 
 This detects inconsistent fields, not a whole record rewritten consistently by a party who can write the journal.
+
+**One owner per save (issues 81 and 82, ADR 0006).** Every call that changes a split save (`runSequence`, `resume`,
+`reconcileSequence` on the writer and on `openJournal`, `abandon`, a re-split, a batch, `discardDamagedAttempt`) holds
+the save's own lock (`sequenceLockKey`) for the whole call, before the account's lock, and writes the record only over
+the copy it read. A second call meanwhile answers at once: progress with `reason.code` `BUSY` (`retry: "transient"`)
+and the save as last recorded, or a discard's `status: "BUSY"`; it asks no wallet and writes nothing. Check again
+shortly. A part's plan is recorded with the owner's mark (`ownedPlanId`) before any wallet request, and a plan with no
+attempt is cleared only when that mark names it. A link without the mark (an older SDK's save that lost its attempt)
+is `UNRESOLVED` (`retry: "after-review"`): never sent again on its own, since it may already be on chain; the person
+checks wallet activity, then abandons and saves again, which may cost a second fee. Resume never matches a part by
+its bytes, and a new save of the same bytes always sends. Attempt records change only by legal transitions, under the
+account's lock, from the record as it is then: a receipt onto the same hash only, never over a discard or a settled
+outcome; a ledger verdict read before another write lands only if it still applies (a finalized one always); a
+reorg moves a COMMITTED back only against the same `committedAt`. A reconcile that loses answers the record's own
+outcome, never its stale read.
 
 Not covered: `memoryJournal()` is not durable (a reload forgets its attempts; tests only), and a separate journal
 (another origin, device or `fileJournal` directory) never sees this one's attempts (LIMITATIONS.md, "A second save's
@@ -3765,7 +3781,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `PlannedAction` | interface |  |
 | `PlanResult` | type |  |
 | `PlanSequenceResult` | type |  |
-| `ReconcileOpts` | type |  |
+| `ReconcileOpts` | interface |  |
 | `ReconcileResult` | interface |  |
 | `Review` | interface |  |
 | `RunResult` | interface |  |

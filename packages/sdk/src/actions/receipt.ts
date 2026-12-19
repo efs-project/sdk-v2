@@ -7,6 +7,7 @@ import type { Efs } from "../client.js";
 import { type CallOpts, reason } from "../core/errors.js";
 import { type Hex, isTransactionHash, isWord, lower, quantityOf } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
+import { changeAttempt, type LockHold, receiptChange } from "./attempt-write.js";
 import type { Journal, ReceiptSeen } from "./journal.js";
 
 /**
@@ -124,19 +125,19 @@ export function readReceipts(
 
 /**
  * @internal Keep `seen` on the attempt `planId` as its last receipt, when it is still the attempt that hash was read
- * for (the same txHash) and still on its way (SUBMISSION_POSSIBLE or SUBMITTED). Nothing else on the record changes.
+ * for (the same txHash), still on its way (SUBMISSION_POSSIBLE or SUBMITTED) and not discarded (receiptChange), read
+ * again under the account's lock: `hold` says whether the caller holds it (the nonce rule, inside a send) or this takes
+ * it. Nothing else on the record changes. A report only: BUSY or a record that moved on writes nothing.
  */
 export async function noteReceipt(
-  journal: Pick<Journal, "get" | "put">,
+  journal: Journal,
   planId: Hex,
   txHash: Hex,
   seen: ReceiptSeen | undefined,
+  hold: LockHold,
 ): Promise<void> {
   if (!seen || !isTransactionHash(txHash)) return;
-  const r = await journal.get(planId);
-  if (!r || !isTransactionHash(r.txHash) || lower(r.txHash) !== lower(txHash)) return;
-  if (r.stage !== "SUBMISSION_POSSIBLE" && r.stage !== "SUBMITTED") return;
-  await journal.put({ ...r, receipt: { ...seen, txHash: r.txHash } });
+  await changeAttempt(journal, planId, undefined, hold, receiptChange(txHash, seen));
 }
 
 /**

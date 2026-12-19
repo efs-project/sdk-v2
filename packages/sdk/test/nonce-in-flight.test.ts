@@ -360,16 +360,17 @@ describe("receiptOf and noteReceipt (current.receipt's report)", () => {
     const plan = planOf("1", "the first save", 7n);
     const r = { ...attempt(plan, "SUBMITTED"), txHash: tx };
     await j.put(r);
+    const held = { lock: lockKey(plan), wait: false } as const;
     const seen = { status: "reverted" as const, at: { blockNumber: 3n, blockHash: hash as Hex } };
-    await noteReceipt(j, plan.id, `0x${"66".repeat(32)}`, seen); // another hash: not this attempt's
+    await noteReceipt(j, plan.id, `0x${"66".repeat(32)}`, seen, held); // another hash: not this attempt's
     expect(await j.get(plan.id)).toEqual(r);
-    await noteReceipt(j, plan.id, tx, undefined); // nothing read: nothing written
+    await noteReceipt(j, plan.id, tx, undefined, held); // nothing read: nothing written
     expect(await j.get(plan.id)).toEqual(r);
-    await noteReceipt(j, plan.id, tx, seen);
+    await noteReceipt(j, plan.id, tx, seen, held);
     expect(await j.get(plan.id)).toEqual({ ...r, receipt: { ...seen, txHash: tx } });
     const done = { ...attempt(plan, "COMMITTED", false), txHash: tx };
     await j.put(done);
-    await noteReceipt(j, plan.id, tx, seen); // decided: left as it is
+    await noteReceipt(j, plan.id, tx, seen, held); // decided: left as it is
     expect(await j.get(plan.id)).toEqual(done);
   });
 });

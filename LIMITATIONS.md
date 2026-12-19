@@ -59,6 +59,23 @@ can still change without notice.
   while the first one's transaction is unmined"). Two journals (another origin or app, another device, a separate
   `fileJournal` directory, a `memoryJournal` per tab) still both reach the wallet: one reverts on chain with its fee
   spent and resume completes it once finality proves it EXPIRED. Tabs of one origin share the IndexedDB journal.
+- **One owner per save: what it covers** (issues 81 and 82, ADR 0006). A second call on a save answers BUSY while
+  another call owns it, through the save's lock. The lock is only as wide as the journal's `withLock`:
+  - `memoryJournal()` locks within one JavaScript context; two pages with one memory journal each are two journals.
+  - IndexedDB without Web Locks (`WebJournal.crossContext` false, a non-secure context) has no lock across tabs. Each
+    conditional write is still one `readwrite` transaction, so no tab writes over a record it did not read; but two
+    tabs can both own a save, and a tab can clear another's link in the window between its assignment and its
+    write-ahead. That part can then reach the wallet twice. Planned at the same ledger nonce, the ledger admits one
+    and the other reverts with its fee spent; planned after the first was admitted, it is a second admission. The
+    ledger check settles both either way.
+  - A custom journal must give exclusive `withLock` on any string key (save keys too, not only account keys). A journal
+    that sets `crossContext: false` must implement `replaceIf` and `replaceSequenceIf`, and a wrapper over such a
+    journal that overrides `put` or `putSequence` must override those too, or it misses those writes.
+  - Two SDK versions on one journal follow the older one's rules for the saves it touches. A link an older SDK lost
+    (a plan id with no attempt and no `ownedPlanId`) is UNRESOLVED: the person checks wallet activity, then abandons
+    and saves again, which may cost a second fee. Nothing matches the part by its bytes.
+  - The node journal refreshes a held lock every third of `staleLockMs`; a process frozen longer than `staleLockMs`
+    (a stopped debugger, a suspended laptop) can still lose its lock to another process.
 - **Chunk reuse.** For the same reason, an edit re-publishes every chunk of its content, including chunks already on
   chain. Each repeat adds one occurrence, an admission row and postings, and costs about 297k gas per 8,192-byte chunk
   on prague (measured; the model says publishExisting + perByte × 8,192 = 273,391); the bytes, the record ids and

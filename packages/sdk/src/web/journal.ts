@@ -126,9 +126,70 @@ export function indexedDbJournal(options: IndexedDbJournalOptions = {}): WebJour
     }
   };
 
+  /**
+   * One readwrite transaction: read the row at `key`, and put `row` only when the stored text is `expected` (undefined:
+   * no row). IndexedDB runs a store's readwrite transactions one at a time across every tab and worker of the origin,
+   * so this is atomic with or without Web Locks (Journal.replaceIf).
+   */
+  const swapIf = async (
+    t: IDBTransaction,
+    store: string,
+    key: string,
+    expected: string | undefined,
+    row: object,
+  ): Promise<boolean> => {
+    let swapped = false;
+    const os = t.objectStore(store);
+    const read = os.get(key);
+    read.onsuccess = () => {
+      const now = (read.result as { json?: string } | undefined)?.json;
+      if (now !== expected) return;
+      os.put(row);
+      swapped = true;
+    };
+    try {
+      await committed(t);
+    } catch (e) {
+      throw unavailable(e);
+    }
+    return swapped;
+  };
+
   return {
     durable: true,
     crossContext: locks !== undefined,
+    async replaceIf(expected, next) {
+      const t = (await tx("readwrite")) as IDBTransaction;
+      const row: Row = {
+        planId: next.planId.toLowerCase(),
+        lock: lockKey(next.plan),
+        stage: next.stage,
+        json: encodeJournalRecord(next),
+      };
+      return swapIf(
+        t,
+        STORE,
+        row.planId,
+        expected ? encodeJournalRecord(expected) : undefined,
+        row,
+      );
+    },
+    async replaceSequenceIf(expected, next) {
+      const t = (await seqTx("readwrite")) as IDBTransaction;
+      const row = {
+        sequenceId: next.sequenceId.toLowerCase(),
+        lock: next.lock,
+        state: next.state,
+        json: encodeSequenceRecord(next),
+      };
+      return swapIf(
+        t,
+        SEQUENCES,
+        row.sequenceId,
+        expected ? encodeSequenceRecord(expected) : undefined,
+        row,
+      );
+    },
     async put(record: AttemptRecord) {
       const t = (await tx("readwrite")) as IDBTransaction;
       const row: Row = {
