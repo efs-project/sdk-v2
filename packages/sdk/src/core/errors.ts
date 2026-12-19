@@ -284,10 +284,11 @@ export type ReasonCode =
   /**
    * NOT_SENT, retry "after-review": an attempt this journal discarded (writer.discardDamagedAttempt) may still land, and
    * the review this send was handed (SendOpts.reviewedAdvisory) did not show it: a discard since the review (another
-   * tab), or no advisory handed back at all. If it lands first, this send could revert and still cost a fee. Nothing
+   * tab), a warning hidden when it was reviewed and turned back on since, or no advisory handed back at all. If it
+   * lands first, this send could revert and still cost a fee. Nothing
    * was sent for this step and no wallet was asked; a save keeps the parts already paid for (NOT_STARTED or PARTIAL).
    * Show the review again with `advisory` and, on the person's press, send again with it (a save: resume, never a new
-   * runSequence). An advisory that only shrank (an attempt since cleared) never answers this.
+   * runSequence). An advisory that only shrank (an attempt since cleared, or a warning since hidden) never answers this.
    */
   | "ADVISORY_CHANGED"
   /**

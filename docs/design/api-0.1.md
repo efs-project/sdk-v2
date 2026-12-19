@@ -713,7 +713,7 @@ export type ReasonCode =
   | "RESPLIT"                   // a cut needs more approvals than the review said: nothing more sent (prompts)
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
-  | "ADVISORY_CHANGED"          // NOT_SENT, after-review: a discarded attempt that may still land was not in the reviewed advisory (advisory)
+  | "ADVISORY_CHANGED"          // NOT_SENT, after-review: a discarded attempt that may still land was not shown by the reviewed advisory (advisory)
   | "PLAN_ID_TAKEN"             // NOT_SENT, after-replan: a local journal key, not an on-chain refusal: another scope's record holds this plan id
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
   | "UNRESOLVED"                // after-review: a part links a plan with no attempt its owner did not assign, or an older save has work no record proves safe; never sent on its own
@@ -1620,8 +1620,8 @@ export interface SendOpts extends CallOpts {
   passHold?: Hex;
   /** The advisory the person's review showed (a planner's PLANNED answer, writer.review, a save's progress, or an
    *  ADVISORY_CHANGED reason), never a newer background read. Under the lock the send goes only when every discarded
-   *  attempt still at risk is one it showed; else NOT_SENT ADVISORY_CHANGED, before any wallet request. Absent: none
-   *  shown. UNREAD acknowledges none. Another lock's: MISUSE. */
+   *  attempt still at risk was at risk in it, and every one whose warning shows now was in its `active`; else NOT_SENT
+   *  ADVISORY_CHANGED, before any wallet request. Absent: none shown. UNREAD acknowledges none. Another lock's: MISUSE. */
   reviewedAdvisory?: DiscardAdvisory;
 }
 export interface RunProgress { planIndex: number; of: number; planId: Hex; stage: "SENDING" | "SUBMITTED" | "RECONCILING" | "DONE" }
@@ -1797,8 +1797,8 @@ interface DiscardAdvisory {
   kind: "efs.discardAdvisory";
   lock: string;                          // lockKey: chain and genesis, realm, ledger, account
   risk: "NONE" | "UNKNOWN" | "UNREAD";   // UNREAD: the journal could not be read, nothing is known (never NONE)
-  active: readonly Hex[];                // the planIds to show the line for: collision UNKNOWN
-  id: Hex;                               // a memo key for a UI (lock, risk, sorted UNKNOWN planIds); never compared
+  active: readonly Hex[];                // the planIds to show the line for: collision UNKNOWN, not hidden
+  id: Hex;                               // a display memo for a UI (lock, risk, sorted UNKNOWN and active planIds); never compared
   attempts: readonly DiscardedAttempt[]; // every discarded attempt of the lock in this journal, oldest discard first
 }
 interface DiscardedAttempt {
@@ -1822,17 +1822,22 @@ interface DiscardedAttempt {
   `discardAdvisory()` (`PlannerWriter`): a plain `{ principal }` no longer type-checks.
 - **The press.** Hand the advisory the person saw back as `SendOpts.reviewedAdvisory` (`runSequence` and `resume` pass
   it to every send of the save, a batch included). Under the account's lock, after the twin rule and before the nonce
-  rule, from the one read of the account's unsettled attempts the send already makes, the send goes only when every
-  attempt with collision UNKNOWN is one the reviewed advisory showed. Otherwise NOT_SENT `ADVISORY_CHANGED`, retry
+  rule, the send goes only when every attempt with collision UNKNOWN was at risk in the reviewed advisory, and every
+  attempt whose warning shows now (`active`) was in its `active`: a warning hidden when reviewed and turned back on
+  since, in any tab, is reviewed again. It reads the attempts as a review does: the account's unsettled attempts and
+  its open saves, read once for the twin, advisory and nonce rules, so a discard written before 0.1 had the owner lock
+  is found through its open save and given that lock there, under the held lock; a press never depends on an earlier
+  review's write. Otherwise NOT_SENT `ADVISORY_CHANGED`, retry
   "after-review", with the current advisory on `reason.advisory`: no wallet request, no record written; a save stays
   NOT_STARTED or PARTIAL, its paid parts intact. Show the review again with it, and send it back on the person's press
-  (a save: `resume`, never a new `runSequence`). A set that only shrank never answers this. A read that fails under the
+  (a save: `resume`, never a new `runSequence`). A set that only shrank (a clear, or a warning hidden since) never
+  answers this. A read that fails under the
   lock is NOT_SENT `JOURNAL_UNAVAILABLE`.
 - **The owner.** A discard records the lock it ran under (`discarded.lock`); the journals list a record under
   `attemptLock(record)` (that lock, else the plan's), so a part whose plan lock fields are damaged stays in its save's
-  advisory after the save is closed. A discard written before 0.1 had the lock is given its open save's lock when the
-  advisory is next read; with no open save it is found only by its plan's lock, if that is well formed, and no scope
-  is invented.
+  advisory after the save is closed. A discard written before 0.1 had the lock is found through its open save, by a
+  review and by a press alike, and given that save's lock then; with no open save it is found only by its plan's lock,
+  if that is well formed, and no scope is invented.
 - **What clears it.** Only finalized ledger evidence, and only for an attempt whose own calldata proves its lookup
   (`proves` is set: the save's part is what was damaged). `writer.reconcile(planId)` reads it at the finalized block
   and records `discarded.cleared: { by, at }` once: `ADMITTED` (its admission is there: outcome COMMITTED),

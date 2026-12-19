@@ -8,7 +8,13 @@ import type { Efs } from "../client.js";
 import { EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
 import type { Hex } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
-import { advisoryChanged, advisoryFrom, checkReviewed, unreviewed } from "./advisory.js";
+import {
+  advisoryChanged,
+  advisoryFrom,
+  checkReviewed,
+  pressRecords,
+  unreviewed,
+} from "./advisory.js";
 import { ownWrite } from "./attempt-write.js";
 import { planGasLimit } from "./gaslimit.js";
 import {
@@ -148,26 +154,26 @@ export async function sendPlansAsBatch(
         // This account's unsettled attempts, read once under the lock for every part's twin, advisory and nonce rule.
         const lock = lockKey(first);
         const open = await journal.unresolved(lock);
+        const saves = await journal.openSequences(lock);
         // A part whose publication is already in flight under another plan: nothing is sent.
         const content = contentTypesOf(efs.deployment);
         for (const p of plans) {
-          const twin = await inFlightTwin(journal, lock, p, content, open);
+          const twin = await inFlightTwin(journal, lock, p, content, open, saves);
           if (twin) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: twinReason(twin) };
         }
         // A discarded attempt that may still land and that the person's review did not show: review again first.
-        const fresh = unreviewed(open, o.reviewedAdvisory);
+        // Found as the review finds it (a legacy discard through its open save, too).
+        const seen = await pressRecords(journal, open, saves);
+        const fresh = unreviewed(seen, o.reviewedAdvisory);
         if (fresh.length > 0)
           return {
             kind: "efs.sendBatch",
             status: "NOT_SENT",
-            reason: advisoryChanged(
-              advisoryFrom(lock, open, await journal.openSequences(lock)),
-              fresh,
-            ),
+            reason: advisoryChanged(advisoryFrom(lock, seen, saves), fresh),
           };
         // A part whose ledger nonce an unmined attempt of another publication holds: only one could land. Every
         // part's candidates are read in one request.
-        const nonces = await nonceHolds(efs, journal, lock, plans, o, open);
+        const nonces = await nonceHolds(efs, journal, lock, plans, o, open, saves);
         for (const n of nonces)
           if (n.hold)
             return { kind: "efs.sendBatch", status: "NOT_SENT", reason: nonceReason(n.hold) };

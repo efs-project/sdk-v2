@@ -69,7 +69,10 @@ export interface DiscardAdvisory {
   risk: "NONE" | "UNKNOWN" | "UNREAD";
   /** The planIds whose collision is UNKNOWN and that are not hidden: what the line shows. */
   active: readonly Hex[];
-  /** keccak256 of the lock, the risk and the sorted UNKNOWN planIds: a memo key for a UI. The SDK never compares it. */
+  /**
+   * keccak256 of the lock, the risk, the sorted UNKNOWN planIds and the sorted `active` ones: a memo key for a UI, so
+   * it changes whenever what the line shows changes (a hide or a restore too). The SDK never compares it.
+   */
   id: Hex;
   /** Every discarded attempt of this lock in this journal, oldest discard first. */
   attempts: readonly DiscardedAttempt[];
@@ -112,8 +115,16 @@ export const unknownIds = (records: readonly AttemptRecord[]): Set<string> =>
       .map((r) => lower(r.planId)),
   );
 
-const idOf = (lock: string, risk: DiscardAdvisory["risk"], ids: readonly string[]): Hex =>
-  keccak256(utf8Encode(toJson([lock, risk, [...ids].sort()])));
+/**
+ * A display memo: the lock, the risk, the UNKNOWN planIds and the active ones (each sorted), so it changes whenever what
+ * the line shows changes, a hide or a restore included. The SDK never compares it.
+ */
+const idOf = (
+  lock: string,
+  risk: DiscardAdvisory["risk"],
+  ids: readonly string[],
+  active: readonly string[],
+): Hex => keccak256(utf8Encode(toJson([lock, risk, [...ids].sort(), [...active].sort()])));
 
 /** @internal The advisory of `lock` from its unresolved records and its open saves (no read here). */
 export function advisoryFrom(
@@ -148,14 +159,15 @@ export function advisoryFrom(
     .sort((a, b) => a.discardedAt - b.discardedAt || (a.planId < b.planId ? -1 : 1));
   const unknown = attempts.filter((a) => a.collision.state === "UNKNOWN").map((a) => a.planId);
   const risk = unknown.length > 0 ? "UNKNOWN" : "NONE";
+  const active = attempts
+    .filter((a) => a.collision.state === "UNKNOWN" && !a.hidden)
+    .map((a) => a.planId);
   return {
     kind: "efs.discardAdvisory",
     lock,
     risk,
-    active: attempts
-      .filter((a) => a.collision.state === "UNKNOWN" && !a.hidden)
-      .map((a) => a.planId),
-    id: idOf(lock, risk, unknown),
+    active,
+    id: idOf(lock, risk, unknown, active),
     attempts,
   };
 }
@@ -166,7 +178,7 @@ export const unreadAdvisory = (lock: string): DiscardAdvisory => ({
   lock,
   risk: "UNREAD",
   active: [],
-  id: idOf(lock, "UNREAD", []),
+  id: idOf(lock, "UNREAD", [], []),
   attempts: [],
 });
 
@@ -185,6 +197,24 @@ export async function readAdvisory(journal: Journal, lock: string): Promise<Disc
   } catch {
     return unreadAdvisory(lock);
   }
+}
+
+/**
+ * @internal The press's view, holding the account's lock (sendPlan, the batch send): `records` (the lock's unresolved
+ * attempts) and the legacy discards its open saves `open` name (legacyParts), the same discovery as readAdvisory, so a
+ * press never sees less than a review did. Each legacy discard gains its owner lock here, under the held lock, on the
+ * record as read; a press never depends on an earlier review's write. A get per discarded part `records` missed, and
+ * none when no open save has one.
+ */
+export async function pressRecords(
+  journal: Journal,
+  records: readonly AttemptRecord[],
+  open: readonly SequenceRecord[],
+): Promise<readonly AttemptRecord[]> {
+  const legacy = await legacyParts(journal, records, open);
+  if (legacy.length === 0) return records;
+  await writeOwners(journal, legacy);
+  return [...records, ...legacy.map((l) => l.record)];
 }
 
 /**
@@ -213,22 +243,28 @@ async function legacyParts(
 /**
  * Write each legacy discard's owner lock (the lock of the open save that holds it), under the account's lock, only on
  * the record as read and only while it still has none: then it is found by its owner lock after its save closes.
- * Best effort: when the lock is held (a send in progress, or this call's own) nothing is written now, and a later read
- * writes it. The advisory includes the record either way.
+ * Best effort: when the lock is held (a send in progress, or this call's own) nothing is written now; that send, which
+ * finds it the same way (pressRecords), or a later read writes it. The advisory includes the record either way.
  */
 async function backfillOwners(
   journal: Journal,
   lock: string,
   legacy: readonly { record: AttemptRecord; owner: string }[],
 ): Promise<void> {
-  await journal.withLock(lock, false, async () => {
-    for (const { record, owner } of legacy)
-      await changeAttempt(journal, record.planId, undefined, { held: true }, (cur) =>
-        sameRecord(cur, record) && !isLockKey(cur.discarded?.lock)
-          ? withOwnerLock(cur, owner)
-          : undefined,
-      );
-  });
+  await journal.withLock(lock, false, () => writeOwners(journal, legacy));
+}
+
+/** Each legacy discard's owner lock, written with the account's lock already held: on the record as read, once. */
+async function writeOwners(
+  journal: Journal,
+  legacy: readonly { record: AttemptRecord; owner: string }[],
+): Promise<void> {
+  for (const { record, owner } of legacy)
+    await changeAttempt(journal, record.planId, undefined, { held: true }, (cur) =>
+      sameRecord(cur, record) && !isLockKey(cur.discarded?.lock)
+        ? withOwnerLock(cur, owner)
+        : undefined,
+    );
 }
 
 /**
@@ -272,16 +308,34 @@ export function unreviewed(
   records: readonly AttemptRecord[],
   reviewed: DiscardAdvisory | undefined,
 ): string[] {
+  // Every attempt at risk now was at risk in the review (a shrink is fine) ...
   const ok = reviewedIds(reviewed);
-  return [...unknownIds(records)].filter((id) => !ok.has(id));
+  const out = new Set([...unknownIds(records)].filter((id) => !ok.has(id)));
+  // ... and every one whose warning shows now was shown by it: a warning hidden when reviewed and restored since (in
+  // any tab) is reviewed again. Shown then and hidden since is a shrink.
+  const shown = shownIds(reviewed);
+  for (const id of activeIds(records)) if (!shown.has(id)) out.add(id);
+  return [...out];
 }
+
+/** The planIds (lower case) whose warning shows: collision UNKNOWN and not hidden (DiscardAdvisory.active). */
+const activeIds = (records: readonly AttemptRecord[]): string[] =>
+  discardedOf(records)
+    .filter((r) => clearedOf(r) === undefined && hiddenOf(r) === undefined)
+    .map((r) => lower(r.planId));
+
+/** The planIds a reviewed advisory showed (its `active`), lower case; none for UNREAD or none handed back. */
+const shownIds = (reviewed: DiscardAdvisory | undefined): Set<string> => {
+  if (!reviewed || reviewed.risk === "UNREAD" || !Array.isArray(reviewed.active)) return new Set();
+  return new Set(reviewed.active.filter((id) => isWord(id)).map((id) => lower(id)));
+};
 
 /** @internal ADVISORY_CHANGED's reason: the person must see the current advisory before this step is sent. */
 export const advisoryChanged = (advisory: DiscardAdvisory, fresh: readonly string[]): Reason => ({
   ...reason(
     "ADVISORY_CHANGED",
     "after-review",
-    `${fresh.length === 1 ? "an earlier transaction from this account was" : `${fresh.length} earlier transactions from this account were`} discarded since this was reviewed, and could still go through: nothing was sent for this step. Show the review again with the current advisory, and send it (reviewedAdvisory) on the person's press`,
+    `${fresh.length === 1 ? "an earlier discarded transaction from this account that could still go through was" : `${fresh.length} earlier discarded transactions from this account that could still go through were`} not shown in the review (discarded since, or its warning turned back on): nothing was sent for this step. Show the review again with the current advisory, and send it (reviewedAdvisory) on the person's press`,
   ),
   advisory,
 });

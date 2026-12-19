@@ -21,7 +21,7 @@ export interface DiscardAdvisory {
   lock: string;                     // lockKey: efs:<chain>@<genesis>:<realm>:<ledger>:<account>
   risk: "NONE" | "UNKNOWN" | "UNREAD"; // UNKNOWN: an attempt may still land. UNREAD: the journal could not be read.
   active: readonly Hex[];           // planIds whose collision is UNKNOWN and that are not hidden: what the line shows
-  id: Hex;                          // keccak256 of (lock, risk, sorted UNKNOWN planIds): a UI memo key, never compared by the SDK
+  id: Hex;                          // keccak256 of (lock, risk, sorted UNKNOWN planIds, sorted active planIds): a display memo, never compared by the SDK
   attempts: readonly DiscardedAttempt[]; // every discarded attempt of this lock in this journal, oldest discard first
 }
 export interface DiscardedAttempt {
@@ -46,7 +46,10 @@ export interface DiscardedAttempt {
 - The advisory lives beside the plan, never inside it. It is not part of the `Plan`, the intent digest or any id, so a
   plan's id and calldata are the same with or without it.
 - `id` hashes the lock and the risk state with the planIds, so UNREAD and NONE, or two accounts, never share a memo
-  key.
+  key. It also hashes `active`, so it is a display key: it changes whenever the line would change, a hide or a restore
+  included (Codex's hold on `fb8327d`). One key, not a risk key beside a display key: the SDK never compares `id`
+  (it compares members, below), so a separate risk key would have no reader, and a UI that memoizes the line on a key
+  that a restore leaves unchanged would keep the line hidden after the warning came back.
 
 **Results that carry `advisory`.** The advisory is read last, after the chain reads, so it is the freshest part of the
 answer. A journal read that fails gives `risk: "UNREAD"`; the plan is still PLANNED.
@@ -82,17 +85,29 @@ Under the lock:
 - *Current* is the normalized (lower-case) planIds whose `collision` is UNKNOWN now, hidden ones included.
 - *Reviewed* is the same set from `reviewedAdvisory`. It is empty when `reviewedAdvisory` is absent, and empty when its
   `risk` is UNREAD: an UNREAD review acknowledges no ids.
-- The send goes only when current ⊆ reviewed.
+- *Shown now* is the planIds whose collision is UNKNOWN and that are not hidden now (`active` of the current read).
+  *Shown then* is `reviewedAdvisory.active`, empty when absent or UNREAD.
+- The send goes only when current ⊆ reviewed **and** shown now ⊆ shown then.
 - `reviewedAdvisory.lock` must equal `lockKey(plan)`, or the call throws MISUSE.
 
 The rules that follow from this:
 - The SDK compares members, never `id`. A digest cannot tell a shrink from a change.
 - **A shrink needs no renewed review.** The person accepted every member, and a subset is less risk. Asking again for
   less risk is the repeated modal the issue rules out. {A, B} becoming {B, C} is not a subset, so it returns.
-- **No loop.** An unchanged set passes. A return happens only for a member the caller has not reviewed, and it carries
-  the current advisory. Each return therefore needs a new discard, and only a person can discard.
-- **A hide changes nothing here.** Hidden ids stay in *current*, so a hide in another tab neither returns a review nor
-  removes a risk already on screen.
+- **No loop.** An unchanged set passes. A return happens only for a member the caller has not reviewed or not been
+  shown, and it carries the current advisory. Each return therefore needs a new discard or a restore, and only a
+  person does either.
+- **The press reads what a review reads.** The locked comparison and the advisory on the ADVISORY_CHANGED reason use
+  the same discovery as `readAdvisory`: the lock's unresolved attempts, plus the legacy discards its open saves name
+  (§2). So a press never sees less than a review did, and a first direct send with no review, or a review whose
+  backfill was skipped because the lock was held, still answers before the wallet. The lock is already held there, so
+  the press writes each legacy owner lock itself (`held: true`, no second `withLock`); it never relies on an earlier
+  review's write having landed.
+- **A hide is a shrink; a restore is not.** Hidden ids stay in *current*, so a hide in another tab never removes a risk
+  already accepted, and shown now only lost a member: the press sends. A warning hidden when the person reviewed and
+  turned back on since (in any tab) is in shown now but not in shown then, so the press answers ADVISORY_CHANGED
+  before the wallet. The person never saw that line for this action. The detail allows either cause: "not shown in
+  the review (discarded since, or its warning turned back on)". It never says a new discard happened.
 - **A client that never asked** sends no `reviewedAdvisory`. When the set is not empty, the send returns before the
   wallet is asked. Forgetting costs a round trip, never a silent fee.
 - **A failed read under the lock stops before the wallet with a journal error.** That is NOT_SENT JOURNAL_UNAVAILABLE,
@@ -134,8 +149,10 @@ after its save is abandoned.
   it carries the lock, so the record is findable before the part is marked (`actions/sequence.ts:1891-1899`).
 - **Legacy discards** (`discarded: { at }` with no lock, written before this change). While an open save still holds
   the part, its lock is the save's recorded `lock`: the SDK backfills `discarded.lock` from it, under the account lock,
-  as one legal attempt-write transition. With no open save, attribution cannot be recovered. That record is found only
-  by its plan's lock, if that is well formed. The SDK never invents a scope, and api-0.1 states this limit.
+  as one legal attempt-write transition. Both the review (`readAdvisory`, which takes the lock only if it is free) and
+  the press (which already holds it) find the part through its open save and write the backfill. With no open save,
+  attribution cannot be recovered. That record is found only by its plan's lock, if that is well formed. The SDK never
+  invents a scope, and api-0.1 states this limit.
 - **A plan id is not unique across scopes** (`actions/journal.ts:116-120`), and the store keys records by plan id
   alone (`web/journal.ts:75`, the file name in `node/journal.ts`). A write-ahead from another scope with the same id
   would replace that scope's record and erase its evidence, a discarded one included. The send refuses instead:
@@ -272,7 +289,9 @@ zero. Its hash is untrusted. It stays UNKNOWN for good.
 - `active` leaves the attempt out, but the recheck still counts it (§1). It never mutes a later discard, which has
   its own planId.
 - Another tab's hide never removes a line already on screen here. This tab shows the advisory it reviewed until its
-  next review.
+  next review, and its press sends (a shrink).
+- Another tab's restore of a warning this tab reviewed while hidden brings this tab's review back: ADVISORY_CHANGED
+  before the wallet (§1). `risk` stays UNKNOWN while every warning is hidden; the client keys the line on `active`.
 - The words, Codex's: "The earlier transaction could still go through and cost you a fee. Hiding this warning does
   not cancel it. You can turn the warning back on in save history." Show the last sentence only where the client has
   that history.
@@ -315,6 +334,8 @@ zero. Its hash is untrusted. It stays UNKNOWN for good.
 | 12f | Plan again at the same head, so the same id. | PLAN_ID_TAKEN again, once per call; no loop, and the other scope's record is never reconciled. |
 | 13 | Shapes. | `structuredClone(x)` deep-equals x for the advisory on PlanResult, Review, progress and reason. A `reviewedAdvisory` of another lock throws MISUSE before any read. `test/reason-codes.test.ts` names ADVISORY_CHANGED. |
 | 14 | Hide (only if it is built). Hide D1, in tab 2, while tab 1 shows a review with [D1]; then a later discard D2; then restore D1. | Tab 1's press sends with its reviewed [D1]. D1's `collision` and `outcome` stay UNKNOWN, `hidden` is set, and it is not in `active`. D2 is in `active`. After the restore D1 is in `active` again, and its history has both lines. |
+| 14b | Tab 1 reviews while D1 is hidden (`active` []); tab 2 restores D1; tab 1 presses with that review. Then tab 1 reviews with D1 shown; tab 2 hides it; tab 1 presses. Each unchanged retry once more. | Restored: NOT_SENT ADVISORY_CHANGED, 0 wallet calls, `reason.advisory.active` = [D1], a detail that allows a restored warning; the retry with that advisory sends. Hidden after the review: it sends. The unchanged retry of each sends: no loop. The `id` differs between a hidden and a shown read. |
+| 12g | A 12c legacy row in an open save, written after planning: (i) a first direct send with no review; (ii) a review read while another call holds the account lock (its backfill skipped), then a press with no review; (iii) a batch with no review. | Each: NOT_SENT ADVISORY_CHANGED with the legacy planId in `reason.advisory.active`, 0 wallet requests. (i) The press writes the save's lock onto the record. (ii) The press with that review sends. |
 | 15 | Back-compat: a journal written by this code (discards with `discarded.lock`, `.cleared`, `.hidden`), read by a frozen copy of the `402e5faf` rules: `decodeJournalRecord`, `isDiscarded`, `unresolved` matching on `lockKey(plan)`, and the IndexedDB lock-index query. | Every record decodes; each discarded one reads as discarded; nothing is refused, and nothing is rewritten. |
 
 ## 6. The press-path cost
@@ -323,10 +344,14 @@ zero. Its hash is untrusted. It stays UNKNOWN for good.
 in `nonceInFlight` for each plan (`actions/send.ts:970`, through `:1080`). A batch of k plans reads it 2k times
 (`actions/batch.ts:137-139`, `:143`).
 
-**What the recheck needs:** the planIds of uncleared discarded records. Since `unresolved` keys on `attemptLock`
-(§2), those reads already return them, `openSequences` is not needed, and no extra read is added. The build reads
-`unresolved(lock)` once per call and hands the same array to the twin rule, the nonce rule and the recheck, which
-removes reads. The recheck adds no RPC, no head read and no `lookupOf` decode. The one RPC that can come before it is
+**What the recheck needs:** the planIds of uncleared discarded records, found as a review finds them. `unresolved`
+keys on `attemptLock` (§2), so it returns every discard written with an owner lock. A legacy discard with damaged plan
+lock fields is named only by its open save, so the press also reads `openSequences(lock)` once, under the lock, and
+hands that one array to the twin rule, the nonce rule and the recheck (each read it on its own before, when it had a
+candidate). In the common case (no open save has a discarded part the attempts missed) the recheck adds no `get`; a
+legacy part adds one `get` and, the first time, one write. The build reads `unresolved(lock)` once per call and hands
+the same array to all three, which removes reads. There is no way to skip `openSequences` without new storage beside
+the journal or a new journal method: only the save names a legacy part. The recheck adds no RPC, no head read and no `lookupOf` decode. The one RPC that can come before it is
 the funds resend's `resendWindow` (§3).
 
 **The gate.** Before this is accepted, a timed press trace measures press to `onWalletRequest`, before and after the
@@ -377,8 +402,8 @@ retry (client-v2 issue 188). The hide's words are in §4.
 - No fixed limit: no cap on the number of attempts and no time cap.
 - Only this journal is known.
 - Local chains only, for the tests and the trace.
-- A legacy discard whose save was abandoned before this change, with damaged plan lock fields, cannot be attributed
-  (§2).
+- A legacy discard with damaged plan lock fields whose save was closed before the owner lock was written (abandoned
+  under an older SDK) names no owner, so it cannot be attributed and nothing is invented (§2).
 
 ## Codex's rulings (`7af7e11`), as built here
 
