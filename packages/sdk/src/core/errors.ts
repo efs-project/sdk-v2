@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import type { DiscardAdvisory } from "../actions/advisory.js";
 import type { Address, Hex } from "./hex.js";
 
 /**
@@ -134,6 +135,11 @@ export interface Reason {
     unanswered?: true;
     damaged?: true;
   };
+  /**
+   * Set on ADVISORY_CHANGED: this journal's discarded-attempt advisory for the send's lock, as read under the lock.
+   * Show the review again with it, and hand it back (SendOpts.reviewedAdvisory) on the person's press.
+   */
+  advisory?: DiscardAdvisory;
 }
 
 /** A contract revert, decoded only as far as the vendored contracts tables allow. Nothing here is guessed. */
@@ -275,6 +281,15 @@ export type ReasonCode =
    * (or PARTIAL). Once that one is mined, resume: the part is planned again.
    */
   | "NONCE_IN_FLIGHT"
+  /**
+   * NOT_SENT, retry "after-review": an attempt this journal discarded (writer.discardDamagedAttempt) may still land, and
+   * the review this send was handed (SendOpts.reviewedAdvisory) did not show it: a discard since the review (another
+   * tab), or no advisory handed back at all. If it lands first, this send could revert and still cost a fee. Nothing
+   * was sent for this step and no wallet was asked; a save keeps the parts already paid for (NOT_STARTED or PARTIAL).
+   * Show the review again with `advisory` and, on the person's press, send again with it (a save: resume, never a new
+   * runSequence). An advisory that only shrank (an attempt since cleared) never answers this.
+   */
+  | "ADVISORY_CHANGED"
   /** A part of the save is in flight (sent and not decided): reconcile it before abandoning the save. */
   | "IN_FLIGHT"
   /** The wallet's or the node's answer to a send was lost: it may have gone out (AMBIGUOUS). Reconcile decides. */
