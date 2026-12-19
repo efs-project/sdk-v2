@@ -872,6 +872,73 @@ describe("a legacy discard is found under the lock, as the review finds it (issu
   });
 });
 
+/** The journal calls of a clean press (fb8327d's shape), in order. */
+const CLEAN_SEND = ["withLock", "get", "unresolved", "replaceIf"];
+const CLEAN_BATCH = ["withLock", "get", "get", "unresolved", "replaceIf", "replaceIf"];
+
+/** `inner`, with each journal call's name recorded in order while `on()` holds. */
+function counted(inner: Journal) {
+  const calls: string[] = [];
+  let counting = false;
+  const journal = new Proxy(inner, {
+    get(t, key) {
+      const v = (t as unknown as Record<string | symbol, unknown>)[key];
+      if (typeof v !== "function") return v;
+      return (...args: unknown[]) => {
+        if (counting) calls.push(String(key));
+        return (v as (...x: unknown[]) => unknown).apply(t, args);
+      };
+    },
+  }) as Journal;
+  return {
+    journal,
+    calls,
+    on: () => {
+      calls.length = 0;
+      counting = true;
+    },
+    off: () => {
+      counting = false;
+    },
+  };
+}
+
+describe("a clean press reads no saves (issue 90, call-count guard)", () => {
+  // The journal calls from the press to the wallet request, with no discard, no twin and no nonce holder: the shape
+  // of the press before issue 90's review hold. An open-save read here would cost every press (it grows with the
+  // account's stored saves).
+  it("a direct send: withLock, get, unresolved, replaceIf; no openSequences", async () => {
+    const c = counted(memoryJournal());
+    const wl = wallet(1625);
+    const tab = await writerOf(wl, c.journal);
+    const { plan, advisory } = await onePlan(tab);
+    c.on();
+    const sent = await tab.send(plan, { reviewedAdvisory: advisory, onWalletRequest: c.off });
+    c.off();
+    expect(sent.status).toBe("SUBMITTED");
+    expect(c.calls).toEqual(CLEAN_SEND);
+    if (sent.status === "SUBMITTED") await receipt(sent.txHash);
+  });
+
+  it("a batch: the same reads once, a guarded write per part; no openSequences", async () => {
+    const c = counted(memoryJournal());
+    const wl = wallet(1626, { atomic: true });
+    const tab = await writerOf(wl, c.journal);
+    const ahead = await tab.planSequence(
+      [...(await tagPlan(tab)).parts, ...(await tagPlan(tab)).parts].map(inputOf),
+    );
+    if (ahead.status !== "PLANNED") throw new Error(ahead.status);
+    c.on();
+    await sendPlansAsBatch(efs, c.journal, wl.provider, ahead.plans as Plan[], {
+      reviewedAdvisory: ahead.advisory as DiscardAdvisory,
+      onWalletRequest: c.off,
+    });
+    c.off();
+    expect(wl.methods).toContain("wallet_sendCalls");
+    expect(c.calls).toEqual(CLEAN_BATCH);
+  });
+});
+
 // Step 3: what clears a discarded attempt (§4). Kind (b): its own calldata proves its lookup (the save's part is what
 // is damaged), so reconcile reads it at the finalized block; kind (a) proves nothing and is never cleared. These warp
 // the chain's clock, so they run last, and each plans before it warps (the planner refuses a block more than
