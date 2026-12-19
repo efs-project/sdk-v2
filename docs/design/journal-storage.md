@@ -44,6 +44,10 @@ interface AttemptRecord {
   discarded?: {                // the person stopped tracking it (discardDamagedAttempt): not a verdict
     at: number /* ms epoch */;
     lock?: string;             // the lock the discard ran under (its owner: the save's lock for a part); issue 90
+    cleared?: {                // set once by reconcile on finalized evidence, never removed (issue 90)
+      by: "ADMITTED" | "NONCE_TAKEN" | "DEADLINE_PASSED";
+      at: { blockNumber: bigint; blockHash: Hex }; // the finalized block read
+    };
   };
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite

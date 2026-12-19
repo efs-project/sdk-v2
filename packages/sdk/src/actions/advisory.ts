@@ -14,6 +14,8 @@ import type { GuardMode } from "./guard.js";
 import {
   type AttemptRecord,
   type BlockRef,
+  clearOf,
+  type DiscardClear,
   isDiscarded,
   isLockKey,
   isSettled,
@@ -24,7 +26,7 @@ import {
 import { lookupOf } from "./lookup.js";
 
 /** How a discarded attempt was proven unable to land: the ledger evidence, at a finalized block. */
-export type DiscardClearedBy = "ADMITTED" | "NONCE_TAKEN" | "DEADLINE_PASSED";
+export type DiscardClearedBy = DiscardClear["by"];
 
 /** One discarded attempt, as this journal records it. Plain data. */
 export interface DiscardedAttempt {
@@ -89,16 +91,7 @@ export interface PlannerWriter extends AdvisoryWriter {
 export const discardedOf = (records: readonly AttemptRecord[]): AttemptRecord[] =>
   records.filter((r) => isDiscarded(r));
 
-const clearedOf = (r: AttemptRecord): { by: DiscardClearedBy; at: BlockRef } | undefined => {
-  const c = (r.discarded as { cleared?: unknown } | undefined)?.cleared as
-    | { by?: unknown; at?: { blockNumber?: unknown; blockHash?: unknown } }
-    | undefined;
-  if (!c || (c.by !== "ADMITTED" && c.by !== "NONCE_TAKEN" && c.by !== "DEADLINE_PASSED"))
-    return undefined;
-  const at = c.at;
-  if (typeof at?.blockNumber !== "bigint" || !isWord(at.blockHash)) return undefined;
-  return { by: c.by, at: { blockNumber: at.blockNumber, blockHash: lower(at.blockHash) } };
-};
+const clearedOf = clearOf;
 
 const hiddenOf = (r: AttemptRecord): { at: number } | undefined => {
   const h = (r.discarded as { hidden?: { at?: unknown } } | undefined)?.hidden;

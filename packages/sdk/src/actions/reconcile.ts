@@ -23,8 +23,11 @@ import { type ChangeResult, changeAttempt, type LockBudget, lockBudget } from ".
 import {
   type AttemptRecord,
   attemptIn,
+  attemptLock,
   type BlockRef,
+  clearOf,
   DISCARD_WORDS,
+  type DiscardClear,
   isDiscarded,
   type Journal,
   journalScope,
@@ -137,14 +140,9 @@ export async function reconcileAttempt(
       outcome: "UNKNOWN",
       reason: reason("NOT_IN_JOURNAL", "never", "no attempt with this plan id"),
     };
-  // Discarded by the person (writer.discardDamagedAttempt): a local disposition, never read again here.
+  // Discarded by the person (writer.discardDamagedAttempt): a local disposition. Read again only to clear it.
   if (isDiscarded(record))
-    return {
-      kind: "efs.reconcile",
-      planId,
-      outcome: "UNKNOWN",
-      reason: reason("DISCARDED", "never", DISCARD_WORDS),
-    };
+    return reconcileDiscarded(efs, journal, record, planId, o, scope, budget);
   // The admission read names the principal and nonce the record proves (lookup.ts), and the verdict uses the deadline
   // and digest it proves: a stored field that is damaged, or well typed and wrong (another plan's nonce, an earlier
   // deadline), is never read from. Proven but stored otherwise, they make a temporary candidate for this read only.
@@ -394,6 +392,149 @@ export async function reconcileAttempt(
     basis,
   };
 }
+
+const DISCARDED_ANSWER = (planId: Hex): ReconcileResult => ({
+  kind: "efs.reconcile",
+  planId,
+  outcome: "UNKNOWN",
+  reason: reason("DISCARDED", "never", DISCARD_WORDS),
+});
+
+/** The answer a recorded clear gives (`discarded.cleared`): the outcome it proves, final, the discard's reason kept. */
+function clearedAnswer(planId: Hex, by: ClearedBy, basis?: Basis): ReconcileResult {
+  return {
+    kind: "efs.reconcile",
+    planId,
+    outcome: by === "ADMITTED" ? "COMMITTED" : "NOT_COMMITTED_PROVEN",
+    final: true,
+    reason: reason("DISCARDED", "never", DISCARD_WORDS),
+    ...(basis ? { basis } : {}),
+  };
+}
+
+type ClearedBy = DiscardClear["by"];
+
+/**
+ * A discarded attempt (issue 90, §4). Kind (a), whose own calldata proves nothing: never read, UNKNOWN DISCARDED, for
+ * good. Kind (b), whose calldata proves its lookup without its save's part (lookupOf, in its owner lock): read at the
+ * finalized block only, and cleared (`discarded.cleared`, once, never removed) when that block shows it can never land
+ * again: its admission (ADMITTED: COMMITTED), another plan's at its nonce (NONCE_TAKEN), or none past its nonzero
+ * deadline (DEADLINE_PASSED); both NOT_COMMITTED_PROVEN. The answer keeps reason DISCARDED: the save stays
+ * abandon-only, and the stage, plan, hash and history stay as they were, plus one history line. Nothing at the
+ * latest block clears it, nor a receipt, the account's nonce, time or an abandon.
+ */
+async function reconcileDiscarded(
+  efs: Efs,
+  journal: Journal,
+  record: AttemptRecord,
+  planId: Hex,
+  o: ReconcileOpts,
+  scope: LookupScope,
+  budget: LockBudget,
+): Promise<ReconcileResult> {
+  const was = clearOf(record);
+  if (was) return clearedAnswer(planId, was.by);
+  const prefix = `${journalScope(efs.deployment)}:`;
+  const lock = scope.lock ?? attemptLock(record);
+  const look = lock.startsWith(prefix)
+    ? lookupOf(record, lock, planId)
+    : ({ status: "unrecoverable" } as const);
+  if (look.status === "unrecoverable") return DISCARDED_ANSWER(planId);
+  const { deadline, digest } = look;
+  const admission = encodeFunctionData({
+    abi: ledgerReadsAbi,
+    functionName: "publicationAt",
+    args: [efs.deployment.ledger, look.principal, look.nonce],
+  });
+  const pin = await efs.at("latest", o);
+  if (pin.status !== "VERIFIED")
+    return {
+      ...DISCARDED_ANSWER(planId),
+      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    };
+  const basis = pin.basis;
+  const d = efs.deployment;
+  const r = await onEndpoint<{ by: ClearedBy; at: BlockRef } | undefined>(
+    efs._internal.pool,
+    async (s) => {
+      // Only a finalized block clears: an endpoint without the tag, or a finalized block before the ledger (the reader
+      // answers UNKNOWN there), clears nothing.
+      const fin = await getBlock(s, "finalized");
+      if (!fin.ok) return { ok: true, value: undefined };
+      const atFinal = await admittedAt(s, d, admission, fin.value.hash);
+      if (!atFinal.ok) return atFinal;
+      const at = { blockNumber: fin.value.number, blockHash: fin.value.hash };
+      const f = atFinal.value;
+      if (!f.present) {
+        if (deadline !== 0n && fin.value.timestamp > deadline)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason(
+              "NOT_VERIFIED_DEPLOYMENT",
+              "transient",
+              "no ledger reader at a finalized block past the deadline",
+            ),
+          };
+        return { ok: true, value: undefined };
+      }
+      if (f.publication !== 0n)
+        return { ok: true, value: { by: f.digest === digest ? "ADMITTED" : "NONCE_TAKEN", at } };
+      // A zero deadline is no deadline (LedgerIngress): never passed, however late the block.
+      if (deadline !== 0n && fin.value.timestamp > deadline)
+        return { ok: true, value: { by: "DEADLINE_PASSED", at } };
+      return { ok: true, value: undefined };
+    },
+    o,
+  );
+  if (!r.ok) return { ...DISCARDED_ANSWER(planId), reason: r.reason, basis };
+  if (!r.value)
+    return {
+      ...DISCARDED_ANSWER(planId),
+      reason: reason(
+        "DISCARDED",
+        "after-reconcile",
+        `${DISCARD_WORDS} No finalized block yet shows whether it can still go through.`,
+      ),
+      basis,
+    };
+  const clear = r.value;
+  const now = Date.now();
+  const written = await changeAttempt(
+    journal,
+    planId,
+    journalScope(efs.deployment),
+    { lock, budget },
+    (cur) =>
+      // Once, onto the record as read: a discarded record gains its clear and never loses it.
+      isDiscarded(cur) && !clearOf(cur) && toJson(cur.plan) === toJson(record.plan)
+        ? withClear(cur, clear, now)
+        : undefined,
+  );
+  if (written.status === "written") return clearedAnswer(planId, clear.by, basis);
+  if (written.status === "BUSY") return unwritten(planId, written, basis);
+  const cur = written.current;
+  const theirs = cur ? clearOf(cur) : undefined;
+  return theirs ? clearedAnswer(planId, theirs.by) : unwritten(planId, written, basis);
+}
+
+/** @internal A discarded record gaining its clear, and one history line; nothing else changes (issue 90). */
+export const withClear = (
+  cur: AttemptRecord,
+  clear: { by: ClearedBy; at: BlockRef },
+  now: number,
+): AttemptRecord => ({
+  ...cur,
+  discarded: { ...(cur.discarded as { at: number }), cleared: clear },
+  history: [
+    ...cur.history,
+    {
+      stage: cur.stage,
+      at: now,
+      detail: `discarded attempt cleared: ${clear.by} at finalized block ${clear.at.blockNumber}`,
+    },
+  ],
+});
 
 /**
  * The current record is as the reconcile read it, for what its verdict was derived from: the stage, finality, block

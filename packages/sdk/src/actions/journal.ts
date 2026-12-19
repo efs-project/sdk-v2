@@ -2,7 +2,7 @@
 // The attempt journal: durable before its promise resolves. Every write records SUBMISSION_POSSIBLE before the wallet
 // call that might broadcast, so a crash or a lost response can never leave an attempt that looks safe to re-send.
 import { misuse, type Reason, reason } from "../core/errors.js";
-import { type Address, type Hex, isWord } from "../core/hex.js";
+import { type Address, type Hex, isWord, lower } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
 import type { PartGuardHead } from "./guard.js";
@@ -94,7 +94,16 @@ export interface AttemptRecord {
    * record whose plan lock fields are damaged is still found under its owner (attemptLock). Absent on a discard
    * written before 0.1 had it, until it is backfilled from its open save (issue 90).
    */
-  discarded?: { at: number; lock?: string };
+  discarded?: {
+    at: number;
+    lock?: string;
+    /**
+     * Set once, by writer.reconcile, when the attempt's own calldata proves its lookup (lookupOf without its save's
+     * part) and a finalized block shows it can never land again: ADMITTED (its admission is there), NONCE_TAKEN
+     * (another plan's is), DEADLINE_PASSED (past its nonzero deadline, with none). Never removed (issue 90).
+     */
+    cleared?: DiscardClear;
+  };
   /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).
@@ -249,6 +258,21 @@ export const withOwnerLock = (r: AttemptRecord, lock: string): AttemptRecord => 
   ...r,
   discarded: { ...(r.discarded as { at: number }), lock },
 });
+
+/** A discarded attempt's clear (AttemptRecord.discarded.cleared): what a finalized block proved, and which block. */
+export type DiscardClear = { by: "ADMITTED" | "NONCE_TAKEN" | "DEADLINE_PASSED"; at: BlockRef };
+
+/** @internal The record's well-formed clear (`discarded.cleared`), or undefined: a malformed one clears nothing. */
+export function clearOf(r: Pick<AttemptRecord, "discarded">): DiscardClear | undefined {
+  const c = (r.discarded as { cleared?: unknown } | null | undefined)?.cleared as
+    | { by?: unknown; at?: unknown }
+    | undefined;
+  if (!c || (c.by !== "ADMITTED" && c.by !== "NONCE_TAKEN" && c.by !== "DEADLINE_PASSED"))
+    return undefined;
+  const at = c.at as BlockRef | undefined;
+  if (!plausibleBlock(at)) return undefined;
+  return { by: c.by, at: { blockNumber: at.blockNumber, blockHash: lower(at.blockHash) } };
+}
 
 /** @internal The journal scope a lock key names (the key without its account). */
 export const scopeOfLock = (lock: string): string => lock.slice(0, lock.lastIndexOf(":"));

@@ -1831,6 +1831,14 @@ interface DiscardedAttempt {
   advisory after the save is closed. A discard written before 0.1 had the lock is given its open save's lock when the
   advisory is next read; with no open save it is found only by its plan's lock, if that is well formed, and no scope
   is invented.
+- **What clears it.** Only finalized ledger evidence, and only for an attempt whose own calldata proves its lookup
+  (`proves` is set: the save's part is what was damaged). `writer.reconcile(planId)` reads it at the finalized block
+  and records `discarded.cleared: { by, at }` once: `ADMITTED` (its admission is there: outcome COMMITTED),
+  `NONCE_TAKEN` (another plan's is) or `DEADLINE_PASSED` (a finalized block past its nonzero deadline, with no
+  admission); both NOT_COMMITTED_PROVEN. The answer keeps reason `DISCARDED`; until a clear it is UNKNOWN `DISCARDED`
+  retry "after-reconcile". Nothing runs this on its own: call it for attempts whose `proves` is set. An attempt that
+  proves nothing (`proves: null`) is never read and never cleared: no receipt, nonce, clock, later send or abandon
+  does. The save stays abandon-only after a clear. A clear shrinks the set, and a shrink needs no new review.
 - **A plan id another scope holds.** A plan id names no chain, and the store keys records by it alone. A send (and a
   batch, every member checked before any is written) whose id another journal scope's record holds answers NOT_SENT
   `PLAN_ID_TAKEN`, retry "after-replan": a local journal key is taken, not an on-chain refusal. Say `reason.detail`:
