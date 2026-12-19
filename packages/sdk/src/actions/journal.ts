@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // The attempt journal: durable before its promise resolves. Every write records SUBMISSION_POSSIBLE before the wallet
 // call that might broadcast, so a crash or a lost response can never leave an attempt that looks safe to re-send.
-import { misuse, type Reason } from "../core/errors.js";
+import { misuse, type Reason, reason } from "../core/errors.js";
 import { type Address, type Hex, isWord } from "../core/hex.js";
 import { fromJson, toJson } from "../core/json.js";
 import { clearTimer, clone, setTimer } from "../core/platform.js";
@@ -155,6 +155,21 @@ export function scopedJournal(journal: Journal, scope: string): Journal {
  * write was before 0.1: a journal wrapped to observe `put` or `putSequence` still sees every write.
  */
 export const atomicWrites = (j: Journal): boolean => j.crossContext === false;
+
+/**
+ * @internal The journal's lock can't exclude every context sharing its store (crossContext false: indexedDbJournal
+ * without Web Locks). Every paid step is refused on it before any plan is assigned or the wallet is asked (PR 83,
+ * Codex): a conditional write protects a record, but not a send between a plan's assignment and its write-ahead.
+ */
+export const notExclusive = (j: Journal): boolean => j.crossContext === false;
+
+/** @internal JOURNAL_NOT_EXCLUSIVE's reason: nothing was planned, written or sent; reads still work. */
+export const notExclusiveReason = (): Reason =>
+  reason(
+    "JOURNAL_NOT_EXCLUSIVE",
+    "never",
+    "this page has no lock shared by its tabs (no Web Locks: a non-secure context), so a save here could be sent twice: nothing was planned or sent. Save from a secure page (https, or localhost); checking saves still works here",
+  );
 
 /** @internal `j`'s methods bound to it, its optional conditional writes included when it has them. */
 export const bound = (j: Journal): Journal => {
@@ -394,6 +409,12 @@ export interface SequenceRecord {
    */
   partsHash?: Hex;
   state: SequenceState;
+  /**
+   * The ownership generation the save was created under, written in its first record, before anyone can see it: 1
+   * (0.1's one-owner rule, ADR 0006). Kept by every rewrite and split; never added to an older save. Absent: a save
+   * started by an older SDK, whose unassigned or unproven work is never continued on its own (UNRESOLVED).
+   */
+  ownership?: 1;
   /** COMPLETE and every part's admission at a finalized block ("Saved" rather than "Saved · confirming"). */
   final?: boolean;
   /**

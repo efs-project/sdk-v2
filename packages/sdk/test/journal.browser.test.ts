@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // The IndexedDB journal in a real browser: real IndexedDB, real Web Locks.
 import { describe, expect, it } from "vitest";
+import deployment from "../fixtures/rpc/deployment.json" with { type: "json" };
+import { createWriter } from "../src/actions/index.ts";
 import { encodeJournalRecord, lockKey } from "../src/actions/journal.ts";
+import { createEfs } from "../src/client.ts";
 import { indexedDbJournal } from "../src/web/journal.ts";
 import { journalContract, SAMPLE } from "./journal-contract.ts";
 
@@ -173,6 +176,44 @@ describe("indexedDB journal: conditional writes (issue 82, docs/adr/0006)", () =
         b.replaceSequenceIf?.(read, { ...seq, state: "PARTIAL" }),
       ]);
       expect(won.filter(Boolean)).toHaveLength(1);
+    } finally {
+      delete nav["locks"];
+    }
+  });
+});
+
+describe("indexedDB journal without Web Locks: paid steps are refused (PR 83 hold, change 2)", () => {
+  it("runSequence, send and run are refused before any plan is assigned or the wallet is asked; reads work", async () => {
+    const nav = navigator as unknown as Record<string, unknown>;
+    Object.defineProperty(nav, "locks", { value: undefined, configurable: true });
+    try {
+      const journal = indexedDbJournal({ name: `efs-test-refuse-${Date.now()}` });
+      expect(journal.crossContext).toBe(false);
+      const efs = createEfs({ rpcs: ["http://127.0.0.1:9/"], deployment: deployment as never });
+      let requests = 0;
+      const provider = {
+        async request(): Promise<unknown> {
+          requests++;
+          throw Object.assign(new Error("no wallet in this test"), { code: 4900 });
+        },
+      };
+      const plan = { ...SAMPLE.plan, genesisBlockHash: efs.deployment.genesisBlockHash };
+      const writer = await createWriter(efs, {
+        authorizer: { kind: "eip1193", profile: "direct", provider, account: plan.account },
+        journal,
+      });
+      const refused = { reason: { code: "JOURNAL_NOT_EXCLUSIVE", retry: "never" } };
+      expect(
+        await writer.runSequence([{ actions: [], bodies: [], effects: [{ code: "t", args: {} }] }]),
+      ).toMatchObject({ state: "NOT_STARTED", ...refused });
+      expect(await writer.send(plan as never)).toMatchObject({ status: "NOT_SENT", ...refused });
+      expect(await writer.run(plan as never)).toMatchObject({ send: { status: "NOT_SENT" } });
+      expect(requests).toBe(0);
+      // Reads: nothing was written, and the journal still answers.
+      expect(await writer.pending()).toEqual([]);
+      expect(await writer.pendingSequences()).toEqual([]);
+      expect(await journal.openSequences()).toEqual([]);
+      journal.close();
     } finally {
       delete nav["locks"];
     }

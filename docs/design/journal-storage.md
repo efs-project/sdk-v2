@@ -101,6 +101,7 @@ interface SequenceRecord {
            notices?: Reason[] }[];
   partsHash?: Hex;            // keccak256 of the parts' content as the SDK last set them (0.1; absent before)
   state: "NOT_STARTED" | "IN_FLIGHT" | "PARTIAL" | "COMPLETE" | "ABANDONED";
+  ownership?: 1;              // the ownership generation it was created under, in its first record (ADR 0006)
   batchMax?: number;          // most parts per wallet request, lowered after a failed batch (1: part by part)
   history: { state, at, detail? }[];
   extensions?: Record<string, unknown>;
@@ -122,6 +123,13 @@ part's `ownedPlanId` is the plan its save's owner assigned, written with `planId
 `planId` with no attempt record is cleared only when `ownedPlanId` equals it; without that, the part is UNRESOLVED and
 never planned again by itself. `ownedPlanId` is optional, so no schema bump: a record written before it reads as an
 older save's (its lost links are UNRESOLVED), and an older SDK ignores the field.
+
+A new save's first `putSequence` carries `ownership: 1`; every rewrite and split keeps it, and nothing adds it to a
+save later. A save without it was started by an older SDK: its proven parts are still reconciled, but work no record
+proves safe (a part with no plan, a plan with no attempt, a resend) is UNRESOLVED, NOT_STARTED and PARTIAL alike. The
+SDK never searches for unlinked attempts or matches bytes. On a journal whose lock is not exclusive (`crossContext:
+false`) every paid step is refused (`JOURNAL_NOT_EXCLUSIVE`) before anything is written, and no missing attempt is
+cleared; reads still work.
 
 Attempt records are changed by one module (`src/actions/attempt-write.ts`): under the account's lock the record is
 read again and a pure change applied to it (with `put`; `replaceIf` on a journal whose `crossContext` is false). A receipt report or a reconcile
@@ -146,7 +154,7 @@ record; it is no secret, so it can't stop a party who can write the journal.
 | Upgrade 1 → 2 | adds `sequences`; `attempts` and every record in it are untouched. A v1 database read by v2 code (without a write) is not upgraded, and its sequences read as empty. The first sequence write upgrades it. |
 | Transactions | `durability: "strict"`; `put` resolves only after the transaction completes |
 | Web Lock name | the lock key itself (`efs:…`). Locks are per origin, so they cover every tab and worker |
-| Conditional write | Without Web Locks (`crossContext: false`), the SDK writes through `replaceIf` / `replaceSequenceIf`: the read, compare and put run in one `readwrite` transaction, atomic across tabs. With Web Locks, `put` and `putSequence` under the lock |
+| Conditional write | Without Web Locks (`crossContext: false`), the SDK writes through `replaceIf` / `replaceSequenceIf`: the read, compare and put run in one `readwrite` transaction, atomic across tabs. Such a journal takes no paid step (`JOURNAL_NOT_EXCLUSIVE`); these writes serve its reconciles. With Web Locks, `put` and `putSequence` under the lock |
 
 Nothing is written until a submission: creating the journal, `get`, `unresolved` (so `writer.pending()`) and
 `withLock` never create the database. Reads open it without a version and abort the creating upgrade, so on a fresh

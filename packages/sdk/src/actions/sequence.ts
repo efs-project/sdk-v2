@@ -39,6 +39,8 @@ import {
   type Journal,
   journalScope,
   lockKey,
+  notExclusive,
+  notExclusiveReason,
   type PartUnit,
   plausibleBlock,
   type ReceiptSeen,
@@ -613,12 +615,17 @@ const ownsPlan = (p: SequencePart): boolean =>
  * @internal UNRESOLVED's reason (Codex's ruling for issue 81): a part whose sent plan this journal may have lost the
  * link to. Retry "after-review": the person decides; the SDK never plans it again.
  */
-export const unresolvedReason = (): Reason =>
+export const unresolvedReason = (why: "link" | "older" = "link"): Reason =>
   reason(
     "UNRESOLVED",
     "after-review",
-    "this save links a part to a plan this device cannot check: no attempt is recorded for it (an older SDK's record, or a journal changed by another writer). That part may already be saved on chain, so it is never sent again on its own. Check your wallet's activity. Abandoning this save and saving again publishes it anew, and if it was already saved that costs a second fee",
+    why === "older"
+      ? "this save was started by an older version, so this device can't prove which of its parts were already saved: a part with no plan here may have been saved on chain anyway. Nothing more is sent on its own; parts already proven saved stay saved. Check your wallet's activity. Abandoning this save and starting a new one publishes the rest anew, and anything already saved costs a second fee"
+      : "this save links a part to a plan this device cannot check: no attempt is recorded for it (an older SDK's record, or a journal changed by another writer). That part may already be saved on chain, so it is never sent again on its own. Check your wallet's activity. Abandoning this save and saving again publishes it anew, and if it was already saved that costs a second fee",
   );
+
+/** The ownership generation a new save is created under (SequenceRecord.ownership). */
+const OWNERSHIP = 1 as const;
 
 /** Some part of the save may be on chain: committed, or planned and past its write-ahead (in flight). */
 const recordMayHaveSent = (r: SequenceRecord): boolean =>
@@ -888,14 +895,45 @@ function sequenceCore(efs: Efs, all: Journal) {
     const stage = part?.planId ? (attempt?.stage ?? "NOT_PLANNED") : undefined;
     // A plan this save links with no attempt to show for it, that its owner did not assign (an older SDK's record, or
     // one another writer replaced): it is never planned again on its own (UNRESOLVED), and the person is told why.
+    const open = r.state !== "ABANDONED" && r.state !== "COMPLETE";
     const why =
       extra.reason ??
-      (r.state !== "ABANDONED" &&
-      !r.parts.some((p) => p.discarded && !p.committed) &&
-      (await hasUnresolved(r))
-        ? unresolvedReason()
-        : undefined);
+      (open && notExclusive(journal)
+        ? notExclusiveReason()
+        : r.state !== "ABANDONED" && !r.parts.some((p) => p.discarded && !p.committed)
+          ? (await hasUnresolved(r))
+            ? unresolvedReason()
+            : (await olderStop(r))
+              ? unresolvedReason("older")
+              : undefined
+          : undefined);
     return snapshot(r, { ...extra, ...(why ? { reason: why } : {}) }, stage, sentOf(attempt));
+  };
+
+  /**
+   * A save started by an older SDK (no ownership marker) with work left that no record proves safe: a part with no plan
+   * (its link may have been lost: issue 81), a part whose plan has no attempt, or one that would be sent again (a funds
+   * refusal, or a plan proven never broadcast). Only positive provenance continues a save: nothing here is matched by
+   * bytes, and no unlinked attempt is looked for. A part genuinely in flight is reconciled first (not a stop yet).
+   */
+  const olderStop = async (r: SequenceRecord): Promise<boolean> => {
+    if (r.ownership === OWNERSHIP || r.state === "COMPLETE" || r.state === "ABANDONED")
+      return false;
+    let stop = false;
+    for (const p of r.parts) {
+      if (p.committed || p.discarded) continue;
+      if (!p.planId) {
+        stop = true;
+        continue;
+      }
+      const a = await journal.get(p.planId);
+      if (!a || a.stage === "PLANNED" || a.stage === "NOT_SENT" || fundsResendable(a)) {
+        stop = true;
+        continue;
+      }
+      return false; // in flight: settle it from the ledger first
+    }
+    return stop;
   };
 
   /** Some part links a plan the save's owner did not assign, and no attempt is journaled for it. */
@@ -946,7 +984,9 @@ function sequenceCore(efs: Efs, all: Journal) {
           // (ownedPlanId: written before any wallet request, and no other call can assign while one owns the save).
           // Any other missing record may be a sent plan whose link was lost (issue 81): never cleared, never planned
           // again on its own (UNRESOLVED).
-          if (!p.committed && (attempt || ownsPlan(p))) {
+          // Never on a journal whose lock is not exclusive: another context may be between this plan's assignment and
+          // its write-ahead right now.
+          if (!p.committed && (attempt || (ownsPlan(p) && !notExclusive(journal)))) {
             delete p.planId;
             delete p.ownedPlanId;
             delete p.notices;
@@ -1012,9 +1052,14 @@ function sequenceCore(efs: Efs, all: Journal) {
           delete p.reorged;
           delete p.expired;
           if (rec.publication !== undefined) p.publication = rec.publication;
-          // The first block seen committed at: reconcile's basis, at or after the inclusion block.
+          // The first block seen committed at: reconcile's basis, at or after the inclusion block. A verdict another
+          // reconcile wrote first comes with no basis (reconcile.ts, unwritten): its block is the record's own.
           if (!p.committedAt && rec.basis)
             p.committedAt = { blockNumber: rec.basis.blockNumber, blockHash: rec.basis.blockHash };
+          else if (!p.committedAt) {
+            const won = await journal.get(p.planId);
+            if (won?.stage === "COMMITTED" && won.committedAt) p.committedAt = won.committedAt;
+          }
         } else if (rec.outcome === "NOT_COMMITTED_PROVEN") {
           // A part that was committed here, or already seen reorged, is proven dropped (REORGED_DROPPED): sending it
           // again is the person's call.
@@ -1059,7 +1104,7 @@ function sequenceCore(efs: Efs, all: Journal) {
     return save(owner, { ...r, parts, ...(genesisHash ? { genesisHash } : {}) });
   };
 
-  return { derive, save, owned, progress, snapshot, reconcileParts };
+  return { derive, save, owned, progress, snapshot, reconcileParts, olderStop };
 }
 
 /** An attempt's transaction hash and its kept receipt (when it is the one read for that hash), for current. */
@@ -1084,7 +1129,7 @@ const staleReason = (sent: { reasons: readonly string[]; revert?: RevertInfo }):
 export function sequenceOps(d: Deps) {
   const { efs } = d;
   const journal = scopedJournal(d.journal, journalScope(efs.deployment));
-  const { save, owned, progress, snapshot, reconcileParts } = sequenceCore(efs, journal);
+  const { save, owned, progress, snapshot, reconcileParts, olderStop } = sequenceCore(efs, journal);
 
   /**
    * Deliver an advisory event. The progress is built inside the guard from the record alone (no journal read), so
@@ -1223,6 +1268,10 @@ export function sequenceOps(d: Deps) {
     // A discarded part makes the save abandon-only: nothing is planned, sent or retried (reason DISCARDED).
     if (r.parts.some((p) => p.discarded && !p.committed)) return progress(r);
     if (r.state !== "COMPLETE" && r.state !== "ABANDONED") checkWalkVersion(r);
+    // An older save (no ownership marker) never plans, sends, batches or resends on its own: only its proven parts
+    // were reconciled above (UNRESOLVED; the way on is the person's separate save, never this resume). A record that
+    // needs fresh review anyway (an older walk version) has already answered RECORD_DAMAGED.
+    if (await olderStop(r)) return progress(r, { reason: unresolvedReason("older") });
     const a = d.authorizer;
     // A part in flight because its send was refused for funds goes again as the same plan (the person's click: only
     // resume reaches here with an attempt already made), through sendPlan's lock, twin guard and estimate; if the
@@ -1579,6 +1628,7 @@ export function sequenceOps(d: Deps) {
         checkSendOpts(o);
         if (parts.length === 0) throw new EfsFault("MISUSE", "runSequence needs at least one part");
         const dep = efs.deployment;
+        const refusedHere = notExclusive(journal);
         const seed = toJson({
           account: d.account,
           chainId: dep.chainId,
@@ -1610,9 +1660,13 @@ export function sequenceOps(d: Deps) {
             ...(p.unpinAt ? { unpinAt: p.unpinAt } : {}),
           })),
           state: "NOT_STARTED",
+          // In the record's first write, before the save is visible to any other call (never added later).
+          ownership: OWNERSHIP,
           history: [{ state: "NOT_STARTED", at: Date.now() }],
         });
         r.partsHash = partsHashOf(r.parts);
+        // Before anything is written, planned or asked: a store this lock can't guard is refused for paid steps.
+        if (refusedHere) return snapshot(r, { reason: notExclusiveReason() });
         const effect = sequenceEffect(r.parts);
         if (effect) r.effect = effect;
         // The save's lock is taken before its record exists anywhere: no other call can see it unowned.
@@ -1649,6 +1703,8 @@ export function sequenceOps(d: Deps) {
             throw new EfsFault("MISUSE", "that sequence belongs to another account or deployment");
           checkSendOpts(o);
           if (r.state === "COMPLETE" || r.state === "ABANDONED") return await progress(r);
+          // Before reconcileParts or a plan: no clear, assignment or wallet without an exclusive lock.
+          if (notExclusive(journal)) return await progress(r, { reason: notExclusiveReason() });
           return await advance(owner, r, o, call);
         });
         return "value" in got ? got.value : await busy(sequenceId, call.sent);

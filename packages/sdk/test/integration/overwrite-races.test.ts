@@ -1098,3 +1098,341 @@ describe("issue 82: a stale reorg verdict against a record another reconcile mov
     expect((await inner.get(p.plan.id))?.stage).toBe("SUBMISSION_POSSIBLE");
   });
 });
+
+/**
+ * The PM's finding on PR 83 (2026-12-19): the damage issue 81 was measured on is not the UNRESOLVED shape above. A
+ * stale write of the save dropped the part's plan id altogether: the part has no `planId` and no `ownedPlanId`, while
+ * the sent plan X's attempt record is still in the journal, linked from nothing (an attempt carries no save id). The
+ * save reads as never planned, so Continue plans the part again. Seeded exactly so: a one-part save whose stale copy
+ * (written before X was assigned) is put back after X was really sent on chain.
+ * The assertions are the right behaviour, open with Codex: Continue asks no wallet and adds no admission.
+ */
+async function shapeTwo(kind: "content" | "entry", x: "SUBMITTED" | "FINAL") {
+  const inner = memoryJournal();
+  const me = await fresh();
+  const w = wallet(me, { refuse: 1 });
+  const W = await writerOver(inner, me, w);
+  const part = kind === "content" ? chunkPart() : entryPart(W.principal)();
+  // The save, its part refused once (NOT_STARTED, no plan linked): the copy a stale writer holds.
+  const started = await W.runSequence([part], { ...OPTS, settleMs: 0 });
+  expect(started).toMatchObject({ state: "NOT_STARTED", reason: { code: "USER_REJECTED" } });
+  const id = started.sequenceId;
+  const stale = (await inner.getSequence(id)) as SequenceRecord;
+  expect(stale.parts[0]?.planId).toBeUndefined();
+  expect(stale.parts[0]?.ownedPlanId).toBeUndefined();
+  // Another call plans the part as X and sends it: X is on chain.
+  expect(await W.resume(id, OPTS)).toMatchObject({ state: "COMPLETE" });
+  const X = (await partOf(inner, id)).planId as Hex;
+  const sent = (await inner.get(X)) as AttemptRecord;
+  if (x === "FINAL") {
+    await finalize();
+    expect(await W.reconcile(X)).toMatchObject({ outcome: "COMMITTED", final: true });
+  } else {
+    // Sent and mined, not yet reconciled: the record as the send left it.
+    const { committedAt: _c, final: _f, publication: _p, receipt: _r, ...rest } = sent;
+    void [_c, _f, _p, _r];
+    await inner.put({
+      ...rest,
+      stage: "SUBMITTED",
+      history: sent.history.filter((h) => h.stage !== "COMMITTED"),
+    });
+  }
+  // The stale write, by an SDK before the ownership marker: the save as it was before X, so the part links nothing
+  // and X's attempt is linked from nothing.
+  await inner.putSequence(olderSdk(stale));
+  expect((await inner.get(X))?.stage).toBe(x === "FINAL" ? "COMMITTED" : "SUBMITTED");
+  const asked = w.requests;
+  const answer = await W.resume(id, OPTS);
+  const c = await counts(`shape2-${kind}-${x}`, w, W.principal as Hex);
+  const after = await partOf(inner, id);
+  const seen = {
+    resume: [answer.state, answer.reason?.code ?? null, answer.reason?.retry ?? null],
+    detail: answer.reason?.detail ?? null,
+    newWalletRequests: w.requests - asked,
+    part: {
+      planIsX: after.planId === X,
+      planId: after.planId ?? null,
+      committed: after.committed ?? null,
+    },
+    other:
+      after.planId && after.planId !== X ? ((await inner.get(after.planId))?.stage ?? null) : null,
+    ...c,
+  };
+  const out = process.env["EFS_RACES_LOG"];
+  if (out) appendFileSync(out, `[shape2] ${kind} ${x} ${JSON.stringify(seen)}\n`);
+  return seen;
+}
+
+describe("issue 81, PR 83 finding: a stale write dropped the part's plan id (shape 2)", () => {
+  for (const [kind, x] of [
+    ["content", "SUBMITTED"],
+    ["content", "FINAL"],
+    ["entry", "SUBMITTED"],
+    ["entry", "FINAL"],
+  ] as const)
+    it(`${kind === "content" ? "a content part" : "a folder entry"}, X ${x === "FINAL" ? "COMMITTED and final" : "SUBMITTED"}: Continue asks no wallet and adds no admission`, async () => {
+      const seen = await shapeTwo(kind, x);
+      expect(seen.resume).toEqual([
+        stateOf(seen.resume[0] as string),
+        "UNRESOLVED",
+        "after-review",
+      ]);
+      expect(seen.newWalletRequests).toBe(0);
+      expect(seen.admissions).toBe(1);
+      expect(seen.broadcasts).toBe(1);
+    });
+});
+
+/** `r` as an SDK before the ownership marker wrote it: no `ownership`, and no part carries `ownedPlanId`. */
+function olderSdk(r: SequenceRecord): SequenceRecord {
+  const { ownership: _o, ...rest } = r as SequenceRecord & { ownership?: unknown };
+  void _o;
+  return {
+    ...rest,
+    parts: rest.parts.map((p) => {
+      const { ownedPlanId: _p, ...bare } = p;
+      void _p;
+      return bare;
+    }),
+  };
+}
+/** Any state but COMPLETE: an UNRESOLVED save keeps the state it was in (NOT_STARTED, PARTIAL or IN_FLIGHT). */
+const stateOf = (s: string) => (s === "COMPLETE" ? "not COMPLETE" : s);
+
+describe("issue 81, PR 83 hold: an unassigned part needs positive evidence (the ownership marker)", () => {
+  // Codex's case (PR 83 review, change 1): on 844a7cc this resumed to COMPLETE with one extra wallet request and three
+  // admissions. Only the stale journal snapshot is simulated; it is not a separate intentional save.
+  it("Codex's legacy PARTIAL: part 2 stripped of its plan, both attempts kept: UNRESOLVED, no prompt, 2 admissions", async () => {
+    const inner = memoryJournal();
+    const me = await fresh();
+    const w = wallet(me);
+    const W = await writerOver(inner, me, w);
+    const done = await W.runSequence([chunkPart(), chunkPart()], OPTS);
+    expect(done).toMatchObject({ state: "COMPLETE" });
+    const full = (await inner.getSequence(done.sequenceId)) as SequenceRecord;
+    const [p1, p2] = full.parts as [SequencePart, SequencePart];
+    const {
+      planId: _a,
+      ownedPlanId: _b,
+      committed: _c,
+      committedAt: _d,
+      final: _e,
+      publication: _f,
+      checkedAt: _g,
+      notices: _h,
+      deadline: _i,
+      ...bare
+    } = p2;
+    void [_a, _b, _c, _d, _e, _f, _g, _h, _i];
+    const { final: _sf, ...withoutFinal } = full;
+    void _sf;
+    const stale = olderSdk({
+      ...withoutFinal,
+      parts: [p1, bare],
+      state: "PARTIAL",
+      history: [full.history[0] as SequenceRecord["history"][number]],
+    });
+    await inner.putSequence(stale);
+    expect((await inner.get(p2.planId as Hex))?.stage).toBe("COMMITTED"); // X's attempt is kept
+    const asked = w.requests;
+    const resumed = await W.resume(done.sequenceId, OPTS);
+    const c = await counts("codex-legacy-partial", w, W.principal as Hex);
+    const out = process.env["EFS_RACES_LOG"];
+    if (out)
+      appendFileSync(
+        out,
+        `[legacy] codex-partial ${JSON.stringify({ resume: [resumed.state, resumed.reason?.code ?? null], newWalletRequests: w.requests - asked, ...c })}\n`,
+      );
+    expect(resumed).toMatchObject({
+      state: "PARTIAL",
+      committed: 1,
+      reason: { code: "UNRESOLVED", retry: "after-review" },
+    });
+    expect(resumed.reason?.detail).toMatch(/second fee/);
+    expect(w.requests - asked).toBe(0);
+    expect(c).toMatchObject({
+      broadcasts: 2,
+      paidReceipts: 2,
+      successfulReceipts: 2,
+      admissions: 2,
+    });
+    // The first part's link is still reconciled and kept; nothing is planned for the second.
+    const after = (await inner.getSequence(done.sequenceId)) as SequenceRecord;
+    expect(after.parts[0]?.planId).toBe(p1.planId);
+    expect(after.parts[1]?.planId).toBeUndefined();
+    expect(
+      await openJournal(efs, { journal: inner }).reconcileSequence(done.sequenceId, OPTS),
+    ).toMatchObject({
+      reason: { code: "UNRESOLVED" },
+    });
+    // The way out is an explicit, separate save: abandon (allowed), then a new runSequence.
+    expect(await W.abandon(done.sequenceId, OPTS)).toMatchObject({ state: "ABANDONED" });
+  });
+
+  it("an older NOT_STARTED save: its never-started part is stopped too (UNRESOLVED, no prompt)", async () => {
+    const inner = memoryJournal();
+    const me = await fresh();
+    const w = wallet(me, { refuse: 1 });
+    const W = await writerOver(inner, me, w);
+    const started = await W.runSequence([chunkPart()], { ...OPTS, settleMs: 0 });
+    expect(started).toMatchObject({ state: "NOT_STARTED", reason: { code: "USER_REJECTED" } });
+    const id = started.sequenceId;
+    const before = olderSdk((await inner.getSequence(id)) as SequenceRecord);
+    await inner.putSequence(before);
+    const asked = w.requests;
+    for (const call of [
+      () => W.resume(id, OPTS),
+      () => W.reconcileSequence(id, OPTS),
+      () => openJournal(efs, { journal: inner }).reconcileSequence(id, OPTS),
+      async () => (await W.pendingSequences())[0] as SequenceProgress,
+    ])
+      expect(await call()).toMatchObject({
+        state: "NOT_STARTED",
+        reason: { code: "UNRESOLVED", retry: "after-review" },
+      });
+    expect(w.requests - asked).toBe(0);
+    expect(await counts("legacy-not-started", w, W.principal as Hex)).toMatchObject({
+      broadcasts: 0,
+      admissions: 0,
+    });
+    // Its parts are kept as drafts; the record is never given the marker by being opened.
+    const kept = (await inner.getSequence(id)) as SequenceRecord & { ownership?: unknown };
+    expect(kept.ownership).toBeUndefined();
+    expect(kept.parts.map((p) => [p.actions, p.bodies, p.effects])).toEqual(
+      before.parts.map((p) => [p.actions, p.bodies, p.effects]),
+    );
+  });
+
+  it("a COMPLETE older save still reads, reconciles and settles finality as before", async () => {
+    const inner = memoryJournal();
+    const me = await fresh();
+    const w = wallet(me);
+    const W = await writerOver(inner, me, w);
+    const done = await W.runSequence([chunkPart(), chunkPart()], OPTS);
+    expect(done).toMatchObject({ state: "COMPLETE", final: false });
+    await inner.putSequence(olderSdk((await inner.getSequence(done.sequenceId)) as SequenceRecord));
+    const asked = w.requests;
+    const check = await W.reconcileSequence(done.sequenceId, OPTS);
+    expect(check).toMatchObject({ state: "COMPLETE" });
+    expect(check.reason).toBeUndefined();
+    await finalize();
+    const settled = await openJournal(efs, { journal: inner }).reconcileSequence(
+      done.sequenceId,
+      OPTS,
+    );
+    expect(settled).toMatchObject({ state: "COMPLETE", final: true });
+    expect(settled.reason).toBeUndefined();
+    expect(await W.resume(done.sequenceId, OPTS)).toMatchObject({ state: "COMPLETE", final: true });
+    expect(w.requests).toBe(asked);
+    expect(await counts("legacy-complete", w, W.principal as Hex)).toMatchObject({ admissions: 2 });
+  });
+
+  it("a new save carries the marker from its first write, and its safe continuation plans and sends as before", async () => {
+    const inner = memoryJournal();
+    const first: unknown[] = [];
+    const journal: Journal = {
+      ...inner,
+      async putSequence(r) {
+        if (!first.length) first.push((r as { ownership?: unknown }).ownership);
+        await inner.putSequence(r);
+      },
+    };
+    const me = await fresh();
+    const w = wallet(me, { refuse: 2 });
+    const W = await writerOver(journal, me, w);
+    const partial = await W.runSequence([chunkPart(), chunkPart()], OPTS);
+    expect(partial).toMatchObject({ state: "PARTIAL", reason: { code: "USER_REJECTED" } });
+    expect(first).toEqual([1]); // in the record's first write, before the save is visible to anyone
+    const asked = w.requests;
+    const done = await W.resume(partial.sequenceId, OPTS);
+    expect(done).toMatchObject({ state: "COMPLETE", committed: 2 });
+    expect(done.reason).toBeUndefined();
+    expect(w.requests - asked).toBe(1);
+    expect(
+      ((await inner.getSequence(partial.sequenceId)) as { ownership?: unknown }).ownership,
+    ).toBe(1);
+    expect(await counts("new-save-continues", w, W.principal as Hex)).toMatchObject({
+      broadcasts: 2,
+      successfulReceipts: 2,
+      admissions: 2,
+    });
+  });
+});
+
+describe("PR 83 hold, change 3: evidence stays with the winning verdict", () => {
+  it("a reconcile whose write loses to another's at a later block persists the winner's committedAt, never its own basis", async () => {
+    const inner = memoryJournal();
+    const g = gated(inner);
+    const me = await fresh();
+    const w = wallet(me);
+    const W = await writerOver(g.journal, me, w);
+    const other = await writerOver(inner, me, w);
+    const plan = await planned(W);
+    const sent = await W.send(plan);
+    if (sent.status !== "SUBMITTED") throw new Error(sent.status);
+    const mine = await mined(sent.txHash);
+    // The receipt is kept, so the save's check reads no receipt and its first account-lock call is its verdict's write.
+    const rec = (await inner.get(plan.id)) as AttemptRecord;
+    const blk = (await rpc("eth_getBlockByNumber", [mine.blockNumber, false])) as { hash: Hex };
+    await inner.put({
+      ...rec,
+      receipt: {
+        status: "success",
+        at: { blockNumber: BigInt(mine.blockNumber), blockHash: blk.hash },
+        txHash: sent.txHash,
+      },
+    });
+    const part: SequencePart = {
+      ...chunkPart(),
+      actions: plan.actions,
+      bodies: plan.bodies,
+      effects: plan.effects,
+      planId: plan.id,
+      ownedPlanId: plan.id,
+      deadline: plan.deadline,
+    };
+    const id = keccak256(toHex(`evidence-${me}`));
+    await inner.putSequence({
+      schema: "efs-sdk-sequence/1",
+      sequenceId: id,
+      lock: lockKey({ ...efs.deployment, account: me }),
+      chainId: efs.deployment.chainId,
+      realmId: efs.deployment.realmId,
+      ledger: efs.deployment.ledger,
+      account: me,
+      parts: [part],
+      partsHash: partsHashOf([part]),
+      state: "IN_FLIGHT",
+      history: [{ state: "IN_FLIGHT", at: 1 }],
+      ...({ ownership: 1 } as object),
+    } as SequenceRecord);
+    await rpc("anvil_mine", ["0x1"]);
+    // The save's check has read the ledger (COMMITTED at its basis B1) and asks for the lock to write.
+    const lock = lockKey({ ...efs.deployment, account: me });
+    const asking = g.hold("withLock", { match: (l) => l === lock });
+    const checking = W.reconcileSequence(id, OPTS);
+    await within(asking);
+    // Meanwhile another reconcile, at a later block B2, writes first: it wins.
+    await rpc("anvil_mine", ["0x3"]);
+    expect(await other.reconcile(plan.id)).toMatchObject({ outcome: "COMMITTED" });
+    const winner = (await inner.get(plan.id)) as AttemptRecord;
+    asking.release();
+    const p = await checking;
+    expect(p).toMatchObject({ state: "COMPLETE" });
+    const stored = (await inner.getSequence(id)) as SequenceRecord;
+    const at = stored.parts[0] as SequencePart;
+    const out = process.env["EFS_RACES_LOG"];
+    if (out)
+      appendFileSync(
+        out,
+        `[evidence] ${JSON.stringify({ winner: winner.committedAt, part: { committedAt: at.committedAt, checkedAt: at.checkedAt } }, (_k, v) => (typeof v === "bigint" ? String(v) : v))}\n`,
+      );
+    expect(winner.committedAt).toBeDefined();
+    expect(at.committedAt).toEqual(winner.committedAt);
+    // checkedAt is only ever a block a read that won proved; the losing read's basis (before the winner's) never is.
+    if (at.checkedAt)
+      expect(at.checkedAt.blockNumber).toBeGreaterThanOrEqual(
+        winner.committedAt?.blockNumber as bigint,
+      );
+  });
+});

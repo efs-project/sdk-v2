@@ -100,6 +100,7 @@ export function gated(inner: Journal) {
 
   const journal: Journal = {
     durable: inner.durable,
+    ...(inner.crossContext !== undefined ? { crossContext: inner.crossContext } : {}),
     put: (r) => pass("put", r, () => inner.put(r)),
     get: (id) => pass("get", id, () => inner.get(id)),
     unresolved: (lock) => inner.unresolved(lock),

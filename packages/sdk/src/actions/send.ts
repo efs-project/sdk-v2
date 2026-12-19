@@ -34,6 +34,8 @@ import {
   type Journal,
   journalScope,
   lockKey,
+  notExclusive,
+  notExclusiveReason,
   type ReceiptSeen,
   storedNotices,
 } from "./journal.js";
@@ -1179,6 +1181,9 @@ export async function sendPlan(
   plan: Plan,
   o: SendOpts = {},
 ): Promise<SendResult> {
+  // First of all: a store this journal's lock can't guard takes no paid step (nothing journaled, no wallet).
+  if (notExclusive(journal))
+    return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: notExclusiveReason() };
   checkSendOpts(o);
   // The calldata a wallet is asked to sign is re-derived from the plan's own fields first (a stored plan included).
   checkPlan(efs, plan);

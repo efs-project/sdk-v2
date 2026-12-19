@@ -712,7 +712,8 @@ export type ReasonCode =
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
-  | "UNRESOLVED"                // after-review: a part links a plan with no attempt its owner did not assign; never sent again on its own
+  | "UNRESOLVED"                // after-review: a part links a plan with no attempt its owner did not assign, or an older save has work no record proves safe; never sent on its own
+  | "JOURNAL_NOT_EXCLUSIVE"     // never: the journal's lock can't exclude other contexts (no Web Locks); no paid step, reads work
   | "RESPONSE_LOST"             // AMBIGUOUS: the answer to a send was lost; reconcile decides
   | "ABORTED" | "CANCELLED"     // an unverified fetch: the caller aborted, or the reader cancelled the stream
   | "INVALID"                   // the caller's input can never work as given
@@ -1736,8 +1737,10 @@ planned again is a new plan, with its own nonce. Two parts make the guarantee.
   the ledger's `publicationAt` for (principal, nonce), with no wallet and no rebroadcast: COMMITTED when it names this
   plan's digest (`final` once that holds at the finalized block); NOT_COMMITTED_PROVEN only from a finalized block
   (past the deadline, or another plan's admission of the nonce); UNKNOWN otherwise. That rule is the final guard when two
-  senders hold the same plan: a context without Web Locks (`WebJournal.crossContext` false), or processes racing for a
-  stale `fileJournal` lock.
+  senders hold the same plan: processes racing for a stale `fileJournal` lock. A context without Web Locks
+  (`WebJournal.crossContext` false, or any journal that says so) sends nothing: send, run, runSequence, resume and a
+  batch answer `JOURNAL_NOT_EXCLUSIVE` (`retry: "never"`) before any plan is assigned, anything is written or the
+  wallet is asked; reads still work.
 
 **A damaged record (issue 77).** Reconcile and the nonce rule never take a record's principal, nonce or deadline on
 its word (`packages/sdk/src/actions/lookup.ts`). The record must be in the scoped lock (the writer's or the save's:
@@ -1778,12 +1781,15 @@ and the save as last recorded, or a discard's `status: "BUSY"`; it asks no walle
 shortly. A part's plan is recorded with the owner's mark (`ownedPlanId`) before any wallet request, and a plan with no
 attempt is cleared only when that mark names it. A link without the mark (an older SDK's save that lost its attempt)
 is `UNRESOLVED` (`retry: "after-review"`): never sent again on its own, since it may already be on chain; the person
-checks wallet activity, then abandons and saves again, which may cost a second fee. Resume never matches a part by
-its bytes, and a new save of the same bytes always sends. Attempt records change only by legal transitions, under the
+checks wallet activity, then abandons and saves again, which may cost a second fee. A save created by an older SDK
+(no `ownership` marker in its record) is also `UNRESOLVED` while it has work no record proves safe (a part with no
+plan, a plan with no attempt, a resend), whether NOT_STARTED or PARTIAL: its proven parts are reconciled, nothing is
+sent, and the way on is the person's separate save, never resume. A COMPLETE older save reads as before. Resume never
+matches a part by its bytes, and a new save of the same bytes always sends. Attempt records change only by legal transitions, under the
 account's lock, from the record as it is then: a receipt onto the same hash only, never over a discard or a settled
 outcome; a ledger verdict read before another write lands only if it still applies (a finalized one always); a
 reorg moves a COMMITTED back only against the same `committedAt`. A reconcile that loses answers the record's own
-outcome, never its stale read.
+outcome, never its stale read, and without its own `basis`: a save records the winner's `committedAt`.
 
 Not covered: `memoryJournal()` is not durable (a reload forgets its attempts; tests only), and a separate journal
 (another origin, device or `fileJournal` directory) never sees this one's attempts (LIMITATIONS.md, "A second save's

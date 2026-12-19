@@ -17,6 +17,8 @@ import {
   type Journal,
   journalScope,
   lockKey,
+  notExclusive,
+  notExclusiveReason,
 } from "./journal.js";
 import { checkPlan } from "./plan.js";
 import { scheduleCheck } from "./schedule.js";
@@ -99,6 +101,9 @@ export async function sendPlansAsBatch(
 ): Promise<BatchSendResult> {
   const first = plans[0];
   if (!first) throw new EfsFault("MISUSE", "sendPlansAsBatch needs at least one plan");
+  // A store this journal's lock can't guard takes no paid step (nothing journaled, no wallet).
+  if (notExclusive(journal))
+    return { kind: "efs.sendBatch", status: "NOT_SENT", reason: notExclusiveReason() };
   if (plans.some((p) => lockKey(p) !== lockKey(first)))
     throw new EfsFault("MISUSE", "a batch holds plans of one account on one deployment");
   // A save never batches here (mayBatch); a caller that gets past it is refused before anything is read or sent.

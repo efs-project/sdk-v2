@@ -165,6 +165,15 @@ describe("a part over the cap is re-split, never lost", () => {
     if (items.status === "PRESENT") expect(items.rows).toHaveLength(30);
   }, 240_000);
 
+  it("a re-split keeps the save's ownership marker (PR 83 hold, change 1)", async () => {
+    const { writer, part, journal } = await packedTag();
+    const stopped = await writer.runSequence([part]);
+    expect(stopped).toMatchObject({ reason: { code: "RESPLIT" } });
+    const rec = await journal.getSequence(stopped.sequenceId);
+    expect(rec?.parts.length).toBeGreaterThan(1); // split
+    expect(rec?.ownership).toBe(1);
+  }, 240_000);
+
   it('resplit "continue": an app that told the person up front goes on in the same call', async () => {
     const { w, writer, part } = await packedTag();
     const done = await writer.runSequence([part], { resplit: "continue" });

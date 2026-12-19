@@ -62,18 +62,24 @@ can still change without notice.
 - **One owner per save: what it covers** (issues 81 and 82, ADR 0006). A second call on a save answers BUSY while
   another call owns it, through the save's lock. The lock is only as wide as the journal's `withLock`:
   - `memoryJournal()` locks within one JavaScript context; two pages with one memory journal each are two journals.
-  - IndexedDB without Web Locks (`WebJournal.crossContext` false, a non-secure context) has no lock across tabs. Each
-    conditional write is still one `readwrite` transaction, so no tab writes over a record it did not read; but two
-    tabs can both own a save, and a tab can clear another's link in the window between its assignment and its
-    write-ahead. That part can then reach the wallet twice. Planned at the same ledger nonce, the ledger admits one
-    and the other reverts with its fee spent; planned after the first was admitted, it is a second admission. The
-    ledger check settles both either way.
+  - IndexedDB without Web Locks (`WebJournal.crossContext` false, a non-secure context) has no lock across tabs, so
+    every paid step on it is refused: runSequence, resume, send, run and a batch answer `JOURNAL_NOT_EXCLUSIVE`
+    (retry "never") before any plan is assigned, anything is written or the wallet is asked. Reads still work
+    (reconcile, reconcileSequence, pending, pendingSequences), and a reconcile there never clears a part's link on a
+    missing attempt. The same holds for any journal that sets `crossContext: false`. Save from a secure context
+    (https, or localhost).
   - A custom journal must give exclusive `withLock` on any string key (save keys too, not only account keys). A journal
     that sets `crossContext: false` must implement `replaceIf` and `replaceSequenceIf`, and a wrapper over such a
     journal that overrides `put` or `putSequence` must override those too, or it misses those writes.
-  - Two SDK versions on one journal follow the older one's rules for the saves it touches. A link an older SDK lost
-    (a plan id with no attempt and no `ownedPlanId`) is UNRESOLVED: the person checks wallet activity, then abandons
-    and saves again, which may cost a second fee. Nothing matches the part by its bytes.
+  - A save carries an ownership marker (`ownership: 1`) from its first record. A save without it was started by an
+    older SDK: its parts already proven are reconciled (and finality settled), and a COMPLETE one reads as before, but
+    any work left that no record proves safe (a part with no plan, whose link may have been lost; a plan with no
+    attempt; a part to send again after a funds refusal or a proven non-send) is UNRESOLVED (retry "after-review"),
+    in NOT_STARTED and PARTIAL saves alike. Resume asks no wallet for it, and Continue is never consent. The way out
+    is the person's: check the wallet's activity, abandon, then start a separate save, which may cost a second fee
+    for a part already saved. Nothing is inferred from identical bytes, no unlinked attempt is searched for, and the
+    marker is never added to an older save by opening, rewriting or splitting it. Two SDK versions on one journal
+    follow the older one's rules for the saves it touches.
   - The node journal refreshes a held lock every third of `staleLockMs`; a process frozen longer than `staleLockMs`
     (a stopped debugger, a suspended laptop) can still lose its lock to another process.
 - **Chunk reuse.** For the same reason, an edit re-publishes every chunk of its content, including chunks already on

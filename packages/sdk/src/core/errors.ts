@@ -196,6 +196,14 @@ export type ReasonCode =
   | "TOO_LARGE"
   | "JOURNAL_UNAVAILABLE"
   /**
+   * Retry "never" (here): this journal's lock can't exclude every context that shares its store (indexedDbJournal
+   * without Web Locks: a non-secure context), so two tabs could both send one save. Every paid step (runSequence,
+   * resume, send, run, a batch) is refused before any plan is assigned or the wallet is asked: nothing was planned,
+   * written or sent. Reads (reconcile, reconcileSequence, pending) still work. Save from a secure context (https, or
+   * localhost).
+   */
+  | "JOURNAL_NOT_EXCLUSIVE"
+  /**
    * The ruled word fold's data (its own chunk) could not be loaded, so a word with a non-ASCII character could not be
    * folded: nothing was read or planned. Transient (a chunk that didn't arrive): ask again; the load is retried.
    */
@@ -237,10 +245,12 @@ export type ReasonCode =
    */
   | "BUSY"
   /**
-   * Retry "after-review": a part of the save links a plan with no attempt record that its owner did not assign (a save
-   * from an SDK before 0.1's ownership rule, or a journal another writer changed). It may already be on chain, so it is
-   * never planned or sent again on its own; `detail` says so and names the possible second fee. The person's exits:
-   * check the wallet's activity, then abandon (allowed) and save again if it never landed.
+   * Retry "after-review": this save may hold a part already saved on chain that this device can't account for, so
+   * the SDK never plans or sends it on its own. Either a part links a plan with no attempt record that its owner did
+   * not assign, or the save was started by an SDK before the ownership marker (`ownership` absent) and has work left
+   * that no record proves safe: a part with no plan (its link may have been lost: issue 81), or one to send again.
+   * Its proven parts are still reconciled. `detail` names the possible second fee. The person's exits: check the
+   * wallet's activity, then abandon (allowed) and start a separate save; resume never does that.
    */
   | "UNRESOLVED"
   | "NOT_YET_DECIDABLE"

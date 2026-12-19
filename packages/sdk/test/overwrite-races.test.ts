@@ -95,8 +95,11 @@ const writerOver = (journal: Journal, w = wallet()) =>
   });
 
 let n = 0;
-/** A save of one part; `part` adds to it (a plan id, an owner's mark). */
-function save(tag: string, part: Partial<SequencePart> = {}): SequenceRecord {
+/**
+ * A save of one part, as this SDK creates it (with the ownership marker) unless `older` (as an SDK before it wrote
+ * it); `part` adds to it (a plan id, an owner's mark).
+ */
+function save(tag: string, part: Partial<SequencePart> = {}, older = false): SequenceRecord {
   const d = efs.deployment;
   const parts: SequencePart[] = [
     {
@@ -118,6 +121,7 @@ function save(tag: string, part: Partial<SequencePart> = {}): SequenceRecord {
     parts,
     partsHash: partsHashOf(parts),
     state: part.planId ? "IN_FLIGHT" : "NOT_STARTED",
+    ...(older ? {} : { ownership: 1 as const }),
     history: [{ state: part.planId ? "IN_FLIGHT" : "NOT_STARTED", at: 1 }],
   };
 }
@@ -290,7 +294,7 @@ describe("issue 81: one owner per save (offline)", () => {
       const writer = await writerOver(s.a, w);
       // As an older SDK leaves a save that lost its link (issue 81): a plan id with no attempt, no owner's mark.
       const lost = word(0x81);
-      const r = save(`legacy-${name}`, { planId: lost, deadline: 1n });
+      const r = save(`legacy-${name}`, { planId: lost, deadline: 1n }, true);
       await s.inner.putSequence(r);
       const unresolved = {
         state: "IN_FLIGHT",
@@ -407,5 +411,87 @@ describe("issue 82: a receipt report beside a discard (offline)", () => {
     const after = (await inner.get(rec.planId)) as AttemptRecord;
     expect(after.discarded).toBeDefined();
     expect(after.receipt).toBeUndefined();
+  });
+});
+
+// PR 83 hold, change 2 (Codex): a store shared by contexts that the lock can't exclude is refused for every paid step,
+// before any plan is assigned or the wallet is asked. Reads still work. indexedDbJournal without Web Locks is the
+// built-in case (journal.browser.test.ts); here, any journal that says so (crossContext false).
+describe("a journal whose lock is not exclusive: paid steps refused before assignment, reads work (offline)", () => {
+  const notExclusive = (inner = memoryJournal()) => ({
+    inner,
+    g: gated({ ...inner, crossContext: false }),
+  });
+  const refused = { reason: { code: "JOURNAL_NOT_EXCLUSIVE", retry: "never" } };
+
+  it("runSequence: refused, nothing written, no wallet asked", async () => {
+    const { inner, g } = notExclusive();
+    const w = wallet();
+    const writer = await writerOver(g.journal, w);
+    const p = await writer.runSequence([
+      { actions: [], bodies: [], effects: [{ code: "test.not-exclusive", args: {} }] },
+    ]);
+    expect(p).toMatchObject({ state: "NOT_STARTED", committed: 0, ...refused });
+    expect(g.writes()).toBe(0);
+    expect(await inner.openSequences()).toEqual([]);
+    expect(w.requests).toBe(0);
+  });
+
+  it("send and run: NOT_SENT, nothing journaled, no wallet asked", async () => {
+    const { inner, g } = notExclusive();
+    const w = wallet();
+    const writer = await writerOver(g.journal, w);
+    expect(await writer.send(plan0)).toMatchObject({ status: "NOT_SENT", ...refused });
+    expect(await writer.run(plan0)).toMatchObject({ send: { status: "NOT_SENT", ...refused } });
+    expect(g.writes()).toBe(0);
+    expect(await inner.get(plan0.id)).toBeUndefined();
+    expect(w.requests).toBe(0);
+  });
+
+  it("resume of a save not yet started: refused before any plan is made, nothing written", async () => {
+    const { inner, g } = notExclusive();
+    const w = wallet();
+    const writer = await writerOver(g.journal, w);
+    const r = save("not-exclusive-unstarted");
+    await inner.putSequence(r);
+    expect(await writer.resume(r.sequenceId, { settleMs: 0 })).toMatchObject({
+      state: "NOT_STARTED",
+      ...refused,
+    });
+    expect(g.writes()).toBe(0);
+    expect((await inner.getSequence(r.sequenceId))?.history).toHaveLength(1);
+    expect(w.requests).toBe(0);
+  });
+
+  it("resume: refused before the save is touched; a missing attempt is never cleared; reads still answer", async () => {
+    const { inner, g } = notExclusive();
+    const w = wallet();
+    const writer = await writerOver(g.journal, w);
+    const planId = word(0x83);
+    const r = save("not-exclusive", { planId, ownedPlanId: planId, deadline: 1n });
+    await inner.putSequence(r);
+    const before = JSON.stringify(await inner.getSequence(r.sequenceId), (_k, v) =>
+      typeof v === "bigint" ? String(v) : v,
+    );
+    expect(await writer.resume(r.sequenceId, { settleMs: 0 })).toMatchObject(refused);
+    // Reads: the check reports the save as it stands, and clears nothing without exclusion.
+    expect(await writer.reconcileSequence(r.sequenceId)).toMatchObject({
+      state: "IN_FLIGHT",
+      ...refused,
+    });
+    expect(
+      await openJournal(efs, { journal: g.journal }).reconcileSequence(r.sequenceId),
+    ).toMatchObject({
+      state: "IN_FLIGHT",
+    });
+    expect((await writer.pendingSequences()).map((p) => p.sequenceId)).toEqual([r.sequenceId]);
+    expect(await writer.pending()).toEqual([]);
+    expect((await inner.getSequence(r.sequenceId))?.parts[0]?.planId).toBe(planId);
+    expect(
+      JSON.stringify(await inner.getSequence(r.sequenceId), (_k, v) =>
+        typeof v === "bigint" ? String(v) : v,
+      ),
+    ).toBe(before);
+    expect(w.requests).toBe(0);
   });
 });

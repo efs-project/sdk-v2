@@ -162,6 +162,10 @@ export interface ReconcileResult {
   final?: boolean;
   publication?: bigint;
   reason?: Reason;
+  /**
+   * The block this call's ledger read was at, when the outcome is that read's own. Absent when another call's write
+   * won the record first: the outcome is then the record's (its `committedAt` is the winner's evidence).
+   */
   basis?: Basis;
 }
 

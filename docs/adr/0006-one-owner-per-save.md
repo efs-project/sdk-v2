@@ -28,13 +28,29 @@ SUBMITTED or wrote `final: false` over `final: true`, and a reconcile beside a s
   (`ownedPlanId`). A plan with no attempt is cleared only when the save's own mark names it. A link without the mark
   (left by an older SDK) stays UNRESOLVED: never planned again on its own, and the reason explains that a new save of
   that part may cost a second fee. Resume never reassigns by bytes, and never blocks other saves of the same bytes.
+- **Only positive evidence continues a save** (PR 83 review). A new save is created with an ownership marker,
+  `ownership: 1`, in its first `putSequence`; every rewrite and split keeps it, and it is never added to a save
+  opened, rewritten or split later. Without it, a stale write by an older SDK may have dropped a part's link (its
+  plan id and outcome) while the attempt survives, unlinked. So a save without the marker reconciles only what its
+  records prove, and any work left that nothing proves safe stops as UNRESOLVED before any new send: a part with no
+  plan, a plan with no attempt, or a resend (a funds retry, a proven non-send), in NOT_STARTED and PARTIAL saves
+  alike, batch included. No attempt is searched for and nothing is matched by bytes. A COMPLETE older save reads and
+  settles as before. The way out is an explicit, separate save (abandon, then a new runSequence) after the possible
+  second fee is explained; resume never does it, and Continue is never consent.
+- **No paid step without exclusion.** A journal whose lock does not exclude every context on its store
+  (`crossContext: false`: IndexedDB without Web Locks) is refused for runSequence, resume, send, run and batch with
+  `JOURNAL_NOT_EXCLUSIVE` before any plan is assigned or the wallet is asked, and a missing attempt is never cleared
+  on it. Reads still work. Conditional writes protect a record, but not a send between another context's assignment
+  and its write-ahead, so this overrules accepting that gap.
 - **One mutation module for attempt records** (`attempt-write.ts`). Evidence is read outside the lock; under the
   account's lock the record is read again and a pure change is applied to the record as it is now. A change from a
   stale observation is never returned as the winning verdict: the answer is the record's own. The changes follow
   legal transitions, never a ranking of stages: a receipt only onto the same hash, on its way, not discarded; a
   decided verdict only onto the record as read, or a finalized one onto a record that moved on; a reorg move-back
-  only against the same current `committedAt`. Writes inside a send use the lock the send already holds.
-- **No schema bump.** `ownedPlanId` is an optional field. A conditional write is a read and a compare under the
+  only against the same current `committedAt`. Writes inside a send use the lock the send already holds. A reconcile
+  whose write lost answers with the winner's verdict and no basis of its own, so a save records the winner's
+  `committedAt`, never the losing read's block as a check or an admission.
+- **No schema bump.** `ownedPlanId` and `ownership` are optional fields. A conditional write is a read and a compare under the
   lock, then the same `put` or `putSequence` as before, so a journal wrapped to observe writes still sees each one.
   Only a journal whose lock is not exclusive (`crossContext: false`: IndexedDB without Web Locks) is written through
   its optional `replaceIf` and `replaceSequenceIf`, each one readwrite transaction. The node journal's lock is refreshed while it is held, so a live
@@ -45,10 +61,13 @@ SUBMITTED or wrote `final: false` over `final: true`, and a reconcile beside a s
 - A single save with no competing call answers and writes exactly as before, except that its parts carry
   `ownedPlanId` and some redundant rewrites are skipped.
 - New answers: BUSY from save calls and discard while another call owns the save; UNRESOLVED for a link an older
-  journal lost. Clients treat BUSY as "check again shortly" and UNRESOLVED as "review, then abandon and save again".
+  journal lost, and for an older save's unproven work; JOURNAL_NOT_EXCLUSIVE for any paid step on a journal without
+  exclusion. Clients treat BUSY as "check again shortly", UNRESOLVED as "review, then abandon and save again", and
+  JOURNAL_NOT_EXCLUSIVE as "save from a secure page".
 - A custom journal must give exclusive `withLock` on any string key, not only account keys. One that sets `crossContext:
   false` must also implement `replaceIf` and `replaceSequenceIf`, and a wrapper that overrides `put` or
   `putSequence` on such a journal must override those too.
-- Limits that remain: `memoryJournal` and the local locks cover one JavaScript context; IndexedDB without Web Locks
-  has no cross-context lock, so another context can still clear a link in the window between assignment and
-  write-ahead; two SDK versions on one journal follow the older one's rules. LIMITATIONS.md states them.
+- An older save that was mid-way stops for review even where continuing would have been safe: the price of trusting
+  no inference. Completed saves and new saves are not affected.
+- Limits that remain: `memoryJournal` and the local locks cover one JavaScript context; two SDK versions on one
+  journal follow the older one's rules. LIMITATIONS.md states them.

@@ -455,7 +455,9 @@ export function reorgApplies(cur: AttemptRecord, read: AttemptRecord): boolean {
 
 /**
  * A reconcile whose write did not land: the answer from the record as it is now (re-read under the lock), or, when the
- * lock was BUSY or the record is still undecided, UNKNOWN with nothing written. Never this read's verdict alone.
+ * lock was BUSY or the record is still undecided, UNKNOWN with nothing written. Never this read's verdict alone, and
+ * never with this read's basis (PR 83, Codex): the winner's verdict was not read at it, so it carries no basis and its
+ * evidence is the record's own (committedAt). Only BUSY keeps the basis, which nothing records as a check.
  */
 function unwritten(planId: Hex, w: ChangeResult, basis: Basis): ReconcileResult {
   if (w.status === "BUSY")
@@ -485,10 +487,9 @@ function unwritten(planId: Hex, w: ChangeResult, basis: Basis): ReconcileResult 
       outcome: "COMMITTED",
       final: cur.final !== false,
       ...(cur.publication !== undefined ? { publication: cur.publication } : {}),
-      basis,
     };
   if (cur?.stage === "NOT_COMMITTED_PROVEN")
-    return { kind: "efs.reconcile", planId, outcome: "NOT_COMMITTED_PROVEN", final: true, basis };
+    return { kind: "efs.reconcile", planId, outcome: "NOT_COMMITTED_PROVEN", final: true };
   return {
     kind: "efs.reconcile",
     planId,
@@ -498,6 +499,5 @@ function unwritten(planId: Hex, w: ChangeResult, basis: Basis): ReconcileResult 
       "after-reconcile",
       "the attempt changed while it was read: nothing was written; reconcile again",
     ),
-    basis,
   };
 }
