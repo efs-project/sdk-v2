@@ -1436,3 +1436,110 @@ describe("PR 83 hold, change 3: evidence stays with the winning verdict", () => 
       );
   });
 });
+
+describe("PR 83 hold, round 2: an older save never leaves advance through a send (PM, Codex)", () => {
+  // The path past the older-save stop on aac96a1: olderStop answered "in flight" at P2, the funds loop resent P1, and
+  // once P1 and P2 settled the save fell through to planning P3. Only the record is legacy here; every attempt is real.
+  it("an unmarked save, P1 refused for funds, P2 submitted and unsettled, P3 bare: Continue sends nothing, before and after P2 settles", async () => {
+    const inner = memoryJournal();
+    const g = gated(inner);
+    const me = await fresh();
+    const setup = await writerOver(inner, me, wallet(me));
+    const p2 = await planned(setup); // the ledger's next nonce, N
+    const p1 = await planned(setup, { nonce: p2.nonce + 1n }); // N + 1
+    // The attempts, made for real on a branch of the chain that is then dropped: P2 sent and admitted at N, then P1
+    // refused for funds at N + 1. After the revert nothing is admitted, so P2 is SUBMITTED and unsettled.
+    const snap = await rpc("evm_snapshot", []);
+    const sent2 = await setup.send(p2);
+    if (sent2.status !== "SUBMITTED") throw new Error(sent2.status);
+    await mined(sent2.txHash); // admitted at N, so P1 at N + 1 estimates
+    await rpc("anvil_setBalance", [me, "0x1"]); // 1 wei: no gas limit is covered
+    expect(await setup.send(p1)).toMatchObject({
+      status: "AMBIGUOUS",
+      reason: { code: "INSUFFICIENT_FUNDS" },
+    });
+    await rpc("anvil_setBalance", [me, RICH]);
+    expect(await rpc("evm_revert", [snap])).toBe(true);
+    await rpc("anvil_setBalance", [me, RICH]);
+    const r2 = (await inner.get(p2.id)) as AttemptRecord;
+    const { receipt: _r, ...unsettled } = r2;
+    void _r;
+    await inner.put(unsettled as AttemptRecord); // its receipt was on the dropped branch
+    expect(r2.stage).toBe("SUBMITTED");
+    expect((await inner.get(p1.id))?.history.at(-1)?.refusal).toBe("INSUFFICIENT_FUNDS");
+    expect(await admittedAt(setup.principal as Hex, p2.nonce)).toBeUndefined();
+    const landP2 = async () =>
+      mined(
+        (await rpc("eth_sendTransaction", [{ from: me, to: p2.ledger, data: p2.calldata }])) as Hex,
+      );
+
+    const partOfPlan = (p: Plan): SequencePart => ({
+      ...chunkPart(),
+      actions: p.actions,
+      bodies: p.bodies,
+      effects: p.effects,
+      planId: p.id,
+      deadline: p.deadline,
+    });
+    const parts = [partOfPlan(p1), partOfPlan(p2), chunkPart() as SequencePart];
+    const id = keccak256(toHex(`older-funds-${me}`));
+    await inner.putSequence({
+      schema: "efs-sdk-sequence/1",
+      sequenceId: id,
+      lock: lockKey({ ...efs.deployment, account: me }),
+      chainId: efs.deployment.chainId,
+      realmId: efs.deployment.realmId,
+      ledger: efs.deployment.ledger,
+      account: me,
+      parts,
+      partsHash: partsHashOf(parts),
+      state: "IN_FLIGHT",
+      history: [{ state: "IN_FLIGHT", at: 1 }],
+    });
+
+    // On aac96a1 the funds loop reached its resend; P2 lands just before it, as a wallet's queue would send it.
+    const resending = g.hold("putSequence", {
+      match: (s) => s.history.at(-1)?.detail?.includes("again after a funds refusal") === true,
+    });
+    let landed = false;
+    void resending.reached.then(async () => {
+      await landP2();
+      landed = true;
+      resending.release();
+    });
+    const w = wallet(me);
+    const W = await writerOver(g.journal, me, w);
+    const log = (step: string, p: SequenceProgress, c: object) => {
+      const out = process.env["EFS_RACES_LOG"];
+      if (out)
+        appendFileSync(
+          out,
+          `[older-funds] ${step} ${JSON.stringify({ state: p.state, reason: p.reason?.code ?? null, committed: p.committed, p3: { planId: rec?.parts[2]?.planId ?? null }, ...c })}\n`,
+        );
+    };
+    let rec: SequenceRecord | undefined;
+
+    const first = await W.resume(id, { ...OPTS, settleMs: 5_000 });
+    rec = await inner.getSequence(id);
+    const c1 = await counts("older-funds-first", w, W.principal as Hex);
+    log("first", first, { newWalletRequests: w.requests, p2LandedByTest: landed, ...c1 });
+    expect(w.requests).toBe(0);
+    expect(rec?.parts[2]?.planId).toBeUndefined();
+    expect(first.state).toBe("IN_FLIGHT"); // P2 is in flight: the plain progress, nothing sent
+
+    // P2 settles (sent as the wallet would, mined and finalized), and the person presses Continue again.
+    if (!landed) await landP2();
+    await finalize();
+    const again = await W.resume(id, { ...OPTS, settleMs: 5_000 });
+    rec = await inner.getSequence(id);
+    const c2 = await counts("older-funds-again", w, W.principal as Hex);
+    log("again", again, { newWalletRequests: w.requests, ...c2 });
+    expect(again).toMatchObject({
+      committed: 1,
+      reason: { code: "UNRESOLVED", retry: "after-review" },
+    });
+    expect(w.requests).toBe(0);
+    expect(rec?.parts[2]?.planId).toBeUndefined();
+    expect(c2).toMatchObject({ broadcasts: 0, admissions: 1 }); // P2 only
+  });
+});

@@ -32,9 +32,11 @@ SUBMITTED or wrote `final: false` over `final: true`, and a reconcile beside a s
   `ownership: 1`, in its first `putSequence`; every rewrite and split keeps it, and it is never added to a save
   opened, rewritten or split later. Without it, a stale write by an older SDK may have dropped a part's link (its
   plan id and outcome) while the attempt survives, unlinked. So a save without the marker reconciles only what its
-  records prove, and any work left that nothing proves safe stops as UNRESOLVED before any new send: a part with no
-  plan, a plan with no attempt, or a resend (a funds retry, a proven non-send), in NOT_STARTED and PARTIAL saves
-  alike, batch included. No attempt is searched for and nothing is matched by bytes. A COMPLETE older save reads and
+  records prove, and never leaves resume through a send: after the first reconcile (and the discard and walk-version
+  checks) it answers its progress, before any funds resend, plan or batch, whatever path its parts took. The reason
+  is UNRESOLVED when work is left that nothing proves safe (a part with no plan, a plan with no attempt, or a resend:
+  a funds retry, a proven non-send), in NOT_STARTED and PARTIAL saves alike; with a part still in flight it is the
+  plain in-flight progress, and a later Continue still sends nothing. No attempt is searched for and nothing is matched by bytes. A COMPLETE older save reads and
   settles as before. The way out is an explicit, separate save (abandon, then a new runSequence) after the possible
   second fee is explained; resume never does it, and Continue is never consent.
 - **No paid step without exclusion.** A journal whose lock does not exclude every context on its store

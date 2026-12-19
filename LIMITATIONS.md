@@ -75,7 +75,8 @@ can still change without notice.
     older SDK: its parts already proven are reconciled (and finality settled), and a COMPLETE one reads as before, but
     any work left that no record proves safe (a part with no plan, whose link may have been lost; a plan with no
     attempt; a part to send again after a funds refusal or a proven non-send) is UNRESOLVED (retry "after-review"),
-    in NOT_STARTED and PARTIAL saves alike. Resume asks no wallet for it, and Continue is never consent. The way out
+    in NOT_STARTED and PARTIAL saves alike. Resume never sends for an older save at all (no funds resend either): after
+    reconciling, it answers the save's progress, so it asks no wallet, and Continue is never consent. The way out
     is the person's: check the wallet's activity, abandon, then start a separate save, which may cost a second fee
     for a part already saved. Nothing is inferred from identical bytes, no unlinked attempt is searched for, and the
     marker is never added to an older save by opening, rewriting or splitting it. Two SDK versions on one journal

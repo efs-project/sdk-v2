@@ -1268,10 +1268,15 @@ export function sequenceOps(d: Deps) {
     // A discarded part makes the save abandon-only: nothing is planned, sent or retried (reason DISCARDED).
     if (r.parts.some((p) => p.discarded && !p.committed)) return progress(r);
     if (r.state !== "COMPLETE" && r.state !== "ABANDONED") checkWalkVersion(r);
-    // An older save (no ownership marker) never plans, sends, batches or resends on its own: only its proven parts
-    // were reconciled above (UNRESOLVED; the way on is the person's separate save, never this resume). A record that
-    // needs fresh review anyway (an older walk version) has already answered RECORD_DAMAGED.
-    if (await olderStop(r)) return progress(r, { reason: unresolvedReason("older") });
+    // An older save (no ownership marker) never leaves here through a send: no funds resend, no plan, no batch. Its
+    // proven parts were reconciled above, and it answers its progress, whatever its parts' path. olderStop only
+    // chooses the reason: UNRESOLVED when work is left that no record proves safe (the way on is the person's separate
+    // save, never this resume), else the plain progress of a part in flight. A record that needs fresh review anyway
+    // (an older walk version) has already answered RECORD_DAMAGED.
+    if (r.ownership !== OWNERSHIP)
+      return (await olderStop(r))
+        ? progress(r, { reason: unresolvedReason("older") })
+        : progress(r);
     const a = d.authorizer;
     // A part in flight because its send was refused for funds goes again as the same plan (the person's click: only
     // resume reaches here with an attempt already made), through sendPlan's lock, twin guard and estimate; if the
