@@ -56,6 +56,8 @@ from before 0.1 had it) can move it back. A `final` attempt is never moved back.
 A `discarded` attempt (issue 77: a record damaged past recovery, discarded with `discardDamagedAttempt`) keeps its
 stage, plan, hash and history: it is a local disposition, never a verdict, and the SDK no longer lists, reconciles,
 sends or holds a nonce for it. A sequence part of it carries `discarded: true` too, and keeps its `planId`.
+A limit: a well-formed `discarded` flag (`at` a number) is trusted as written, as the `stage` field is. Neither is
+bound to the plan's identity chain, so a journal edited to mark an attempt discarded makes the SDK stop tracking it.
 `SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is reconciled, not
 sent again, except under the same-plan retry policy for a recorded funds refusal.
 

@@ -133,6 +133,7 @@ export function checkPlan(efs: Efs, plan: Plan): void {
   const gh = plan.genesisBlockHash;
   if ((typeof gh === "string" ? lower(gh) : gh) !== d.genesisBlockHash) wrong.push("genesis block");
   // A damaged account is RECORD_DAMAGED like any other field, never keyPrincipal's MISUSE.
+  // A new key profile changes this check and lookupOf's principal (lookup.ts) together: what one accepts, both read.
   if (!isAddress(plan.account) || text(plan.principal) !== keyPrincipal(plan.account))
     wrong.push("principal");
   if (ZERO.test(plan.executionSet) || ZERO.test(plan.acceptanceProfile))

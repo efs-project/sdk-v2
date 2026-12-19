@@ -1751,7 +1751,8 @@ Then the nonce and deadline come from the calldata:
   trusted, and `passHold` never passes it.
 - **Past recovery**: reconcile is UNKNOWN `RECORD_DAMAGED`, retry "never", with nothing read. The nonce rule holds
   every nonce of the account (`nonceHolder.damaged`), whatever its other fields say, until it is settled or the
-  person discards it.
+  person discards it. A record whose stored actions or bodies are not well formed is no twin (`ALREADY_ATTEMPTED`):
+  another record's damage never makes a send throw.
 - **No other exit.** A receipt is a lead only: a successful transaction is no proof that this plan landed, so it settles
   nothing. A deadline is never applied from the journal alone, a zero deadline never expires (the ledger reads 0 as
   no deadline), and nothing expires on the latest head, this device's clock or a failed read.

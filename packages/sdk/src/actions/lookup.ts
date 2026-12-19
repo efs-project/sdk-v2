@@ -87,6 +87,7 @@ export function lookupOf(
       args: [actions as never, bodies, ctx, guard],
     });
     if (again !== lower(calldata as Hex)) return UNRECOVERABLE;
+    // A new key profile changes this and checkPlan's principal check (plan.ts) together: checkPlan's plans are intact.
     const principal = keyPrincipal(plan["account"] as Hex);
     const digest = lower(
       nativeIntentDigest({

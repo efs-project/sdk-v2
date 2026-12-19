@@ -8,11 +8,13 @@
 //     and a receipt is a lead only;
 //   - the nonce rule validates or recovers a record before it compares nonces: a recovered nonce holds its slot, an
 //     unrecoverable record holds every nonce of the account until it is discarded;
+//   - the twin check never throws on another record's damage: such a record is the nonce rule's;
+//   - every plan checkPlan accepts is intact in lookupOf (planner output, each key path);
 //   - discardDamagedAttempt stops local tracking of an unrecoverable attempt (evidence kept, idempotent across a
 //     restart); its save becomes abandon-only, other parts untouched.
 // Every damaged path counts the writer's wallet requests: none. Transactions that "went out" are sent straight to the
 // node (impersonated), never through the counted wallet.
-// Accounts 994–998 of anvil's public development mnemonic (used by no other test file), impersonated.
+// Accounts 994–999 of anvil's public development mnemonic (used by no other test file), impersonated.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,13 +23,20 @@ import { mnemonicToAccount } from "viem/accounts";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { EMPTY_GUARD } from "../../src/actions/guard.ts";
 import { createWriter, type Journal, lockKey, memoryJournal } from "../../src/actions/index.ts";
-import type { AttemptRecord, AttemptStage, SequenceRecord } from "../../src/actions/journal.ts";
-import { actionsHash } from "../../src/actions/plan.ts";
+import type {
+  AttemptRecord,
+  AttemptStage,
+  SequencePart,
+  SequenceRecord,
+} from "../../src/actions/journal.ts";
+import { lookupOf } from "../../src/actions/lookup.ts";
+import { actionsHash, checkPlan } from "../../src/actions/plan.ts";
 import { partsHashOf } from "../../src/actions/sequence.ts";
 import type { Plan } from "../../src/actions/types.ts";
 import { createEfs } from "../../src/client.ts";
 import { encode } from "../../src/content/codec.ts";
 import { type Hex, ZERO_WORD } from "../../src/core/hex.ts";
+import { planCreateFolder } from "../../src/files/entries.ts";
 import { ledgerAbi } from "../../src/generated/abis.ts";
 import { ACTION } from "../../src/generated/constants.ts";
 import { fileJournal } from "../../src/node/journal.ts";
@@ -44,6 +53,7 @@ const HOLD = acct(995);
 const DISCARD = acct(996);
 const DEADLINE = acct(997);
 const RECEIPT = acct(998);
+const TWIN = acct(999);
 
 /** Codex's words for a discard, verbatim (issue 77 scope). */
 const WORDS =
@@ -205,7 +215,7 @@ const tempDir = () => {
 };
 
 beforeAll(async () => {
-  for (const me of [RECOVER, HOLD, DISCARD, DEADLINE, RECEIPT]) {
+  for (const me of [RECOVER, HOLD, DISCARD, DEADLINE, RECEIPT, TWIN]) {
     await rpc("anvil_impersonateAccount", [me]);
     await rpc("anvil_setBalance", [me, "0x56bc75e2d63100000"]);
   }
@@ -425,6 +435,138 @@ describe("the nonce rule validates or recovers before it filters (issue 77)", ()
     const sent = await writer.send(next);
     expect(sent.status).toBe("SUBMITTED");
     if (sent.status === "SUBMITTED") await mined(sent.txHash);
+  });
+});
+
+describe("the twin check never throws on another record's damage (issue 77)", () => {
+  it("an unrecoverable record with its actions or bodies missing or malformed: every send answers NONCE_IN_FLIGHT, damaged, nothing thrown, no wallet request", async () => {
+    for (const broken of [
+      { actions: undefined },
+      { bodies: undefined },
+      { actions: "0x" },
+      { bodies: [7] },
+    ]) {
+      const w = wallet(TWIN);
+      const journal = memoryJournal();
+      const writer = await writerFor(TWIN, w, journal);
+      const holder = await planned(writer);
+      await journal.put(record(damage(holder, { ...UNRECOVERABLE, ...broken }), "SUBMITTED"));
+      const next = await planned(writer);
+      expect(await writer.send(next)).toMatchObject({
+        status: "NOT_SENT",
+        reason: {
+          code: "NONCE_IN_FLIGHT",
+          retry: "after-review",
+          nonceHolder: { planId: holder.id, why: "unchecked", damaged: true },
+        },
+      });
+      expect(w.requests).toEqual([]);
+    }
+  });
+
+  it("an intact lookup with its stored actions missing: not a twin; its own nonce is held, as for any record, no wallet request", async () => {
+    const w = wallet(TWIN);
+    const journal = memoryJournal();
+    const writer = await writerFor(TWIN, w, journal);
+    const holder = await planned(writer);
+    await journal.put(record(damage(holder, { actions: undefined }), "SUBMISSION_POSSIBLE"));
+    const next = await planned(writer);
+    expect(next.nonce).toBe(holder.nonce);
+    const out = await writer.send(next);
+    expect(out).toMatchObject({
+      status: "NOT_SENT",
+      reason: {
+        code: "NONCE_IN_FLIGHT",
+        nonceHolder: { planId: holder.id, nonce: holder.nonce, why: "unchecked" },
+      },
+    });
+    expect(out.status === "NOT_SENT" && out.reason.nonceHolder?.damaged).toBeUndefined();
+    expect(w.requests).toEqual([]);
+  });
+
+  it("an unrecoverable record of the same publication, its actions well formed, is still a twin: ALREADY_ATTEMPTED names it, discard is its exit, no wallet request", async () => {
+    const w = wallet(TWIN);
+    const journal = memoryJournal();
+    const writer = await writerFor(TWIN, w, journal);
+    const input = chunkPart();
+    const first = await writer.planActions({ ...input, deadlineSeconds: 600 });
+    const again = await writer.planActions({ ...input, deadlineSeconds: 700 });
+    if (first.status !== "PLANNED" || again.status !== "PLANNED") throw new Error("not planned");
+    expect(again.plan.id).not.toBe(first.plan.id);
+    await journal.put(record(damage(first.plan, UNRECOVERABLE), "SUBMITTED"));
+    expect(await writer.send(again.plan)).toMatchObject({
+      status: "NOT_SENT",
+      reason: { code: "ALREADY_ATTEMPTED", twin: { planId: first.plan.id, stage: "SUBMITTED" } },
+    });
+    expect(await writer.reconcile(first.plan.id)).toMatchObject({
+      outcome: "UNKNOWN",
+      reason: { code: "RECORD_DAMAGED", retry: "never" },
+    });
+    expect(await writer.discardDamagedAttempt(first.plan.id)).toMatchObject({
+      status: "DISCARDED",
+    });
+    expect(w.requests).toEqual([]);
+  });
+});
+
+describe("every plan checkPlan accepts is intact in lookupOf (issue 77)", () => {
+  // The two derive one identity: checkPlan (plan.ts) and lookupOf (lookup.ts) must agree on every plan the planner
+  // makes, or a clean attempt would be read as damaged. A new key profile changes both together; this pins them.
+  it("planner output: with and without a guard, with and without genesisBlockHash, a sequence part, eip1193 and local accounts", async () => {
+    const { blockHash: _, ...genesis } = deployment.genesis;
+    const bare = createEfs({ rpcs: [fixture.rpcUrl], deployment: { ...deployment, genesis } });
+    expect(efs.deployment.genesisBlockHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(bare.deployment.genesisBlockHash).toBeUndefined();
+    const local = mnemonicToAccount(MNEMONIC, { addressIndex: 999 });
+    let seen = 0;
+    for (const e of [efs, bare])
+      for (const authorizer of [
+        {
+          kind: "eip1193" as const,
+          profile: "direct" as const,
+          provider: wallet(TWIN).provider,
+          account: TWIN,
+        },
+        { kind: "local" as const, profile: "direct" as const, account: local },
+      ]) {
+        const writer = await createWriter(e, { authorizer, journal: memoryJournal() });
+        const folder = await planCreateFolder(e, writer, {
+          folder: { kind: "home", address: TWIN },
+          name: `inv-${++seed}-${Date.now().toString(36)}`,
+        });
+        if (folder.status !== "PLANNED") throw new Error(folder.status);
+        const first = folder.parts[0] as SequencePart;
+        expect(first.guard?.length).toBeGreaterThan(0); // the fixture's Realm has the guard on
+        const guarded = await writer.planActions({
+          actions: first.actions,
+          bodies: first.bodies,
+          effects: first.effects,
+          guard: first.guard ?? [],
+        });
+        const plain = await writer.planActions(chunkPart());
+        if (guarded.status !== "PLANNED" || plain.status !== "PLANNED")
+          throw new Error("not planned");
+        expect(guarded.plan.guard).toBeDefined();
+        expect(plain.plan.guard).toBeUndefined();
+        // The sequence part as sendOne records it: planned just in time, its plan id and deadline set.
+        const part: SequencePart = {
+          ...first,
+          planId: guarded.plan.id,
+          deadline: guarded.plan.deadline,
+        };
+        for (const [plan, p] of [
+          [plain.plan, undefined],
+          [guarded.plan, undefined],
+          [guarded.plan, part],
+        ] as const) {
+          expect(plan.genesisBlockHash).toBe(e.deployment.genesisBlockHash);
+          expect(() => checkPlan(e, plan)).not.toThrow();
+          for (const stage of ["SUBMISSION_POSSIBLE", "SUBMITTED"] as const)
+            expect(lookupOf(record(plan, stage), lockKey(plan), plan.id, p).status).toBe("intact");
+          seen++;
+        }
+      }
+    expect(seen).toBe(12);
   });
 });
 

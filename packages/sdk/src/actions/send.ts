@@ -823,6 +823,22 @@ export function contentOnly(plan: Pick<Plan, "actions">, t: ContentTypes | undef
   });
 }
 
+/** A plan's publication, its actions and bodies, as one key. */
+const publicationOf = (plan: Pick<Plan, "actions" | "bodies">): string =>
+  `${actionsHash(plan.actions)}:${plan.bodies.map((b) => b.toLowerCase()).join(",")}`;
+
+/**
+ * A stored plan's publication (its actions and bodies) as one key, or undefined when they are not well formed: another
+ * record's damage is never a throw on this send.
+ */
+function storedPublication(plan: Pick<Plan, "actions" | "bodies">): string | undefined {
+  try {
+    return publicationOf(plan);
+  } catch {
+    return undefined;
+  }
+}
+
 /** A save's whole publication: every part's actions and bodies, in order, part boundaries left out. */
 const publicationKey = (parts: readonly Pick<Plan, "actions" | "bodies">[]): string =>
   `${actionsHash(parts.flatMap((p) => p.actions))}:${parts
@@ -848,6 +864,10 @@ const publicationKey = (parts: readonly Pick<Plan, "actions" | "bodies">[]): str
  * the same thing saved again), else "shared-part" (another save that publishes this part too, e.g. the same bytes at
  * another path). A save is the open journal sequence that holds the plan's id; a plan sent outside one is its own
  * one-part save.
+ *
+ * Damage (issue 77): a record whose stored actions or bodies are not well formed is no twin; another record's damage
+ * never makes this send throw. Past recovery, such a record is the nonce rule's: it holds every nonce, with the reason
+ * that names discardDamagedAttempt.
  */
 export async function inFlightTwin(
   journal: Journal,
@@ -857,8 +877,7 @@ export async function inFlightTwin(
 ): Promise<
   { record: AttemptRecord; sequenceId?: Hex; relation: "same-save" | "shared-part" } | undefined
 > {
-  const mine = actionsHash(plan.actions);
-  const bodies = plan.bodies.map((b) => b.toLowerCase()).join(",");
+  const mine = publicationOf(plan); // checked by checkPlan: a throw here is this plan's own damage
   const holding: ReadonlySet<AttemptStage> = contentOnly(plan, content)
     ? new Set(["SUBMISSION_POSSIBLE", "SUBMITTED"])
     : new Set(["SUBMISSION_POSSIBLE", "SUBMITTED", "COMMITTED"]);
@@ -867,8 +886,7 @@ export async function inFlightTwin(
       r.planId !== plan.id &&
       holding.has(r.stage) &&
       !isDiscarded(r) && // no longer tracked: saving again is the person's choice, said when they discarded it
-      actionsHash(r.plan.actions) === mine &&
-      r.plan.bodies.map((b) => b.toLowerCase()).join(",") === bodies,
+      storedPublication(r.plan) === mine, // a record's damaged actions or bodies make it no twin, never a throw
   );
   if (!record) return undefined;
   const open = await journal.openSequences(lock);
