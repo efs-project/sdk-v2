@@ -137,7 +137,12 @@ export function scopeBelowKey(principal: PrincipalId, purpose: Hex, ancestor: He
   return k([W, W, W, W], [DOMAINS.scopeBelow, principal, purpose, ancestor]);
 }
 
-/** Posting-list kinds (Keys.sol). */
+/**
+ * Posting-list kinds: the nineteen generation-1 index families (design §10.2), one per family of the release's
+ * `test/vectors/ids.json`, by the kind number each deployment's `index.families` gives it. 2, 3 and 9 are reserved
+ * (never minted). Keys.sol names sixteen as constants (role-scope, roster and live-scope are not among them); `lists`
+ * below derives keys for fifteen. test/posting-kinds.test.ts holds this table to the release.
+ */
 export const POSTING_KIND = {
   byType: 1,
   byAuthor: 4,
@@ -151,9 +156,13 @@ export const POSTING_KIND = {
   uniqueByType: 13,
   scalar: 14,
   digest: 15,
+  roleScope: 16,
+  roster: 17,
+  liveScope: 18,
   scopeBelow: 19,
   positionAuthors: 20,
   rolePlaces: 21,
+  headAuthors: 22,
 } as const;
 
 const ZERO: Hex = `0x${"0".repeat(64)}`;
