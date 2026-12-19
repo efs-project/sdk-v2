@@ -486,6 +486,17 @@ export type WithLock = <T>(
  */
 export function localLocks(): WithLock {
   const tails = new Map<string, Promise<void>>();
+  // Each caller's place in a lock's queue: the place before it while it waits (none once it holds, when every place
+  // before it has settled), and whether it is done (it gave up, or held and released).
+  const places = new WeakMap<Promise<void>, { prev: Promise<void> | undefined; done: boolean }>();
+  // The lock's entry is its last live place: a done one is passed over, never deleted while a live one is before it.
+  // A waiter that gave up while last thus leaves the lock exactly as held as it found it (issue 85).
+  const settle = (lock: string): void => {
+    let t = tails.get(lock);
+    while (t && places.get(t)?.done) t = places.get(t)?.prev;
+    if (t) tails.set(lock, t);
+    else tails.delete(lock);
+  };
   return async (lock, wait, fn) => {
     const prev = tails.get(lock);
     if (prev && wait === false) return "BUSY";
@@ -494,6 +505,8 @@ export function localLocks(): WithLock {
       release = r;
     });
     const tail = (prev ?? Promise.resolve()).then(() => mine);
+    const place = { prev, done: false };
+    places.set(tail, place);
     tails.set(lock, tail);
     try {
       if (prev && wait !== true) {
@@ -507,10 +520,12 @@ export function localLocks(): WithLock {
         clearTimer(timer);
         if (!acquired) return "BUSY"; // `finally` releases our place, so later waiters only wait on `prev`
       } else if (prev) await prev;
+      place.prev = undefined; // holding: every place before this one has settled
       return await fn();
     } finally {
       release();
-      if (tails.get(lock) === tail) tails.delete(lock);
+      place.done = true;
+      settle(lock);
     }
   };
 }
