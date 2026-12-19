@@ -253,16 +253,6 @@ export const attemptLock = (r: Pick<AttemptRecord, "plan" | "discarded">): strin
   return isLockKey(owner) ? owner : lockKey(r.plan);
 };
 
-/**
- * @internal A discard from before the owner lock (`discarded` with no lock) gaining its owner when the person discards
- * it again from its open save: that save's lock (issue 90). Only the lock is added: the plan, stage, hash and history
- * stay as they are.
- */
-export const withOwnerLock = (r: AttemptRecord, lock: string): AttemptRecord => ({
-  ...r,
-  discarded: { ...(r.discarded as { at: number }), lock },
-});
-
 /** A discarded attempt's clear (AttemptRecord.discarded.cleared): what a finalized block proved, and which block. */
 export type DiscardClear = { by: "ADMITTED" | "NONCE_TAKEN" | "DEADLINE_PASSED"; at: BlockRef };
 

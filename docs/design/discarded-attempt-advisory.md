@@ -148,9 +148,8 @@ after its save is abandoned.
 - **Discards written before the owner lock** (`discarded: { at }` with no lock). Such a record is found by its plan's
   lock, as before, when that lock is well formed. **A discard written before the owner lock whose plan scope is
   unusable is not reliably discoverable**: nothing searches the open saves for it, and nothing writes an owner onto it
-  on a read or a press (Codex's ruling on `2210514`: no legacy discovery, no automatic backfill, no new index). The one
-  write left is the person's own: discarding the part again from its open save gives it that save's lock, as a new
-  discard has. The SDK never invents a scope, and api-0.1 and the `Journal` doc state this boundary.
+  on a read or a press (Codex's ruling on `2210514`: no legacy discovery, no automatic backfill, no new index). The
+  SDK never invents a scope, and api-0.1 and the `Journal` doc state this boundary.
 - **A plan id is not unique across scopes** (`actions/journal.ts:116-120`), and the store keys records by plan id
   alone (`web/journal.ts:75`, the file name in `node/journal.ts`). A write-ahead from another scope with the same id
   would replace that scope's record and erase its evidence, a discarded one included. The send refuses instead:

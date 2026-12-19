@@ -36,7 +36,6 @@ import {
   atomicWrites,
   DISCARD_WORDS,
   isDiscarded,
-  isLockKey,
   isOpenSequence,
   type Journal,
   journalScope,
@@ -53,7 +52,6 @@ import {
   scopedJournal,
   sequenceLockKey,
   storedNotices,
-  withOwnerLock,
   wrapping,
 } from "./journal.js";
 import { lookupOf, recordLock } from "./lookup.js";
@@ -1935,12 +1933,6 @@ export function sequenceOps(d: Deps) {
             const marked = await changeAttempt(journal, planId, undefined, { held: true }, (cur) =>
               // Only the record checked above: a record that moved on is found again, never marked from a copy.
               sameRecord(cur, record) ? discardedFrom(cur, at, d.lock) : undefined,
-            );
-            if (marked.status !== "written") return MOVED;
-          } else if (part && !isLockKey(record.discarded?.lock)) {
-            // A discard from before the owner lock (issue 90): its open save names it, so it gains that lock now.
-            const marked = await changeAttempt(journal, planId, undefined, { held: true }, (cur) =>
-              sameRecord(cur, record) ? withOwnerLock(cur, d.lock) : undefined,
             );
             if (marked.status !== "written") return MOVED;
           }

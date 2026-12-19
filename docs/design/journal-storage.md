@@ -69,8 +69,7 @@ bound to the plan's identity chain, so a journal edited to mark an attempt disca
 A discard records its owner lock (`discarded.lock`, issue 90), and `unresolved(lock)` lists a record under
 `attemptLock(record)`: that lock when it is a well-formed lock key, else `lockKey(record.plan)`. So a part whose plan
 lock fields are damaged is still listed under its save's lock after the save is closed, and the damaged plan is never
-rewritten. A discard written before the owner lock is listed by its plan's lock when that lock is well formed (a part
-discarded again from its open save gains that save's lock). A discard written before the owner lock whose plan scope
+rewritten. A discard written before the owner lock is listed by its plan's lock when that lock is well formed. A discard written before the owner lock whose plan scope
 is unusable is not reliably discoverable, and no scope is invented for it. A custom
 `Journal` keys `unresolved` on `attemptLock`; one that keys on `lockKey(record.plan)` finds what it did before. A
 `402e5faf` reader accepts the key and ignores it (the schema stays `efs-sdk-attempt/1`).
