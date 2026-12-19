@@ -138,10 +138,29 @@ after its save is abandoned.
   by its plan's lock, if that is well formed. The SDK never invents a scope, and api-0.1 states this limit.
 - **A plan id is not unique across scopes** (`actions/journal.ts:116-120`), and the store keys records by plan id
   alone (`web/journal.ts:75`, the file name in `node/journal.ts`). A write-ahead from another scope with the same id
-  would replace a discarded record and erase its evidence. So the send and the batch refuse that put, under the lock,
-  when the stored record under the id is a discarded record of another lock. The answer is NOT_SENT, retry
-  "after-replan": a plan made again later has a new deadline, and so a new id. The stored record is already read
-  there (`actions/send.ts:1202`, `actions/batch.ts:123`), so this costs no extra read.
+  would replace that scope's record and erase its evidence, a discarded one included. The send refuses instead:
+  NOT_SENT, reason `PLAN_ID_TAKEN`, retry "after-replan".
+  - **What it means.** A local journal key is occupied by another scope's record. It is not an on-chain refusal. The
+    detail, Codex's words: "Another deployment has a saved transaction record with this plan ID. Nothing was sent for
+    this step. Prepare a different plan and review it."
+  - **No promise that a new plan changes the id.** The same head, or a fixed deadline, can give the same id again. There
+    is no automatic loop: each call answers PLAN_ID_TAKEN once, and nothing reconciles or reads the other scope's record.
+  - **The scoped reads cannot see the collision.** `attemptIn` hides another scope's row (`actions/journal.ts:124-128`).
+    A save wraps its journal in `scopedJournal` (`actions/sequence.ts:1158`) before `watchWriteAhead`
+    (`actions/sequence.ts:1283`), so even its `get` misses it. The check is therefore a raw store read inside the SDK.
+    A row is another scope's when its `discarded.lock`, or else its plan, names another scope. The raw read is never
+    exposed to reconcile or to any public read.
+  - **The raw read replaces a read, not adds one.** `sendPlan` and the batch already read the stored record under the
+    plan id (`actions/send.ts:1202`, `actions/batch.ts:123`). The build reads the raw row once and derives the scoped
+    `prior` from it, so the press path makes the same number of reads.
+  - **The write itself is guarded.** Different account locks do not serialize the shared plan-id slot, so a check before
+    the write is not enough. The write-ahead is a compare-and-replace against the row the check read: `replaceIf`
+    (`actions/journal.ts:466`), which the IndexedDB journal has (`web/journal.ts:161-176`) and the memory and file
+    journals gain. It refuses when the row appeared or changed since the check, and the send then answers
+    PLAN_ID_TAKEN. A journal without `replaceIf` falls back to a read and a put.
+  - **A batch** checks every member before it writes any, so a collision on a later member leaves no SUBMISSION_POSSIBLE
+    record. If a later member's guarded write is refused (a concurrent write from another scope), the members already
+    written are set to NOT_SENT before the call answers. The wallet is not asked either way.
 
 **What a damaged record can still prove.** A discard requires `lookupOf(record, lock, planId, part)` to be
 unrecoverable (`actions/sequence.ts:1880-1883`), with the part. The nonce rule looks the record up without the part
@@ -291,9 +310,12 @@ zero. Its hash is untrusted. It stays UNKNOWN for good.
 | 12 | A part with damaged plan lock fields is discarded, then its save abandoned. | A fresh handle finds it in the advisory of the save's lock (`discarded.lock`). A writer of an unrelated scope does not. The plan is unchanged byte for byte. |
 | 12b | A restart between the attempt write and the part write of a discard. | A fresh handle finds the attempt by `discarded.lock` before the part is marked. |
 | 12c | A legacy discard (`discarded: { at }`, no lock) of a part with damaged plan lock fields: once while its save is open, once after abandon. | Open: backfilled with the save's lock, and found. After abandon: not found, with no scope invented. |
-| 12d | Another scope writes a plan with D1's planId. | NOT_SENT, retry "after-replan". D1's record is unchanged and still in its own scope's advisory. |
+| 12d | Another scope's record holds D1's planId. Three paths: a direct send; `resume` of a save; a batch whose collision is on its second member, after a first part already committed. | NOT_SENT (progress reason for the save), `reason.code` PLAN_ID_TAKEN, retry "after-replan", Codex's detail. 0 wallet calls. The other scope's record is byte-identical. No SUBMISSION_POSSIBLE record is written. The committed part is intact. |
+| 12e | The other scope writes the id between the check and the write-ahead (a journal gate holds the send there). | PLAN_ID_TAKEN from the refused compare-and-replace, 0 wallet calls, the other scope's record byte-identical. In a batch, earlier members end NOT_SENT. |
+| 12f | Plan again at the same head, so the same id. | PLAN_ID_TAKEN again, once per call; no loop, and the other scope's record is never reconciled. |
 | 13 | Shapes. | `structuredClone(x)` deep-equals x for the advisory on PlanResult, Review, progress and reason. A `reviewedAdvisory` of another lock throws MISUSE before any read. `test/reason-codes.test.ts` names ADVISORY_CHANGED. |
 | 14 | Hide (only if it is built). Hide D1, in tab 2, while tab 1 shows a review with [D1]; then a later discard D2; then restore D1. | Tab 1's press sends with its reviewed [D1]. D1's `collision` and `outcome` stay UNKNOWN, `hidden` is set, and it is not in `active`. D2 is in `active`. After the restore D1 is in `active` again, and its history has both lines. |
+| 15 | Back-compat: a journal written by this code (discards with `discarded.lock`, `.cleared`, `.hidden`), read by a frozen copy of the `402e5faf` rules: `decodeJournalRecord`, `isDiscarded`, `unresolved` matching on `lockKey(plan)`, and the IndexedDB lock-index query. | Every record decodes; each discarded one reads as discarded; nothing is refused, and nothing is rewritten. |
 
 ## 6. The press-path cost
 
@@ -372,5 +394,5 @@ retry (client-v2 issue 188). The hide's words are in §4.
    restoring does not fit; the advisory is not.
 5. **No** new hard hold for a proven nonce. Clear on finalized evidence, and never revive the discarded save.
 
-**Still open:** the refusal in §2 for a plan id another scope already holds. Recommend NOT_SENT with the existing code
-ALREADY_ATTEMPTED and retry "after-replan" (no new code), with a `detail` that names the other scope.
+**The cross-scope plan id** (Codex's later ruling): `PLAN_ID_TAKEN`, NOT_SENT, retry "after-replan", with a raw
+check and a guarded write (§2). It joins `ReasonCode` and api-0.1.
