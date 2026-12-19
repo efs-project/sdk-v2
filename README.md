@@ -145,8 +145,7 @@ human and AI contributors alike.
 Current:
 
 - [`docs/design/api-0.1.md`](docs/design/api-0.1.md): the API, with every reason code and, at the end, an index of
-  every export that the tests keep in step with the code. Its opening note from November 2026, which calls the
-  folder API provisional, is out of date: folders have shipped (see "Folders (0.1)").
+  every export that the tests keep in step with the code.
 - [`docs/design/tags-0.1.md`](docs/design/tags-0.1.md): tags, topics and homes.
 - [`docs/design/journal-storage.md`](docs/design/journal-storage.md): how saves are recorded before they are sent.
 - [`docs/design/read-floor.md`](docs/design/read-floor.md): why a read never comes from before your last save.

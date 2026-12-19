@@ -1,9 +1,10 @@
-# EFS SDK 0.1 — API draft (types only)
+# EFS SDK 0.1 — API
 
-**Status:** revision 2. The client dev's review is applied (must-fixes A–D plus the smaller asks). Implementation is in progress.
-
-> **Provisional until James rules on tags vs directories (PM, 2026-11-24; expected in about a day).** James may change the data model, possibly so that directories are tags. Everything folder-, directory- and path-shaped (§4 path links, §5 `resolve`/`list`/`lookup`/`placements`/`pathsOf`/`changedSince`, `DirectoryEntry`/`DirectoryPage`, and the folder operations in §7 `Planner`) is **not frozen**. Model-independent parts are stable enough to build against: client creation and pinning (§2), the vocabulary and evidence (§3), name checks, the byte reads (`open`/`read`/`stream`/`bytes`, grades, locations), caches (§6), the write lifecycle (`review`/`send`/`reconcile`/`run`, journal, lock, BUSY), errors (§8) and fixtures (§9). In the code, all folder-specific API lives in one module so it can be reshaped.
-**Date:** 2026-11-24
+**Status:** current. This is the reference for the 0.1 API as built on `main`. The export index at the end is
+generated from the code, and CI checks both ways: every export is in the index, and every API this document names
+exists (`test/docs-api.test.ts`). Folders shipped as described in §7 "Folders (0.1)". The API is not frozen and can
+still change before a release. §11 and the files-reader sketch in the last appendix are history.
+**First written:** 2026-11-24, as the API draft the client dev reviewed (revision 2).
 **Inputs:**
 - The client dev's asks of 2026-11-24.
 - The accepted SDK plan (results, wallet lifecycle, resume tokens).
