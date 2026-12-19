@@ -14,12 +14,14 @@ import { planGasLimit } from "./gaslimit.js";
 import {
   type AttemptRecord,
   type AttemptStage,
-  attemptIn,
+  isOtherScopes,
   type Journal,
   journalScope,
   lockKey,
   notExclusive,
   notExclusiveReason,
+  planIdTaken,
+  rawJournal,
 } from "./journal.js";
 import { checkPlan } from "./plan.js";
 import { scheduleCheck } from "./schedule.js";
@@ -121,8 +123,17 @@ export async function sendPlansAsBatch(
       lockKey(first),
       o.waitForLock ?? false,
       async (): Promise<BatchSendResult> => {
+        // Every member's stored row first (the store's own: rawJournal), before any is written: a plan id another
+        // journal scope's record holds is never replaced (PLAN_ID_TAKEN), and no member is written then.
+        const raw = rawJournal(journal);
+        const rows: (AttemptRecord | undefined)[] = [];
         for (const p of plans) {
-          const prior = await attemptIn(journal, p.id, journalScope(p));
+          const row = await raw.get(p.id);
+          if (row && isOtherScopes(row, journalScope(p)))
+            return { kind: "efs.sendBatch", status: "NOT_SENT", reason: planIdTaken() };
+          rows.push(row);
+        }
+        for (const prior of rows) {
           if (prior && prior.stage !== "PLANNED" && prior.stage !== "NOT_SENT")
             return {
               kind: "efs.sendBatch",
@@ -236,7 +247,38 @@ export async function sendPlansAsBatch(
             "wallet_sendCalls",
           );
         });
-        for (const r of records) await journal.put(r);
+        // Each only over the row read above (Journal.replaceIf). A refusal (another scope wrote a member's id since):
+        // the members already written are set to NOT_SENT, and nothing is sent.
+        for (const [k, r] of records.entries()) {
+          const written = journal.replaceIf
+            ? await journal.replaceIf(rows[k], r)
+            : await (async () => {
+                const now = await raw.get(r.planId);
+                if (now && isOtherScopes(now, journalScope(r.plan))) return false;
+                await journal.put(r);
+                return true;
+              })();
+          if (written) continue;
+          for (const w of records.slice(0, k))
+            await ownWrite(
+              journal,
+              w,
+              stamp(w, "NOT_SENT", "the batch was not sent: a later part's plan id was taken"),
+            );
+          const now = await raw.get(r.planId);
+          return {
+            kind: "efs.sendBatch",
+            status: "NOT_SENT",
+            reason:
+              now && isOtherScopes(now, journalScope(r.plan))
+                ? planIdTaken()
+                : reason(
+                    "BUSY",
+                    "transient",
+                    "a part's record changed while the batch was being sent: nothing was sent",
+                  ),
+          };
+        }
         mayHaveBroadcast = true;
         notify(o.onWalletRequest);
         let batchId: string;

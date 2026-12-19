@@ -4,6 +4,7 @@
 // the origin shares, so two of them never submit for one account at once.
 import {
   type AttemptRecord,
+  attemptLock,
   decodeJournalRecord,
   decodeSequenceRecord,
   encodeJournalRecord,
@@ -12,7 +13,6 @@ import {
   isSettled,
   type Journal,
   localLocks,
-  lockKey,
   type SequenceRecord,
 } from "../actions/journal.js";
 import { EfsFault } from "../core/errors.js";
@@ -162,7 +162,7 @@ export function indexedDbJournal(options: IndexedDbJournalOptions = {}): WebJour
       const t = (await tx("readwrite")) as IDBTransaction;
       const row: Row = {
         planId: next.planId.toLowerCase(),
-        lock: lockKey(next.plan),
+        lock: attemptLock(next),
         stage: next.stage,
         json: encodeJournalRecord(next),
       };
@@ -194,7 +194,7 @@ export function indexedDbJournal(options: IndexedDbJournalOptions = {}): WebJour
       const t = (await tx("readwrite")) as IDBTransaction;
       const row: Row = {
         planId: record.planId.toLowerCase(),
-        lock: lockKey(record.plan),
+        lock: attemptLock(record),
         stage: record.stage,
         json: encodeJournalRecord(record),
       };

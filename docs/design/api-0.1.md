@@ -714,6 +714,7 @@ export type ReasonCode =
   | "ALREADY_ATTEMPTED"         // the same publication is already on its way (twin: same-save or shared-part), or too close to its deadline to resend
   | "NONCE_IN_FLIGHT"           // NOT_SENT: another save of this account holds the same ledger nonce, no receipt yet (nonceHolder)
   | "ADVISORY_CHANGED"          // NOT_SENT, after-review: a discarded attempt that may still land was not in the reviewed advisory (advisory)
+  | "PLAN_ID_TAKEN"             // NOT_SENT, after-replan: a local journal key, not an on-chain refusal: another scope's record holds this plan id
   | "IN_FLIGHT"                 // abandon: a part is still in flight; reconcile first
   | "UNRESOLVED"                // after-review: a part links a plan with no attempt its owner did not assign, or an older save has work no record proves safe; never sent on its own
   | "JOURNAL_NOT_EXCLUSIVE"     // never: the journal's lock can't exclude other contexts (no Web Locks); no paid step, reads work
@@ -1825,6 +1826,19 @@ interface DiscardedAttempt {
   NOT_STARTED or PARTIAL, its paid parts intact. Show the review again with it, and send it back on the person's press
   (a save: `resume`, never a new `runSequence`). A set that only shrank never answers this. A read that fails under the
   lock is NOT_SENT `JOURNAL_UNAVAILABLE`.
+- **The owner.** A discard records the lock it ran under (`discarded.lock`); the journals list a record under
+  `attemptLock(record)` (that lock, else the plan's), so a part whose plan lock fields are damaged stays in its save's
+  advisory after the save is closed. A discard written before 0.1 had the lock is given its open save's lock when the
+  advisory is next read; with no open save it is found only by its plan's lock, if that is well formed, and no scope
+  is invented.
+- **A plan id another scope holds.** A plan id names no chain, and the store keys records by it alone. A send (and a
+  batch, every member checked before any is written) whose id another journal scope's record holds answers NOT_SENT
+  `PLAN_ID_TAKEN`, retry "after-replan": a local journal key is taken, not an on-chain refusal. Say `reason.detail`:
+  "Another deployment has a saved transaction record with this plan ID. Nothing was sent for this step. Prepare a
+  different plan and review it." No wallet is asked, and the other record is left as it was, never read for an answer
+  or reconciled. A plan made again at the same head can have the same id: nothing retries on its own. The write-ahead
+  is a `replaceIf` against the row read under the lock, so a record another scope writes in between is never
+  overwritten (a batch's members already written then end NOT_SENT).
 - **The words.** Above a paying press while `active` is not empty: "An earlier transaction from this account may still
   go through. If it does, this save could fail and still cost a fee." While `risk` is UNREAD: "If you discarded an
   earlier transaction, it could still go through. Trying again could cost another fee."
@@ -3789,6 +3803,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `actionGas` | function | The model's gas for one action (without the per-publication terms and the record lists, which publicationGas and modelGas add). |
 | `actionsHash` | function | The hash of a publication's actions as the ledger checks them (keccak256 of their ABI encoding), part of its digest. |
 | `atomicBatchSupport` | function | Whether the wallet can run calls atomically on this chain (EIP-5792 wallet_getCapabilities). |
+| `attemptLock` | const | The lock an attempt is listed under (Journal.unresolved): its discard's owner lock (`discarded.lock`) when it is a well-formed lock key, else the lock its plan names (lockKey(record.plan)). |
 | `createWriter` | function | A writer for one account: plan, review, send and reconcile publications, and run split saves (runSequence, resume), each plan journaled before it can broadcast and admitted by the ledger at most once. |
 | `decodeJournalRecord` | function | Parse a stored record. |
 | `decodeRevert` | function | Decode revert data as far as the vendored contracts tables allow: the selector always, the error's name only when the vendored errors table has it, its arguments only when they decode cleanly as that error. |

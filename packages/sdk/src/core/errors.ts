@@ -290,6 +290,15 @@ export type ReasonCode =
    * runSequence). An advisory that only shrank (an attempt since cleared) never answers this.
    */
   | "ADVISORY_CHANGED"
+  /**
+   * NOT_SENT, retry "after-replan": this journal's record under the plan's id is another journal scope's (another
+   * deployment, or the same one seeded again: a plan id names no chain, and the store keys records by plan id alone).
+   * A local journal key is taken; the ledger refused nothing. Nothing was sent for this step, no wallet was asked, and
+   * the other scope's record is left as it was (never read for an answer, never reconciled). Prepare a different plan
+   * and review it. A plan made again at the same head, or with a fixed deadline, can have the same id: there is no
+   * automatic retry.
+   */
+  | "PLAN_ID_TAKEN"
   /** A part of the save is in flight (sent and not decided): reconcile it before abandoning the save. */
   | "IN_FLIGHT"
   /** The wallet's or the node's answer to a send was lost: it may have gone out (AMBIGUOUS). Reconcile decides. */

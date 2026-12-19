@@ -36,14 +36,16 @@ import { planGasLimit } from "./gaslimit.js";
 import {
   type AttemptRecord,
   type AttemptStage,
-  attemptIn,
   isDiscarded,
+  isOtherScopes,
   type Journal,
   journalScope,
   lockKey,
   notExclusive,
   notExclusiveReason,
+  planIdTaken,
   type ReceiptSeen,
+  rawJournal,
   storedNotices,
 } from "./journal.js";
 import { lookupOf } from "./lookup.js";
@@ -1211,6 +1213,7 @@ export async function sendPlan(
   // The calldata a wallet is asked to sign is re-derived from the plan's own fields first (a stored plan included).
   checkPlan(efs, plan);
   const lock = lockKey(plan);
+  const scope = journalScope(plan);
   checkReviewed(o.reviewedAdvisory, lock);
   // Set just before the first call that might broadcast. A journal fault before it means nothing was sent; after it
   // the outcome is AMBIGUOUS (the durable SUBMISSION_POSSIBLE record makes a re-send safe and reconcile decides).
@@ -1222,8 +1225,33 @@ export async function sendPlan(
   try {
     got = await journal.withLock(lock, o.waitForLock ?? false, async (): Promise<SendResult> => {
       // Re-read the journal under the lock: an attempt for this exact plan is never sent twice, except the same plan
-      // after a funds refusal, while its deadline is far enough ahead (fundsResendable, resendWindow).
-      const prior = await attemptIn(journal, plan.id, journalScope(plan));
+      // after a funds refusal, while its deadline is far enough ahead (fundsResendable, resendWindow). The store's own
+      // row (rawJournal: a save's scoped journal hides another scope's): a plan id names no chain, and another
+      // journal scope's record under it is never replaced (PLAN_ID_TAKEN), nor read for an answer.
+      const raw = rawJournal(journal);
+      const row = await raw.get(plan.id);
+      if (row && isOtherScopes(row, scope))
+        return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: planIdTaken() };
+      const prior = row;
+      /**
+       * The write-ahead, only over the row read above (Journal.replaceIf): two scopes' locks don't exclude each other,
+       * so a record another scope wrote since is never overwritten. Undefined when written; else the answer.
+       */
+      const writeAhead = async (next: AttemptRecord): Promise<SendResult | undefined> => {
+        if (journal.replaceIf) {
+          if (await journal.replaceIf(row, next)) return undefined;
+        } else {
+          const now = await raw.get(plan.id);
+          if (!(now && isOtherScopes(now, scope))) {
+            await journal.put(next);
+            return undefined;
+          }
+        }
+        const now = await raw.get(plan.id);
+        return now && isOtherScopes(now, scope)
+          ? { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: planIdTaken() }
+          : { kind: "efs.send", status: "BUSY", planId: plan.id };
+      };
       const resending =
         prior !== undefined && fundsResendable(prior) && (await resendWindow(efs, prior.plan, o));
       if (prior && prior.stage !== "PLANNED" && prior.stage !== "NOT_SENT" && !resending) {
@@ -1378,7 +1406,8 @@ export async function sendPlan(
           return { kind: "efs.send", status: "NOT_SENT", planId: plan.id, reason: fees.reason };
         feeNotices = fees?.value.notices ?? [];
         record = withNotices(stamp(record, "SUBMISSION_POSSIBLE"), feeNotices);
-        await journal.put(record); // write-ahead: from here on, a crash or lost response is AMBIGUOUS
+        const refused = await writeAhead(record); // write-ahead: from here on, a crash or lost response is AMBIGUOUS
+        if (refused) return refused;
         mayHaveBroadcast = true;
         notify(o.onWalletRequest);
         try {
@@ -1511,7 +1540,8 @@ export async function sendPlan(
       });
       const txHash = keccak256(signed);
       record = { ...withNotices(stamp(record, "SUBMISSION_POSSIBLE"), feeNotices), txHash };
-      await journal.put(record);
+      const refused = await writeAhead(record);
+      if (refused) return refused;
       mayHaveBroadcast = true;
       // Set when an endpoint failed in transport: it may have received and broadcast the signed transaction before
       // its response was lost, so a later endpoint's refusal proves nothing about the original.

@@ -36,6 +36,7 @@ import {
   atomicWrites,
   DISCARD_WORDS,
   isDiscarded,
+  isLockKey,
   isOpenSequence,
   type Journal,
   journalScope,
@@ -52,6 +53,8 @@ import {
   scopedJournal,
   sequenceLockKey,
   storedNotices,
+  withOwnerLock,
+  wrapping,
 } from "./journal.js";
 import { lookupOf, recordLock } from "./lookup.js";
 import { checkWalkVersion, resolveMarkGuard } from "./mark-guard.js";
@@ -600,10 +603,13 @@ function recordReason(r: SequenceRecord): Reason | undefined {
   return undefined;
 }
 
-/** The discard's change (writer.discardDamagedAttempt): the record as it is, gaining `discarded` and a history entry. */
-const discardedFrom = (record: AttemptRecord, at: number): AttemptRecord => ({
+/**
+ * The discard's change (writer.discardDamagedAttempt): the record as it is, gaining `discarded` (when, and the lock the
+ * discard ran under: its owner, issue 90) and a history entry. The plan is never rewritten.
+ */
+const discardedFrom = (record: AttemptRecord, at: number, lock: string): AttemptRecord => ({
   ...record,
-  discarded: { at },
+  discarded: { at, lock },
   history: Array.isArray(record.history)
     ? [
         ...record.history,
@@ -659,7 +665,7 @@ const recordMayHaveSent = (r: SequenceRecord): boolean =>
 
 /** A journal that reports each write-ahead record (SUBMISSION_POSSIBLE) once it is durable. */
 function watchWriteAhead(j: Journal, mark: () => void): Journal {
-  return {
+  return wrapping(j, {
     durable: j.durable,
     put: async (record) => {
       await j.put(record);
@@ -684,7 +690,7 @@ function watchWriteAhead(j: Journal, mark: () => void): Journal {
         }
       : {}),
     ...(j.replaceSequenceIf ? { replaceSequenceIf: j.replaceSequenceIf.bind(j) } : {}),
-  };
+  });
 }
 
 /**
@@ -1928,7 +1934,13 @@ export function sequenceOps(d: Deps) {
             const at = Date.now();
             const marked = await changeAttempt(journal, planId, undefined, { held: true }, (cur) =>
               // Only the record checked above: a record that moved on is found again, never marked from a copy.
-              sameRecord(cur, record) ? discardedFrom(cur, at) : undefined,
+              sameRecord(cur, record) ? discardedFrom(cur, at, d.lock) : undefined,
+            );
+            if (marked.status !== "written") return MOVED;
+          } else if (part && !isLockKey(record.discarded?.lock)) {
+            // A discard from before the owner lock (issue 90): its open save names it, so it gains that lock now.
+            const marked = await changeAttempt(journal, planId, undefined, { held: true }, (cur) =>
+              sameRecord(cur, record) ? withOwnerLock(cur, d.lock) : undefined,
             );
             if (marked.status !== "written") return MOVED;
           }

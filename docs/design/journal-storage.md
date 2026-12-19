@@ -41,7 +41,10 @@ interface AttemptRecord {
     | { status: "success" | "reverted"; at: { blockNumber: bigint; blockHash: Hex }; txHash: Hex }
     | { status: "none"; readAt: number /* ms epoch */; txHash: Hex };
   passedHold?: { planId: Hex; at: number /* ms epoch */ }; // sent past the nonce hold of that hashless attempt (passHold)
-  discarded?: { at: number /* ms epoch */ }; // the person stopped tracking it (discardDamagedAttempt): not a verdict
+  discarded?: {                // the person stopped tracking it (discardDamagedAttempt): not a verdict
+    at: number /* ms epoch */;
+    lock?: string;             // the lock the discard ran under (its owner: the save's lock for a part); issue 90
+  };
   history: { stage: AttemptStage; at: number /* ms epoch */; detail?: string }[];
   extensions?: Record<string, unknown>; // fields from newer SDKs, preserved on rewrite
 }
@@ -58,6 +61,16 @@ stage, plan, hash and history: it is a local disposition, never a verdict, and t
 sends or holds a nonce for it. A sequence part of it carries `discarded: true` too, and keeps its `planId`.
 A limit: a well-formed `discarded` flag (`at` a number) is trusted as written, as the `stage` field is. Neither is
 bound to the plan's identity chain, so a journal edited to mark an attempt discarded makes the SDK stop tracking it.
+A discard records its owner lock (`discarded.lock`, issue 90), and `unresolved(lock)` lists a record under
+`attemptLock(record)`: that lock when it is a well-formed lock key, else `lockKey(record.plan)`. So a part whose plan
+lock fields are damaged is still listed under its save's lock after the save is closed, and the damaged plan is never
+rewritten. A discard written before the lock had it is given its open save's lock the next time the advisory is read
+(or the part discarded again); with no open save its owner can't be recovered, and no scope is invented. A custom
+`Journal` keys `unresolved` on `attemptLock`; one that keys on `lockKey(record.plan)` finds what it did before. A
+`402e5faf` reader accepts the key and ignores it (the schema stays `efs-sdk-attempt/1`).
+A plan id names no chain, so two journal scopes can share one (a dev chain seeded again), and the store keys records by
+plan id alone. A send never writes over another scope's record: its write-ahead is a `replaceIf` against the row it
+read, and a row another scope holds answers NOT_SENT `PLAN_ID_TAKEN` (nothing sent; that record left as it was).
 `SUBMISSION_POSSIBLE` is written before any call that might broadcast. An attempt in that stage is reconciled, not
 sent again, except under the same-plan retry policy for a recorded funds refusal.
 
@@ -132,7 +145,9 @@ false`) every paid step is refused (`JOURNAL_NOT_EXCLUSIVE`) before anything is 
 cleared; reads still work.
 
 Attempt records are changed by one module (`src/actions/attempt-write.ts`): under the account's lock the record is
-read again and a pure change applied to it (with `put`; `replaceIf` on a journal whose `crossContext` is false). A receipt report or a reconcile
+read again and a pure change applied to it (with `put`; `replaceIf` on a journal whose `crossContext` is false; a
+send's write-ahead always goes through `replaceIf` when the journal has it, as the memory, file and IndexedDB journals
+do). A receipt report or a reconcile
 waits for the lock out of one budget per public call, `RECORD_WRITE_WAIT_MS` (300 ms in all, issue 86), so a ledger
 read never waits on a wallet prompt; when it can't get it, nothing is written and the call stops its pass there.
 
@@ -148,7 +163,7 @@ record; it is no secret, so it can't stop a party who can write the journal.
 | --- | --- |
 | IndexedDB database | `efs-sdk-journal` by default (`name` option), version **2** |
 | Object store | `attempts`, keyPath `planId`, index `lock` (not unique) |
-| Row | `{ planId: string, lock: string, stage: string, json: string }`; `json` is the record's storage form |
+| Row | `{ planId: string, lock: string, stage: string, json: string }`; `json` is the record's storage form; `lock` is `attemptLock(record)` (a discarded record's owner lock, issue 90) |
 | Object store (v2) | `sequences`, keyPath `sequenceId`, index `lock` (not unique) |
 | Row (v2) | `{ sequenceId: string, lock: string, state: string, json: string }`; `json` is `encodeSequenceRecord` |
 | Upgrade 1 → 2 | adds `sequences`; `attempts` and every record in it are untouched. A v1 database read by v2 code (without a write) is not upgraded, and its sequences read as empty. The first sequence write upgrades it. |

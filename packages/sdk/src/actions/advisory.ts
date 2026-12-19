@@ -9,13 +9,17 @@ import { EfsFault, type Reason, reason } from "../core/errors.js";
 import { type Hex, isTransactionHash, isWord, lower, type PrincipalId } from "../core/hex.js";
 import { toJson } from "../core/json.js";
 import { utf8Encode } from "../core/platform.js";
+import { changeAttempt, sameRecord } from "./attempt-write.js";
 import type { GuardMode } from "./guard.js";
 import {
   type AttemptRecord,
   type BlockRef,
   isDiscarded,
+  isLockKey,
+  isSettled,
   type Journal,
   type SequenceRecord,
+  withOwnerLock,
 } from "./journal.js";
 import { lookupOf } from "./lookup.js";
 
@@ -170,15 +174,65 @@ export const unreadAdvisory = (lock: string): DiscardAdvisory => ({
   attempts: [],
 });
 
-/** @internal Read the advisory of `lock`: never throws; a journal that can't be read answers UNREAD. */
+/**
+ * @internal Read the advisory of `lock`: the lock's unresolved attempts, and its open saves (which name each discarded
+ * part, and find a legacy discard whose plan lock fields are damaged). Never throws: a journal that can't be read
+ * answers UNREAD. A legacy discard found through its open save gains that save's lock (backfillOwners).
+ */
 export async function readAdvisory(journal: Journal, lock: string): Promise<DiscardAdvisory> {
   try {
     const records = await journal.unresolved(lock);
-    const open = discardedOf(records).length > 0 ? await journal.openSequences(lock) : [];
-    return advisoryFrom(lock, records, open);
+    const open = await journal.openSequences(lock);
+    const legacy = await legacyParts(journal, records, open);
+    if (legacy.length > 0) await backfillOwners(journal, lock, legacy);
+    return advisoryFrom(lock, [...records, ...legacy.map((l) => l.record)], open);
   } catch {
     return unreadAdvisory(lock);
   }
+}
+
+/**
+ * The discarded parts of `open` saves that `records` (the lock's unresolved attempts) missed: a discard from before the
+ * owner lock (issue 90) whose plan lock fields are damaged, so its plan names no lock. Read by plan id; never another
+ * journal scope's row (a save's part is this scope's by its save).
+ */
+async function legacyParts(
+  journal: Journal,
+  records: readonly AttemptRecord[],
+  open: readonly SequenceRecord[],
+): Promise<{ record: AttemptRecord; owner: string }[]> {
+  const seen = new Set(records.map((r) => lower(r.planId)));
+  const out: { record: AttemptRecord; owner: string }[] = [];
+  for (const q of open)
+    for (const p of q.parts) {
+      if (p.discarded !== true || !isWord(p.planId) || seen.has(lower(p.planId))) continue;
+      seen.add(lower(p.planId));
+      const r = await journal.get(p.planId);
+      if (r && isDiscarded(r) && !isSettled(r) && !isLockKey(r.discarded?.lock))
+        out.push({ record: r, owner: q.lock });
+    }
+  return out;
+}
+
+/**
+ * Write each legacy discard's owner lock (the lock of the open save that holds it), under the account's lock, only on
+ * the record as read and only while it still has none: then it is found by its owner lock after its save closes.
+ * Best effort: when the lock is held (a send in progress, or this call's own) nothing is written now, and a later read
+ * writes it. The advisory includes the record either way.
+ */
+async function backfillOwners(
+  journal: Journal,
+  lock: string,
+  legacy: readonly { record: AttemptRecord; owner: string }[],
+): Promise<void> {
+  await journal.withLock(lock, false, async () => {
+    for (const { record, owner } of legacy)
+      await changeAttempt(journal, record.planId, undefined, { held: true }, (cur) =>
+        sameRecord(cur, record) && !isLockKey(cur.discarded?.lock)
+          ? withOwnerLock(cur, owner)
+          : undefined,
+      );
+  });
 }
 
 /**

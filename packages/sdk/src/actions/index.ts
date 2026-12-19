@@ -27,6 +27,7 @@ export type {
   WithLock,
 } from "./journal.js";
 export {
+  attemptLock,
   DISCARD_WORDS,
   decodeJournalRecord,
   decodeSequenceRecord,

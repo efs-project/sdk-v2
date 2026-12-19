@@ -89,8 +89,12 @@ export interface AttemptRecord {
    * RECORD_DAMAGED): when this device stopped tracking it. A local disposition, not a ledger verdict: the stage, plan,
    * hash and history stay as they were, and the transaction may still land. A discarded attempt is no longer pending,
    * holds no ledger nonce, is never sent again, and its save is abandon-only. Absent otherwise.
+   *
+   * `lock`: the lock the discard ran under (the save's own lock for a part; the attempt's for a standalone one), so a
+   * record whose plan lock fields are damaged is still found under its owner (attemptLock). Absent on a discard
+   * written before 0.1 had it, until it is backfilled from its open save (issue 90).
    */
-  discarded?: { at: number };
+  discarded?: { at: number; lock?: string };
   /**
    * Each stage change, in order. `refusal`: set on a SUBMISSION_POSSIBLE entry when the wallet or node refused the
    * send for a reason that may let the same plan go again (INSUFFICIENT_FUNDS; see send.ts fundsResendable).
@@ -124,7 +128,7 @@ export async function attemptIn(
   scope: string,
 ): Promise<AttemptRecord | undefined> {
   const r = await journal.get(planId);
-  return r && !inOtherScope(r.plan, scope) ? r : undefined;
+  return r && !isOtherScopes(r, scope) ? r : undefined;
 }
 
 /**
@@ -146,8 +150,39 @@ const inOtherScope = (plan: unknown, scope: string): boolean => {
 
 /** `journal`, with `get` answering only for attempts in this journal scope (attemptIn). */
 export function scopedJournal(journal: Journal, scope: string): Journal {
-  return { ...bound(journal), get: (planId) => attemptIn(journal, planId, scope) };
+  return wrapping(journal, {
+    ...bound(journal),
+    get: (planId) => attemptIn(journal, planId, scope),
+  });
 }
+
+/** The store under the SDK's own wrappers (scopedJournal, a save's write-ahead watch): see rawJournal. */
+const wrapped = new WeakMap<Journal, Journal>();
+/** @internal Record that `outer` is the SDK's wrapper of `inner`; returns `outer`. */
+export const wrapping = (inner: Journal, outer: Journal): Journal => {
+  wrapped.set(outer, inner);
+  return outer;
+};
+/**
+ * @internal The journal under the SDK's own wrappers: its `get` sees every scope's row. For the plan-id check only
+ * (PLAN_ID_TAKEN); never for an answer, a reconcile or any public read.
+ */
+export const rawJournal = (j: Journal): Journal => {
+  let at = j;
+  for (let next = wrapped.get(at); next; next = wrapped.get(at)) at = next;
+  return at;
+};
+
+/**
+ * @internal PLAN_ID_TAKEN's reason: the store's record under this plan id is another journal scope's (another
+ * deployment, or the same one seeded again). A local journal key is taken, not an on-chain refusal. Codex's words.
+ */
+export const planIdTaken = (): Reason =>
+  reason(
+    "PLAN_ID_TAKEN",
+    "after-replan",
+    "Another deployment has a saved transaction record with this plan ID. Nothing was sent for this step. Prepare a different plan and review it.",
+  );
 
 /**
  * @internal The journal's lock is not exclusive across contexts, so the SDK's conditional writes go through replaceIf
@@ -188,6 +223,47 @@ export const bound = (j: Journal): Journal => {
     ...(ifAttempt ? { replaceIf: ifAttempt } : {}),
     ...(ifSequence ? { replaceSequenceIf: ifSequence } : {}),
   };
+};
+
+/** A well-formed lock key (lockKey's form): efs:<chain id>[@<genesis>]:<realm>:<ledger>:<account>, lower case. */
+const LOCK_KEY = /^efs:\d+(@0x[0-9a-f]{64})?:0x[0-9a-f]{64}:0x[0-9a-f]{40}:0x[0-9a-f]{40}$/;
+/** @internal True for a string in lockKey's form. */
+export const isLockKey = (s: unknown): s is string => typeof s === "string" && LOCK_KEY.test(s);
+
+/**
+ * The lock an attempt is listed under (Journal.unresolved): its discard's owner lock (`discarded.lock`) when it is a
+ * well-formed lock key, else the lock its plan names (lockKey(record.plan)). A custom Journal keys `unresolved` on
+ * this; one that keys on lockKey(record.plan) finds what it found before 0.1, so a discarded part whose plan lock
+ * fields are damaged is found only through its open save (issue 90).
+ */
+export const attemptLock = (r: Pick<AttemptRecord, "plan" | "discarded">): string => {
+  const owner = (r.discarded as { lock?: unknown } | null | undefined)?.lock;
+  return isLockKey(owner) ? owner : lockKey(r.plan);
+};
+
+/**
+ * @internal A legacy discard (`discarded` with no owner lock) gaining its owner: the lock of the open save that holds
+ * it (issue 90). Only the lock is added: the plan, stage, hash and history stay as they are.
+ */
+export const withOwnerLock = (r: AttemptRecord, lock: string): AttemptRecord => ({
+  ...r,
+  discarded: { ...(r.discarded as { at: number }), lock },
+});
+
+/** @internal The journal scope a lock key names (the key without its account). */
+export const scopeOfLock = (lock: string): string => lock.slice(0, lock.lastIndexOf(":"));
+
+/**
+ * @internal True when a stored record is another journal scope's: its discard's owner lock names another scope, or
+ * else its plan does (inOtherScope). A plan id names no chain, so two scopes can share one (a dev chain seeded again),
+ * and the store keys records by plan id alone. A record whose owner can't be read is never another's (fail closed).
+ */
+export const isOtherScopes = (
+  r: Pick<AttemptRecord, "plan" | "discarded">,
+  scope: string,
+): boolean => {
+  const owner = (r.discarded as { lock?: unknown } | null | undefined)?.lock;
+  return isLockKey(owner) ? scopeOfLock(owner) !== scope : inOtherScope(r.plan, scope);
 };
 
 /** The lock key: one submission at a time per (chain, realm, deployment, account), in the journal scope. */
@@ -435,7 +511,10 @@ export interface Journal {
   /** Durable before it resolves. Replaces the record for `planId`. */
   put(record: AttemptRecord): Promise<void>;
   get(planId: Hex): Promise<AttemptRecord | undefined>;
-  /** Attempts not yet settled (see isSettled: a COMMITTED attempt not yet final counts), for the lock key. */
+  /**
+   * Attempts not yet settled (see isSettled: a COMMITTED attempt not yet final counts) listed under the lock key:
+   * attemptLock(record) === lock, so a discarded record is found under its owner lock.
+   */
   unresolved(lock: string): Promise<AttemptRecord[]>;
   /** Durable before it resolves. Replaces the sequence record for `sequenceId`. */
   putSequence(record: SequenceRecord): Promise<void>;
@@ -460,8 +539,10 @@ export interface Journal {
   /**
    * Optional: replace the attempt `expected` (undefined: none stored for `next.planId`) with `next` in one atomic step,
    * and resolve false, changing nothing, when the stored record is no longer `expected` (encodeJournalRecord-equal).
-   * Used only when `crossContext` is false, holding the account's lock, so that a write never lands over one it did
-   * not read.
+   * Used, holding the account's lock, for every conditional write when `crossContext` is false, and for a send's
+   * write-ahead on every journal: a plan id is not unique across journal scopes, and two scopes' locks don't exclude
+   * each other, so the write-ahead must never land over another scope's record (PLAN_ID_TAKEN). The memory, file and
+   * IndexedDB journals have it; without it the write-ahead is a read and a put.
    */
   replaceIf?(expected: AttemptRecord | undefined, next: AttemptRecord): Promise<boolean>;
   /** Optional: as replaceIf, for a sequence record (encodeSequenceRecord-equal). */
@@ -557,8 +638,19 @@ export function memoryJournal(): Journal {
     },
     async unresolved(lock) {
       return [...records.values()]
-        .filter((r) => !isSettled(r) && lockKey(r.plan) === lock)
+        .filter((r) => !isSettled(r) && attemptLock(r) === lock)
         .map((r) => clone(r));
+    },
+    async replaceIf(expected, next) {
+      const id = next.planId.toLowerCase();
+      const now = records.get(id);
+      if (
+        (now ? encodeJournalRecord(now) : undefined) !==
+        (expected ? encodeJournalRecord(expected) : undefined)
+      )
+        return false;
+      records.set(id, clone(next));
+      return true;
     },
     withLock: localLocks(),
   };

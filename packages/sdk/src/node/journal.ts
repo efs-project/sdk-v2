@@ -21,6 +21,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import {
   type AttemptRecord,
+  attemptLock,
   decodeJournalRecord,
   decodeSequenceRecord,
   encodeJournalRecord,
@@ -29,7 +30,6 @@ import {
   isSettled,
   type Journal,
   localLocks,
-  lockKey,
   type SequenceRecord,
 } from "../actions/journal.js";
 import { EfsFault } from "../core/errors.js";
@@ -42,6 +42,8 @@ export interface FileJournalOptions {
 }
 
 const PLAN_ID = /^0x[0-9a-f]{64}$/;
+/** How long a conditional write waits for a plan id's own lock, held only for one read and one write. */
+const SLOT_WAIT_MS = 10_000;
 
 const unavailable = (e: unknown, what: string): EfsFault =>
   new EfsFault("JOURNAL_UNAVAILABLE", `the attempt journal is unavailable: ${what}`, { cause: e });
@@ -320,6 +322,34 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
       await ensure();
       return readRecord(`${id}.json`);
     },
+    // Read, compare, write, holding this plan id's own lock (a lock file other processes respect): two callers under
+    // different account locks (two journal scopes sharing a plan id) never both write the slot. Best effort as the
+    // lock file is (see the header); a put does not take it.
+    async replaceIf(expected, next) {
+      const id = next.planId.toLowerCase();
+      if (!PLAN_ID.test(id)) throw new EfsFault("MISUSE", `not a plan id: ${next.planId}`);
+      const got = await withLock(`efs-sdk-plan-slot:${id}`, SLOT_WAIT_MS, async () => {
+        await ensure();
+        const now = await readRecord(`${id}.json`);
+        if (
+          (now ? encodeJournalRecord(now) : undefined) !==
+          (expected ? encodeJournalRecord(expected) : undefined)
+        )
+          return false;
+        try {
+          await writeDurably(attempts, `${id}.json`, `${encodeJournalRecord(next)}\n`);
+        } catch (e) {
+          throw unavailable(e, `cannot write ${id}.json`);
+        }
+        return true;
+      });
+      if (got === "BUSY")
+        throw new EfsFault(
+          "JOURNAL_UNAVAILABLE",
+          `the attempt journal is unavailable: ${id}.json stayed locked`,
+        );
+      return got;
+    },
     async unresolved(lock) {
       await ensure();
       let files: string[];
@@ -331,7 +361,7 @@ export function fileJournal(dir: string, options: FileJournalOptions = {}): Jour
       const out: AttemptRecord[] = [];
       for (const f of files.filter((n) => /^0x[0-9a-f]{64}\.json$/.test(n)).sort()) {
         const r = await readRecord(f);
-        if (r && !isSettled(r) && lockKey(r.plan) === lock) out.push(r);
+        if (r && !isSettled(r) && attemptLock(r) === lock) out.push(r);
       }
       return out;
     },
