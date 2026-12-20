@@ -27,6 +27,7 @@ const POINTS = [
   "lock",
   "getFileHandle",
   "createWritable",
+  "bodyRead",
   "write",
   "close",
   "getFile",
@@ -241,8 +242,13 @@ function fakeHost(row: Row) {
         start(c) {
           c.enqueue(b.slice());
         },
-        pull(c) {
-          c.close();
+        async pull(c) {
+          try {
+            await at("bodyRead"); // the read that ends the body, while the attempt's staging exists
+            c.close();
+          } catch (e) {
+            c.error(e);
+          }
         },
         cancel: () => at("cancel"),
       }),
