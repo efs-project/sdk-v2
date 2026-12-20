@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // Paired runs of acquireFile and readBytes over the same file, fetch and policy: the two location loops must try the
 // same locations in the same order, follow the same hops and record the same outcomes (issue 97 draft, Codex's
 // pull 101 review). Node, where getChecked walks redirects itself; in a browser the browser follows them.
