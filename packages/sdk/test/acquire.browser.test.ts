@@ -797,6 +797,17 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
     expect(sink.live()).toBe(0);
   });
 
+  it("1e. the same synchronous discard with two IPFS gateways: the second gateway never starts", async () => {
+    const { fetch, calls } = instantFetch(new Uint8Array([2]));
+    const sink = testSink({ syncDiscardMs: 45 });
+    const r = await acquireFile(efsOf(fetch), externalFile(1, sha1, [CID]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: sink,
+    });
+    expect(r.grade === "VERIFIED" ? r.grade : r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect(calls).toHaveLength(1);
+  });
+
   it("2a. a discard that never settles: the 20 ms call still settles, DEADLINE_EXCEEDED with cleanup pending", async () => {
     const { fetch } = wrongEverywhere();
     const sink = testSink({ hangDiscard: true });
