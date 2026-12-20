@@ -732,6 +732,10 @@ export type ReasonCode =
   | "NO_LISTED_AUTHORS"         // never: the Lens is the everyone token alone and this read never reads everyone (no request)
   | "VIEW_NAMES_EVERYONE"       // never: a view's sources name the everyone token; the view is refused (ViewLens.refused)
   | "POLL_DOES_NOT_DECIDE_THIS" // never: a pointer D(K) names no poll that decides this key here (effectiveProperty, stage poll)
+  | "TRANSFER_BUDGET_EXHAUSTED" // after-review: issue 97 draft (acquireFile, not exported): the transfer budget stopped eligible work
+  | "DEADLINE_EXCEEDED"         // after-review: issue 97 draft: the call's one total deadline passed
+  | "STORAGE_FAILED"            // after-review: issue 97 draft: the host's staging failed; no other download started
+  | "QUOTA_EXCEEDED"            // after-review: issue 97 draft: storage estimate under the file's size, or a write hit quota
   | (string & Record<never, never>);    // open union
 ```
 
