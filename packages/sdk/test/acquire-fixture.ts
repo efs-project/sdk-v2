@@ -169,6 +169,8 @@ export interface SinkOpts {
   syncWriteMs?: number;
   /** The snapshot's reads resolve at once (no macrotask between them). */
   instantSnapshot?: boolean;
+  /** begin() resolves only after this settles (a late begin). */
+  beginGate?: Promise<void>;
   /** begin() throws synchronously (not a rejected promise). */
   syncThrowBegin?: boolean;
   /** finalize() throws synchronously. */
@@ -197,6 +199,7 @@ export function testSink(o: SinkOpts = {}): TestSink {
     },
   };
   const beginAsync = async (size: bigint): Promise<StagingAttempt<BlobLike>> => {
+    if (o.beginGate) await o.beginGate;
     {
       const id = ++n;
       log.push(`begin#${id} ${size}`);

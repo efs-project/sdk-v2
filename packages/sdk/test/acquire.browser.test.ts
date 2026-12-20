@@ -729,11 +729,75 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
         timeoutMs: 5_000,
       },
     });
+  const cleanupOf = (e: unknown) =>
+    (e as { details?: { cleanup?: { state: string; settled: Promise<string> } } }).details?.cleanup;
   const settleWithin = <T>(p: Promise<T>, ms: number): Promise<T | "STILL PENDING"> =>
     Promise.race([
       p,
       new Promise<"STILL PENDING">((r) => setTimeout(() => r("STILL PENDING"), ms)),
     ]);
+
+  it("4a. a stop before any staging: ABORTED and the deadline result carry no cleanup", async () => {
+    const hang = (async (_url: string, init?: { signal?: AbortSignal }) =>
+      new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
+      )) as never;
+    const ctl = new AbortController();
+    setTimeout(() => ctl.abort(new Error("superseded")), 10);
+    const e = await acquireFile(efsOf(hang), externalFile(1, sha1, [G1]), {
+      budget: tiny(),
+      staging: testSink(),
+      signal: ctl.signal,
+    }).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "ABORTED" });
+    expect((e as EfsFault).details?.["cleanup"]).toBeUndefined();
+    const r = await acquireFile(efsOf(hang), externalFile(1, sha1, [G1]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: testSink(),
+    });
+    expect(r.grade === "VERIFIED" ? r.grade : r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect("cleanup" in r).toBe(false);
+  });
+
+  it("4b. ABORTED and the deadline result carry the same cleanup object", async () => {
+    const { fetch } = wrongEverywhere();
+    const ctl = new AbortController();
+    const e = await acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
+      budget: tiny(),
+      staging: testSink({ hangDiscard: true, beforeDiscard: () => ctl.abort(new Error("x")) }),
+      signal: ctl.signal,
+    }).catch((x: unknown) => x);
+    const r = await acquireFile(efsOf(wrongEverywhere().fetch), externalFile(1, sha1, [G1]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: testSink({ hangDiscard: true }),
+    });
+    const a = cleanupOf(e);
+    const d = r.grade === "VERIFIED" ? undefined : r.cleanup;
+    expect(Object.keys(a ?? {}).sort()).toEqual(["settled", "state"]);
+    expect(Object.keys(d ?? {}).sort()).toEqual(["settled", "state"]);
+    expect(a?.state).toBe("pending");
+    expect(a?.settled).toBeInstanceOf(Promise);
+    expect((e as EfsFault).details?.["cleanupSettled"]).toBeUndefined();
+  });
+
+  it("4c. a begin that resolves after the deadline: pending, then its owner discards it once", async () => {
+    let open: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    const sink = testSink({ beginGate: gate });
+    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: sink,
+    });
+    expect(r.grade === "VERIFIED" ? r.grade : r.reason.code).toBe("DEADLINE_EXCEEDED");
+    if (r.grade === "VERIFIED") return;
+    expect(r.cleanup?.state).toBe("pending");
+    open();
+    expect(await r.cleanup?.settled).toBe("done");
+    expect(sink.log.filter((x) => x.startsWith("discard#1 called"))).toHaveLength(1);
+    expect(sink.live()).toBe(0);
+  });
 
   it("1a. an abort during the last cleanup of gateway 1 (IPFS, two gateways): ABORTED, no second fetch", async () => {
     const { fetch, calls } = wrongEverywhere();
@@ -745,10 +809,8 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
       signal: ctl.signal,
     }).catch((x: unknown) => x);
     // The stop landed while that discard ran: the call settles at once and says so; the one owner finishes it.
-    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: "pending" } });
-    expect(
-      await (e as { details: { cleanupSettled: Promise<string> } }).details.cleanupSettled,
-    ).toBe("done");
+    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: { state: "pending" } } });
+    expect(await cleanupOf(e)?.settled).toBe("done");
     expect(calls).toHaveLength(1);
     expect(sink.live()).toBe(0);
     expect(sink.log.filter((x) => x.startsWith("discard#1 called"))).toHaveLength(1);
@@ -868,10 +930,8 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
       staging: sink,
       signal: ctl.signal,
     }).catch((x: unknown) => x);
-    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: "pending" } });
-    expect(
-      await (e as { details: { cleanupSettled: Promise<string> } }).details.cleanupSettled,
-    ).toBe("failed");
+    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: { state: "pending" } } });
+    expect(await cleanupOf(e)?.settled).toBe("failed");
   });
 
   it("3a. begin throwing synchronously: STORAGE_FAILED, nothing to clean", async () => {
