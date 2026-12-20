@@ -11,6 +11,7 @@ import { opfsStaging } from "../src/web/opfs-staging.ts";
 import {
   bodyStream,
   CHUNK,
+  digestBytes,
   digestOf,
   externalFile,
   heldLocks,
@@ -694,5 +695,169 @@ describe("acquireFile under Codex's meter review (issue 99 review, binding for t
     expect(r.grade).toBe("VERIFIED");
     expect(r.transfer).toEqual({ budget: BigInt(size), spent: BigInt(size) });
     if (r.grade === "VERIFIED") await r.file.release();
+  });
+});
+
+describe("acquireFile under Codex's pull 101 review (stops, settlement, synchronous throws)", () => {
+  // Codex's reproductions: the file is one byte [1]; every gateway answers [2]; transfer budget 3 bytes.
+  const want = new Uint8Array([1]);
+  const sha1 = digestBytes(want);
+  const CID = "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+  const tiny = (o: { deadlineMs?: number } = {}) => ({
+    maxFileBytes: 10n,
+    transferBudget: 3n,
+    deadlineMs: o.deadlineMs ?? 5_000,
+  });
+  const wrongEverywhere = () => {
+    const calls: string[] = [];
+    const fetch = (async (url: string) => {
+      calls.push(url);
+      return new Response(new Uint8Array([2]));
+    }) as never;
+    return { fetch, calls };
+  };
+  const rightEverywhere = () =>
+    (async () => new Response(new Uint8Array([1]))) as never;
+  const efsOf = (fetch: never) =>
+    createEfs({
+      rpcs: ["https://rpc.example.net/"],
+      deployment,
+      fetch,
+      gateways: {
+        allowSchemes: ["https", "ipfs"],
+        ipfs: ["https://gw1.example", "https://gw2.example"],
+        timeoutMs: 5_000,
+      },
+    });
+  const settleWithin = <T>(p: Promise<T>, ms: number): Promise<T | "STILL PENDING"> =>
+    Promise.race([p, new Promise<"STILL PENDING">((r) => setTimeout(() => r("STILL PENDING"), ms))]);
+
+  it("1a. an abort during the last cleanup of gateway 1 (IPFS, two gateways): ABORTED, no second fetch", async () => {
+    const { fetch, calls } = wrongEverywhere();
+    const ctl = new AbortController();
+    const sink = testSink({ beforeDiscard: () => ctl.abort(new Error("superseded")) });
+    await expect(
+      acquireFile(efsOf(fetch), externalFile(1, sha1, [CID]), {
+        budget: tiny(),
+        staging: sink,
+        signal: ctl.signal,
+      }),
+    ).rejects.toMatchObject({ code: "ABORTED", details: { cleanup: "done" } });
+    expect(calls).toHaveLength(1);
+    expect(sink.live()).toBe(0);
+  });
+
+  it("1b. the same with one HTTPS URL: ABORTED, never a source verdict", async () => {
+    const { fetch, calls } = wrongEverywhere();
+    const ctl = new AbortController();
+    const sink = testSink({ beforeDiscard: () => ctl.abort(new Error("superseded")) });
+    await expect(
+      acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
+        budget: tiny(),
+        staging: sink,
+        signal: ctl.signal,
+      }),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(calls).toEqual([G1]);
+  });
+
+  it("1c. a 50 ms discard against a 20 ms deadline: DEADLINE_EXCEEDED, never MISMATCH", async () => {
+    const { fetch, calls } = wrongEverywhere();
+    const sink = testSink({ beforeDiscard: () => new Promise((r) => setTimeout(r, 50)) });
+    const r = await acquireFile(efsOf(fetch), externalFile(1, sha1, [CID]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: sink,
+    });
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade === "VERIFIED") return;
+    expect(r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect(calls).toHaveLength(1);
+    expect(await r.cleanup?.settled).toBe("done");
+    expect(sink.live()).toBe(0);
+  });
+
+  it("2a. a discard that never settles: the 20 ms call still settles, DEADLINE_EXCEEDED with cleanup pending", async () => {
+    const { fetch } = wrongEverywhere();
+    const sink = testSink({ hangDiscard: true });
+    const r = await settleWithin(
+      acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
+        budget: tiny({ deadlineMs: 20 }),
+        staging: sink,
+      }),
+      150,
+    );
+    expect(r).not.toBe("STILL PENDING");
+    if (r === "STILL PENDING" || r.grade === "VERIFIED") return;
+    expect(r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect(r.cleanup?.state).toBe("pending");
+  });
+
+  it("2b. a synchronous 45 ms write and instant snapshot reads: never VERIFIED past a 20 ms deadline", async () => {
+    const sink = testSink({ syncWriteMs: 45, instantSnapshot: true });
+    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: sink,
+    });
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade === "VERIFIED") return;
+    expect(r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect(await r.cleanup?.settled).toBe("done");
+    expect(sink.live()).toBe(0);
+  });
+
+  it("2c. a deadline past the timer's 32-bit range does not fire at once (split, not overflowed)", async () => {
+    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+      budget: tiny({ deadlineMs: 2 ** 31 + 5_000 }),
+      staging: testSink(),
+    });
+    expect(r.grade).toBe("VERIFIED");
+    if (r.grade === "VERIFIED") await r.file.release();
+  });
+
+  it("2d. a release failure is never swallowed: STORAGE_FAILED says the staged file could not be released", async () => {
+    const sink = testSink({ mutateBeforeFinalize: true, failRelease: true });
+    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+      budget: tiny(),
+      staging: sink,
+    });
+    expect(r.grade).toBe("STORAGE_FAILED");
+    if (r.grade !== "VERIFIED") expect(r.reason.detail).toMatch(/could not be released/);
+  });
+
+  it("2e. an abort during a cleanup that then fails: ABORTED with cleanup failed", async () => {
+    const { fetch } = wrongEverywhere();
+    const ctl = new AbortController();
+    const sink = testSink({
+      failDiscard: true,
+      beforeDiscard: () => ctl.abort(new Error("superseded")),
+    });
+    await expect(
+      acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
+        budget: tiny(),
+        staging: sink,
+        signal: ctl.signal,
+      }),
+    ).rejects.toMatchObject({ code: "ABORTED", details: { cleanup: "failed" } });
+  });
+
+  it("3a. begin throwing synchronously: STORAGE_FAILED, nothing to clean", async () => {
+    const sink = testSink({ syncThrowBegin: true });
+    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+      budget: tiny(),
+      staging: sink,
+    });
+    expect(r.grade).toBe("STORAGE_FAILED");
+    expect(sink.log).toEqual(["begin threw"]);
+  });
+
+  it("3b. finalize throwing synchronously: STORAGE_FAILED and exactly one cleanup", async () => {
+    const sink = testSink({ syncThrowFinalize: true });
+    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+      budget: tiny(),
+      staging: sink,
+    });
+    expect(r.grade).toBe("STORAGE_FAILED");
+    expect(sink.log.filter((e) => e.startsWith("discard#1 called"))).toHaveLength(1);
+    expect(sink.live()).toBe(0);
   });
 });

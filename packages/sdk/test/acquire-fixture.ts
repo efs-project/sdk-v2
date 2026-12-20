@@ -157,6 +157,20 @@ export interface SinkOpts {
   failDiscard?: boolean;
   /** estimate() answers this much free space (absent: no estimate method). */
   free?: bigint;
+  /** Runs inside discard() before it completes (it may abort the caller, or wait). */
+  beforeDiscard?: () => void | Promise<void>;
+  /** discard() never settles. */
+  hangDiscard?: boolean;
+  /** release() rejects. */
+  failRelease?: boolean;
+  /** Each write blocks the thread this long (a synchronous adapter), then succeeds. */
+  syncWriteMs?: number;
+  /** The snapshot's reads resolve at once (no macrotask between them). */
+  instantSnapshot?: boolean;
+  /** begin() throws synchronously (not a rejected promise). */
+  syncThrowBegin?: boolean;
+  /** finalize() throws synchronously. */
+  syncThrowFinalize?: boolean;
 }
 
 export interface TestSink extends Staging<BlobLike> {
@@ -172,7 +186,16 @@ export function testSink(o: SinkOpts = {}): TestSink {
   const sink: TestSink = {
     log,
     live: () => live,
-    async begin({ size }) {
+    begin({ size }) {
+      if (o.syncThrowBegin) {
+        log.push("begin threw");
+        throw new Error("begin threw synchronously");
+      }
+      return beginAsync(size);
+    },
+  };
+  const beginAsync = async (size: bigint): Promise<StagingAttempt<BlobLike>> => {
+    {
       const id = ++n;
       log.push(`begin#${id} ${size}`);
       live++;
@@ -187,6 +210,12 @@ export function testSink(o: SinkOpts = {}): TestSink {
       const attempt: StagingAttempt<BlobLike> = {
         async write(chunk) {
           log.push(`write#${id} ${chunk.length}`);
+          if (o.syncWriteMs) {
+            const until = performance.now() + o.syncWriteMs;
+            while (performance.now() < until) {
+              // a synchronous adapter: the thread is busy, no timer can run
+            }
+          }
           if (o.quotaAt !== undefined && total + chunk.length > o.quotaAt)
             throw new DOMException("the origin's quota is used up", "QuotaExceededError");
           let take = chunk.length;
@@ -196,22 +225,17 @@ export function testSink(o: SinkOpts = {}): TestSink {
           total += take;
           return take;
         },
-        async finalize(): Promise<StagedSnapshot<BlobLike>> {
-          log.push(`finalize#${id}`);
-          if (o.mutateBeforeFinalize) {
-            const last = parts[parts.length - 1];
-            if (last?.length) last[0] = (last[0] ?? 0) ^ 0x01;
+        finalize(): Promise<StagedSnapshot<BlobLike>> {
+          if (o.syncThrowFinalize) {
+            log.push(`finalize#${id} threw`);
+            throw new Error("finalize threw synchronously");
           }
-          const blob = new Blob(parts as BlobPart[]);
-          return {
-            snapshot: loggedBlob(blob, log, `snapshot#${id}`),
-            async release() {
-              if (!gone) end("release");
-              else log.push(`release#${id} again`);
-            },
-          };
+          return finalizeAsync();
         },
-        async discard() {
+        discard: async () => {
+          log.push(`discard#${id} called`);
+          await o.beforeDiscard?.();
+          if (o.hangDiscard) await new Promise<never>(() => {});
           if (o.failDiscard) {
             log.push(`discard#${id} failed`);
             throw new Error("could not remove the staged file");
@@ -220,8 +244,31 @@ export function testSink(o: SinkOpts = {}): TestSink {
           else log.push(`discard#${id} again`);
         },
       };
+      const finalizeAsync = async (): Promise<StagedSnapshot<BlobLike>> => {
+        {
+          log.push(`finalize#${id}`);
+          if (o.mutateBeforeFinalize) {
+            const last = parts[parts.length - 1];
+            if (last?.length) last[0] = (last[0] ?? 0) ^ 0x01;
+          }
+          const blob = new Blob(parts as BlobPart[]);
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          const snap: BlobLike = o.instantSnapshot ? instantBlob(bytes) : blob;
+          return {
+            snapshot: loggedBlob(snap, log, `snapshot#${id}`),
+            async release() {
+              if (o.failRelease) {
+                log.push(`release#${id} failed`);
+                throw new Error("could not remove the staged file");
+              }
+              if (!gone) end("release");
+              else log.push(`release#${id} again`);
+            },
+          };
+        }
+      };
       return attempt;
-    },
+    }
   };
   if (o.free !== undefined) {
     const free = o.free;
@@ -231,6 +278,32 @@ export function testSink(o: SinkOpts = {}): TestSink {
     };
   }
   return sink;
+}
+
+/** A Blob-like whose reader resolves every read at once, from memory. */
+export function instantBlob(bytes: Uint8Array): BlobLike {
+  return {
+    size: bytes.length,
+    stream() {
+      let at = 0;
+      return {
+        getReader() {
+          return {
+            read: () => {
+              if (at >= bytes.length) return Promise.resolve({ done: true });
+              const v = bytes.subarray(at, at + CHUNK);
+              at += v.length;
+              return Promise.resolve({ done: false, value: v });
+            },
+            cancel: () => Promise.resolve(),
+          };
+        },
+      };
+    },
+    slice(start?: number, end?: number) {
+      return instantBlob(bytes.slice(start, end));
+    },
+  };
 }
 
 /** A Blob-like that logs every read of it. */
