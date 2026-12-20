@@ -72,6 +72,8 @@ export interface BodyOpts {
   delayMs?: number;
   /** Called with the bytes delivered so far before each chunk is enqueued (and once at EOF); may wait. */
   onProgress?: (delivered: number, done: boolean) => void | Promise<void>;
+  /** Called when the reader cancels the body. */
+  onCancel?: () => void;
 }
 
 /** A pull-based streaming body of the generator's bytes. */
@@ -99,6 +101,9 @@ export function bodyStream(o: BodyOpts): ReadableStream<Uint8Array> {
         await o.onProgress?.(at, false);
         at += c.length;
         ctl.enqueue(c);
+      },
+      cancel() {
+        o.onCancel?.();
       },
     },
     { highWaterMark: 0 },

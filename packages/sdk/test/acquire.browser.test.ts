@@ -448,7 +448,7 @@ describe("acquireFile, evidence 8: budgets", () => {
     expect(r.attempts[0]?.outcome).toBe("MISMATCH"); // still shown as evidence
   });
 
-  it("an exact URL already requested in this call is SKIPPED duplicate and not charged", async () => {
+  it("no duplicate-URL rule in this draft (Codex's review): a URL listed twice is requested and charged twice", async () => {
     const { fetch, calls } = routedFetch({
       [G1]: () => ok(bodyStream({ seed, size, flipLast: true })),
     });
@@ -456,9 +456,9 @@ describe("acquireFile, evidence 8: budgets", () => {
       budget: budget(size),
       staging: testSink(),
     });
-    expect(calls).toEqual([G1]);
-    expect(r.attempts[1]).toMatchObject({ outcome: "SKIPPED", detail: "duplicate" });
-    expect(r.transfer.spent).toBe(BigInt(size));
+    expect(calls).toEqual([G1, G1]);
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "MISMATCH", "SKIPPED"]);
+    expect(r.transfer.spent).toBe(BigInt(size) * 2n);
     expect(r.grade).toBe("MISMATCH");
   });
 
@@ -562,5 +562,137 @@ describe("acquireFile, evidence 9: no bypass of the staging route", () => {
       ["digest-list", "SKIPPED", "other locations are not read by acquireFile yet"],
     ]);
     expect(sink.log).toEqual([]);
+  });
+
+  it("an allowed web3:// location is SKIPPED 'not metered under a transfer budget yet', never read", async () => {
+    const { fetch, calls } = routedFetch({});
+    const efs = createEfs({
+      rpcs: ["https://rpc.example.net/"],
+      deployment,
+      fetch,
+      gateways: { allowSchemes: ["https", "web3"], timeoutMs: 5_000 },
+    });
+    const web3 = `web3://0x${"ab".repeat(20)}:${efs.deployment.chainId}/file.bin`;
+    const r = await acquireFile(efs, externalFile(size, sha, [web3]), {
+      budget: budget(size),
+      staging: testSink(),
+    });
+    expect(r.attempts[0]).toMatchObject({
+      outcome: "SKIPPED",
+      detail: "not metered under a transfer budget yet",
+    });
+    expect(r.grade).toBe("UNSUPPORTED_LOCATOR");
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("acquireFile under Codex's meter review (issue 99 review, binding for the draft)", () => {
+  const size = 256 * KiB;
+  const seed = 11;
+  const sha = digestOf(seed, size);
+
+  it("(a) exact fit, wrong full body: a second eligible gateway barred by budget is EXHAUSTED; with none it stays MISMATCH", async () => {
+    const two = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size, flipLast: true })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const r = await acquireFile(efsWith(two.fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size, { transferBudget: BigInt(size) }),
+      staging: testSink(),
+    });
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade === "VERIFIED") return;
+    expect(r.reason.code).toBe("TRANSFER_BUDGET_EXHAUSTED");
+    expect(r.transfer.untried).toBeGreaterThanOrEqual(1);
+    expect(two.calls).toEqual([G1]);
+    expect(r.attempts[0]?.outcome).toBe("MISMATCH");
+    expect(r.attempts[1]).toMatchObject({
+      location: "https://g2.example",
+      outcome: "SKIPPED",
+      detail: "transfer budget",
+    });
+
+    const one = routedFetch({ [G1]: () => ok(bodyStream({ seed, size, flipLast: true })) });
+    const s = await acquireFile(efsWith(one.fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size, { transferBudget: BigInt(size) }),
+      staging: testSink(),
+    });
+    expect(s.grade).toBe("MISMATCH");
+    expect(s.transfer).toEqual({ budget: BigInt(size), spent: BigInt(size) });
+  });
+
+  it("(b) the crossing chunk is charged in full, never written to staging, and the reader is cancelled", async () => {
+    let cancelled = false;
+    const { fetch } = routedFetch({
+      [G1]: () =>
+        ok(
+          bodyStream({
+            seed,
+            size,
+            extra: CHUNK,
+            onCancel: () => {
+              cancelled = true;
+            },
+          }),
+        ),
+    });
+    const sink = testSink();
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size, { transferBudget: BigInt(size) }),
+      staging: sink,
+    });
+    expect(r.transfer.spent).toBe(BigInt(size + CHUNK));
+    expect(r.transfer.spent > r.transfer.budget).toBe(true);
+    expect(sink.log.filter((e) => e.startsWith("write")).length).toBe(size / CHUNK);
+    expect(cancelled).toBe(true);
+    expect(r.attempts[0]).toMatchObject({ outcome: "MISMATCH", detail: "longer than the file" });
+    expect(sink.live()).toBe(0);
+  });
+
+  it("(c) a zero budget: no request, EXHAUSTED when an eligible source exists; a blocked one is never the budget's", async () => {
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size, { transferBudget: 0n }),
+      staging: testSink(),
+    });
+    expect(calls).toEqual([]);
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade !== "VERIFIED") expect(r.reason.code).toBe("TRANSFER_BUDGET_EXHAUSTED");
+    expect(r.transfer).toEqual({ budget: 0n, spent: 0n, untried: 1 });
+
+    const blocked = await acquireFile(
+      efsWith(fetch),
+      externalFile(size, sha, ["ar://abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"]),
+      { budget: budget(size, { transferBudget: 0n }), staging: testSink() },
+    );
+    expect(blocked.grade).not.toBe("UNAVAILABLE");
+    if (blocked.grade !== "VERIFIED")
+      expect(blocked.reason.code).not.toBe("TRANSFER_BUDGET_EXHAUSTED");
+    expect(calls).toEqual([]);
+  });
+
+  it("(d) two simultaneous calls on one options object keep separate meters", async () => {
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const efs = efsWith(fetch);
+    const file = externalFile(size, sha, [G1]);
+    const opts = { budget: budget(size, { transferBudget: BigInt(size) }), staging: testSink() };
+    const [a, b] = await Promise.all([acquireFile(efs, file, opts), acquireFile(efs, file, opts)]);
+    expect(a.grade).toBe("VERIFIED");
+    expect(b.grade).toBe("VERIFIED");
+    expect(a.transfer.spent).toBe(BigInt(size));
+    expect(b.transfer.spent).toBe(BigInt(size));
+    expect(calls).toEqual([G1, G1]);
+    for (const x of [a, b]) if (x.grade === "VERIFIED") await x.file.release();
+  });
+
+  it("(e) a VERIFIED result carries transfer { budget, spent }", async () => {
+    const { fetch } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size, { transferBudget: BigInt(size) }),
+      staging: testSink(),
+    });
+    expect(r.grade).toBe("VERIFIED");
+    expect(r.transfer).toEqual({ budget: BigInt(size), spent: BigInt(size) });
+    if (r.grade === "VERIFIED") await r.file.release();
   });
 });

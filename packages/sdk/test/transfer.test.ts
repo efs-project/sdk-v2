@@ -31,8 +31,16 @@ describe("transferMeter", () => {
     expect(m.spent).toBe(0n);
   });
 
-  it("refuses a budget that is not a positive bigint, and a negative charge or cost", () => {
-    for (const bad of [0n, -1n, 1, Number.NaN, undefined] as unknown[])
+  it("accepts a zero budget: only a zero cost can start (Codex's meter review)", () => {
+    const m = transferMeter(0n);
+    expect(m.canStart(0n)).toBe(true);
+    expect(m.canStart(1n)).toBe(false);
+    expect(m.charge(1n)).toBe(false);
+    expect(m.spent).toBe(1n);
+  });
+
+  it("refuses a budget that is not a non-negative bigint, and a negative charge or cost", () => {
+    for (const bad of [-1n, 1, 0, Number.NaN, undefined] as unknown[])
       expect(() => transferMeter(bad as bigint)).toThrow(EfsFault);
     const m = transferMeter(10n);
     expect(() => m.charge(-1n)).toThrow(EfsFault);
