@@ -58,10 +58,36 @@ export interface BlobLike {
  * attempt; nothing else may read or replace it until `release()`.
  */
 export interface Staging<B extends BlobLike = BlobLike> {
+  /**
+   * Make one private backing object. A rejection means nothing is left behind, unless it is a StagingRollbackError:
+   * the begin acquired storage and could not remove it (an entry already absent counts as removed).
+   */
   begin(o: { size: bigint; sha256: Hex; signal?: AbortSignalLike }): Promise<StagingAttempt<B>>;
   /** Free space, if the host can tell. An estimate, never a reservation: a later write can still fail. */
   estimate?(): Promise<{ free: bigint } | undefined>;
 }
+/**
+ * A begin that failed after it acquired storage, and whose rollback could not remove it: never a clean refusal.
+ * `cause` is why the begin failed; `rollback` is why the removal failed. Its lock, if any, is released.
+ *
+ * @internal Issue 97 draft.
+ */
+export class StagingRollbackError extends Error {
+  override readonly name = "StagingRollbackError";
+  readonly rollback: unknown;
+  constructor(cause: unknown, rollback: unknown) {
+    super(
+      `${message(cause, "begin failed")}; the partial staged file could not be removed: ${message(rollback, "failed")}`,
+      { cause },
+    );
+    this.rollback = rollback;
+  }
+}
+/** Structural, so an adapter bundled with another copy of the SDK is still read right. */
+const isRollbackFailure = (e: unknown): boolean =>
+  e instanceof StagingRollbackError ||
+  (e as { name?: unknown } | null)?.name === "StagingRollbackError";
+
 export interface StagingAttempt<B extends BlobLike = BlobLike> {
   /** Write one chunk; resolves with the bytes accepted (anything short of the chunk is a storage failure). */
   write(chunk: Uint8Array): Promise<number>;
@@ -154,9 +180,9 @@ export type AcquireResult<B extends BlobLike = BlobLike> =
       transfer: AcquireTransfer;
       blockedOrigins?: readonly string[];
       /**
-       * On a deadline stop: the call settles without waiting for storage, and this says whether the cleanup it owed
-       * is done, still pending (await `settled`) or failed. An ABORTED fault carries the same as details.cleanup
-       * and details.cleanupSettled.
+       * On a deadline stop after staging began: the call settles without waiting for storage, and this says whether
+       * the cleanup it owed is done, still pending or failed. An ABORTED fault carries the same object at
+       * details.cleanup. Absent when the stop came before any staging. Nothing needs to await `settled`.
        */
       cleanup?: AcquireCleanup;
     };
@@ -167,7 +193,10 @@ type Failure<B extends BlobLike> = Extract<AcquireResult<B>, { reason: Reason }>
 export type CleanupState = "done" | "pending" | "failed";
 export interface AcquireCleanup {
   state: CleanupState;
-  /** Settles when the one owner of that cleanup finishes: the staged file removed and its lock released, or not. */
+  /**
+   * Resolves (never rejects) when the one owner of that cleanup finishes: "done" once the staged file is removed and
+   * its lock released, "failed" if it could not be removed. A pending cleanup may stay pending indefinitely.
+   */
   settled: Promise<"done" | "failed">;
 }
 
@@ -339,29 +368,35 @@ export async function acquireFile<B extends BlobLike>(
    * End the call for a stop. The cleanup still owed goes to its one owner (`settled`) and is never awaited here, so
    * the caller's settlement never waits on storage: ABORTED (thrown) or the deadline's result, saying where it stands.
    */
+  /** Set once this call asks the staging for anything: from then on a stop reports its cleanup. */
+  let stagingBegun = false;
   const stopWith = (
     kind: "caller" | "deadline",
     work?: () => Promise<void>,
     already: "done" | "failed" = "done",
   ): Failure<B> => {
-    const state: CleanupState = work ? "pending" : already;
-    const settled: Promise<"done" | "failed"> = work
-      ? invoke(work).then(
+    let cleanup: AcquireCleanup | undefined;
+    if (work)
+      cleanup = {
+        state: "pending",
+        settled: invoke(work).then(
           () => "done" as const,
           () => "failed" as const,
-        )
-      : Promise.resolve(already);
+        ),
+      };
+    else if (stagingBegun || already === "failed")
+      cleanup = { state: already, settled: Promise.resolve(already) };
     if (kind === "caller")
       throw new EfsFault("ABORTED", "aborted by the caller", {
         cause: o.signal?.reason,
-        details: { cleanup: state, cleanupSettled: settled },
+        ...(cleanup ? { details: { cleanup } } : {}),
       });
     return {
       ...fail(
         "UNAVAILABLE",
         reason("DEADLINE_EXCEEDED", "after-review", `stopped at the ${b.deadlineMs} ms deadline`),
       ),
-      cleanup: { state, settled },
+      ...(cleanup ? { cleanup } : {}),
     };
   };
 
@@ -541,12 +576,17 @@ export async function acquireFile<B extends BlobLike>(
         if (!reader) return retry("FAILED", "no streaming body"); // never arrayBuffer(): nothing bounds it
 
         // A fresh private staging attempt. A synchronous throw is a rejection here (invoke). A begin still running
-        // when the call stops stays owed: its owner waits for it, then discards it.
+        // when the call stops stays owed: its owner waits for it, then discards it. A late rejection is clean unless
+        // it says its rollback failed (StagingRollbackError).
+        stagingBegun = true;
         const beginning = invoke(() =>
           staging.begin({ size: file.size, sha256: file.sha256, signal: call.signal }),
         );
         pending = async () => {
-          const late = await beginning.catch(() => undefined);
+          const late = await beginning.catch((e: unknown) => {
+            if (isRollbackFailure(e)) throw e;
+            return undefined;
+          });
           if (late) await late.discard();
         };
         let staged: StagingAttempt<B>;
@@ -555,8 +595,13 @@ export async function acquireFile<B extends BlobLike>(
         } catch (e) {
           const k = stopKind();
           if (e === HALT || k) return stop(k);
-          pending = undefined; // nothing was acquired
-          return storageStop(e, "could not begin a staged file");
+          pending = undefined; // nothing more this call can clean
+          return storageStop(
+            e,
+            isRollbackFailure(e)
+              ? "could not begin a staged file, and its partial staging could not be removed"
+              : "could not begin a staged file",
+          );
         }
         pending = () => staged.discard();
         const k2 = stopKind();

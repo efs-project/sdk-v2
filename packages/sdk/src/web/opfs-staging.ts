@@ -11,9 +11,12 @@
 //     to read (NotReadableError) once its file changes underneath; it never yields the new bytes.
 //   - `discard`/`release` abort the writable if it is open, remove the file and release the lock; a second call is a
 //     no-op (the first call's promise).
+//   - A begin that fails after it made the file removes it; if that removal fails it rejects with
+//     StagingRollbackError (never a clean refusal). An entry already absent is clean. The lock is released either way.
 import type { AbortSignalLike } from "../core/errors.js";
 import { EfsFault, throwIfAborted } from "../core/errors.js";
 import type { StagedSnapshot, Staging, StagingAttempt } from "../files/acquire.js";
+import { StagingRollbackError } from "../files/acquire.js";
 
 export interface OpfsStagingOptions {
   /** The OPFS directory under the origin's root. Default "efs-staging". One path segment. */
@@ -62,6 +65,9 @@ const randomName = (): string => {
   for (const b of c.getRandomValues(new Uint8Array(16))) h += b.toString(16).padStart(2, "0");
   return h;
 };
+
+const isNotFound = (e: unknown): boolean =>
+  (e as { name?: unknown } | null)?.name === "NotFoundError";
 
 /** Hold a Web Lock until the returned function is called. Resolves once the lock is granted. */
 async function holdLock(locks: LockManagerLike, name: string): Promise<() => void> {
@@ -119,9 +125,27 @@ export function opfsStaging(o: OpfsStagingOptions = {}): Staging<File> {
         writable = await handle.createWritable({ keepExistingData: false });
         throwIfAborted(signal);
       } catch (e) {
-        await writable?.abort().catch(() => {});
-        if (handle) await dir?.removeEntry(name).catch(() => {});
-        letGo();
+        // Roll back what this begin made. A removal that fails is reported (never a clean refusal); an entry already
+        // absent is clean. The lock is released either way.
+        let left: { why: unknown } | undefined;
+        try {
+          const w = writable;
+          writable = undefined;
+          try {
+            await w?.abort();
+          } catch {
+            // the removal below decides whether anything is left
+          }
+          if (handle && dir)
+            try {
+              await dir.removeEntry(name);
+            } catch (r) {
+              if (!isNotFound(r)) left = { why: r };
+            }
+        } finally {
+          letGo();
+        }
+        if (left) throw new StagingRollbackError(e, left.why);
         throw e;
       }
       const d = dir;
@@ -135,7 +159,7 @@ export function opfsStaging(o: OpfsStagingOptions = {}): Staging<File> {
             writable = undefined;
             await w?.abort().catch(() => {});
             await d.removeEntry(name).catch((e: unknown) => {
-              if ((e as { name?: unknown } | null)?.name !== "NotFoundError") throw e;
+              if (!isNotFound(e)) throw e;
             });
           } finally {
             letGo();
