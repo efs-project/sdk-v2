@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: MIT
+// acquireFile in real Chromium, with real OPFS (opfsStaging) or the trusted test sink, and a synthetic streaming fetch
+// (no chain, no network): issue 97's bounded draft. Evidence items 1 to 9 of the brief, by number.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import deployment from "../fixtures/rpc/deployment.json" with { type: "json" };
+import { createEfs } from "../src/client.ts";
+import { EfsFault } from "../src/core/errors.ts";
+import { type AcquireOpts, acquireFile, type Staging } from "../src/files/acquire.ts";
+import { readBytes } from "../src/files/bytes.ts";
+import { opfsStaging } from "../src/web/opfs-staging.ts";
+import {
+  bodyStream,
+  CHUNK,
+  digestOf,
+  externalFile,
+  heldLocks,
+  KiB,
+  listDir,
+  logged,
+  MiB,
+  ok,
+  overwrite,
+  readBack,
+  removeDir,
+  routedFetch,
+  testSink,
+  uniqueDir,
+} from "./acquire-fixture.ts";
+
+const G1 = "https://g1.example/file.bin";
+const G2 = "https://g2.example/file.bin";
+
+const efsWith = (fetch: never, timeoutMs = 5_000) =>
+  createEfs({
+    rpcs: ["https://rpc.example.net/"],
+    deployment,
+    fetch,
+    gateways: { allowSchemes: ["https", "ipfs", "ar", "data"], timeoutMs },
+  });
+
+const budget = (size: number, o: Partial<AcquireOpts["budget"]> = {}) => ({
+  maxFileBytes: BigInt(size) * 2n,
+  transferBudget: BigInt(size) * 4n,
+  deadlineMs: 120_000,
+  ...o,
+});
+
+const dirs: string[] = [];
+const dir = (): string => {
+  const d = uniqueDir();
+  dirs.push(d);
+  return d;
+};
+afterEach(async () => {
+  for (const d of dirs.splice(0)) await removeDir(d);
+});
+
+const lockedFor = async (d: string): Promise<string[]> =>
+  (await heldLocks()).filter((n) => n.includes(d));
+
+describe("acquireFile, evidence 1: success over 50 MiB on real OPFS", () => {
+  it("64 MiB: verified into one staged file; nothing exposed before finalize; the snapshot reads back right", async () => {
+    const size = 64 * MiB;
+    const seed = 1;
+    const sha = digestOf(seed, size);
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const d = dir();
+    const log: string[] = [];
+    const staging = logged(opfsStaging({ dir: d }), log);
+    const t0 = performance.now();
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size),
+      staging,
+    });
+    const t1 = performance.now();
+    expect(r.grade).toBe("VERIFIED");
+    if (r.grade !== "VERIFIED") return;
+    expect(calls).toEqual([G1]);
+    // Nothing of the snapshot is touched before finalize resolved; the SDK's read-back is the first read.
+    const fin = log.indexOf("finalize#1");
+    expect(fin).toBeGreaterThan(0);
+    expect(log.slice(0, fin).every((e) => e === "begin#1" || e === "write#1")).toBe(true);
+    expect(log.filter((e) => e === "write#1").length).toBe(size / CHUNK);
+    expect(log.slice(fin + 1)).toEqual(["snapshot#1.stream"]);
+    // The same snapshot object finalize captured, never reopened by path.
+    expect(r.file.snapshot).toBe(staging.finalized[0]?.snapshot);
+    expect(r.file.size).toBe(BigInt(size));
+    expect(r.file.sha256).toBe(sha);
+    expect(r.transfer.spent).toBe(BigInt(size));
+    expect(await listDir(d)).toHaveLength(1);
+    expect(await readBack(r.file.snapshot)).toEqual({ size, sha256: sha });
+    const readBackMs = t1 - (staging.finalizedAt[0] ?? t1);
+    console.log(
+      `[evidence 1] 64 MiB acquire ${(t1 - t0).toFixed(0)} ms, of which the read-back pass ${readBackMs.toFixed(0)} ms`,
+    );
+    await r.file.release();
+    expect(await listDir(d)).toEqual([]);
+    expect(await lockedFor(d)).toEqual([]);
+  }, 300_000);
+});
+
+describe("acquireFile, evidence 2: a wrong body leaves nothing", () => {
+  const size = 1 * MiB;
+  const seed = 2;
+  const sha = digestOf(seed, size);
+  for (const [name, body] of [
+    ["last-byte mismatch", { flipLast: true }],
+    ["one byte too many", { extra: 1 }],
+    ["short EOF", { cut: size - 1000 }],
+  ] as const) {
+    it(`${name}: MISMATCH, no handle, staging empty`, async () => {
+      const { fetch } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size, ...body })) });
+      const d = dir();
+      const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+        budget: budget(size),
+        staging: opfsStaging({ dir: d }),
+      });
+      expect(r.grade).toBe("MISMATCH");
+      expect("file" in r).toBe(false);
+      expect(r.attempts[0]?.outcome).toBe("MISMATCH");
+      expect(r.attempts.at(-1)).toEqual({
+        location: "digest-list",
+        outcome: "SKIPPED",
+        detail: "other locations are not read by acquireFile yet",
+      });
+      expect(await listDir(d)).toEqual([]);
+      expect(await lockedFor(d)).toEqual([]);
+    });
+  }
+});
+
+describe("acquireFile, evidence 3: mismatch on gateway 1, success on gateway 2", () => {
+  it("never holds two files: gateway 1's attempt is discarded before gateway 2's begins", async () => {
+    const size = 1 * MiB;
+    const seed = 3;
+    const sha = digestOf(seed, size);
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size, flipLast: true })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const d = dir();
+    const log: string[] = [];
+    let atSecond: string[] | undefined;
+    const staging = logged(opfsStaging({ dir: d }), log, {
+      beforeWrite: async (attempt, write) => {
+        if (attempt === 2 && write === 1) atSecond = await listDir(d);
+      },
+    });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size),
+      staging,
+    });
+    expect(r.grade).toBe("VERIFIED");
+    expect(calls).toEqual([G1, G2]);
+    expect(atSecond).toHaveLength(1);
+    expect(log.indexOf("discard#1")).toBeLessThan(log.indexOf("begin#2"));
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["MISMATCH", "VERIFIED"]);
+    expect(r.attempts[0]?.charged).toBe(BigInt(size));
+    expect(r.transfer.spent).toBe(BigInt(size) * 2n);
+    if (r.grade === "VERIFIED") await r.file.release();
+    expect(await listDir(d)).toEqual([]);
+  });
+});
+
+describe("acquireFile, evidence 4: stops with no further fetch", () => {
+  const size = 1 * MiB;
+  const seed = 4;
+  const sha = digestOf(seed, size);
+
+  it("cancel mid-body: ABORTED, staging empty, gateway 2 never asked", async () => {
+    const ctl = new AbortController();
+    const { fetch, calls } = routedFetch({
+      [G1]: () =>
+        ok(
+          bodyStream({
+            seed,
+            size,
+            onProgress: (at) => {
+              if (at >= 256 * KiB) ctl.abort(new Error("superseded"));
+            },
+          }),
+        ),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const d = dir();
+    const p = acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size),
+      staging: opfsStaging({ dir: d }),
+      signal: ctl.signal,
+    });
+    await expect(p).rejects.toMatchObject({ code: "ABORTED" });
+    expect(calls).toEqual([G1]);
+    expect(await listDir(d)).toEqual([]);
+    expect(await lockedFor(d)).toEqual([]);
+  });
+
+  it("a quota failure (test sink at 300 KiB): QUOTA_EXCEEDED, discarded, gateway 2 never asked", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const sink = testSink({ quotaAt: 300 * KiB });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.grade).toBe("QUOTA_EXCEEDED");
+    expect(calls).toEqual([G1]);
+    expect(sink.log.at(-1)).toBe("discard#1");
+    expect(sink.live()).toBe(0);
+  });
+
+  it("a failed discard: STORAGE_FAILED, gateway 2 never asked", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size, flipLast: true })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const sink = testSink({ failDiscard: true });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.grade).toBe("STORAGE_FAILED");
+    expect(r.grade !== "VERIFIED" && r.reason.detail).toMatch(/clean/);
+    expect(calls).toEqual([G1]);
+    expect(sink.log.filter((e) => e.startsWith("begin"))).toHaveLength(1);
+  });
+});
+
+describe("acquireFile, evidence 5: abort racing finalize", () => {
+  it("an abort that lands as finalize resolves: no handle, the staged file released", async () => {
+    const size = 512 * KiB;
+    const seed = 5;
+    const sha = digestOf(seed, size);
+    const ctl = new AbortController();
+    const { fetch } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const d = dir();
+    const log: string[] = [];
+    const staging = logged(opfsStaging({ dir: d }), log, {
+      afterFinalize: () => ctl.abort(new Error("superseded")),
+    });
+    await expect(
+      acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+        budget: budget(size),
+        staging,
+        signal: ctl.signal,
+      }),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(log).toContain("release#1");
+    expect(await listDir(d)).toEqual([]);
+    expect(await lockedFor(d)).toEqual([]);
+  });
+});
+
+describe("acquireFile, evidence 6: local storage that changes or short-writes", () => {
+  const size = 512 * KiB;
+  const seed = 6;
+  const sha = digestOf(seed, size);
+
+  it("a short write (test sink): STORAGE_FAILED 'short write', no further fetch", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const sink = testSink({ shortWriteAt: 100_000 });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.grade).toBe("STORAGE_FAILED");
+    expect(r.grade !== "VERIFIED" && r.reason.detail).toMatch(/short write/);
+    expect(calls).toEqual([G1]);
+    expect(sink.live()).toBe(0);
+  });
+
+  it("a same-length change before the snapshot is captured (test sink): STORAGE_FAILED, released", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const sink = testSink({ mutateBeforeFinalize: true });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.grade).toBe("STORAGE_FAILED");
+    expect(calls).toEqual([G1]);
+    expect(sink.log.at(-1)).toBe("release#1");
+    expect(sink.live()).toBe(0);
+  });
+
+  it("a same-length change between finalize and first use (real OPFS): the snapshot refuses, never the new bytes", async () => {
+    const { fetch } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const d = dir();
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size),
+      staging: opfsStaging({ dir: d }),
+    });
+    expect(r.grade).toBe("VERIFIED");
+    if (r.grade !== "VERIFIED") return;
+    const [name] = await listDir(d);
+    expect(name).toMatch(/^acq-[0-9a-f]{32}$/);
+    await overwrite(d, name as string, new Uint8Array(size).fill(0x5a));
+    let got: unknown;
+    try {
+      got = await readBack(r.file.snapshot);
+    } catch (e) {
+      got = e;
+    }
+    expect(got).toBeInstanceOf(DOMException);
+    expect((got as DOMException).name).toBe("NotReadableError");
+    let sliced: unknown;
+    try {
+      sliced = await (r.file.snapshot.slice(0, 16) as unknown as Blob).arrayBuffer();
+    } catch (e) {
+      sliced = e;
+    }
+    expect((sliced as DOMException).name).toBe("NotReadableError");
+    await r.file.release();
+    expect(await listDir(d)).toEqual([]);
+  });
+});
+
+describe("acquireFile, evidence 7: two independent owners of the same bytes", () => {
+  it("separate files; one released twice; a third starts; the other still reads in full", async () => {
+    const size = 1 * MiB;
+    const seed = 7;
+    const sha = digestOf(seed, size);
+    const { fetch } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const efs = efsWith(fetch);
+    const file = externalFile(size, sha, [G1]);
+    const d = dir();
+    const [a, b] = await Promise.all([
+      acquireFile(efs, file, { budget: budget(size), staging: opfsStaging({ dir: d }) }),
+      acquireFile(efs, file, { budget: budget(size), staging: opfsStaging({ dir: d }) }),
+    ]);
+    if (a.grade !== "VERIFIED" || b.grade !== "VERIFIED") throw new Error("not verified");
+    expect(a.file.snapshot).not.toBe(b.file.snapshot);
+    const two = await listDir(d);
+    expect(two).toHaveLength(2);
+    await a.file.release();
+    await a.file.release(); // idempotent
+    const c = await acquireFile(efs, file, { budget: budget(size), staging: opfsStaging({ dir: d }) });
+    if (c.grade !== "VERIFIED") throw new Error("not verified");
+    const now = await listDir(d);
+    expect(now).toHaveLength(2);
+    expect(await readBack(b.file.snapshot)).toEqual({ size, sha256: sha });
+    await b.file.release();
+    await c.file.release();
+    expect(await listDir(d)).toEqual([]);
+    expect(await lockedFor(d)).toEqual([]);
+  });
+});
+
+describe("acquireFile, evidence 8: budgets", () => {
+  const size = 256 * KiB;
+  const seed = 8;
+  const sha = digestOf(seed, size);
+
+  it("a missing or non-finite budget field is MISUSE before any fetch", async () => {
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const efs = efsWith(fetch);
+    const file = externalFile(size, sha, [G1]);
+    const staging = testSink();
+    const good = budget(size);
+    const bad: unknown[] = [
+      undefined,
+      {},
+      { ...good, maxFileBytes: undefined },
+      { ...good, transferBudget: undefined },
+      { ...good, deadlineMs: undefined },
+      { ...good, deadlineMs: Number.POSITIVE_INFINITY },
+      { ...good, deadlineMs: Number.NaN },
+      { ...good, deadlineMs: 0 },
+      { ...good, deadlineMs: -5 },
+      { ...good, maxFileBytes: 0n },
+      { ...good, maxFileBytes: 1_000_000 },
+      { ...good, transferBudget: -1n },
+      { ...good, transferBudget: Number.POSITIVE_INFINITY },
+    ];
+    for (const b of bad) {
+      await expect(
+        acquireFile(efs, file, { budget: b as never, staging }),
+        JSON.stringify(b, (_, v) => (typeof v === "bigint" ? `${v}n` : v)),
+      ).rejects.toMatchObject({ code: "MISUSE" });
+    }
+    await expect(
+      acquireFile(efs, file, { budget: good, staging: undefined as unknown as Staging }),
+    ).rejects.toBeInstanceOf(EfsFault);
+    expect(calls).toEqual([]);
+    expect(staging.log).toEqual([]);
+  });
+
+  it("a file over maxFileBytes is TOO_LARGE before any fetch", async () => {
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size, { maxFileBytes: BigInt(size) - 1n }),
+      staging: testSink(),
+    });
+    expect(r.grade).toBe("TOO_LARGE");
+    expect(calls).toEqual([]);
+  });
+
+  it("an estimate under the file's size is QUOTA_EXCEEDED before any fetch", async () => {
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const sink = testSink({ free: BigInt(size) - 1n });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.grade).toBe("QUOTA_EXCEEDED");
+    expect(calls).toEqual([]);
+    expect(sink.log).toEqual(["estimate"]);
+  });
+
+  it("the transfer budget stops a second attempt that would pass it: UNAVAILABLE, never MISMATCH", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size, flipLast: true })),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size, { transferBudget: (BigInt(size) * 3n) / 2n }),
+      staging: opfsStaging({ dir: dir() }),
+    });
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade === "VERIFIED") return;
+    expect(r.reason).toMatchObject({ code: "TRANSFER_BUDGET_EXHAUSTED", retry: "after-review" });
+    expect(r.transfer).toEqual({
+      budget: (BigInt(size) * 3n) / 2n,
+      spent: BigInt(size),
+      untried: 1,
+    });
+    expect(calls).toEqual([G1]);
+    expect(r.attempts[0]?.outcome).toBe("MISMATCH"); // still shown as evidence
+  });
+
+  it("an exact URL already requested in this call is SKIPPED duplicate and not charged", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size, flipLast: true })),
+    });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G1]), {
+      budget: budget(size),
+      staging: testSink(),
+    });
+    expect(calls).toEqual([G1]);
+    expect(r.attempts[1]).toMatchObject({ outcome: "SKIPPED", detail: "duplicate" });
+    expect(r.transfer.spent).toBe(BigInt(size));
+    expect(r.grade).toBe("MISMATCH");
+  });
+
+  it("an HTTP error's body costs nothing", async () => {
+    const { fetch } = routedFetch({
+      [G1]: () => new Response(bodyStream({ seed, size }), { status: 503 }),
+      [G2]: () => ok(bodyStream({ seed, size })),
+    });
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, G2]), {
+      budget: budget(size, { transferBudget: BigInt(size) }),
+      staging: testSink(),
+    });
+    expect(r.grade).toBe("VERIFIED");
+    expect(r.attempts[0]).toMatchObject({ outcome: "FAILED", detail: "HTTP 503", charged: 0n });
+    expect(r.transfer.spent).toBe(BigInt(size));
+    if (r.grade === "VERIFIED") await r.file.release();
+  });
+
+  it("the total deadline stops a slow trickle that never trips the idle timer", async () => {
+    const { fetch, calls } = routedFetch({
+      [G1]: () => ok(bodyStream({ seed, size: 1 * MiB, delayMs: 40 })),
+      [G2]: () => ok(bodyStream({ seed, size: 1 * MiB })),
+    });
+    const d = dir();
+    const t0 = performance.now();
+    const r = await acquireFile(
+      efsWith(fetch, 2_000),
+      externalFile(1 * MiB, digestOf(seed, 1 * MiB), [G1, G2]),
+      { budget: budget(1 * MiB, { deadlineMs: 300 }), staging: opfsStaging({ dir: d }) },
+    );
+    const took = performance.now() - t0;
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade === "VERIFIED") return;
+    expect(r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect(took).toBeLessThan(1_500); // 16 chunks x 40 ms = 640 ms at the least, had it run on
+    expect(calls).toEqual([G1]);
+    expect(await listDir(d)).toEqual([]);
+  });
+});
+
+describe("acquireFile, evidence 9: no bypass of the staging route", () => {
+  const size = 100 * KiB;
+  const seed = 9;
+  const sha = digestOf(seed, size);
+
+  it("a warm byte cache is never read or written, and the file is still fetched", async () => {
+    const { fetch, calls } = routedFetch({ [G1]: () => ok(bodyStream({ seed, size })) });
+    const efs = efsWith(fetch);
+    const file = externalFile(size, sha, [G1]);
+    const warm = await readBytes(efs, file);
+    expect(warm.grade).toBe("VERIFIED");
+    expect(calls).toHaveLength(1);
+    const get = vi.spyOn(efs._internal.cache.bytes, "get");
+    const put = vi.spyOn(efs._internal.cache.bytes, "put");
+    const r = await acquireFile(efs, file, { budget: budget(size), staging: testSink() });
+    expect(r.grade).toBe("VERIFIED");
+    expect(calls).toHaveLength(2);
+    expect(get).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    if (r.grade === "VERIFIED") await r.file.release();
+  });
+
+  it("a response with no body reader is FAILED 'no streaming body', never buffered", async () => {
+    const arrayBuffer = vi.fn(async () => new ArrayBuffer(size));
+    const { fetch } = routedFetch({
+      [G1]: () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => "",
+        arrayBuffer,
+      }),
+    });
+    const sink = testSink();
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.attempts[0]).toMatchObject({ outcome: "FAILED", detail: "no streaming body" });
+    expect(r.grade).toBe("UNAVAILABLE");
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(sink.log).toEqual([]);
+  });
+
+  it("own https fails and a data: location follows: SKIPPED 'buffered source', never read", async () => {
+    const bytes = new Uint8Array(await new Response(bodyStream({ seed, size })).arrayBuffer());
+    let b64 = "";
+    for (let i = 0; i < bytes.length; i += 0x8000)
+      b64 += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    const data = `data:application/octet-stream;base64,${btoa(b64)}`;
+    const { fetch } = routedFetch({ [G1]: () => new Response("busy", { status: 500 }) });
+    const sink = testSink();
+    const r = await acquireFile(efsWith(fetch), externalFile(size, sha, [G1, data]), {
+      budget: budget(size),
+      staging: sink,
+    });
+    expect(r.grade).toBe("UNAVAILABLE");
+    expect(r.attempts.map((a) => [a.location, a.outcome, a.detail])).toEqual([
+      ["https://g1.example", "FAILED", "HTTP 500"],
+      ["data", "SKIPPED", "buffered source"],
+      ["digest-list", "SKIPPED", "other locations are not read by acquireFile yet"],
+    ]);
+    expect(sink.log).toEqual([]);
+  });
+});
