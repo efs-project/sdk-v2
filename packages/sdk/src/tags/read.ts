@@ -1619,11 +1619,11 @@ export async function paged<R, X>(
   const none: Evidence = { attempts: [], requests: 0 };
   // An inner read of a paged read (subFolders' children through the token) reads at its block: paging.ts withPin.
   const pin = await pinOf(efs, o);
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.lookupPage",
       status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence ?? none,
     };
   const basis = pin.basis;
@@ -1983,11 +1983,11 @@ export async function topicPath(efs: Efs, id: Hex, o: CallOpts = {}): Promise<To
   const t = topicTypesOf(efs.deployment);
   const none: Evidence = { attempts: [], requests: 0 };
   const pin = await pinOf(efs, o);
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.topicPath",
       status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence ?? none,
     };
   const basis = pin.basis;

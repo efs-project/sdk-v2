@@ -39,7 +39,7 @@ const efs = createEfs({
     const body = JSON.parse(String(init?.body ?? "null")) as unknown;
     for (const r of Array.isArray(body) ? body : [body])
       sent.push(r as { method: string; params: unknown[] });
-    return fetch(input, init);
+    return fetch(input, init as RequestInit);
   },
 });
 type Writer = Awaited<ReturnType<typeof createWriter>>;

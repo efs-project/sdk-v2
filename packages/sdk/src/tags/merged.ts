@@ -46,7 +46,6 @@ import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import type { ViewKind } from "../core/kinds.js";
 import { utf8Encode } from "../core/platform.js";
-import type { LiveDeployment } from "../deployment/pin.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { cursorRefused, seal } from "../files/cursor-seal.js";
 import { basisOfCursor, type CursorBasis } from "../files/everyone.js";
@@ -964,7 +963,7 @@ async function gather(
   scan: number,
   swapWalk: number,
   o: MergedItemsOpts,
-  pin: { basis: Basis; live: LiveDeployment },
+  pin: { basis: Basis },
 ): Promise<
   | { ok: true; lists: MergedList[]; limited: boolean; complete: boolean; evidence: Evidence }
   | {
@@ -991,7 +990,6 @@ async function gather(
         ...(o.signal ? { signal: o.signal } : {}),
       },
       pin.basis,
-      pin.live,
     ),
   );
   const evidence: Tally = { attempts: [...syn.evidence.attempts], requests: syn.evidence.requests };

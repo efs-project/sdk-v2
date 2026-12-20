@@ -456,11 +456,11 @@ export async function topicSynonyms(
       evidence: extra,
     };
   const pin = await pinOf(efs, o);
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.synonyms",
       status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence,
     };
   const basis = pin.basis;
@@ -698,11 +698,11 @@ export async function topicBroader(
       evidence: extra,
     };
   const pin = await pinOf(efs, o);
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.broader",
       status: "UNKNOWN",
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence,
     };
   const basis = pin.basis;

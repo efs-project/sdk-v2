@@ -38,7 +38,6 @@ import {
   ZERO_WORD,
 } from "../core/hex.js";
 import { utf8Encode } from "../core/platform.js";
-import type { LiveDeployment } from "../deployment/pin.js";
 import { type Ctx, EMPTY_BASIS, type Evidence } from "../files/bytes.js";
 import { cursorRefused, seal, sealed, snapshotCursor } from "../files/cursor-seal.js";
 import { basisOfCursor, type CursorBasis, everyoneBudget, pinAt } from "../files/everyone.js";
@@ -794,7 +793,7 @@ async function subFoldersTiers(
   if (!pin.ok) return unknown(pin.reason, pin.evidence);
   const basis = pin.basis;
   const at = basisOfCursor(basis);
-  const tok = { basis, live: pin.live };
+  const tok = { basis };
   const authors = a.split.authors;
   /** A page read by an inner part: the pin's evidence added, its `next` sealed at this listing's block. */
   const finish = (page: SubfoldersPage): SubfoldersPage => {
@@ -976,9 +975,9 @@ async function subFoldersTiers(
 }
 
 /** A listing through the token reads every part at its one block: the pin an inner read is given (tags/paging.ts). */
-type Pinned = { basis: Basis; live: LiveDeployment };
+type Pinned = { basis: Basis };
 const pinnedAt = <O extends object>(o: O, tok: Pinned | undefined): O =>
-  tok ? withPin(o, tok.basis, tok.live) : o;
+  tok ? withPin(o, tok.basis) : o;
 
 type Common = {
   id: Hex;

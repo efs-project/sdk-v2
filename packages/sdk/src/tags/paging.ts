@@ -15,10 +15,9 @@ import type { Efs } from "../client.js";
 import { type LensSplit, pageBudget } from "../client.js";
 import { type CallOpts, misuse, type Reason, reason } from "../core/errors.js";
 import { clone } from "../core/platform.js";
-import type { LiveDeployment, PinResult } from "../deployment/pin.js";
 import type { Ctx } from "../files/bytes.js";
 import { sealed } from "../files/cursor-seal.js";
-import { type CursorBasis, pinAt } from "../files/everyone.js";
+import { type CursorBasis, type Pinned, pinAt } from "../files/everyone.js";
 
 /** @internal Verify and return the same private copy: no later read uses the caller's cursor object. */
 export function snapshotListingCursor<C extends object>(
@@ -160,29 +159,31 @@ export function canRead(m: Meter | null, ctx: Ctx, n: number): boolean {
 export const leftOf = (m: Meter | null, ctx: Ctx): number =>
   m === null ? Number.POSITIVE_INFINITY : m.budget - spentOf(m, ctx) - m.reserved;
 
-type Verified = Extract<PinResult, { status: "VERIFIED" }>;
 /** The options a paged read hands an inner read so that it reads at the paged read's block, not a fresh pin. */
-const atBlock = new WeakMap<object, Verified>();
+const atBlock = new WeakMap<object, Basis>();
 /**
  * @internal `o` for an inner read (synonyms, registration) that must read at `basis` (the paged read's, which may be
- * a cursor's, as files/everyone.ts pinAt verified it with `live`): the same block as its caller.
+ * a cursor's, as files/everyone.ts pinAt checked it): the same block as its caller. The block only: nothing verified
+ * at another block travels with it (issue 96).
  */
-export function withPin<O extends object>(o: O, basis: Basis, live: LiveDeployment): O {
+export function withPin<O extends object>(o: O, basis: Basis): O {
   const out = { ...o };
-  atBlock.set(out, {
-    kind: "efs.pin",
-    status: "VERIFIED",
-    basis,
-    live,
-    evidence: { attempts: [], requests: 0 },
-  });
+  atBlock.set(out, basis);
   return out;
 }
 /**
- * @internal A read's pin: the one withPin gave its options (an inner read of a paged read), else a fresh one. The map
- * is this module's own, so a caller can't hand a read a block through its options.
+ * @internal A read's block: the one withPin gave its options (an inner read of a paged read), else a fresh verified
+ * pin's. The map is this module's own, so a caller can't hand a read a block through its options. Never a
+ * PinResult: an inner read's block was not verified as one.
  */
-export async function pinOf(efs: Efs, o: CallOpts): Promise<PinResult> {
-  const p = atBlock.get(o);
-  return p === undefined ? efs.at("latest", o) : p;
+export async function pinOf(efs: Efs, o: CallOpts): Promise<Pinned> {
+  const basis = atBlock.get(o);
+  if (basis !== undefined) return { ok: true, basis, evidence: { attempts: [], requests: 0 } };
+  const pin = await efs.at("latest", o);
+  if (pin.status === "VERIFIED") return { ok: true, basis: pin.basis, evidence: pin.evidence };
+  return {
+    ok: false,
+    reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    evidence: pin.evidence,
+  };
 }

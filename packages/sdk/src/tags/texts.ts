@@ -351,7 +351,7 @@ async function tagPlaceOf(
       absent: false,
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
-  const got = await topicPath(efs, q.id as Hex, withPin(o, pin.basis, pin.live));
+  const got = await topicPath(efs, q.id as Hex, withPin(o, pin.basis));
   if (got.status === "PRESENT") return { ok: true, topic: got.words, pin };
   return {
     ok: false,

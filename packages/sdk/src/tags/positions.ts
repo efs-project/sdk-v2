@@ -551,13 +551,13 @@ export async function positionsAt(
   const none: Evidence = { attempts: [], requests: 0 };
   // A paged read's inner listing (subFolders through the token) reads at its caller's block: tags/paging.ts withPin.
   const pin = await pinOf(efs, o);
-  if (pin.status !== "VERIFIED")
+  if (!pin.ok)
     return {
       kind: "efs.positionsPage",
       status: "UNKNOWN",
       purpose,
       subject,
-      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+      reason: pin.reason,
       evidence: pin.evidence ?? none,
     };
   const basis = pin.basis;
