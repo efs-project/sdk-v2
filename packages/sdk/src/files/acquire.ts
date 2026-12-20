@@ -10,8 +10,9 @@
 // here before the result. A snapshot may later fail to read (its file changed underneath); it never yields other
 // bytes, because the read-back pass and the snapshot's own change check stand between them.
 //
-// Sources: the revision's own locations only, each URL once, and only streamed HTTP bodies. A data: or web3://
-// location, and any body that is not a stream, is SKIPPED, never read. The byte cache is never read or written.
+// Sources: the revision's own locations only, in order, and only streamed HTTP bodies. A data: location (a buffered
+// source), a web3:// one (not metered under a transfer budget yet) and any body that is not a stream are SKIPPED or
+// FAILED, never read. No duplicate-URL rule in this draft. The byte cache is never read or written.
 // Budgets are the host's and are required: the file's largest size, the decoded bytes across every attempt of the
 // call, and one total deadline (slow writes included) on top of the per-chunk idle timeout (`gateways.timeoutMs`).
 import { sha256 as sha256Hasher } from "@noble/hashes/sha2";
@@ -78,7 +79,10 @@ export interface StagedSnapshot<B extends BlobLike = BlobLike> {
 export interface AcquireBudget {
   /** The largest file to acquire: a file over it is TOO_LARGE before any request. */
   maxFileBytes: bigint;
-  /** Decoded bytes across every attempt of this call (one meter; failed and partial attempts are charged). */
+  /**
+   * Decoded payload bytes observed across every attempt of this call (one meter per call; failed and partial
+   * attempts are charged, the chunk that crosses a limit in full). Zero or more.
+   */
   transferBudget: bigint;
   /** One deadline for the whole call, slow writes included (ms). Separate from the idle timeout between chunks. */
   deadlineMs: number;
@@ -107,7 +111,7 @@ export type AcquireGrade =
 
 export interface AcquireAttempt {
   location: string;
-  /** SKIPPED: not read at all (a duplicate URL, a buffered source, other locations). */
+  /** SKIPPED: not read at all (a buffered or unmetered source, the transfer budget, other locations). */
   outcome: "VERIFIED" | "MISMATCH" | "FAILED" | "SKIPPED";
   detail?: string;
   /** Decoded bytes this attempt was charged (0 for an HTTP error, whose body is cancelled unread). */
@@ -116,9 +120,13 @@ export interface AcquireAttempt {
 
 export interface AcquireTransfer {
   budget: bigint;
+  /** May exceed `budget`: the chunk that crossed it is charged in full, then refused. */
   spent: bigint;
-  /** Eligible sources left untried when the transfer budget stopped the call (else 0). */
-  untried: number;
+  /**
+   * Only with TRANSFER_BUDGET_EXHAUSTED: the known eligible distinct attempts skipped for budget. A lower bound (a
+   * redirect not yet discovered is not counted; nothing is discovered just to count).
+   */
+  untried?: number;
 }
 
 export interface AcquiredFile<B extends BlobLike = BlobLike> {
@@ -164,21 +172,20 @@ const message = (e: unknown, fallback: string): string =>
 const isQuota = (e: unknown): boolean =>
   (e as { name?: unknown } | null)?.name === "QuotaExceededError";
 
-/** Not a stream of an HTTP body: never read by acquireFile. */
-const BUFFERED = /^(data|web3):/i;
+/** Inline in the locator: never decoded or read by acquireFile. */
+const BUFFERED = /^data:/i;
 
 function budgetOf(b: unknown): AcquireBudget {
   const x = b as Partial<AcquireBudget> | null | undefined;
   if (typeof x !== "object" || x === null)
     throw new EfsFault(
       "MISUSE",
-      "budget is required: { maxFileBytes, transferBudget, deadlineMs }, each finite and positive",
+      "budget is required: { maxFileBytes, transferBudget, deadlineMs } (transferBudget may be 0n)",
     );
-  for (const k of ["maxFileBytes", "transferBudget"] as const) {
-    const v = x[k];
-    if (typeof v !== "bigint" || v <= 0n)
-      throw new EfsFault("MISUSE", `budget.${k} is a positive bigint (bytes)`);
-  }
+  if (typeof x.maxFileBytes !== "bigint" || x.maxFileBytes <= 0n)
+    throw new EfsFault("MISUSE", "budget.maxFileBytes is a positive bigint (bytes)");
+  if (typeof x.transferBudget !== "bigint" || x.transferBudget < 0n)
+    throw new EfsFault("MISUSE", "budget.transferBudget is a non-negative bigint (decoded bytes)");
   const d = x.deadlineMs;
   if (typeof d !== "number" || !Number.isFinite(d) || d <= 0)
     throw new EfsFault("MISUSE", "budget.deadlineMs is a finite positive number (ms)");
@@ -211,10 +218,10 @@ export async function acquireFile<B extends BlobLike>(
 
   const meter = transferMeter(b.transferBudget);
   const attempts: AcquireAttempt[] = [];
-  const transfer = (untried = 0): AcquireTransfer => ({
+  const transfer = (untried?: number): AcquireTransfer => ({
     budget: meter.budget,
     spent: meter.spent,
-    untried,
+    ...(untried === undefined ? {} : { untried }),
   });
   const fail = (
     grade: Failure<B>["grade"],
@@ -308,29 +315,16 @@ export async function acquireFile<B extends BlobLike>(
     const fetchImpl = efs._internal.fetch ?? (globalThis as { fetch?: FetchLike }).fetch;
     const timeoutMs = efs.gateways.timeoutMs ?? 10_000;
     const queue = locationQueue(file);
+    // data: is never planned (planning decodes it); web3:// is planned for its permission, then skipped.
     const plans: (LocatorPlan | null)[] = queue.map((q) =>
       BUFFERED.test(q.uri) ? null : planLocator(q.uri, policy),
     );
-    const requested = new Set<string>();
     const blocked = new Blocked();
     let sawSupported = false;
     let lastBlocked: "POLICY_BLOCKED" | "UNSUPPORTED_LOCATOR" = "UNSUPPORTED_LOCATOR";
-    /** Streamable URLs from (qi, ui) on, not yet requested: what the transfer budget left untried. */
-    const untriedFrom = (qi: number, ui: number): number => {
-      const seen = new Set(requested);
-      let n = 0;
-      for (let i = qi; i < plans.length; i++) {
-        const p = plans[i];
-        if (!p?.ok || !("urls" in p)) continue;
-        for (let j = i === qi ? ui : 0; j < p.urls.length; j++) {
-          const u = p.urls[j] as string;
-          if (seen.has(u)) continue;
-          seen.add(u);
-          n++;
-        }
-      }
-      return n;
-    };
+    /** Eligible distinct attempts the transfer budget stopped (skipped, or cut mid-body). */
+    const barred = new Set<string>();
+    let budgetCut = false;
 
     type Step = { kind: "retry" } | { kind: "done"; result: AcquireResult<B> };
     const RETRY: Step = { kind: "retry" };
@@ -340,7 +334,6 @@ export async function acquireFile<B extends BlobLike>(
       url: string,
       plan: Extract<LocatorPlan, { urls: readonly string[] }>,
       loc: Location,
-      untried: () => number,
     ): Promise<Step> => {
       const origin = originLabel(url, plan.scheme);
       let charged = 0n;
@@ -478,23 +471,9 @@ export async function acquireFile<B extends BlobLike>(
           const within = meter.charge(n); // every chunk observed, the one that crosses a limit included
           if (total > file.size) return retry("MISMATCH", "longer than the file");
           if (!within) {
-            await cancelReader();
-            record("FAILED", "transfer budget exhausted");
-            const cleanup = await discard();
-            return (
-              cleanup ?? {
-                kind: "done",
-                result: fail(
-                  "UNAVAILABLE",
-                  reason(
-                    "TRANSFER_BUDGET_EXHAUSTED",
-                    "after-review",
-                    `${meter.spent} decoded bytes observed; budget ${meter.budget}`,
-                  ),
-                  { untried: untried() },
-                ),
-              }
-            );
+            // Refused before it is hashed or written; no later attempt can start (canStart fails from here on).
+            budgetCut = true;
+            return retry("FAILED", "transfer budget exhausted");
           }
           hasher.update(chunk);
           let wrote: number;
@@ -587,11 +566,20 @@ export async function acquireFile<B extends BlobLike>(
         return deadlineResult();
       }
       const plan = plans[qi];
-      if (!plan || (plan.ok && !("urls" in plan))) {
+      if (!plan || (plan.ok && "inline" in plan)) {
         attempts.push({
           location: uri.slice(0, Math.max(0, uri.indexOf(":"))).toLowerCase() || loc.scheme,
           outcome: "SKIPPED",
           detail: "buffered source",
+        });
+        continue;
+      }
+      if (plan.ok && "web3" in plan) {
+        // Permission checked first (planLocator); allowed, it is still never run unmetered.
+        attempts.push({
+          location: `web3://${plan.web3.address}:${plan.web3.chainId}`,
+          outcome: "SKIPPED",
+          detail: "not metered under a transfer budget yet",
         });
         continue;
       }
@@ -611,24 +599,15 @@ export async function acquireFile<B extends BlobLike>(
       sawSupported = true;
       for (let ui = 0; ui < urls.urls.length; ui++) {
         const url = urls.urls[ui] as string;
-        if (requested.has(url)) {
+        if (!meter.canStart(file.size)) {
           attempts.push({
             location: originLabel(url, urls.scheme),
             outcome: "SKIPPED",
-            detail: "duplicate",
+            detail: "transfer budget",
           });
+          barred.add(url);
           continue;
         }
-        if (!meter.canStart(file.size))
-          return fail(
-            "UNAVAILABLE",
-            reason(
-              "TRANSFER_BUDGET_EXHAUSTED",
-              "after-review",
-              `${meter.budget - meter.spent} of ${meter.budget} decoded bytes left; the file is ${file.size}`,
-            ),
-            { untried: untriedFrom(qi, ui) },
-          );
         if (!fetchImpl) {
           attempts.push({
             location: originLabel(url, urls.scheme),
@@ -637,8 +616,7 @@ export async function acquireFile<B extends BlobLike>(
           });
           continue;
         }
-        requested.add(url);
-        const step = await attempt(url, urls, loc, () => untriedFrom(qi, ui + 1));
+        const step = await attempt(url, urls, loc);
         if (step.kind === "done") return step.result;
       }
     }
@@ -648,6 +626,17 @@ export async function acquireFile<B extends BlobLike>(
       outcome: "SKIPPED",
       detail: "other locations are not read by acquireFile yet",
     });
+    // Only when the budget stopped eligible work: a last exact-fit wrong body with nothing eligible left stays MISMATCH.
+    if (barred.size > 0 || budgetCut)
+      return fail(
+        "UNAVAILABLE",
+        reason(
+          "TRANSFER_BUDGET_EXHAUSTED",
+          "after-review",
+          `${meter.spent} decoded bytes observed of a ${meter.budget} budget; the file is ${file.size}`,
+        ),
+        { untried: barred.size },
+      );
     if (!sawSupported)
       return lastBlocked === "POLICY_BLOCKED"
         ? fail("POLICY_BLOCKED", blocked.reason(), { blockedOrigins: blocked.origins })

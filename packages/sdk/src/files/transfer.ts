@@ -20,10 +20,13 @@ export interface TransferMeter {
   charge(n: bigint): boolean;
 }
 
-/** @internal A meter for one operation. The budget is a positive bigint, else MISUSE. */
+/**
+ * @internal A meter for one operation, made per call (two calls that share one options object get two meters). The
+ * budget is a non-negative bigint, else MISUSE: zero is allowed (only a zero-cost attempt can start).
+ */
 export function transferMeter(budget: bigint): TransferMeter {
-  if (typeof budget !== "bigint" || budget <= 0n)
-    throw new EfsFault("MISUSE", "transferBudget is a positive bigint (decoded bytes)");
+  if (typeof budget !== "bigint" || budget < 0n)
+    throw new EfsFault("MISUSE", "transferBudget is a non-negative bigint (decoded bytes)");
   let spent = 0n;
   const nonNegative = (n: bigint, what: string): void => {
     if (typeof n !== "bigint" || n < 0n)
