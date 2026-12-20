@@ -446,6 +446,7 @@ export async function acquireFile<B extends BlobLike>(
       url: string,
       plan: Extract<LocatorPlan, { urls: readonly string[] }>,
       loc: Location,
+      stranger: boolean,
     ): Promise<Step> => {
       const origin = originLabel(url, plan.scheme);
       let charged = 0n;
@@ -548,7 +549,7 @@ export async function acquireFile<B extends BlobLike>(
               ctl.signal,
               timeout,
               plan.originGrant === true,
-              false,
+              stranger,
             ),
           );
         } catch (e) {
@@ -735,7 +736,7 @@ export async function acquireFile<B extends BlobLike>(
     };
 
     for (let qi = 0; qi < queue.length; qi++) {
-      const { loc, uri } = queue[qi] as (typeof queue)[number];
+      const { loc, uri, stranger } = queue[qi] as (typeof queue)[number];
       const kq = stopKind();
       if (kq) return stopWith(kq);
       const plan = plans[qi];
@@ -791,7 +792,7 @@ export async function acquireFile<B extends BlobLike>(
           });
           continue;
         }
-        const step = await attempt(url, urls, loc);
+        const step = await attempt(url, urls, loc, stranger === true);
         if (step.kind === "done") return step.result;
       }
     }
