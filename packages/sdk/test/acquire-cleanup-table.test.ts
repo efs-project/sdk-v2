@@ -461,7 +461,7 @@ describe("acquireFile cleanup accounting (generated table)", () => {
       if (x.leftAfter.length > 0) {
         expect(said("done")).toBe(false);
         if (x.cleanup) expect(x.settledTo).toBe("failed");
-        else if (!x.r || x.r.grade !== "VERIFIED") expect(noStopDetail).toMatch(CLEANUP_DETAIL);
+        else if (x.r?.grade !== "VERIFIED") expect(noStopDetail).toMatch(CLEANUP_DETAIL);
       }
       // An entry gone with nothing failed is never "failed".
       if (x.leftAfter.length === 0 && !x.h.removalFailed && !x.cleanupRefused) {
