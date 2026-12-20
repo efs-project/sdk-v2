@@ -15,6 +15,7 @@ import {
   digestOf,
   externalFile,
   heldLocks,
+  instantFetch,
   KiB,
   listDir,
   logged,
@@ -716,8 +717,7 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
     }) as never;
     return { fetch, calls };
   };
-  const rightEverywhere = () =>
-    (async () => new Response(new Uint8Array([1]))) as never;
+  const rightEverywhere = () => (async () => new Response(new Uint8Array([1]))) as never;
   const efsOf = (fetch: never) =>
     createEfs({
       rpcs: ["https://rpc.example.net/"],
@@ -730,21 +730,28 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
       },
     });
   const settleWithin = <T>(p: Promise<T>, ms: number): Promise<T | "STILL PENDING"> =>
-    Promise.race([p, new Promise<"STILL PENDING">((r) => setTimeout(() => r("STILL PENDING"), ms))]);
+    Promise.race([
+      p,
+      new Promise<"STILL PENDING">((r) => setTimeout(() => r("STILL PENDING"), ms)),
+    ]);
 
   it("1a. an abort during the last cleanup of gateway 1 (IPFS, two gateways): ABORTED, no second fetch", async () => {
     const { fetch, calls } = wrongEverywhere();
     const ctl = new AbortController();
     const sink = testSink({ beforeDiscard: () => ctl.abort(new Error("superseded")) });
-    await expect(
-      acquireFile(efsOf(fetch), externalFile(1, sha1, [CID]), {
-        budget: tiny(),
-        staging: sink,
-        signal: ctl.signal,
-      }),
-    ).rejects.toMatchObject({ code: "ABORTED", details: { cleanup: "done" } });
+    const e = await acquireFile(efsOf(fetch), externalFile(1, sha1, [CID]), {
+      budget: tiny(),
+      staging: sink,
+      signal: ctl.signal,
+    }).catch((x: unknown) => x);
+    // The stop landed while that discard ran: the call settles at once and says so; the one owner finishes it.
+    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: "pending" } });
+    expect(
+      await (e as { details: { cleanupSettled: Promise<string> } }).details.cleanupSettled,
+    ).toBe("done");
     expect(calls).toHaveLength(1);
     expect(sink.live()).toBe(0);
+    expect(sink.log.filter((x) => x.startsWith("discard#1 called"))).toHaveLength(1);
   });
 
   it("1b. the same with one HTTPS URL: ABORTED, never a source verdict", async () => {
@@ -776,6 +783,20 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
     expect(sink.live()).toBe(0);
   });
 
+  it("1d. a synchronous 45 ms discard after the last source against a 20 ms deadline: DEADLINE_EXCEEDED, never MISMATCH", async () => {
+    const { fetch, calls } = instantFetch(new Uint8Array([2]));
+    const sink = testSink({ syncDiscardMs: 45 });
+    const r = await acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
+      budget: tiny({ deadlineMs: 20 }),
+      staging: sink,
+    });
+    expect(r.grade).toBe("UNAVAILABLE");
+    if (r.grade === "VERIFIED") return;
+    expect(r.reason.code).toBe("DEADLINE_EXCEEDED");
+    expect(calls).toEqual([G1]);
+    expect(sink.live()).toBe(0);
+  });
+
   it("2a. a discard that never settles: the 20 ms call still settles, DEADLINE_EXCEEDED with cleanup pending", async () => {
     const { fetch } = wrongEverywhere();
     const sink = testSink({ hangDiscard: true });
@@ -794,7 +815,7 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
 
   it("2b. a synchronous 45 ms write and instant snapshot reads: never VERIFIED past a 20 ms deadline", async () => {
     const sink = testSink({ syncWriteMs: 45, instantSnapshot: true });
-    const r = await acquireFile(efsOf(rightEverywhere()), externalFile(1, sha1, [G1]), {
+    const r = await acquireFile(efsOf(instantFetch(want).fetch), externalFile(1, sha1, [G1]), {
       budget: tiny({ deadlineMs: 20 }),
       staging: sink,
     });
@@ -824,20 +845,22 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
     if (r.grade !== "VERIFIED") expect(r.reason.detail).toMatch(/could not be released/);
   });
 
-  it("2e. an abort during a cleanup that then fails: ABORTED with cleanup failed", async () => {
+  it("2e. an abort during a cleanup that then fails: ABORTED, cleanup pending, then settled as failed", async () => {
     const { fetch } = wrongEverywhere();
     const ctl = new AbortController();
     const sink = testSink({
       failDiscard: true,
       beforeDiscard: () => ctl.abort(new Error("superseded")),
     });
-    await expect(
-      acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
-        budget: tiny(),
-        staging: sink,
-        signal: ctl.signal,
-      }),
-    ).rejects.toMatchObject({ code: "ABORTED", details: { cleanup: "failed" } });
+    const e = await acquireFile(efsOf(fetch), externalFile(1, sha1, [G1]), {
+      budget: tiny(),
+      staging: sink,
+      signal: ctl.signal,
+    }).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: "pending" } });
+    expect(
+      await (e as { details: { cleanupSettled: Promise<string> } }).details.cleanupSettled,
+    ).toBe("failed");
   });
 
   it("3a. begin throwing synchronously: STORAGE_FAILED, nothing to clean", async () => {

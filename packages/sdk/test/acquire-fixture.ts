@@ -159,6 +159,8 @@ export interface SinkOpts {
   free?: bigint;
   /** Runs inside discard() before it completes (it may abort the caller, or wait). */
   beforeDiscard?: () => void | Promise<void>;
+  /** discard() blocks the thread this long before it completes (a synchronous adapter). */
+  syncDiscardMs?: number;
   /** discard() never settles. */
   hangDiscard?: boolean;
   /** release() rejects. */
@@ -210,12 +212,7 @@ export function testSink(o: SinkOpts = {}): TestSink {
       const attempt: StagingAttempt<BlobLike> = {
         async write(chunk) {
           log.push(`write#${id} ${chunk.length}`);
-          if (o.syncWriteMs) {
-            const until = performance.now() + o.syncWriteMs;
-            while (performance.now() < until) {
-              // a synchronous adapter: the thread is busy, no timer can run
-            }
-          }
+          if (o.syncWriteMs) busy(o.syncWriteMs);
           if (o.quotaAt !== undefined && total + chunk.length > o.quotaAt)
             throw new DOMException("the origin's quota is used up", "QuotaExceededError");
           let take = chunk.length;
@@ -235,6 +232,7 @@ export function testSink(o: SinkOpts = {}): TestSink {
         discard: async () => {
           log.push(`discard#${id} called`);
           await o.beforeDiscard?.();
+          if (o.syncDiscardMs) busy(o.syncDiscardMs);
           if (o.hangDiscard) await new Promise<never>(() => {});
           if (o.failDiscard) {
             log.push(`discard#${id} failed`);
@@ -252,8 +250,7 @@ export function testSink(o: SinkOpts = {}): TestSink {
             if (last?.length) last[0] = (last[0] ?? 0) ^ 0x01;
           }
           const blob = new Blob(parts as BlobPart[]);
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          const snap: BlobLike = o.instantSnapshot ? instantBlob(bytes) : blob;
+          const snap: BlobLike = o.instantSnapshot ? instantBlob(concat(parts)) : blob;
           return {
             snapshot: loggedBlob(snap, log, `snapshot#${id}`),
             async release() {
@@ -278,6 +275,42 @@ export function testSink(o: SinkOpts = {}): TestSink {
     };
   }
   return sink;
+}
+
+const concat = (parts: readonly Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+};
+
+/** Keep the thread busy for `ms` (a synchronous adapter): no timer can run meanwhile. */
+export function busy(ms: number): void {
+  const until = performance.now() + ms;
+  while (performance.now() < until) {
+    // spin
+  }
+}
+
+/** A fetch whose answer and every body read resolve at once (no task between them), with these bytes. */
+export function instantFetch(bytes: Uint8Array): { fetch: never; calls: string[] } {
+  const calls: string[] = [];
+  const fetch = ((url: string) => {
+    calls.push(url);
+    const body = instantBlob(bytes).stream();
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      url,
+      redirected: false,
+      headers: { get: () => null },
+      body,
+    });
+  }) as never;
+  return { fetch, calls };
 }
 
 /** A Blob-like whose reader resolves every read at once, from memory. */
