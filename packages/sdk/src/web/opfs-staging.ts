@@ -136,7 +136,8 @@ export function opfsStaging(o: OpfsStagingOptions = {}): Staging<File> {
           } catch {
             // the removal below decides whether anything is left
           }
-          if (handle && dir)
+          // Even without a handle: getFileHandle may have made the entry before it failed (absent is clean).
+          if (dir)
             try {
               await dir.removeEntry(name);
             } catch (r) {

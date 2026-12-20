@@ -918,7 +918,7 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
     if (r.grade !== "VERIFIED") expect(r.reason.detail).toMatch(/could not be released/);
   });
 
-  it("2e. an abort during a cleanup that then fails: ABORTED, cleanup pending, then settled as failed", async () => {
+  it("2e. an abort during a cleanup that then fails: ABORTED, never done, settled as failed", async () => {
     const { fetch } = wrongEverywhere();
     const ctl = new AbortController();
     const sink = testSink({
@@ -930,7 +930,9 @@ describe("acquireFile under Codex's pull 101 review (stops, settlement, synchron
       staging: sink,
       signal: ctl.signal,
     }).catch((x: unknown) => x);
-    expect(e).toMatchObject({ code: "ABORTED", details: { cleanup: { state: "pending" } } });
+    expect(e).toMatchObject({ code: "ABORTED" });
+    // The discard fails within microtasks of the abort: the owner may already know by the return (one-way moves).
+    expect(["pending", "failed"]).toContain(cleanupOf(e)?.state);
     expect(await cleanupOf(e)?.settled).toBe("failed");
   });
 

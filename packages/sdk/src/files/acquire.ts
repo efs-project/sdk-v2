@@ -260,6 +260,92 @@ function longTimer(fn: () => void, ms: number): () => void {
     clearTimer(handle);
   };
 }
+/**
+ * The one owner of a call's cleanup accounting. Every path reports what it did (`owe` the work that would remove
+ * what is staged now, `nothingToRemove`, `removalFailed`) and the owner decides what the call says: no path writes
+ * the state. Its only moves are pending to done and pending to failed; a failure it has learned is final, whatever
+ * arrives later. Owed work runs once: a stop hands the same run to `settled`, never a second removal.
+ */
+interface CleanupOwner {
+  /** Staging was asked for: from here a stop reports its cleanup. */
+  begun(): void;
+  /** The work that removes (or will remove) what is staged now. Replaces work that is no longer owed. */
+  owe(work: () => Promise<void>): void;
+  /** Nothing is staged, or the host owns it now. */
+  nothingToRemove(): void;
+  /** A removal already failed (an adapter said so). Final. */
+  removalFailed(why: unknown): void;
+  /** Run what is owed and wait for it, unless the call stops first ("stopped": the run goes on, for `handOff`). */
+  run(): Promise<"done" | "stopped" | { failed: unknown }>;
+  /** At a stop: where the cleanup stands, and when it settles. Undefined before any staging. */
+  handOff(): AcquireCleanup | undefined;
+}
+
+function cleanupOwner(guard: <T>(p: Promise<T>) => Promise<T>): CleanupOwner {
+  let touched = false;
+  let known: { why: unknown } | undefined;
+  let owed: (() => Promise<void>) | undefined;
+  let running: Promise<void> | undefined;
+  const start = (): Promise<void> | undefined => {
+    if (running || !owed) return running;
+    const work = owed;
+    owed = undefined;
+    // Never rejects: a failure is learned, once, and kept.
+    const p: Promise<void> = invoke(work).then(
+      () => {},
+      (e: unknown) => {
+        known ??= { why: e };
+      },
+    );
+    running = p;
+    void p.then(() => {
+      if (running === p) running = undefined;
+    });
+    return p;
+  };
+  const idle = (what: string): void => {
+    if (running)
+      throw new EfsFault("INVARIANT", `acquireFile cleanup: ${what} while a cleanup runs`);
+  };
+  return {
+    begun() {
+      touched = true;
+    },
+    owe(work) {
+      idle("new work owed");
+      owed = work;
+    },
+    nothingToRemove() {
+      idle("nothing to remove");
+      owed = undefined;
+    },
+    removalFailed(why) {
+      known ??= { why };
+    },
+    async run() {
+      const p = start();
+      if (p) {
+        try {
+          await guard(p);
+        } catch (e) {
+          if (e === HALT) return "stopped";
+          throw e;
+        }
+        if (running === p) running = undefined;
+      }
+      return known ? { failed: known.why } : "done";
+    },
+    handOff() {
+      if (!touched && !known) return undefined;
+      const p = start();
+      return {
+        state: known ? "failed" : p ? "pending" : "done",
+        settled: (p ?? Promise.resolve()).then(() => (known ? "failed" : "done")),
+      };
+    },
+  };
+}
+
 /** Call an adapter (or stream) method so that a synchronous throw is a rejection, inside the caller's catch. */
 const invoke = <T>(f: () => T | Promise<T>): Promise<T> =>
   new Promise<T>((resolve) => resolve(f()));
@@ -368,24 +454,9 @@ export async function acquireFile<B extends BlobLike>(
    * End the call for a stop. The cleanup still owed goes to its one owner (`settled`) and is never awaited here, so
    * the caller's settlement never waits on storage: ABORTED (thrown) or the deadline's result, saying where it stands.
    */
-  /** Set once this call asks the staging for anything: from then on a stop reports its cleanup. */
-  let stagingBegun = false;
-  const stopWith = (
-    kind: "caller" | "deadline",
-    work?: () => Promise<void>,
-    already: "done" | "failed" = "done",
-  ): Failure<B> => {
-    let cleanup: AcquireCleanup | undefined;
-    if (work)
-      cleanup = {
-        state: "pending",
-        settled: invoke(work).then(
-          () => "done" as const,
-          () => "failed" as const,
-        ),
-      };
-    else if (stagingBegun || already === "failed")
-      cleanup = { state: already, settled: Promise.resolve(already) };
+  const owner = cleanupOwner(guard);
+  const stopWith = (kind: "caller" | "deadline"): Failure<B> => {
+    const cleanup = owner.handOff();
     if (kind === "caller")
       throw new EfsFault("ABORTED", "aborted by the caller", {
         cause: o.signal?.reason,
@@ -459,46 +530,21 @@ export async function acquireFile<B extends BlobLike>(
       if (call.signal.aborted) ctl.abort(call.signal.reason);
       else call.signal.addEventListener("abort", link, { once: true });
       let reader: ByteReaderLike | undefined;
-      /** The cleanup this attempt owes, and what to call its failure. One owner at a time. */
-      let pending: (() => Promise<void>) | undefined;
-      let pendingWhat = "the failed attempt could not be cleaned up";
+      /** What to call a failed cleanup here (the owner keeps whether it failed). */
+      let cleanupWhat = "the failed attempt could not be cleaned up";
       const dropReader = async (): Promise<void> => {
         const r = reader;
         reader = undefined;
         if (r) await guard(invoke(() => r.cancel())).catch(() => {});
       };
-      /** Run the owed cleanup and wait for it to be confirmed, unless the call stops first. */
-      const cleanUp = async (): Promise<"done" | "stopped" | { failed: unknown }> => {
-        const work = pending;
-        pending = undefined;
-        if (!work) return "done";
-        const p = invoke(work);
-        try {
-          await guard(p);
-          return "done";
-        } catch (e) {
-          if (e === HALT) {
-            pending = () => p; // the stop owns this same cleanup; it never runs twice
-            return "stopped";
-          }
-          return { failed: e };
-        }
-      };
-      /** After a cleanup: a stop wins (checked again here, after the last one too); else a failed cleanup; else `then`. */
+      /** After the owner's cleanup: a stop wins (checked again here, after the last one too); else its failure; else `then`. */
       const settle = (
         c: "done" | "stopped" | { failed: unknown },
         then: () => Step,
-        cleanupFailed: (e: unknown) => Failure<B> = (e) => storageFailed(e, pendingWhat),
+        cleanupFailed: (e: unknown) => Failure<B> = (e) => storageFailed(e, cleanupWhat),
       ): Step => {
         const k = stopKind();
-        if (c === "stopped" || k) {
-          const work = pending;
-          pending = undefined;
-          return {
-            kind: "done",
-            result: stopWith(k ?? "deadline", work, typeof c === "object" ? "failed" : "done"),
-          };
-        }
+        if (c === "stopped" || k) return { kind: "done", result: stopWith(k ?? "deadline") };
         if (typeof c === "object") return { kind: "done", result: cleanupFailed(c.failed) };
         return then();
       };
@@ -507,25 +553,29 @@ export async function acquireFile<B extends BlobLike>(
         const kind = k ?? stopKind() ?? "deadline";
         await dropReader();
         record("FAILED", kind === "caller" ? "aborted" : "deadline");
-        const work = pending;
-        pending = undefined;
-        return { kind: "done", result: stopWith(kind, work) };
+        return { kind: "done", result: stopWith(kind) };
       };
       /** A retryable source failure: a confirmed cleanup, then the next source (unless the call stopped). */
       const retry = async (outcome: "MISMATCH" | "FAILED", detail?: string): Promise<Step> => {
         await dropReader();
         record(outcome, detail);
-        return settle(await cleanUp(), () => RETRY);
+        return settle(await owner.run(), () => RETRY);
       };
       /** A local storage failure: clean up and stop; no other download starts. */
       const storageStop = async (e: unknown, what: string): Promise<Step> => {
         await dropReader();
         record("FAILED", `staging: ${message(e, what)}`);
-        const failedWhat = pendingWhat;
+        const failedWhat = cleanupWhat;
         return settle(
-          await cleanUp(),
+          await owner.run(),
           () => ({ kind: "done", result: storageFailed(e, what) }),
-          (ce) => storageFailed(e, `${what}; ${failedWhat}: ${message(ce, "failed")}`),
+          (ce) =>
+            storageFailed(
+              e,
+              ce === e
+                ? `${what}; ${failedWhat}`
+                : `${what}; ${failedWhat}: ${message(ce, "failed")}`,
+            ),
         );
       };
       try {
@@ -579,32 +629,29 @@ export async function acquireFile<B extends BlobLike>(
         // A fresh private staging attempt. A synchronous throw is a rejection here (invoke). A begin still running
         // when the call stops stays owed: its owner waits for it, then discards it. A late rejection is clean unless
         // it says its rollback failed (StagingRollbackError).
-        stagingBegun = true;
+        owner.begun();
         const beginning = invoke(() =>
           staging.begin({ size: file.size, sha256: file.sha256, signal: call.signal }),
         );
-        pending = async () => {
+        owner.owe(async () => {
           const late = await beginning.catch((e: unknown) => {
             if (isRollbackFailure(e)) throw e;
             return undefined;
           });
           if (late) await late.discard();
-        };
+        });
         let staged: StagingAttempt<B>;
         try {
           staged = await guard(beginning);
         } catch (e) {
           const k = stopKind();
           if (e === HALT || k) return stop(k);
-          pending = undefined; // nothing more this call can clean
-          return storageStop(
-            e,
-            isRollbackFailure(e)
-              ? "could not begin a staged file, and its partial staging could not be removed"
-              : "could not begin a staged file",
-          );
+          // Reported to the owner before any other await: a stop that lands later still says "failed".
+          owner.nothingToRemove(); // nothing more this call can remove
+          if (isRollbackFailure(e)) owner.removalFailed(e);
+          return storageStop(e, "could not begin a staged file");
         }
-        pending = () => staged.discard();
+        owner.owe(() => staged.discard());
         const k2 = stopKind();
         if (k2) return stop(k2);
 
@@ -672,23 +719,23 @@ export async function acquireFile<B extends BlobLike>(
         // Finalize: one snapshot. A synchronous throw is a rejection (invoke). One still running when the call stops
         // stays owed: its owner waits for it, then releases the snapshot (or discards the attempt if it failed).
         const finalizing = invoke(() => staged.finalize());
-        pending = async () => {
+        owner.owe(async () => {
           const late = await finalizing.catch(() => undefined);
           if (late) await late.release();
           else await staged.discard();
-        };
+        });
         let snap: StagedSnapshot<B>;
         try {
           snap = await guard(finalizing);
         } catch (e) {
           const k = stopKind();
           if (e === HALT || k) return stop(k);
-          pending = () => staged.discard();
+          owner.owe(() => staged.discard());
           return storageStop(e, "could not finalize the staged file");
         }
         // From here the snapshot is what is owed; a release failure is reported, never swallowed.
-        pending = () => snap.release();
-        pendingWhat = "the staged file could not be released";
+        owner.owe(() => snap.release());
+        cleanupWhat = "the staged file could not be released";
         const k5 = stopKind();
         if (k5) return stop(k5);
 
@@ -710,7 +757,7 @@ export async function acquireFile<B extends BlobLike>(
         if (k6) return stop(k6); // checked last, right before success: no late bytes are exposed
 
         record("VERIFIED");
-        pending = undefined; // the host owns the release from here
+        owner.nothingToRemove(); // the host owns the release from here
         let releasing: Promise<void> | undefined;
         const out: AcquireResult<B> = {
           grade: "VERIFIED",
