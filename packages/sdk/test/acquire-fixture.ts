@@ -4,13 +4,8 @@
 // that can misbehave on purpose, a logging wrapper over any Staging, and OPFS helpers. Not a test file.
 import { sha256 } from "@noble/hashes/sha2";
 import type { Hex, RecordId, SubjectId } from "../src/core/hex.ts";
+import type { BlobLike, StagedSnapshot, Staging, StagingAttempt } from "../src/files/acquire.ts";
 import type { OpenedFile } from "../src/files/bytes.ts";
-import type {
-  BlobLike,
-  StagedSnapshot,
-  Staging,
-  StagingAttempt,
-} from "../src/files/acquire.ts";
 
 export const KiB = 1024;
 export const MiB = 1024 * KiB;
@@ -98,7 +93,8 @@ export function bodyStream(o: BodyOpts): ReadableStream<Uint8Array> {
         else {
           const full = chunkAt(o.seed, i++);
           c = full.subarray(0, Math.min(CHUNK, end - at, o.size - at));
-          if (o.flipLast && at + c.length === o.size) c[c.length - 1] = (c[c.length - 1] ?? 0) ^ 0xff;
+          if (o.flipLast && at + c.length === o.size)
+            c[c.length - 1] = (c[c.length - 1] ?? 0) ^ 0xff;
         }
         await o.onProgress?.(at, false);
         at += c.length;
@@ -344,7 +340,9 @@ export async function listDir(name: string): Promise<string[]> {
 
 /** Overwrite an OPFS file in `dir` through another writable (another owner's write). */
 export async function overwrite(dir: string, file: string, bytes: Uint8Array): Promise<void> {
-  const w = await (await (await (await root()).getDirectoryHandle(dir)).getFileHandle(file)).createWritable();
+  const w = await (
+    await (await (await root()).getDirectoryHandle(dir)).getFileHandle(file)
+  ).createWritable();
   await w.write(bytes);
   await w.close();
 }
