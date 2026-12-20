@@ -153,9 +153,23 @@ export type AcquireResult<B extends BlobLike = BlobLike> =
       attempts: readonly AcquireAttempt[];
       transfer: AcquireTransfer;
       blockedOrigins?: readonly string[];
+      /**
+       * On a deadline stop: the call settles without waiting for storage, and this says whether the cleanup it owed
+       * is done, still pending (await `settled`) or failed. An ABORTED fault carries the same as details.cleanup
+       * and details.cleanupSettled.
+       */
+      cleanup?: AcquireCleanup;
     };
 
 type Failure<B extends BlobLike> = Extract<AcquireResult<B>, { reason: Reason }>;
+
+/** Where the cleanup owed at a stop stood when the call settled. */
+export type CleanupState = "done" | "pending" | "failed";
+export interface AcquireCleanup {
+  state: CleanupState;
+  /** Settles when the one owner of that cleanup finishes: the staged file removed and its lock released, or not. */
+  settled: Promise<"done" | "failed">;
+}
 
 interface ControllerLike {
   signal: AbortSignalLike;
@@ -195,9 +209,37 @@ function budgetOf(b: unknown): AcquireBudget {
 /** Why the call stopped from outside: the caller's signal, or the total deadline. */
 const HALT = Symbol("halt");
 
+/** setTimeout's range (a signed 32-bit ms count); a longer wait is split into segments, never overflowed. */
+const MAX_TIMER_MS = 2_147_483_647;
+const monotonic = (): number => {
+  const p = (globalThis as { performance?: { now(): number } }).performance;
+  return p ? p.now() : Date.now();
+};
+/** Run `fn` once after `ms`, in segments a timer can hold. Returns the clear function. */
+function longTimer(fn: () => void, ms: number): () => void {
+  const end = monotonic() + ms;
+  let handle: unknown;
+  let cleared = false;
+  const arm = (): void => {
+    if (cleared) return;
+    const left = end - monotonic();
+    handle = left > MAX_TIMER_MS ? setTimer(arm, MAX_TIMER_MS) : setTimer(fn, Math.max(0, left));
+  };
+  arm();
+  return () => {
+    cleared = true;
+    clearTimer(handle);
+  };
+}
+/** Call an adapter (or stream) method so that a synchronous throw is a rejection, inside the caller's catch. */
+const invoke = <T>(f: () => T | Promise<T>): Promise<T> =>
+  new Promise<T>((resolve) => resolve(f()));
+
 /**
  * Acquire an external file into the host's private staging, verified, without buffering it whole. One promise,
- * settled once. ABORTED (thrown) only after the attempt's staging was discarded or its snapshot released.
+ * settled once. A stop (the caller's abort, thrown as ABORTED, or the deadline) settles at once and starts no other
+ * work; the cleanup it owes runs under one owner and is reported as done, pending or failed. An ordinary retry
+ * starts only after the failed attempt's discard is confirmed.
  *
  * @internal Issue 97 draft: not exported until the API is settled.
  */
@@ -261,46 +303,81 @@ export async function acquireFile<B extends BlobLike>(
     );
 
   // One controller for the call: the caller's abort and the total deadline both end it, and every attempt follows it.
+  // The stop is always read from the caller's signal and the monotonic clock (stopKind), before new work and before
+  // success: the timer and the listeners only interrupt waits, since microtasks alone can outrun any timer.
+  const t0 = monotonic();
   const call = new Ctl();
   let expired = false;
   const forward = (): void => call.abort(o.signal?.reason);
   o.signal?.addEventListener("abort", forward, { once: true });
-  let haltNow: (why: typeof HALT) => void = () => {};
+  let haltNow: () => void = () => {};
   const halted = new Promise<never>((_, reject) => {
-    haltNow = reject;
+    haltNow = () => reject(HALT);
   });
   halted.catch(() => {});
-  call.signal.addEventListener("abort", () => haltNow(HALT), { once: true });
-  const deadline = setTimer(() => {
+  call.signal.addEventListener("abort", () => haltNow(), { once: true });
+  const clearDeadline = longTimer(() => {
     expired = true;
     call.abort(new Error("deadline"));
   }, b.deadlineMs);
+  /** Why the call must stop now, if it must. */
+  const stopKind = (): "caller" | "deadline" | undefined => {
+    if (o.signal?.aborted) {
+      if (!call.signal.aborted) call.abort(o.signal.reason);
+      return "caller";
+    }
+    if (expired || monotonic() - t0 >= b.deadlineMs) {
+      expired = true;
+      if (!call.signal.aborted) call.abort(new Error("deadline"));
+      return "deadline";
+    }
+    return undefined;
+  };
   /** `p`, unless the call stops first (then HALT). */
   const guard = <T>(p: Promise<T>): Promise<T> => Promise.race([p, halted]);
-  const stoppedByCaller = (): boolean => o.signal?.aborted === true;
-  const aborted = (cleanup?: string): EfsFault =>
-    new EfsFault("ABORTED", "aborted by the caller", {
-      cause: o.signal?.reason,
-      ...(cleanup ? { details: { cleanup } } : {}),
-    });
-  const deadlineResult = (): Failure<B> =>
-    fail(
-      "UNAVAILABLE",
-      reason("DEADLINE_EXCEEDED", "after-review", `stopped at the ${b.deadlineMs} ms deadline`),
-    );
+  /**
+   * End the call for a stop. The cleanup still owed goes to its one owner (`settled`) and is never awaited here, so
+   * the caller's settlement never waits on storage: ABORTED (thrown) or the deadline's result, saying where it stands.
+   */
+  const stopWith = (
+    kind: "caller" | "deadline",
+    work?: () => Promise<void>,
+    already: "done" | "failed" = "done",
+  ): Failure<B> => {
+    const state: CleanupState = work ? "pending" : already;
+    const settled: Promise<"done" | "failed"> = work
+      ? invoke(work).then(
+          () => "done" as const,
+          () => "failed" as const,
+        )
+      : Promise.resolve(already);
+    if (kind === "caller")
+      throw new EfsFault("ABORTED", "aborted by the caller", {
+        cause: o.signal?.reason,
+        details: { cleanup: state, cleanupSettled: settled },
+      });
+    return {
+      ...fail(
+        "UNAVAILABLE",
+        reason("DEADLINE_EXCEEDED", "after-review", `stopped at the ${b.deadlineMs} ms deadline`),
+      ),
+      cleanup: { state, settled },
+    };
+  };
 
   try {
     if (staging.estimate) {
+      const estimate = staging.estimate.bind(staging);
       let est: { free: bigint } | undefined;
       try {
-        est = await guard(staging.estimate());
+        est = await guard(invoke(estimate));
       } catch (e) {
-        if (e === HALT) {
-          if (stoppedByCaller()) throw aborted();
-          return deadlineResult();
-        }
+        const k = stopKind();
+        if (e === HALT || k) return stopWith(k ?? "deadline");
         return storageFailed(e, "the storage estimate failed");
       }
+      const k = stopKind();
+      if (k) return stopWith(k);
       if (est && est.free < file.size)
         return fail(
           "QUOTA_EXCEEDED",
@@ -342,55 +419,87 @@ export async function acquireFile<B extends BlobLike>(
       };
       const ctl = new Ctl();
       const link = (): void => ctl.abort(call.signal.reason);
-      call.signal.addEventListener("abort", link, { once: true });
+      // Never a listener alone: one added after the call's abort fired would never hear it.
+      if (call.signal.aborted) ctl.abort(call.signal.reason);
+      else call.signal.addEventListener("abort", link, { once: true });
       let reader: ByteReaderLike | undefined;
-      let staged: StagingAttempt<B> | undefined;
-      const cancelReader = async (): Promise<void> => {
-        await reader?.cancel().catch(() => {});
+      /** The cleanup this attempt owes, and what to call its failure. One owner at a time. */
+      let pending: (() => Promise<void>) | undefined;
+      let pendingWhat = "the failed attempt could not be cleaned up";
+      const dropReader = async (): Promise<void> => {
+        const r = reader;
         reader = undefined;
+        if (r) await guard(invoke(() => r.cancel())).catch(() => {});
       };
-      /** Discard the attempt's staging; a failed cleanup stops the call (no other download starts). */
-      const discard = async (): Promise<Step | undefined> => {
-        const s = staged;
-        staged = undefined;
-        if (!s) return undefined;
+      /** Run the owed cleanup and wait for it to be confirmed, unless the call stops first. */
+      const cleanUp = async (): Promise<"done" | "stopped" | { failed: unknown }> => {
+        const work = pending;
+        pending = undefined;
+        if (!work) return "done";
+        const p = invoke(work);
         try {
-          await s.discard();
-          return undefined;
+          await guard(p);
+          return "done";
         } catch (e) {
-          return {
-            kind: "done",
-            result: storageFailed(e, "the failed attempt could not be cleaned up"),
-          };
+          if (e === HALT) {
+            pending = () => p; // the stop owns this same cleanup; it never runs twice
+            return "stopped";
+          }
+          return { failed: e };
         }
       };
-      /** The call stopped from outside: clean up first, then ABORTED (thrown) or the deadline's result. */
-      const halt = async (detail: string): Promise<Step> => {
-        await cancelReader();
-        record("FAILED", detail);
-        const cleanup = await discard();
-        if (stoppedByCaller()) throw aborted(cleanup ? "failed" : undefined);
-        return cleanup ?? { kind: "done", result: deadlineResult() };
+      /** After a cleanup: a stop wins (checked again here, after the last one too); else a failed cleanup; else `then`. */
+      const settle = (
+        c: "done" | "stopped" | { failed: unknown },
+        then: () => Step,
+        cleanupFailed: (e: unknown) => Failure<B> = (e) => storageFailed(e, pendingWhat),
+      ): Step => {
+        const k = stopKind();
+        if (c === "stopped" || k) {
+          const work = pending;
+          pending = undefined;
+          return {
+            kind: "done",
+            result: stopWith(k ?? "deadline", work, typeof c === "object" ? "failed" : "done"),
+          };
+        }
+        if (typeof c === "object") return { kind: "done", result: cleanupFailed(c.failed) };
+        return then();
       };
-      /** A retryable source failure: discard, then the next source (unless the cleanup failed). */
+      /** The call stopped: record it, hand the cleanup to its owner, end. */
+      const stop = async (k: "caller" | "deadline" | undefined): Promise<Step> => {
+        const kind = k ?? stopKind() ?? "deadline";
+        await dropReader();
+        record("FAILED", kind === "caller" ? "aborted" : "deadline");
+        const work = pending;
+        pending = undefined;
+        return { kind: "done", result: stopWith(kind, work) };
+      };
+      /** A retryable source failure: a confirmed cleanup, then the next source (unless the call stopped). */
       const retry = async (outcome: "MISMATCH" | "FAILED", detail?: string): Promise<Step> => {
-        await cancelReader();
+        await dropReader();
         record(outcome, detail);
-        return (await discard()) ?? RETRY;
+        return settle(await cleanUp(), () => RETRY);
       };
-      /** A local storage failure: discard and stop; no other download starts. */
+      /** A local storage failure: clean up and stop; no other download starts. */
       const storageStop = async (e: unknown, what: string): Promise<Step> => {
-        await cancelReader();
+        await dropReader();
         record("FAILED", `staging: ${message(e, what)}`);
-        const cleanup = await discard();
-        return cleanup ?? { kind: "done", result: storageFailed(e, what) };
+        const failedWhat = pendingWhat;
+        return settle(
+          await cleanUp(),
+          () => ({ kind: "done", result: storageFailed(e, what) }),
+          (ce) => storageFailed(e, `${what}; ${failedWhat}: ${message(ce, "failed")}`),
+        );
       };
       try {
+        const k0 = stopKind();
+        if (k0) return stop(k0);
         let res: FetchResponse;
-        let timer: unknown;
+        let clearHeaders: () => void = () => {};
         try {
           const timeout = new Promise<never>((_, reject) => {
-            timer = setTimer(() => {
+            clearHeaders = longTimer(() => {
               ctl.abort(new Error("timeout"));
               reject(new Error("timeout"));
             }, timeoutMs);
@@ -408,48 +517,62 @@ export async function acquireFile<B extends BlobLike>(
             ),
           );
         } catch (e) {
-          if (e === HALT || call.signal.aborted) return halt(expired ? "deadline" : "aborted");
+          const k = stopKind();
+          if (e === HALT || k) return stop(k);
           return retry("FAILED", message(e, "fetch failed"));
         } finally {
-          clearTimer(timer);
+          clearHeaders();
+        }
+        const k1 = stopKind();
+        if (k1) {
+          void invoke(() =>
+            (res.body as { cancel?: () => Promise<void> } | undefined)?.cancel?.(),
+          ).catch(() => {});
+          return stop(k1);
         }
         if (!res.ok) {
           // Cancelled unread: costs nothing.
-          await (res.body as { cancel?: () => Promise<void> } | undefined)
-            ?.cancel?.()
-            .catch(() => {});
+          await guard(
+            invoke(() => (res.body as { cancel?: () => Promise<void> } | undefined)?.cancel?.()),
+          ).catch(() => {});
           return retry("FAILED", `HTTP ${res.status}`);
         }
         reader = (res.body as { getReader?: () => ByteReaderLike } | undefined)?.getReader?.();
         if (!reader) return retry("FAILED", "no streaming body"); // never arrayBuffer(): nothing bounds it
 
-        // A fresh private staging attempt. A begin still running when the call stops is awaited, then discarded.
-        const beginning = staging.begin({
-          size: file.size,
-          sha256: file.sha256,
-          signal: call.signal,
-        });
+        // A fresh private staging attempt. A synchronous throw is a rejection here (invoke). A begin still running
+        // when the call stops stays owed: its owner waits for it, then discards it.
+        const beginning = invoke(() =>
+          staging.begin({ size: file.size, sha256: file.sha256, signal: call.signal }),
+        );
+        pending = async () => {
+          const late = await beginning.catch(() => undefined);
+          if (late) await late.discard();
+        };
+        let staged: StagingAttempt<B>;
         try {
           staged = await guard(beginning);
         } catch (e) {
-          if (e === HALT) {
-            staged = await beginning.catch(() => undefined);
-            return halt(expired ? "deadline" : "aborted");
-          }
+          const k = stopKind();
+          if (e === HALT || k) return stop(k);
+          pending = undefined; // nothing was acquired
           return storageStop(e, "could not begin a staged file");
         }
+        pending = () => staged.discard();
+        const k2 = stopKind();
+        if (k2) return stop(k2);
 
         const hasher = sha256Hasher.create();
         let total = 0n;
         for (;;) {
           let next: { done: boolean; value?: Uint8Array | undefined };
-          let idle: unknown;
+          let clearIdle: () => void = () => {};
           try {
             next = await guard(
               Promise.race([
-                (reader as ByteReaderLike).read(),
+                invoke(() => (reader as ByteReaderLike).read()),
                 new Promise<never>((_, reject) => {
-                  idle = setTimer(() => {
+                  clearIdle = longTimer(() => {
                     ctl.abort(new Error("timeout"));
                     reject(new Error(`no data for ${timeoutMs} ms`));
                   }, timeoutMs);
@@ -457,11 +580,14 @@ export async function acquireFile<B extends BlobLike>(
               ]),
             );
           } catch (e) {
-            if (e === HALT || call.signal.aborted) return halt(expired ? "deadline" : "aborted");
+            const k = stopKind();
+            if (e === HALT || k) return stop(k);
             return retry("FAILED", message(e, "read failed"));
           } finally {
-            clearTimer(idle);
+            clearIdle();
           }
+          const k3 = stopKind();
+          if (k3) return stop(k3);
           if (next.done) break;
           const chunk = next.value;
           if (!chunk?.length) continue;
@@ -478,12 +604,15 @@ export async function acquireFile<B extends BlobLike>(
           hasher.update(chunk);
           let wrote: number;
           try {
-            wrote = await guard((staged as StagingAttempt<B>).write(chunk));
+            // A write still running when the call stops is not awaited: the owed discard ends it.
+            wrote = await guard(invoke(() => staged.write(chunk)));
           } catch (e) {
-            // A write still running when the call stops is not awaited: discard ends it.
-            if (e === HALT) return halt(expired ? "deadline" : "aborted");
+            const k = stopKind();
+            if (e === HALT || k) return stop(k);
             return storageStop(e, "the write failed");
           }
+          const k4 = stopKind();
+          if (k4) return stop(k4);
           if (wrote !== chunk.length)
             return storageStop(
               new Error(`short write: ${wrote} of ${chunk.length} bytes`),
@@ -494,47 +623,48 @@ export async function acquireFile<B extends BlobLike>(
         if (total !== file.size) return retry("MISMATCH", "shorter than the file");
         if (toHex(hasher.digest()) !== file.sha256.toLowerCase()) return retry("MISMATCH");
 
-        // Finalize: one snapshot. One still running when the call stops is awaited, then released.
-        const finalizing = (staged as StagingAttempt<B>).finalize();
+        // Finalize: one snapshot. A synchronous throw is a rejection (invoke). One still running when the call stops
+        // stays owed: its owner waits for it, then releases the snapshot (or discards the attempt if it failed).
+        const finalizing = invoke(() => staged.finalize());
+        pending = async () => {
+          const late = await finalizing.catch(() => undefined);
+          if (late) await late.release();
+          else await staged.discard();
+        };
         let snap: StagedSnapshot<B>;
         try {
           snap = await guard(finalizing);
         } catch (e) {
-          if (e === HALT) {
-            const late = await finalizing.catch(() => undefined);
-            if (late) {
-              staged = undefined;
-              await late.release().catch(() => {});
-            }
-            return halt(expired ? "deadline" : "aborted");
-          }
+          const k = stopKind();
+          if (e === HALT || k) return stop(k);
+          pending = () => staged.discard();
           return storageStop(e, "could not finalize the staged file");
         }
-        staged = undefined; // from here the snapshot is what to clean up
-        const releaseThen = async (then: () => Promise<Step> | Step): Promise<Step> => {
-          await snap.release().catch(() => {});
-          return then();
-        };
-        if (call.signal.aborted) return releaseThen(() => halt(expired ? "deadline" : "aborted"));
+        // From here the snapshot is what is owed; a release failure is reported, never swallowed.
+        pending = () => snap.release();
+        pendingWhat = "the staged file could not be released";
+        const k5 = stopKind();
+        if (k5) return stop(k5);
 
         // Read the SAME snapshot back through length and sha256 before exposing it.
         let back: { size: bigint; sha256: string };
         try {
-          back = await readBack(snap.snapshot, guard);
+          back = await readBack(snap.snapshot, guard, () => stopKind() !== undefined);
         } catch (e) {
-          if (e === HALT) return releaseThen(() => halt(expired ? "deadline" : "aborted"));
-          return releaseThen(() => storageStop(e, "the staged file could not be read back"));
+          const k = stopKind();
+          if (e === HALT || k) return stop(k);
+          return storageStop(e, "the staged file could not be read back");
         }
         if (back.size !== file.size || back.sha256 !== file.sha256.toLowerCase())
-          return releaseThen(() =>
-            storageStop(
-              new Error("the staged file reads back other bytes"),
-              "the staged file reads back other bytes",
-            ),
+          return storageStop(
+            new Error("the staged file reads back other bytes"),
+            "the staged file reads back other bytes",
           );
-        if (call.signal.aborted) return releaseThen(() => halt(expired ? "deadline" : "aborted"));
+        const k6 = stopKind();
+        if (k6) return stop(k6); // checked last, right before success: no late bytes are exposed
 
         record("VERIFIED");
+        pending = undefined; // the host owns the release from here
         let releasing: Promise<void> | undefined;
         const out: AcquireResult<B> = {
           grade: "VERIFIED",
@@ -544,7 +674,7 @@ export async function acquireFile<B extends BlobLike>(
             revision: file.revision,
             snapshot: snap.snapshot,
             release: () => {
-              releasing ??= snap.release();
+              releasing ??= invoke(() => snap.release());
               return releasing;
             },
           },
@@ -561,10 +691,8 @@ export async function acquireFile<B extends BlobLike>(
 
     for (let qi = 0; qi < queue.length; qi++) {
       const { loc, uri } = queue[qi] as (typeof queue)[number];
-      if (call.signal.aborted) {
-        if (stoppedByCaller()) throw aborted();
-        return deadlineResult();
-      }
+      const kq = stopKind();
+      if (kq) return stopWith(kq);
       const plan = plans[qi];
       if (!plan || (plan.ok && "inline" in plan)) {
         attempts.push({
@@ -599,6 +727,8 @@ export async function acquireFile<B extends BlobLike>(
       sawSupported = true;
       for (let ui = 0; ui < urls.urls.length; ui++) {
         const url = urls.urls[ui] as string;
+        const ku = stopKind(); // inside the URL loop too: a stop never lets the next gateway start
+        if (ku) return stopWith(ku);
         if (!meter.canStart(file.size)) {
           attempts.push({
             location: originLabel(url, urls.scheme),
@@ -620,6 +750,9 @@ export async function acquireFile<B extends BlobLike>(
         if (step.kind === "done") return step.result;
       }
     }
+    // Checked again before any source verdict: a stop is never reported as the sources' answer.
+    const kv = stopKind();
+    if (kv) return stopWith(kv);
 
     attempts.push({
       location: "digest-list",
@@ -655,29 +788,31 @@ export async function acquireFile<B extends BlobLike>(
       blocked.origins.length ? { blockedOrigins: blocked.origins } : {},
     );
   } finally {
-    clearTimer(deadline);
+    clearDeadline();
     o.signal?.removeEventListener("abort", forward);
   }
 }
 
-/** Stream a snapshot through length and sha256, each read raced against the call's stop. */
+/** Stream a snapshot through length and sha256, each read raced against the call's stop and checked after it. */
 async function readBack(
   snapshot: BlobLike,
   guard: <T>(p: Promise<T>) => Promise<T>,
+  stopped: () => boolean,
 ): Promise<{ size: bigint; sha256: string }> {
-  const reader = snapshot.stream().getReader();
+  const reader = await invoke(() => snapshot.stream().getReader());
   const hasher = sha256Hasher.create();
   let size = 0n;
   try {
     for (;;) {
-      const { done, value } = await guard(reader.read());
+      const { done, value } = await guard(invoke(() => reader.read()));
+      if (stopped()) throw HALT;
       if (done) break;
       if (!value?.length) continue;
       size += BigInt(value.length);
       hasher.update(value);
     }
   } catch (e) {
-    await reader.cancel().catch(() => {});
+    void invoke(() => reader.cancel()).catch(() => {});
     throw e;
   }
   return { size, sha256: toHex(hasher.digest()) };
