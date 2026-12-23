@@ -4,12 +4,10 @@
 //   - every (subject, language) cell and every record once, however many places share it, in requests the endpoint takes;
 //   - a reply that can't be used concerns the rows whose name rests on it, no other: a label after the one that names a
 //     place, or a later author's, is not missed;
-//   - one reply too big or too slow for an endpoint fails its whole request. If the endpoint still answers, the request
-//     is made again in smaller pieces, down to single calls; if it doesn't, nothing more is sent to it;
+//   - a request that fails whole is made again in smaller pieces (chain/pieces.ts);
 //   - the next endpoint is asked only for what is missing. Every call names the block, so the pieces are one state.
-import { type CallRequest, callsAt, callsPerBatch } from "../chain/basis.js";
-import { type Basis, onEndpoint, type Session } from "../chain/pool.js";
-import type { RpcOutcome } from "../chain/rpc.js";
+import { inPieces } from "../chain/pieces.js";
+import { type Basis, onEndpoint } from "../chain/pool.js";
 import { type Efs, noListedAuthors } from "../client.js";
 import { readRecordsApart } from "../content/records.js";
 import { EfsFault, misuse, type Reason, reason } from "../core/errors.js";
@@ -81,39 +79,6 @@ class Unread {
   constructor(why: Reason) {
     this.why = why;
   }
-}
-
-/** The one outcome that every call of a request shares when the request itself failed, not a call in it. */
-const wholeFailure = (outs: readonly RpcOutcome[]) => {
-  const [x] = outs;
-  return x?.ok === false && x.kind === "transport" && outs.every((y) => y === x) ? x : undefined;
-};
-
-/** How many pieces a failed request is made again in. */
-const PIECES = 6;
-
-/** Makes calls at one block, an outcome for each in order; after the endpoint stops answering it sends nothing more. */
-function caller(s: Session, basis: Basis, ctx: { requests: number }) {
-  let gone: RpcOutcome | undefined;
-  const send = async (calls: readonly CallRequest[]): Promise<RpcOutcome[]> => {
-    if (gone) return calls.map(() => gone as RpcOutcome);
-    ctx.requests += calls.length;
-    const outs = await callsAt(s, basis, calls);
-    const failed = wholeFailure(outs);
-    if (!failed) return outs;
-    // Not answered: too much for one request, or an endpoint that is down? Anything else said to the whole request (a
-    // rate limit, a block it doesn't hold) goes for smaller ones too.
-    if (failed.reason.code !== "RPC_UNAVAILABLE" || !(await s.request("eth_chainId", [])).ok)
-      gone = failed;
-    return gone || calls.length === 1 ? outs : inPieces(calls, Math.ceil(calls.length / PIECES));
-  };
-  const inPieces = async (calls: readonly CallRequest[], size: number): Promise<RpcOutcome[]> => {
-    const out: RpcOutcome[] = [];
-    for (let i = 0; i < calls.length; i += size)
-      out.push(...(await send(calls.slice(i, i + size))));
-    return out;
-  };
-  return (calls: readonly CallRequest[]) => inPieces(calls, callsPerBatch(s));
 }
 
 /**
@@ -219,7 +184,7 @@ export async function topicNames(
   const r = await onEndpoint(
     efs._internal.pool,
     async (s) => {
-      const send = caller(s, basis, ctx);
+      const send = inPieces(s, basis, ctx);
       const open = cells.filter((c) => !heads.has(cellKey(c.subject, c.key)));
       const outs = await send(open.map((c) => headsCall(efs, principals, c)));
       for (const [i, c] of open.entries()) {
