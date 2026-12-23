@@ -2255,7 +2255,9 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
     nothing. So is it when no server has reached the latest block one of them named meanwhile (`BEHIND`) or another block
     took its place (`REORGED`), both transient; when a guard can't be read (`RECORD_DAMAGED`); and when a part rests on something an
     earlier part of the same request changes (`INVALID`), which only parts an app put together itself can do: send those
-    one at a time. A change after that look can still cost a fee: that publication reverts.
+    one at a time. At that same block the account's next ledger nonce must be the first part's, whether or not a part has
+    a guard, and the execution set the one the parts were planned for: else `STALE`. Plans whose nonces don't follow one
+    another are refused before anything is read (`INVALID`). A change after that look can still cost a fee: that publication reverts.
   - **Without an estimate a batch is not sent,** as no part sent alone is, and it may go again as it is. One exception:
     where at least one server refused for its own gas cap, and so did every one that named a head, the batch goes on.
   - **A failed batch makes the rest of that save's batches smaller.** The limit is kept on the sequence record

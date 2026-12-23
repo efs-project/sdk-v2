@@ -3,6 +3,7 @@
 // The same exactly-once rules as sendPlan: under the account's submission lock, every part's journal record is
 // re-read (a part already attempted is never sent again) and written SUBMISSION_POSSIBLE before the one request
 // that might broadcast. The ledger, not the wallet's status report, decides each part (reconcileAttempt).
+import { decodeFunctionResult, encodeFunctionData } from "viem";
 import { callsAt, type NamedHead } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Eip1193Like } from "../chain/rpc.js";
@@ -11,6 +12,7 @@ import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from ".
 import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
 import { decodeHeadSnapshots, headSnapshotsCall, snapshotChunk } from "../files/guardheads.js";
+import { ledgerAbi } from "../generated/abis.js";
 import { ACTION } from "../generated/constants.js";
 import { positionKey } from "../protocol/keys.js";
 import { advisoryChanged, advisoryFrom, checkReviewed, unreviewed } from "./advisory.js";
@@ -106,12 +108,19 @@ export async function mayBatch(efs: Efs, provider: Eip1193Like, account: Hex): P
  * The heads these plans rest on, each once, by whose they are: what each has to be. Or why they can't go in one request:
  *   - a guard that can't be read says nothing of what its plan rests on (none at all is nothing to look at);
  *   - a head an earlier plan writes and a later one guards is no longer what the later one expects once the first landed.
- *     A planner's own parts of that kind go one by one (packBatches: `afterMark`), so only an app's own can be such.
+ *     A planner's own parts of that kind go one by one (packBatches: `afterMark`), so only an app's own can be such;
+ *   - the ledger takes an account's publications by number, one after the other: a plan that isn't the next could only fail.
  */
 function headsOf(plans: readonly Plan[]): Map<PrincipalId, Map<Hex, Hex[]>> | Reason {
   const written = new Set<string>();
   const want = new Map<PrincipalId, Map<Hex, Hex[]>>();
-  for (const p of plans) {
+  for (const [i, p] of plans.entries()) {
+    if (p.nonce !== (plans[0] as Plan).nonce + BigInt(i))
+      return reason(
+        "INVALID",
+        "never",
+        "these parts don't follow one another in the account's own order, so one could only fail: plan them together",
+      );
     const guard = p.guard ?? EMPTY_GUARD;
     const heads = guard === EMPTY_GUARD ? [] : headsOfGuardBytes(guard);
     if (heads === null)
@@ -136,13 +145,22 @@ function headsOf(plans: readonly Plan[]): Map<PrincipalId, Map<Hex, Hex[]>> | Re
 }
 
 /**
- * Whether every head these plans rest on is as they have it, at one block now, none of `named` later than it. The wallet gets
+ * Whether everything these plans rest on is as they have it, at one block now, none of `named` later than it. The wallet gets
  * all of the plans at once, and only the first can be estimated: a head that only a later one rests on is seen here or not at
  * all. `named`: every block a server named for that estimate. An endpoint still below one of them would answer for a state
- * already left behind, so another is asked; and where another block took the place of one, nothing is said.
+ * already left behind, so another is asked; and where another block took the place of one, nothing is said (as far as one
+ * address with several servers behind it can tell: what counts is that all of this is read at one block).
+ *
+ * What it covers, of all that can make a part fail:
+ *   - the account's own entries, by its next number there: only its own publications change them. So it is read for parts
+ *     without a guard as well;
+ *   - another author's entries, by the guards;
+ *   - the contracts, by the execution set the pin found.
+ * Not covered: that something another account registered or created still exists (LIMITATIONS.md, "A batch's last look").
  */
 async function guardsHold(
   efs: Efs,
+  plans: readonly Plan[],
   want: Map<PrincipalId, Map<Hex, Hex[]>>,
   named: readonly NamedHead[],
   o: CallOpts,
@@ -154,28 +172,49 @@ async function guardsHold(
     const all = [...heads];
     for (let i = 0; i < all.length; i += size) asks.push({ who, heads: all.slice(i, i + size) });
   }
-  if (asks.length === 0) return { ok: true, value: true };
+  const { principal, nonce } = plans[0] as Plan;
   const pin = await efs._internal.pinPast([...named], o); // a bound of the caller's holds as well
   if (pin.status !== "VERIFIED")
     return {
       ok: false,
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
     };
+  if (plans.some((p) => lower(p.executionSet) !== pin.basis.executionSet))
+    return { ok: true, value: false };
   const r = await onEndpoint<boolean>(
     efs._internal.pool,
     async (s) => {
-      const outs = await callsAt(
-        s,
-        pin.basis,
-        asks.map((x) =>
+      const [next, ...outs] = await callsAt(s, pin.basis, [
+        {
+          to: d.ledger,
+          data: encodeFunctionData({ abi: ledgerAbi, functionName: "nonceOf", args: [principal] }),
+        },
+        ...asks.map((x) =>
           headSnapshotsCall(
             d,
             [x.who],
             x.heads.map(([at]) => at),
           ),
         ),
-      );
-      let holds = true;
+      ]);
+      if (!next?.ok)
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: next?.reason ?? reason("RPC_UNAVAILABLE", "transient"),
+        };
+      let holds: boolean;
+      try {
+        const data = next.result as Hex;
+        const [now] = decodeFunctionResult({ abi: ledgerAbi, functionName: "nonceOf", data });
+        holds = now === nonce;
+      } catch {
+        return {
+          ok: false,
+          retryElsewhere: true,
+          reason: reason("RPC_ERROR", "transient", "nonceOf did not decode"),
+        };
+      }
       for (const [i, x] of asks.entries()) {
         const now = decodeHeadSnapshots(outs[i], x.heads.length);
         if (!now.ok) return now;
@@ -331,7 +370,7 @@ export async function sendPlansAsBatch(
         if (moved) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: moved };
         const atomic = await atomicBatchSupport(provider, first.account, first.chainId);
         // The estimate spoke for the first part alone. What the others rest on is read last, right before the ask.
-        const held = await guardsHold(efs, heads, est.heads, o);
+        const held = await guardsHold(efs, plans, heads, est.heads, o);
         if (!held.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: held.reason };
         if (!held.value)
           return {

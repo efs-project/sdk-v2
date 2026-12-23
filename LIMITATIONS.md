@@ -284,6 +284,15 @@ can still change without notice.
     batch (an EIP-1193 provider, `maxBatch: 1`) sends them as separate requests, which a balancer may route apart.
   - **A backend that is current but wrong is not caught.** The gate checks lag, not lies: an endpoint is trusted for
     chain state (the read floor's rule).
+- **A batch's last look doesn't see everything.** Before a wallet is asked for several parts at once, their guards, the
+  account's next ledger nonce and the execution set are read at one block. Two things it can miss:
+  - **A reorg behind one address.** Where one endpoint has several servers behind it, whether a block named earlier is
+    still on the chain may be answered by another server than the one the guards are read from. That check is best effort;
+    what counts is that the nonce and the guards are read at one block.
+  - **That something another account registered or created still exists.** Another account has just registered a topic
+    and a later part files something there, or it has just created a file and a later part says "not this" about it; a
+    reorg takes that back, and a late server hides it. That part then fails, at one fee. A single send has the same window
+    between its estimate and its block, so nothing is built for it.
 - **Release pinning:** `protocol-inputs/lock.json` records the contracts commit and every file's sha256; the release
   digest slot is filled once release pinning starts (James, after the MVP).
 

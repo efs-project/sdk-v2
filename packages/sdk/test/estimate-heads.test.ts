@@ -5,17 +5,19 @@
 // that named a block. Offline: servers over one made-up chain, and a wallet that declines whatever it is asked.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { decodeFunctionData, encodeFunctionResult } from "viem";
+import { decodeFunctionData, encodeFunctionData, encodeFunctionResult, keccak256 } from "viem";
 import { describe, expect, it } from "vitest";
 import { sendPlansAsBatch } from "../src/actions/batch.ts";
-import { headSnapshotHash, type PartGuardHead } from "../src/actions/guard.ts";
+import { EMPTY_GUARD, headSnapshotHash, type PartGuardHead } from "../src/actions/guard.ts";
 import { type AttemptRecord, createWriter, memoryJournal } from "../src/actions/index.ts";
+import { actionsHash } from "../src/actions/plan.ts";
 import { sendPlan } from "../src/actions/send.ts";
 import type { SequencePartInput } from "../src/actions/sequence.ts";
+import type { Plan } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
 import { type Address, type Hex, type PrincipalId, ZERO_WORD } from "../src/core/hex.ts";
 import { ingressAbi, ledgerAbi, ledgerReadsAbi, ledgerViewsAbi } from "../src/generated/abis.ts";
-import { keyPrincipal, positionKey } from "../src/protocol/keys.ts";
+import { keyPrincipal, nativeIntentDigest, positionKey } from "../src/protocol/keys.ts";
 import { tagAction } from "../src/tags/topics.ts";
 
 type Req = { id: number; method: string; params: readonly unknown[] };
@@ -63,10 +65,19 @@ class Server {
   /** It answers once more, and is gone. */
   leaving = false;
   estimated = false;
+  /** What it is asked of this height alone, it answers from the branch it left. */
+  oldAt: number | undefined;
+  /** The account's next ledger nonce as this server has it. */
+  nonce = 3n;
 }
 
 /** Servers, and four parts of a save: the third rests on a head that is another one from block `changedAt` on. */
-function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch?: number) {
+function world(
+  servers: Server[],
+  changedAt = Number.POSITIVE_INFINITY,
+  maxBatch?: number,
+  guarded = true,
+) {
   const hash = (s: Server, n: number) =>
     `0x${n >= s.fork ? "f1" : "e0"}${n.toString(16).padStart(62, "0")}` as Hex;
   const parts = [1, 2, 3, 4].map((n): SequencePartInput => {
@@ -79,9 +90,16 @@ function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch
       term: "written",
       expected: none,
     };
-    return { actions: [action], bodies: ["0x"], effects: [], gas: 300_000, guard: [guard] };
+    return {
+      actions: [action],
+      bodies: ["0x"],
+      effects: [],
+      gas: 300_000,
+      ...(guarded ? { guard: [guard] } : {}),
+    };
   });
   const third = parts[2]?.guard?.[0]?.position;
+  let requests = 0;
   /** The blocks guards were read at. */
   const looked = new Set<number>();
   const answer = (s: Server, r: Req): Reply => {
@@ -102,8 +120,11 @@ function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch
       const n = Number(BigInt(`0x${String(h).slice(4)}`));
       return n <= s.head && hash(s, n) === h ? n : undefined;
     };
-    if (r.method === "eth_getBlockByNumber")
-      return { result: block(r.params[0] === "latest" ? s.head : Number(r.params[0])) };
+    if (r.method === "eth_getBlockByNumber") {
+      const n = r.params[0] === "latest" ? s.head : Number(r.params[0]);
+      const b = block(n);
+      return { result: b && n === s.oldAt ? { ...b, hash: hash(new Server(), n) } : b };
+    }
     if (r.method === "eth_getBlockByHash") {
       const n = numbered(r.params[0]);
       return { result: n === undefined ? null : block(n) };
@@ -133,7 +154,7 @@ function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch
       return out(ledgerReadsAbi, "publicationAt", [3, 0n, ZERO_WORD]);
     if (to === doc.ledger.toLowerCase()) {
       const f = decodeFunctionData({ abi: ledgerAbi, data: call.data }).functionName;
-      if (f === "nonceOf") return out(ledgerAbi, f, [3n, 0n]);
+      if (f === "nonceOf") return out(ledgerAbi, f, [s.nonce, 0n]);
       return { result: doc.activation.executionSet };
     }
     return out(ingressAbi, "acceptanceProfileOf", `0x${"a9".repeat(32)}`);
@@ -147,6 +168,7 @@ function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch
     reads: { behindWaitMs: 0 },
     fetch: (async (url: string, init: { body: string }) => {
       const s = servers[Number(/\d+/.exec(url)?.[0])] as Server;
+      requests++;
       const body = JSON.parse(init.body) as Req | Req[];
       const reqs = Array.isArray(body) ? body : [body];
       const run = (hook: "onEstimate" | "onGuards") => {
@@ -172,14 +194,22 @@ function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch
     }) as never,
   });
   const asked: number[] = [];
+  /** The ledger nonces of the calls asked for. */
+  const nonces: bigint[] = [];
   const provider = {
     async request({ method, params }: { method: string; params?: unknown }): Promise<unknown> {
       if (method === "eth_accounts" || method === "eth_requestAccounts") return [ACCOUNT];
       if (method === "eth_chainId") return "0x7a69";
       if (method === "wallet_getCapabilities")
         return { "0x7a69": { atomic: { status: "supported" } } };
-      if (method === "wallet_sendCalls")
-        asked.push((params as [{ calls: unknown[] }])[0].calls.length);
+      if (method === "wallet_sendCalls") {
+        const [{ calls }] = params as [{ calls: { data: Hex }[] }];
+        asked.push(calls.length);
+        for (const c of calls) {
+          const { args } = decodeFunctionData({ abi: ledgerAbi, data: c.data });
+          nonces.push((args as unknown as [unknown, unknown, { nonce: bigint }])[2].nonce);
+        }
+      }
       if (method === "eth_sendTransaction") asked.push(1);
       throw Object.assign(new Error("declined"), { code: 4001 });
     },
@@ -192,13 +222,19 @@ function world(servers: Server[], changedAt = Number.POSITIVE_INFINITY, maxBatch
   return {
     looked,
     asked,
-    /** The four parts as one request, planned at H. */
-    async batch(): Promise<{ status: string; reason?: { code: string; detail?: string } }> {
+    nonces,
+    requests: () => requests,
+    /** The four parts as one request, planned at H, or what `as` makes of those plans. */
+    async batch(
+      as = (plans: readonly Plan[]) => plans,
+    ): Promise<{ status: string; reason?: { code: string; detail?: string } }> {
       const p = await (await writer).planSequence(parts);
       if (p.status !== "PLANNED") throw new Error(JSON.stringify(p.reason));
-      const r = await sendPlansAsBatch(efs, journal, provider, p.plans);
+      const plans = as(p.plans);
+      requests = 0;
+      const r = await sendPlansAsBatch(efs, journal, provider, plans);
       const rows: (AttemptRecord | undefined)[] = [];
-      for (const x of p.plans) rows.push(await journal.get(x.id));
+      for (const x of plans) rows.push(await journal.get(x.id));
       if (asked.length === 0) expect(rows).toEqual([undefined, undefined, undefined, undefined]);
       return r;
     },
@@ -447,6 +483,119 @@ describe.concurrent("a server names a newer block as the guards are read, and is
     };
     const w = world([a, late, other]);
     expect(await w.batch()).toMatchObject(notSent("REORGED"));
+    expect(w.asked).toEqual([]);
+  });
+});
+
+/** `plan` signed with other terms: whole as a plan. */
+const signed = (plan: Plan, over: Partial<Pick<Plan, "nonce" | "executionSet">>): Plan => {
+  const p = { ...plan, ...over };
+  const guard = p.guard ?? EMPTY_GUARD;
+  const ctx = {
+    nonce: p.nonce,
+    deadline: p.deadline,
+    expectedExecutionSet: p.executionSet,
+    expectedAcceptanceProfile: p.acceptanceProfile,
+  };
+  const calldata = encodeFunctionData({
+    abi: ledgerAbi,
+    functionName: "execute",
+    args: [p.actions as never, p.bodies, ctx, guard],
+  });
+  const digest = nativeIntentDigest({
+    realmId: p.realmId,
+    principal: p.principal,
+    ...ctx,
+    guardHash: keccak256(guard),
+    actionsHash: actionsHash(p.actions),
+  });
+  return { ...p, calldata, digest, id: digest };
+};
+
+describe.concurrent("the account's own next number, where the guards are read", () => {
+  /**
+   * One address with another server behind it for each request: the estimate at 1002, and the guards at `head` of another
+   * branch, where the account's next number is `nonce`. What is asked of height 1002 alone reaches the first one.
+   */
+  const branch = (head: number, nonce: bigint) => {
+    const s = server();
+    s.onEstimate = () => {
+      s.head = H + 1;
+    };
+    s.onGuards = () => {
+      Object.assign(s, { head, fork: H + 1, nonce, oldAt: H + 1 });
+    };
+    return world([s]);
+  };
+
+  it("used by another device on another branch, which every guard agrees with: stopped", async () => {
+    for (const head of [H + 2, H + 3]) {
+      const w = branch(head, 4n);
+      expect(await w.batch()).toMatchObject({ status: "STALE" });
+      expect(w.asked).toEqual([]);
+    }
+  });
+
+  it("on another branch, and still free: the wallet is asked once", async () => {
+    const w = branch(H + 2, 3n);
+    expect(await w.batch()).toMatchObject(declined);
+    expect(w.asked).toEqual([4]);
+  });
+
+  it("an earlier publication of the account is undone there: stopped", async () => {
+    const w = branch(H + 2, 2n);
+    expect(await w.batch()).toMatchObject({ status: "STALE" });
+    expect(w.asked).toEqual([]);
+  });
+
+  it("no part has a guard: read all the same", async () => {
+    for (const nonce of [3n, 4n]) {
+      const s = server();
+      s.onGuards = () => {
+        s.nonce = nonce;
+      };
+      const w = world([s], undefined, undefined, false);
+      expect(await w.batch()).toMatchObject(nonce === 3n ? declined : { status: "STALE" });
+      expect(w.asked).toEqual(nonce === 3n ? [4] : []);
+    }
+  });
+
+  it("after such a stop the save goes with new plans", async () => {
+    const s = server();
+    s.onGuards = () => {
+      s.nonce = 4n;
+    };
+    const w = world([s]);
+    const writer = await w.writer;
+    const first = await writer.runSequence(w.parts, { settleMs: 0 });
+    expect(first).toMatchObject({ state: "NOT_STARTED", reason: { code: "STALE" } });
+    expect(w.asked).toEqual([]);
+    await writer.resume(first.sequenceId, { settleMs: 0 });
+    expect(w.asked).toEqual([4]);
+    expect(w.nonces).toEqual([4n, 5n, 6n, 7n]);
+  });
+
+  it("numbers that don't follow one another: refused before anybody is asked", async () => {
+    for (const nonces of [
+      [3n, 4n, 6n, 7n],
+      [3n, 4n, 4n, 5n],
+      [4n, 3n, 5n, 6n],
+    ]) {
+      const w = world([server()]);
+      const r = await w.batch((plans) =>
+        plans.map((p, i) => signed(p, { nonce: nonces[i] as bigint })),
+      );
+      expect(r).toMatchObject({ status: "NOT_SENT", reason: { code: "INVALID", retry: "never" } });
+      expect([w.requests(), w.asked]).toEqual([0, []]);
+    }
+  });
+
+  it("a part planned for other contracts than those that are there: stopped", async () => {
+    const w = world([server()]);
+    const r = await w.batch((plans) =>
+      plans.map((p, i) => (i === 3 ? signed(p, { executionSet: word(0xe5) }) : p)),
+    );
+    expect(r).toMatchObject({ status: "STALE" });
     expect(w.asked).toEqual([]);
   });
 });
