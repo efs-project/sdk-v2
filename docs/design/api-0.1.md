@@ -4058,6 +4058,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FittedText` | interface | What fitText kept: the prefix, its UTF-8 size, and whether anything was removed. |
 | `FolderAct` | type |  |
 | `FolderInput` | interface |  |
+| `FolderLabelReview` | interface | A new folder's name, as the review shows it. |
 | `FolderMarkReview` | interface |  |
 | `FolderPlanResult` | type |  |
 | `FolderReview` | interface |  |
@@ -4067,6 +4068,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |
 | `Label` | interface | A label the Lens chose: its text, its language, who said it, and the text record. |
 | `LabelInput` | interface |  |
+| `LabelPlanOpts` | interface |  |
 | `LabelResult` | type |  |
 | `LensAtOpts` | interface |  |
 | `LensAtResult` | type |  |
@@ -4087,6 +4089,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NameSource` | type |  |
 | `NameToShowOpts` | interface |  |
 | `NameToShowResult` | type |  |
+| `NameView` | interface | The view a name is judged in: whose names count (default: the client's Lens) and the reader's languages. |
+| `NewFolderInput` | interface |  |
+| `NewFolderPlanOpts` | interface |  |
 | `NoFolderWord` | type | Why a typed name gives no word, so the person has to type one. |
 | `PassedOver` | interface | An author displayName passed over in a key it read before its answer: "not this", or a value that is no text. |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
@@ -4128,6 +4133,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `SettingInput` | interface | What to publish at a place (planSetting): exactly one of `value`, `release` or `block`. |
 | `SettingPlanResult` | type |  |
 | `SettingReview` | interface | What a setting plan does, for the person to read before they sign. |
+| `ShownInView` | type | Whether the view shows the label once it is saved. |
 | `ShownName` | interface | The name to show, and which step gave it: EfsProperties.displayName's (text, source, language, author), with the record it was read from. |
 | `Spliced` | type | What lensAt put after the reader: the place's community (with where it was set), or an address place's address. |
 | `SubfolderGroup` | type |  |

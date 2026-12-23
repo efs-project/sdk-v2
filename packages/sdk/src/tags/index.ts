@@ -69,6 +69,7 @@ export type {
   FileNamesResult,
 } from "./filenames.js";
 export { fileNames } from "./filenames.js";
+export type { NameView, ShownInView } from "./in-view.js";
 export type {
   DecidedByKey,
   NamedKeyForm,
@@ -93,9 +94,12 @@ export { topicNames } from "./many-names.js";
 export type {
   FolderAct,
   FolderInput,
+  FolderLabelReview,
   FolderMarkReview,
   FolderPlanResult,
   FolderReview,
+  NewFolderInput,
+  NewFolderPlanOpts,
 } from "./marks.js";
 export {
   folderRefusal,
@@ -200,6 +204,7 @@ export type {
   BroaderInput,
   DecidedByInput,
   LabelInput,
+  LabelPlanOpts,
   PropertyInput,
   PropertyPlanResult,
   PropertyReview,

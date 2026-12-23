@@ -134,10 +134,20 @@ describe("planTag keeps the typed form (fixture)", () => {
     const keep = { keepTyped: true };
     for (const plan of [
       await planTag(efs, wt, input, keep),
-      await planNewFolder(efs, wt, { path: topic }, keep),
       await planLabel(efs, wt, { topic, lang: "en", text: "Test" }, keep),
     ]) {
       expect(plan).toMatchObject({ status: "PLANNED", review: { typedLabels: labels } });
+    }
+    // a new folder's name is its last word's, by the same comparison
+    for (const [i, typed] of topic.entries()) {
+      const path = topic.slice(0, i + 1);
+      const bare = await planNewFolder(efs, wt, { path });
+      const kept = await planNewFolder(efs, wt, { path }, keep);
+      const name = (r: typeof bare) => (r.status === "PLANNED" ? r.review.label?.text : r.status);
+      expect([name(bare), name(kept)]).toEqual([
+        i === 2 ? typed : undefined,
+        i === 3 ? undefined : typed,
+      ]);
     }
   });
   it("says both, writes each differing word's und label on its page, and names the path by it", async () => {
@@ -223,7 +233,7 @@ describe("planTag keeps the typed form (fixture)", () => {
 });
 
 describe("the other planners keep it too (fixture)", () => {
-  it("planLabel, planBroader, planNewFolder and planSetting: the review says both, the und label is written", async () => {
+  it("planLabel, planBroader and planSetting: the review says both, the und label is written; planNewFolder names the folder", async () => {
     const w = (s: string) => s.toLowerCase();
     // planLabel: the typed word's und label beside the label asked for.
     const lab = await run(
@@ -252,13 +262,14 @@ describe("the other planners keep it too (fixture)", () => {
       typedLabels: [{ typed: `Bn${RUN}` }, { typed: `Bb${RUN}` }],
     });
     expect(br.undBinds).toBe(2);
-    // planNewFolder.
+    // planNewFolder: the folder's own label instead (folder-display-names.test.ts), and no typed form on any word.
     const nf = await run(wt, planNewFolder(efs, wt, { path: [`Fo${RUN}`, `Sub${RUN}`] }));
     expect(nf.review).toMatchObject({
       folder: { words: [w(`Fo${RUN}`), w(`Sub${RUN}`)], typed: [`Fo${RUN}`, `Sub${RUN}`] },
-      typedLabels: [{ typed: `Fo${RUN}` }, { typed: `Sub${RUN}` }],
+      label: { text: `Sub${RUN}`, lang: "en", write: true },
     });
-    expect(nf.undBinds).toBe(2);
+    expect(nf.review).not.toHaveProperty("typedLabels");
+    expect(nf.undBinds).toBe(0);
     // planSetting: a typed path is folded now (it was refused), and said so.
     const st = await run(
       wt,
@@ -315,7 +326,7 @@ describe("two saves, one keeping a typed form (fixture, prague; logged, not asse
 describe("the review counts what it publishes, and keepTyped: false opts out (fixture)", () => {
   type Reviewed = {
     status: string;
-    review?: { records: number; typedLabels: unknown[]; place?: unknown };
+    review?: { records: number; typedLabels: unknown[]; label?: unknown; place?: unknown };
   };
   it("TagReview.records counts the typed forms' text records; keepTyped: false keeps none, and reads none", async () => {
     const typed = [`Kt${RUN}`, `\u00c9k${RUN}`];
@@ -354,7 +365,7 @@ describe("the review counts what it publishes, and keepTyped: false opts out (fi
       { keepTyped: false },
     )) as Reviewed;
     expect(nfKeep.review?.records).toBe((nfSkip.review?.records ?? 0) + 1);
-    expect(nfSkip.review?.typedLabels).toEqual([]);
+    expect([nfKeep.review?.label !== undefined, nfSkip.review?.label]).toEqual([true, undefined]);
     const lbSkip = (await planLabel(
       efs,
       wt,

@@ -438,7 +438,8 @@ type TagTarget =
     page, in the same save, through the label path: a text/1 record (published when the chain lacks it and the save
     publishes it nowhere else) and the PROPERTY bind at (word page, `labelKey("und")`), priced by its row from the
     head (`bindPropertyFresh`, `bindPropertyRebind`, `bindPropertyAfterNo`, `restoreProperty`), guarded when the
-    writer's plans are. Never on the paths that use the word: displayName reads a path's last word's page.
+    writer's plans are. Never on the paths that use the word: displayName reads a path's last word's page. The folder
+    planners keep none: a new folder's name is a label on that folder alone (§5.9).
     - **Trimmed by the fold's table.** The form kept is what was typed with the White_Space at its ends removed by
       the fold's own table (fold.json `whiteSpace`, the fixed table `names/segment.ts` holds: `trimFoldWhiteSpace`),
       never the engine's `\p{White_Space}`: the trimmed text decides the text record's id on chain, and no engine's
@@ -464,8 +465,8 @@ type TagTarget =
       add a statement keep it (not planUntag, a removal, unhide or unmark).
     - Each is listed in the review's `typedLabels` (`word`, `typed`, `page`, `record`, `write`: false when yours is
       that text already; `replaces`: on a rewrite, the text record your `und` label there is bound to now, from the
-      head the plan read), and the review's `records` counts its new text records (TagReview, FolderReview and the
-      statement reviews: a review never under-counts what a save writes). Each part shows it as a `tags.typed`
+      head the plan read), and the review's `records` counts its new text records (TagReview and the statement
+      reviews: a review never under-counts what a save writes). Each part shows it as a `tags.typed`
       effect (`subject` the page, `word`, `record`), which rides with the save's statements and never sets the
       save's kind (`sequenceEffect` leaves it out, as it does a registration).
     - **Opting out.** `keepTyped: false` (TagPlanOpts, every planner that keeps a typed form): no typed
@@ -937,7 +938,7 @@ other bits are reserved, and a reader shows any yes.
 ### 5.9 Folder-mark writers (`planNewFolder`, `planFolderMark`)
 
 ```ts
-planNewFolder(efs, writer, { path }, opts)                                  // New folder, or "show this folder here"
+planNewFolder(efs, writer, { path, name?, locale? }, opts)                  // New folder, or "show this folder here"
 planFolderMark(efs, writer, { path, act: "unmark" | "notThis" | "unhide" }, opts)
 ```
 
@@ -974,6 +975,16 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits
   over (2 becomes 3). REFUSED `UNCHANGED` when there is nothing to write; it still carries `hiddenAbove`, so the
   caller can say why a folder that is already pinned does not show (§7.2 rule 4).
+  - **The folder's name.** `name` is what the person typed, `path` ends in the word it got (`folderWord`); without
+    `name`, the last word as typed. When it differs from the word it becomes the writer's label on exactly this folder,
+    in `nameLanguage(locale)`, in the same save (`review.label`, effect `folders.name`). Never a label on the word's
+    page: every folder of that word would have it. A folder that is there already gets its new name all the same, alone
+    if nothing else is to write. A `name` that is no text (over 255 bytes, a control) is MISUSE.
+  - **To change only the name:** `planLabel(efs, writer, { topic: path, lang: nameLanguage(locale), text })`.
+  - **Whether you will see it** is said before the save, by either planner, with `opts.view: { lens, langs }`:
+    `inView` is `{ shows: true }`, or `{ shows: false, name }` with the name that view goes on showing (another author's
+    in the same language, or a label in a language the reader prefers), or `{ shows: null, reason }` when the names
+    could not be read. It never stops the plan.
 - **unmark** (Unpin, §7.4): s = the strength with bit 0 cleared. With data inside (the author's live named entries,
   tags and marks in the folder; a count that is not PRESENT and COMPLETE is unknown and read as data) or s ≠ 0, a
   change of number to s; else a RELEASE. The cascade that follows a RELEASE is a later slice: the review says
@@ -1008,8 +1019,8 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   planner throws MISUSE with `TypedWordRefusal` details (`index`, `rule`, `code`, `char`). A word the chain admits
   but that is not its own fold (`checkStableWord`, check `not-folded`: only a caller's own fold can make one) is
   MISUSE `{ index, code: "NOT_OWN_FOLD", rule: "not-own-fold", check, folded }` (formerly `UNSTABLE` /
-  `unstable-until-ruled`). New folder and "not this" keep each typed word's form (`typedLabels`; FolderReview's
-  `folder.typed`). A missing input is MISUSE too, never a TypeError.
+  `unstable-until-ruled`). The review says what was typed
+  (`folder.typed`). A missing input is MISUSE too, never a TypeError.
 - **On chain or TypeScript only.** Registration: a contract can do it (`EfsTopics.registerPath`, `registerChild`, same
   vectors). Marks: the raw statements through `EfsNative` today; `EfsTopics.mark`, `denyMark` and `releaseMark` come
   with the places release. The walk rule, Unpin's data rule and the reader's child check are TypeScript only today;

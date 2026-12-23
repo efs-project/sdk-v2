@@ -128,7 +128,8 @@ export interface TagPlanOpts extends CallOpts, GasOpts {
    * emoji selectors next to a joiner or in a digit keycap are ignored; true keeps those differences too.
    * False: no typed form, no read for it, and the review's typedLabels is empty. It costs: on prague a
    * first tag bind is 393,105 gas by the vendored model, and a first typed form (its text record and its bind) adds
-   * about 607,000 (contracts display-name.md, row a2). planUntag never keeps one.
+   * about 607,000 (contracts display-name.md, row a2). planUntag never keeps one. planNewFolder keeps the last
+   * word's typed form as the folder's own label instead, by the same comparison.
    */
   keepTyped?: boolean;
 }

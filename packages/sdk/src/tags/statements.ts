@@ -56,6 +56,7 @@ import {
   neverBoundHead,
 } from "../protocol/status.js";
 import { COMMUNITY_KEY, LENS_LIST_KEY, MAINTAINER_KEY, placesUp, VIEW_KEY } from "./config.js";
+import { checkedView, type NameView, type ShownInView, shownInView } from "./in-view.js";
 import {
   decidedByKey,
   isSettingKeyId,
@@ -135,6 +136,10 @@ export interface LabelInput {
   /** Take your label in this language back (RELEASE) instead. */
   remove?: boolean;
 }
+export interface LabelPlanOpts extends TagPlanOpts {
+  /** Say in the review whether this view will show the label (`review.inView`). It costs one more read. */
+  view?: NameView;
+}
 export interface SameInput {
   topic: readonly string[];
   other: readonly string[];
@@ -158,6 +163,8 @@ export interface TopicStatementReview {
   /** label: the language (lowercased) and the text (absent with remove). */
   lang?: string;
   text?: string;
+  /** label, with `opts.view`: whether that view shows the label once it is saved, and what it shows instead. */
+  inView?: ShownInView;
   /** same / broader: the other topic (`typed`: what was typed, when a word differs from its stored form). */
   other?: { words: readonly string[]; id: TopicId; typed?: readonly string[] };
   /** true: a RELEASE of your statement (back to "said nothing"). */
@@ -212,9 +219,10 @@ export async function planLabel(
   efs: Efs,
   writer: PlannerWriter,
   input: LabelInput,
-  o: TagPlanOpts = {},
+  o: LabelPlanOpts = {},
 ): Promise<TopicStatementPlanResult> {
   const lang = langTag(input.lang);
+  const view = input.remove ? undefined : checkedView(efs, o.view);
   if (input.remove) {
     if (input.text !== undefined) throw misuse("a label removal takes no text");
   } else {
@@ -223,7 +231,7 @@ export async function planLabel(
   }
   // A label is the property label:<lang> (the label helper, labelKey: EfsTopics.labelKey's twin) to a text:
   // planProperty's core, shaped as a label.
-  return statementPlan(
+  const plan = await statementPlan(
     efs,
     writer,
     {
@@ -239,6 +247,16 @@ export async function planLabel(
     !!input.remove,
     o,
   );
+  if (!view || plan.status !== "PLANNED") return plan;
+  const place = plan.review.subject;
+  const inView = await shownInView(
+    efs,
+    plan.basis,
+    { subject: place.id, home: place.kind === "home", lang, me: plan.review.author },
+    view,
+    o,
+  );
+  return { ...plan, review: { ...plan.review, inView } };
 }
 
 /** What planProperty states: a value for `key` on `subject`, or with `remove` takes yours back. */

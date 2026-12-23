@@ -44,8 +44,11 @@ import { checkedGasSetup } from "../files/plan.js";
 import { ledgerAbi, ledgerViewsAbi, topicLookupReaderAbi } from "../generated/abis.js";
 import { ACTION, PURPOSES } from "../generated/constants.js";
 import { foldLoaded, foldReady } from "../names/fold.js";
+import { nameLanguage } from "../names/languages.js";
+import { trimFoldWhiteSpace } from "../names/segment.js";
 import { positionKey } from "../protocol/keys.js";
 import { chainStatus, headConsistent, headState, headsAtServed } from "../protocol/status.js";
+import { checkedView, type NameView, type ShownInView, shownInView } from "./in-view.js";
 import {
   type FolderMarkReview,
   markAction,
@@ -67,6 +70,7 @@ import {
 } from "./plan.js";
 import { PINNED_BIT, ROOT_PLACE, SUBFOLDER, TAGS_ARE_DATA_INSIDE } from "./subfolders.js";
 import {
+  checkText,
   pathRecordAction,
   type TopicId,
   topicTypesOf,
@@ -74,11 +78,12 @@ import {
   wordPageId,
 } from "./topics.js";
 import {
+  labelFor,
   readTypedLabels,
-  type TypedLabelReview,
+  sameText,
+  type TypedLabel,
   type TypedLabelSeen,
   typedLabelActions,
-  typedLabelsOf,
   typedPartUnits,
 } from "./typedlabels.js";
 
@@ -95,7 +100,34 @@ export interface FolderInput {
   /** The folder's path, one word or more (a top-level folder's parent is the root). */
   path: readonly string[];
 }
+export interface NewFolderInput extends FolderInput {
+  /**
+   * What to call it: the name as the person typed it ("My Awesome Folder!!!", with `path` ending in the word it got:
+   * folderWord). Without it, the last word as typed. It becomes your label on exactly this folder when it differs from
+   * the word, and never a label on the word itself, which every folder of that word shares.
+   */
+  name?: string;
+  /** The person's locale or locales (`navigator.languages`): the label's language is nameLanguage's. Default `en`. */
+  locale?: string | readonly string[];
+}
+export interface NewFolderPlanOpts extends TagPlanOpts {
+  /** Say in the review whether this view will show the name (`review.label.inView`). It costs one more read. */
+  view?: NameView;
+}
 export type FolderAct = "unmark" | "notThis" | "unhide";
+
+/** A new folder's name, as the review shows it. `write: false`: your label there is this text already. */
+export interface FolderLabelReview {
+  text: string;
+  lang: string;
+  /** The text record the label states. */
+  record: Hex;
+  write: boolean;
+  /** A rewrite: the text record your label there is bound to now, which this save replaces. */
+  replaces?: Hex;
+  /** With `opts.view`: whether that view shows this name once it is saved, and what it shows instead. */
+  inView?: ShownInView;
+}
 
 export interface FolderReview {
   kind: "efs.folderReview";
@@ -106,7 +138,7 @@ export interface FolderReview {
   parent: { words: readonly string[]; id: Hex };
   /** The topics this save registers (each missing prefix, root first). */
   newTopics: readonly { words: readonly string[]; id: TopicId }[];
-  /** Records the save publishes: the registration, and the typed forms' new text records (typedLabels). */
+  /** Records the save publishes: the registration, and the name's new text record (label). */
   records: number;
   /** Every mark statement, in publication order: the walk's (top down), then the folder's own. */
   marks: readonly FolderMarkReview[];
@@ -119,11 +151,8 @@ export interface FolderReview {
    * then rides the save's read-set guard, and a change refuses the publication.
    */
   unguarded: readonly { words: readonly string[]; id: TopicId }[];
-  /**
-   * The typed forms this save keeps (PM ruling B; newFolder and notThis): each retained difference from the word's display,
-   * `write: true` when the save writes it as the word page's `und` label, `false` when yours there is that text.
-   */
-  typedLabels: readonly TypedLabelReview[];
+  /** newFolder: the folder's name, your label on exactly this folder. Absent when it is the word itself. */
+  label?: FolderLabelReview;
   /**
    * unmark: whether the author had data inside, from counts PRESENT and COMPLETE (null: unknown, read as data). A
    * RELEASE also says `cascade: "not run"`: the walk's marks of the levels above, now perhaps empty, stay.
@@ -134,8 +163,8 @@ export interface FolderReview {
    * newFolder: what the save does to the folder's own place in its parent, for the reader. NEW_FOLDER: its path is
    * registered by this save (public and permanent, owned by nobody) and pinned. PINNED: registered, not marked by the
    * author (never, or released), now pinned. WALK_MARK_PINNED: the author's walk mark gains bit 0 (a number change).
-   * SHOWN_AGAIN: the author's own "not this" is replaced by a pin. ALREADY_PINNED: nothing at the folder; only the
-   * walk above writes (a level the author had released).
+   * SHOWN_AGAIN: the author's own "not this" is replaced by a pin. ALREADY_PINNED: no mark at the folder; the
+   * walk above writes (a level the author had released), or the folder's name.
    */
   outcome?: "NEW_FOLDER" | "PINNED" | "WALK_MARK_PINNED" | "SHOWN_AGAIN" | "ALREADY_PINNED";
   /**
@@ -189,9 +218,9 @@ type Head = {
 export const planNewFolder = (
   efs: Efs,
   writer: Writer,
-  input: FolderInput,
-  o: TagPlanOpts = {},
-): Promise<FolderPlanResult> => plan(efs, writer, input?.path, "newFolder", o);
+  input: NewFolderInput,
+  o: NewFolderPlanOpts = {},
+): Promise<FolderPlanResult> => plan(efs, writer, input?.path, "newFolder", o, input);
 /** Unmark (unpin), "not this" (hide) or unhide one folder in its parent. */
 export const planFolderMark = async (
   efs: Efs,
@@ -204,12 +233,61 @@ export const planFolderMark = async (
   return plan(efs, writer, input.path, input.act, o);
 };
 
+/**
+ * The label a new folder gets: its name in the person's language, on the folder's own place. None when the name is the
+ * word (as typedLabelsOf compares them). A name given (`name`) that the chain admits as no text is MISUSE; the last
+ * word as typed, when it is no text, is no name.
+ */
+function labelOfFolder(
+  t: ReturnType<typeof topicTypesOf>,
+  input: NewFolderInput,
+  words: readonly string[],
+  typed: readonly string[],
+  place: Hex,
+  o: TagPlanOpts,
+): TypedLabel | undefined {
+  const word = words.at(-1) as string;
+  const given = input.name;
+  if (given !== undefined && typeof given !== "string") throw misuse("a folder's name is a string");
+  if (given === undefined && o.keepTyped === false) return undefined;
+  const name = trimFoldWhiteSpace(given ?? (typed.at(-1) as string));
+  if (sameText(name, word, o.keepTyped === true)) return undefined;
+  const c = checkText(name);
+  if (!c.ok) {
+    if (given === undefined) return undefined;
+    throw misuse(`not a name the chain admits (code ${c.code}: ${c.rule})`, {
+      code: c.code,
+      rule: c.rule,
+    });
+  }
+  return labelFor(t, place, nameLanguage(input.locale), word, name);
+}
+
+const nameEffect = (
+  l: TypedLabel,
+  words: readonly string[],
+  part: number,
+  parts: number,
+): EffectView => ({
+  code: "folders.name",
+  args: {
+    folder: l.page,
+    lang: l.lang,
+    record: l.record,
+    part: String(part),
+    parts: String(parts),
+    stage: "finish",
+  },
+  text: `Name /${words.join("/")} "${l.typed}" (${l.lang})`,
+});
+
 async function plan(
   efs: Efs,
   writer: Writer,
   path: readonly string[] | undefined,
   act: FolderReview["act"],
-  o: TagPlanOpts,
+  o: NewFolderPlanOpts,
+  called?: NewFolderInput,
 ): Promise<FolderPlanResult> {
   const d = efs.deployment;
   const t = topicTypesOf(d);
@@ -225,9 +303,9 @@ async function plan(
     if (why) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: why };
   }
   const { words, typed, ids } = placeOf(t, path, o.fold, adds);
-  // The typed forms this save keeps (PM ruling B): compare with the word's display.
-  const typedLabels =
-    adds && o.keepTyped !== false ? typedLabelsOf(t, words, typed, o.keepTyped) : [];
+  const label = called && labelOfFolder(t, called, words, typed, ids.at(-1) as Hex, o);
+  const labels = label ? [label] : [];
+  const view = label && checkedView(efs, o.view);
   // Level k: the folder of the first k + 1 words in its parent (the root for k = 0).
   const levels = ids.map((id, k) => ({
     parent: k === 0 ? lower(ROOT_PLACE) : lower(ids[k - 1] as Hex),
@@ -258,7 +336,7 @@ async function plan(
     snapshots: Map<number, Snapshot>;
     live: (bigint | null)[];
     nonce: bigint | undefined;
-    typedSeen: TypedLabelSeen;
+    labelSeen: TypedLabelSeen;
   };
   const r = await onEndpoint<Seen>(
     efs._internal.pool,
@@ -403,12 +481,12 @@ async function plan(
         if (!n.ok) return n;
         nonce = n.value[0];
       }
-      // The writer's own und label at each typed word's page, at the same block.
-      const typedSeen = await readTypedLabels(s, basis, ctx, me, typedLabels, guard.on);
-      if (!typedSeen.ok) return typedSeen;
+      // The writer's own label at the folder, at the same block.
+      const labelSeen = await readTypedLabels(s, basis, ctx, me, labels, guard.on);
+      if (!labelSeen.ok) return labelSeen;
       return {
         ok: true,
-        value: { present, heads, snapshots, live, nonce, typedSeen: typedSeen.value },
+        value: { present, heads, snapshots, live, nonce, labelSeen: labelSeen.value },
       };
     },
     o,
@@ -500,7 +578,13 @@ async function plan(
       after: null,
     });
   }
-  if (statements.length === 0) return refused("UNCHANGED");
+  // The folder's name, after the marks: its text record (when new) and its bind, in one publication. A folder that is
+  // there already is still given its new name.
+  const kept = typedLabelActions(t, me, labels, seen.labelSeen, {
+    firstGroup: 1,
+    guarded: guard.on,
+  });
+  if (statements.length === 0 && kept.actions.length === 0) return refused("UNCHANGED");
 
   // ---- registration (a new folder, or a "not this" of a path not yet registered): pages, then path records
   const registration: PlannedAction[] = [];
@@ -553,11 +637,15 @@ async function plan(
         return guardHead(me, positions[k] as Hex, snap, readTerm(seen.heads.get(k) as Head));
       })
     : [];
-  const planned: PlannedAction[] = plannedStatements.map((p, i) =>
-    i === plannedStatements.length - 1 && reliedGuard.length
-      ? { ...p, guard: [...(p.guard ?? []), ...reliedGuard] }
-      : p,
-  );
+  const relying = (list: readonly PlannedAction[]): PlannedAction[] =>
+    list.map((p, i) =>
+      i === list.length - 1 && reliedGuard.length
+        ? { ...p, guard: [...(p.guard ?? []), ...reliedGuard] }
+        : p,
+    );
+  const planned = relying(plannedStatements);
+  // only a name to write: its bind, the last action, is the save's last statement
+  const naming = planned.length ? kept.actions : relying(kept.actions);
   const unguarded = guard.on
     ? []
     : relied.map((k) => ({ words: levels[k]?.words as string[], id: levels[k]?.child as TopicId }));
@@ -566,14 +654,9 @@ async function plan(
   const g = await checkedGasSetup(efs, o);
   if (!g.ok) return { kind: "efs.folderPlan", status: "UNKNOWN", reason: g.reason, basis };
   const gas = g.gas;
-  // The typed forms, after the marks: each its text record (when new) and its bind, in one publication.
-  const kept = typedLabelActions(t, me, typedLabels, seen.typedSeen, {
-    firstGroup: 1,
-    guarded: guard.on,
-  });
-  const typedSet = new Set(kept.actions);
-  const typedByPage = new Map(kept.review.map((x) => [x.page, x]));
-  const split = splitPublications([...registration, ...planned, ...kept.actions], {
+  const namingSet = new Set(naming);
+  const named = new Map(kept.review.map((x) => [x.page, x]));
+  const split = splitPublications([...registration, ...planned, ...naming], {
     model: gas.model,
     limits: d.limits,
     txGasCap: gas.txGasCap,
@@ -603,10 +686,12 @@ async function plan(
   const folder = levels[X] as (typeof levels)[number];
   const parentWords = words.slice(0, X);
   const parts = split.parts.map((part, k): SequencePartInput => {
-    const stmts = part.actions.filter((a) => !regSet.has(a) && !typedSet.has(a));
-    const typedUnits = typedPartUnits(part.actions, typedSet, typedByPage, k + 1, total);
+    const stmts = part.actions.filter((a) => !regSet.has(a) && !namingSet.has(a));
+    const nameUnits = typedPartUnits(part.actions, namingSet, named, k + 1, total, () =>
+      nameEffect(label as TypedLabel, words, k + 1, total),
+    );
     const effects: EffectView[] =
-      stmts.length || typedUnits.effects.length
+      stmts.length || nameUnits.effects.length
         ? [
             ...stmts.map(
               (a): EffectView => ({
@@ -623,7 +708,7 @@ async function plan(
                 text: `${act === "notThis" ? "Hide" : act === "unhide" ? "Unhide" : act === "unmark" ? "Unmark" : "Show"} /${(levelWords.get(lower(a.action.role)) ?? words).join("/")}`,
               }),
             ),
-            ...typedUnits.effects,
+            ...nameUnits.effects,
           ]
         : [
             {
@@ -672,6 +757,7 @@ async function plan(
           : dataInside
             ? "KEPT_DATA_INSIDE"
             : "KEPT_OTHER_BITS";
+  const kl = kept.review[0];
   const review: FolderReview = {
     kind: "efs.folderReview",
     author: me,
@@ -693,7 +779,28 @@ async function plan(
     })),
     hiddenAbove,
     unguarded,
-    typedLabels: kept.review,
+    ...(label && kl
+      ? {
+          label: {
+            text: label.typed,
+            lang: label.lang,
+            record: label.record,
+            write: kl.write,
+            ...(kl.replaces ? { replaces: kl.replaces } : {}),
+            ...(view
+              ? {
+                  inView: await shownInView(
+                    efs,
+                    basis,
+                    { subject: label.page, home: false, lang: label.lang, me },
+                    view,
+                    o,
+                  ),
+                }
+              : {}),
+          },
+        }
+      : {}),
     ...(dataInside !== undefined ? { dataInside } : {}),
     ...(act === "unmark" && statements[0]?.after === null ? { cascade: "not run" as const } : {}),
     ...(outcome ? { outcome } : {}),

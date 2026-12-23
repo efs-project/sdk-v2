@@ -54,10 +54,15 @@ import {
 /** The language a typed form is stored under (BCP 47 "undetermined"). */
 export const TYPED_LANG = "und";
 
-/** @internal One word whose typed form differs from it: where its `und` label goes, and the text record it states. */
+/**
+ * @internal A name a save keeps beside its statements: the text typed for a word, the subject its label goes on
+ * (`page`: the word's page for a typed form, the folder's own place for a new folder's name), the label's language, and
+ * the text record it states.
+ */
 export interface TypedLabel {
   word: string;
   typed: string;
+  lang: string;
   page: Hex;
   record: Hex;
   position: Hex;
@@ -80,9 +85,9 @@ export interface TypedLabelReview {
   replaces?: Hex;
 }
 
-/** Only a missing selector next to a joiner or within a digit keycap is optional by default.
+/** @internal Whether a typed text is the word as shown. Only a missing selector next to a joiner or within a digit keycap is optional by default.
  * Never strip selectors from the typed form: misplaced selectors and text style carry intent. */
-function sameText(form: string, word: string, explicit: boolean): boolean {
+export function sameText(form: string, word: string, explicit: boolean): boolean {
   const shown = showWord(word);
   const typed = toNfc(form);
   if (explicit || typed === shown) return typed === shown;
@@ -126,18 +131,28 @@ export function typedLabelsOf(
     const raw = typed[i];
     const form = raw === undefined ? undefined : trimFoldWhiteSpace(raw);
     if (form === undefined || sameText(form, word, explicit) || !checkText(form).ok) continue;
-    byPage.set(page, {
-      word,
-      typed: form,
-      page,
-      record: lower(textRecordId(t, form)),
-      position: lower(positionKey(PURPOSES.property, page, labelKey(TYPED_LANG))),
-    });
+    byPage.set(page, labelFor(t, page, TYPED_LANG, word, form));
   }
   return [...byPage.values()];
 }
 
-/** @internal The read typedLabelActions decides from: the writer's head at each `und` position, the text records. */
+/** @internal The label of `subject` in `lang` that says `typed`, for typedLabelActions. */
+export const labelFor = (
+  t: TopicTypes,
+  subject: Hex,
+  lang: string,
+  word: string,
+  typed: string,
+): TypedLabel => ({
+  word,
+  typed,
+  lang,
+  page: lower(subject),
+  record: lower(textRecordId(t, typed)),
+  position: lower(positionKey(PURPOSES.property, subject, labelKey(lang))),
+});
+
+/** @internal The read typedLabelActions decides from: the writer's head at each label's position, the text records. */
 export interface TypedLabelSeen {
   heads: HeadRead[];
   present: Set<string>;
@@ -145,7 +160,7 @@ export interface TypedLabelSeen {
 }
 
 /**
- * @internal The writer's own `und` head at each word page (LedgerViews.headsAt, with its revision), whether each text
+ * @internal The writer's own head at each label's position (LedgerViews.headsAt, with its revision), whether each text
  * record exists, and with a guard each head's snapshot: one batch at the plan's block.
  */
 export async function readTypedLabels(
@@ -245,7 +260,7 @@ export async function readTypedLabels(
       const v = consistentSnapshot(
         heads[i] as HeadRead,
         PURPOSES.property,
-        labelKey(TYPED_LANG),
+        labelKey((labels[i] as TypedLabel).lang),
         sn.value.snapshots[j] as Hex,
         sn.value.targets[j] as Hex,
       );
@@ -257,9 +272,8 @@ export async function readTypedLabels(
 }
 
 /**
- * @internal The actions that keep the typed forms: for each word whose `und` label by the writer is not its typed form
- * already, the text record (when the chain lacks it and no earlier action of this save publishes it) and the PROPERTY
- * bind, kept in one publication (`group`, from `firstGroup` on). `skip`: positions the save already writes (a label
+ * @internal The actions that keep the names: for each whose label by the writer is not that text already, the text
+ * record (when the chain lacks it and no earlier action of this save publishes it) and the PROPERTY bind, kept in one publication (`group`, from `firstGroup` on). `skip`: positions the save already writes (a label
  * the caller asked for at a word's `und`): the caller's own text wins. Each bind is priced by its row from the head,
  * and guarded when the plan is.
  */
@@ -309,7 +323,7 @@ export function typedLabelActions(
         : neverBoundHead(head)
           ? "bindPropertyAfterNo"
           : "restoreProperty";
-    const bind = propertyAction(l.page, labelKey(TYPED_LANG), l.record, head.revision);
+    const bind = propertyAction(l.page, labelKey(l.lang), l.record, head.revision);
     const snap = seen.snapshots[i];
     actions.push({
       action: bind,
@@ -363,6 +377,7 @@ export function typedPartUnits(
   byPage: ReadonlyMap<string, TypedLabelReview>,
   part: number,
   parts: number,
+  effectOf: typeof typedLabelEffect = typedLabelEffect,
 ): { effects: EffectView[]; units: PartUnit[] } {
   const effects: EffectView[] = [];
   const units: PartUnit[] = [];
@@ -371,7 +386,7 @@ export function typedPartUnits(
     if (!typedSet.has(a)) continue;
     run++;
     if (a.action.kind === ACTION.PUBLISH) continue;
-    const effect = typedLabelEffect(a, byPage, part, parts);
+    const effect = effectOf(a, byPage, part, parts);
     effects.push(effect);
     units.push({ actions: run, effect });
     run = 0;
