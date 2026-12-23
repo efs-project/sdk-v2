@@ -19,7 +19,11 @@ const PIECES = 6;
  * @internal Makes calls at one block on one endpoint, an outcome for each in order. `ctx.requests` counts them. After
  * the endpoint stops answering it sends nothing more.
  */
-export function inPieces(s: Session, basis: Basis, ctx: { requests: number }) {
+export function inPieces(
+  s: Session,
+  basis: Basis,
+  ctx: { requests: number },
+): (calls: readonly CallRequest[]) => Promise<RpcOutcome[]> {
   let gone: RpcOutcome | undefined;
   const send = async (calls: readonly CallRequest[]): Promise<RpcOutcome[]> => {
     if (gone) return calls.map(() => gone as RpcOutcome);
@@ -39,5 +43,5 @@ export function inPieces(s: Session, basis: Basis, ctx: { requests: number }) {
       out.push(...(await send(calls.slice(i, i + size))));
     return out;
   };
-  return (calls: readonly CallRequest[]) => cut(calls, callsPerBatch(s));
+  return (calls) => cut(calls, callsPerBatch(s));
 }
