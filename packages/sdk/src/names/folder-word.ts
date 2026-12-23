@@ -6,13 +6,13 @@
 // The word fold (efs/fold/1) decides what a word IS and refuses nothing it can keep; it leaves signs to the chain's
 // grammar, which refuses most of them. This is the step before a person's confirmation that takes the signs out:
 //   1. a word the chain admits as typed stays as it is (`cpp`, `.git`, `__init__`);
-//   2. fold; drop ' and ’; every run of signs, underscores and white space is one `_`, and none at either end;
+//   2. fold; drop ' and ’; every run of signs, underscores and white space is one `_`, and none at either end; a sign
+//      goes together with the marks on it (the keycap of #️⃣), so no mark is left standing on the character before it;
 //   3. fold and check the result as any typed word.
 // A sign is a punctuation character or a symbol that the chain's word grammar refuses. The ones it admits are part of
 // words: emoji and flags, and the points some scripts write inside a word (col·lecció, the Tibetan tsheg, the geresh).
 // Those points, like `-` and `.`, stay between two letters ("t-shirts", "v1.5") and are a sign beside a gap or an end
 // ("A - B", "Dr. Who").
-// A mark on a sign (the keycap of #️⃣) is refused, never left standing on the character before it.
 import { misuse } from "../core/errors.js";
 import { utf8Encode } from "../core/platform.js";
 import { TOPICS } from "../generated/constants.js";
@@ -24,15 +24,10 @@ import { isPictograph } from "./word-context.js";
 /**
  * Why a typed name gives no word, so the person has to type one.
  * NOTHING_LEFT: only signs or white space ("!!!"). TOO_LONG: the name, or the word made of it, is over 255 bytes.
- * LOOKS_LIKE_ADDRESS: the word would read as an address (`0x` and 40 hex digits). MARK_ON_SIGN: a sign carries a mark
- * (#️⃣, *️⃣), and taking the sign out would leave the mark alone. NOT_A_WORD: a character no word can hold.
+ * LOOKS_LIKE_ADDRESS: the word would read as an address (`0x` and 40 hex digits). NOT_A_WORD: a character no word can
+ * hold.
  */
-export type NoFolderWord =
-  | "NOTHING_LEFT"
-  | "TOO_LONG"
-  | "LOOKS_LIKE_ADDRESS"
-  | "MARK_ON_SIGN"
-  | "NOT_A_WORD";
+export type NoFolderWord = "NOTHING_LEFT" | "TOO_LONG" | "LOOKS_LIKE_ADDRESS" | "NOT_A_WORD";
 export type FolderWord = { ok: true; word: string } | { ok: false; why: NoFolderWord };
 
 const SIGN = /[\p{P}\p{S}]/u;
@@ -71,13 +66,15 @@ export function folderWord(typed: string): FolderWord {
   let out = "";
   let points = ""; // points after a letter, whose right side is not read yet
   let gap = false; // a gap stands after the last letter
+  let taken = false; // the last sign was taken out, and the marks on it go too
   for (const [i, ch] of chars.entries()) {
+    if (taken && MARK.test(ch)) continue;
     const quote = ch === "'" || ch === "\u2019";
     let part = partOf(ch);
-    if (part !== "letter" && MARK.test(chars[i + 1] ?? "")) {
-      if (part === "sign" || ch === "-" || ch === ".") return no("MARK_ON_SIGN");
-      part = "letter"; // a point stays with its mark
-    }
+    // `-` or `.` with a mark is a sign; a point of a script stays with its mark
+    if (part === "point" && MARK.test(chars[i + 1] ?? ""))
+      part = ch === "-" || ch === "." ? "sign" : "letter";
+    taken = quote || part === "sign";
     if (quote) continue;
     if (part === "sign") gap = true;
     else if (part === "point") points += ch;

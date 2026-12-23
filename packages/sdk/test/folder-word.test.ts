@@ -77,22 +77,32 @@ describe("folderWord", () => {
       expect(word(w)).toBe(w);
   });
 
-  it("an emoji stays whole; a mark never loses its sign", () => {
+  it("an emoji stays whole", () => {
     expect(word("1\ufe0f\u20e3 First")).toBe("1\u20e3_first");
     expect(word("👩\u200d💻 Work!")).toBe("👩\u200d💻_work");
     expect(word("👍🏽 Yes")).toBe("👍🏽_yes");
     expect(word("🇫🇷 Trip")).toBe("🇫🇷_trip");
     expect(word("❤\ufe0f\u200d🔥 Hot!")).toBe("❤\u200d🔥_hot");
-    for (const typed of [
-      "#\ufe0f\u20e3",
-      "*\ufe0f\u20e3",
-      "a #\u20e3 b",
-      "a'\u0301",
-      "a -\u20e3 b",
-      "A.\u0301",
-      "_\u0301A",
-    ])
-      expect(word(typed)).toBe("MARK_ON_SIGN");
+  });
+
+  it.each([
+    ["#\ufe0f\u20e3 tags", "tags"],
+    ["Top *\ufe0f\u20e3 picks", "top_picks"],
+    ["a #\u20e3 b", "a_b"],
+    ["a#\u20e3b", "a_b"],
+    ["#\u20e3*\u20e3 both", "both"],
+    ["a'\u0301", "a"],
+    ["it'\u0301s", "its"],
+    ["a -\u20e3 b", "a_b"],
+    ["A-\u20e3B", "a_b"],
+    ["A.\u0301", "a"],
+    ["_\u0301A", "a"],
+    ["!\u0301\u0302\u0303 three marks", "three_marks"],
+    ["e\u0301cole #\u20e3", "\u00e9cole"],
+    ["#\ufe0f\u20e3", "NOTHING_LEFT"],
+    ["*\ufe0f\u20e3 -\u20e3", "NOTHING_LEFT"],
+  ])("a sign goes together with the marks on it: %j is %j", (typed, want) => {
+    expect(word(typed)).toBe(want);
   });
 
   it("a point some scripts write inside a word stays there, and is a sign beside a gap or an end", () => {
@@ -124,7 +134,7 @@ describe("folderWord", () => {
       const ch = String.fromCodePoint(c);
       if (!/[\p{P}\p{S}]/u.test(ch)) continue;
       signs++;
-      for (const typed of [ch, `A${ch}b`, `A ${ch} B`, `${ch}A${ch}`]) {
+      for (const typed of [ch, `A${ch}b`, `A ${ch} B`, `${ch}A${ch}`, `A ${ch}\u20e3 B`]) {
         const r = folderWord(typed);
         if (!r.ok) {
           // one sign beside letters always leaves them
