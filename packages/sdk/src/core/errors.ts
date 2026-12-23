@@ -372,6 +372,25 @@ export type ReasonCode =
    * (efs-poll/1), or one whose stated realm, subject, key or rule is not this read's. Never read as absence.
    */
   | "POLL_DOES_NOT_DECIDE_THIS"
+  /**
+   * UNAVAILABLE, retry "after-review" (acquireFile, issue 97 draft): the call's transfer budget (decoded bytes across
+   * every attempt) is what stopped eligible work: a source not started because what was left could not cover the
+   * file, or a body cut when a chunk passed it. Never a verdict on the file (see `transfer.untried`): a fresh read
+   * with a new or larger budget is the host's call; the SDK never widens one itself.
+   */
+  | "TRANSFER_BUDGET_EXHAUSTED"
+  /** UNAVAILABLE, retry "after-review" (acquireFile): the call's one total deadline passed, slow writes included. */
+  | "DEADLINE_EXCEEDED"
+  /**
+   * STORAGE_FAILED, retry "after-review" (acquireFile): the host's staging failed (a short write, a failed begin,
+   * finalize or cleanup, a staged copy that reads back other bytes). No other download was started after it.
+   */
+  | "STORAGE_FAILED"
+  /**
+   * QUOTA_EXCEEDED, retry "after-review" (acquireFile): the staging's estimate was under the file's size before any
+   * request, or a write or finalize failed for quota. An estimate is not a reservation.
+   */
+  | "QUOTA_EXCEEDED"
   | (string & Record<never, never>);
 
 export function reason(code: ReasonCode, retry: Reason["retry"], detail?: string): Reason {
