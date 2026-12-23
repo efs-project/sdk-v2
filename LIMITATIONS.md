@@ -272,9 +272,13 @@ can still change without notice.
   shape, is current a moment later), then refused BEHIND; a fork at the basis height is refused at once, BASIS_STALE.
   Both are transient and move to the next endpoint; with none, there is no estimate and nothing is sent. Neither counts
   as an endpoint that answered (both are in NOT_REACHED), so a gated endpoint never hides another one's gas cap
-  (`rpcGasCap`). What it leaves open:
-  - **A head above the basis on another fork is not caught.** Only a head AT the basis height is compared with the
-    basis; checking a higher head's ancestry would need one more entry (eth_getBlockByNumber at the basis height). The
+  (`rpcGasCap`).
+  A head an endpoint named and the plan could be judged at counts for the rest of the send, even when its gas answer
+  failed: the next endpoint, and the read of a batch's guards, must be at that height or later and hold that block.
+  Behind it they are passed over; another block in its place stops the send, REORGED, transient. The client's read floor
+  is not raised by it. What the gate leaves open:
+  - **A head above the basis on another fork is not caught** where no other endpoint named a head before it. Only a head
+    AT the basis height is compared with the basis; checking a higher head's ancestry would need one more entry (eth_getBlockByNumber at the basis height). The
     ledger's own checks (the plan's CAS, the read-set guard, the nonce) still refuse such a plan on chain.
   - **The head and the estimate are separate lookups,** as with the pin guard: not atomic, and a transport that cannot
     batch (an EIP-1193 provider, `maxBatch: 1`) sends them as separate requests, which a balancer may route apart.

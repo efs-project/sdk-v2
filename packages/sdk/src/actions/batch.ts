@@ -3,7 +3,7 @@
 // The same exactly-once rules as sendPlan: under the account's submission lock, every part's journal record is
 // re-read (a part already attempted is never sent again) and written SUBMISSION_POSSIBLE before the one request
 // that might broadcast. The ledger, not the wallet's status report, decides each part (reconcileAttempt).
-import { callsAt } from "../chain/basis.js";
+import { callsAt, type NamedHead } from "../chain/basis.js";
 import { onEndpoint } from "../chain/pool.js";
 import type { Eip1193Like } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
@@ -39,6 +39,7 @@ import {
   fundsRefusal,
   guardBuiltWrong,
   inFlightTwin,
+  noEstimate,
   nonceHolds,
   nonceReason,
   notify,
@@ -135,15 +136,15 @@ function headsOf(plans: readonly Plan[]): Map<PrincipalId, Map<Hex, Hex[]>> | Re
 }
 
 /**
- * Whether every head these plans rest on is as they have it, at one block now, at `since` or later. The wallet gets all of
- * the plans at once, and only the first can be estimated: a head that only a later one rests on is seen here or not at
- * all. `since`: the block of that estimate. An endpoint still below it would answer for a state the estimate has left
- * behind, so another is asked; and where another block took its place, nothing is said.
+ * Whether every head these plans rest on is as they have it, at one block now, none of `named` later than it. The wallet gets
+ * all of the plans at once, and only the first can be estimated: a head that only a later one rests on is seen here or not at
+ * all. `named`: every block a server named for that estimate. An endpoint still below one of them would answer for a state
+ * already left behind, so another is asked; and where another block took the place of one, nothing is said.
  */
 async function guardsHold(
   efs: Efs,
   want: Map<PrincipalId, Map<Hex, Hex[]>>,
-  since: { blockNumber: bigint; blockHash: Hex },
+  named: readonly NamedHead[],
   o: CallOpts,
 ): Promise<{ ok: true; value: boolean } | { ok: false; reason: Reason }> {
   const d = efs.deployment;
@@ -154,22 +155,11 @@ async function guardsHold(
     for (let i = 0; i < all.length; i += size) asks.push({ who, heads: all.slice(i, i + size) });
   }
   if (asks.length === 0) return { ok: true, value: true };
-  // The caller's own bound stays where it is the higher one.
-  const mine = !o.atLeast || o.atLeast.blockNumber <= since.blockNumber;
-  const pin = await efs.at("latest", mine ? { ...o, atLeast: since } : o);
+  const pin = await efs._internal.pinPast([...named], o); // a bound of the caller's holds as well
   if (pin.status !== "VERIFIED")
     return {
       ok: false,
       reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
-    };
-  if (mine && pin.basis.reorgedSince)
-    return {
-      ok: false,
-      reason: reason(
-        "REORGED",
-        "transient",
-        "another block took the place of the one the save was estimated at: nothing was sent",
-      ),
     };
   const r = await onEndpoint<boolean>(
     efs._internal.pool,
@@ -297,6 +287,10 @@ export async function sendPlansAsBatch(
             ],
             revert: est.revert,
           };
+        // Without an estimate nothing is asked, unless every server that is there refused for its own gas cap: no other
+        // answer will come, and the wallet sets the gas itself.
+        if ("unknown" in est && !est.onlyCaps)
+          return { kind: "efs.sendBatch", status: "NOT_SENT", reason: noEstimate(est) };
         // The wallet sets each call's gas limit (wallet_sendCalls carries none): only the refusal is the SDK's, by the
         // same per-profile rule as a single send (gasLimitOf: on amsterdam the cap bounds execution only).
         const cap = txGasCapOf(efs.deployment);
@@ -337,8 +331,7 @@ export async function sendPlansAsBatch(
         if (moved) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: moved };
         const atomic = await atomicBatchSupport(provider, first.account, first.chainId);
         // The estimate spoke for the first part alone. What the others rest on is read last, right before the ask.
-        const since = "head" in est ? est.head : first.basis;
-        const held = await guardsHold(efs, heads, since, o);
+        const held = await guardsHold(efs, heads, est.heads, o);
         if (!held.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: held.reason };
         if (!held.value)
           return {

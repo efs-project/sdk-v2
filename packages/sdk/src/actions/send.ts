@@ -3,7 +3,14 @@
 // signs and the SDK broadcasts. Either way the journal records SUBMISSION_POSSIBLE before the call that might
 // broadcast; a lost response is AMBIGUOUS and is settled by reconcile, never by sending again.
 import { decodeErrorResult, keccak256 } from "viem";
-import { sendAtHead } from "../chain/basis.js";
+import {
+  blockAt,
+  highestOf,
+  keepHead,
+  type NamedHead,
+  replaced,
+  sendAtHead,
+} from "../chain/basis.js";
 import {
   type Attempt,
   NOT_REACHED,
@@ -515,16 +522,21 @@ function revertData(e: { data?: unknown }): unknown {
   return typeof d === "string" ? d : d?.data;
 }
 
-/** `head`: the block it was judged at, as its endpoint named it. */
-type Estimate = ({ gas: bigint } | { revert: RevertInfo }) & {
-  head: { blockNumber: bigint; blockHash: Hex };
-};
+type Estimate = { gas: bigint } | { revert: RevertInfo };
+/**
+ * No estimate: why, in words. `rpcGasCap`: the lowest cap, when no endpoint that answered said anything but its own cap.
+ * `onlyCaps`: at least one refused for its own cap, and so did every one that named a head: no other answer is to be had.
+ * `reorged`: another block took the place of a head an endpoint had named.
+ */
+type NoEstimate = { unknown: string; rpcGasCap?: bigint; onlyCaps?: true; reorged?: Reason };
 
 /**
  * A send with no estimate: RPC_ERROR, the estimate's own answer in the detail (a timeout, a node's refusal), and
  * rpcGasCap when every endpoint that answered caps eth_estimateGas below what this part needs (the lowest cap).
+ * REORGED when that is why.
  */
-function noEstimate(est: { unknown: string; rpcGasCap?: bigint }): Reason {
+export function noEstimate(est: NoEstimate): Reason {
+  if (est.reorged) return est.reorged;
   return {
     ...reason("RPC_ERROR", "transient", `no gas estimate: ${est.unknown}`),
     ...(est.rpcGasCap !== undefined ? { rpcGasCap: est.rpcGasCap } : {}),
@@ -553,13 +565,22 @@ export function rpcGasCapOf(message: string | undefined): bigint | undefined {
  */
 export const ESTIMATE_TIMEOUT_MS = 30_000;
 
+/**
+ * eth_estimateGas for this plan, from the first endpoint that has an answer. `heads`: every head an endpoint named and that
+ * the plan could be judged at, those included whose gas answer failed. What comes after them, an estimate of the next
+ * endpoint or a read before the ask, is from no earlier block, and from a chain that holds each.
+ */
 export async function estimate(
   efs: Efs,
   plan: Plan,
   o: CallOpts = {},
 ): Promise<
-  (Estimate | { unknown: string; rpcGasCap?: bigint }) & { attempts: readonly Attempt[] }
+  (Estimate | NoEstimate) & { attempts: readonly Attempt[]; heads: readonly NamedHead[] }
 > {
+  const heads: NamedHead[] = [];
+  /** Endpoints that named a head, and those that refused for their own gas cap. */
+  let named = 0;
+  let capped = 0;
   const r = await onEndpoint<Estimate>(
     efs._internal.pool,
     async (s) => {
@@ -568,21 +589,47 @@ export async function estimate(
       // floor; behind, the batch is sent again after the pin step's waits, then this estimate is not used (the next
       // endpoint, or no estimate and nothing sent). No block tag on the estimate: it judges at that head.
       const pool = efs._internal.pool;
+      const before = [...heads];
       const at = await sendAtHead(
         s,
         plan.basis,
-        () => pool.floor.need("latest"),
+        () => highestOf(before, pool.floor.need("latest")),
         [
           {
             method: "eth_estimateGas",
             params: [{ from: plan.account, to: plan.ledger, data: plan.calldata }],
           },
+          // Only where another endpoint named a head before this one: is it this one's block too?
+          ...before.map((h) => ({
+            method: "eth_getBlockByNumber",
+            params: [`0x${h.blockNumber.toString(16)}`, false],
+          })),
         ],
         { timeoutMs: Math.max(pool.timeoutMs, ESTIMATE_TIMEOUT_MS) },
       );
-      if ("refused" in at) return { ok: false, retryElsewhere: true, reason: at.refused };
-      const head = at.at;
-      const est = at.outs[0];
+      if ("refused" in at ? at.named : true) named++;
+      if ("refused" in at) {
+        // Another block at the plan's own height, where an endpoint before this one named the plan's.
+        const other =
+          at.refused.code === "BASIS_STALE" &&
+          before.some((h) => h.blockNumber === plan.basis.blockNumber);
+        return other
+          ? { ok: false, retryElsewhere: false, reason: replaced() }
+          : { ok: false, retryElsewhere: true, reason: at.refused };
+      }
+      keepHead(heads, at.at);
+      const [est, ...held] = at.outs;
+      for (const [i, h] of before.entries()) {
+        const same = h.blockNumber === at.at.blockNumber ? at.at : blockAt(held[i], h.blockNumber);
+        if (!same)
+          return {
+            ok: false,
+            retryElsewhere: true,
+            reason: reason("RPC_ERROR", "transient", `no answer for block ${h.blockNumber}`),
+          };
+        if (same.blockHash !== h.blockHash)
+          return { ok: false, retryElsewhere: false, reason: replaced() };
+      }
       const out: RpcOutcome = est ?? {
         ok: false,
         kind: "transport",
@@ -597,11 +644,11 @@ export async function estimate(
               retryElsewhere: true,
               reason: reason("RPC_ERROR", "transient", "eth_estimateGas answered no quantity"),
             }
-          : { ok: true, value: { gas, head } };
+          : { ok: true, value: { gas } };
       }
       if (out.kind === "rpc") {
         const rev = decodeRevert(revertData(out));
-        if (rev) return { ok: true, value: { revert: rev, head } };
+        if (rev) return { ok: true, value: { revert: rev } };
         // The endpoint's own cap, not the call's fault (PM 2026-12-05): the next endpoint may have none. Read from the
         // node's error, or from the one a wallet wraps in `data` (-32603 "Internal JSON-RPC error."). Geth names its
         // search ceiling, the lowest of the block gas limit, --rpc.gascap and the per-transaction cap: only a number
@@ -612,7 +659,8 @@ export async function estimate(
           cap !== undefined &&
           cap > txGasCapOf(efs.deployment) &&
           (chain?.blockGasLimit == null || cap < chain.blockGasLimit)
-        )
+        ) {
+          capped++;
           return {
             ok: false,
             retryElsewhere: true,
@@ -625,6 +673,7 @@ export async function estimate(
               rpcGasCap: cap,
             },
           };
+        }
       }
       // a rate or quota limit is the endpoint's "not now": the next endpoint, as a read does
       return {
@@ -635,10 +684,18 @@ export async function estimate(
     },
     o,
   );
-  if (r.ok) return { ...r.value, attempts: r.attempts };
+  const { attempts } = r;
+  if (r.ok) return { ...r.value, attempts, heads };
+  if (r.reason.code === "REORGED")
+    return { unknown: r.reason.detail as string, reorged: r.reason, attempts, heads };
+  const more = {
+    ...(capped > 0 && capped === named ? { onlyCaps: true as const } : {}),
+    attempts,
+    heads,
+  };
   // rpcGasCap only when every endpoint that answered refused for its cap (an unreached one counts neither way): the
   // lowest cap seen, and each capped endpoint named.
-  const answered = r.attempts.filter((a) => a.reason && !NOT_REACHED.has(a.reason.code));
+  const answered = attempts.filter((a) => a.reason && !NOT_REACHED.has(a.reason.code));
   const caps = answered.flatMap((a) => (a.reason?.rpcGasCap !== undefined ? [a.reason] : []));
   if (caps.length > 0 && caps.length === answered.length)
     return {
@@ -647,9 +704,9 @@ export async function estimate(
         (m, c) => ((c.rpcGasCap as bigint) < m ? (c.rpcGasCap as bigint) : m),
         caps[0]?.rpcGasCap as bigint,
       ),
-      attempts: r.attempts,
+      ...more,
     };
-  return { unknown: r.reason.detail ?? r.reason.code, attempts: r.attempts };
+  return { unknown: r.reason.detail ?? r.reason.code, ...more };
 }
 
 export { TX_GAS_CAP, txGasCapOf } from "./split.js";

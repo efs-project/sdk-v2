@@ -4,6 +4,7 @@
 
 import type { ScheduleCache } from "./actions/schedule.js";
 import { type ByteStore, memoryByteStore } from "./cache/stores.js";
+import type { NamedHead } from "./chain/basis.js";
 import { type CaughtUp, ReadFloor, type ReadFloors } from "./chain/floor.js";
 import { type Basis, type BasisPolicy, createPool, type Pool } from "./chain/pool.js";
 import { type FetchLike, type RequestEvent, type RpcEndpoint, toPort } from "./chain/rpc.js";
@@ -408,6 +409,12 @@ export interface Efs {
     onRequest: ((e: RequestEvent) => void) | undefined;
     /** `records`: where verified record bodies are kept (content/records.ts). */
     cache: { bytes: ByteStore; records: RecordCache };
+    /**
+     * `at("latest")` for a batch's guards: no older than any of `heads` and on a chain that holds each, else UNKNOWN
+     * (BEHIND, REORGED). A head a server names on the way is added, and binds the next server, whatever became of the
+     * first one's answer.
+     */
+    pinPast: (heads: NamedHead[], o: CallOpts) => Promise<PinResult>;
     /** The last fee-schedule measurement (actions/schedule.ts): write path only. */
     schedule: ScheduleCache;
   };
@@ -657,7 +664,14 @@ export function createEfs(config: EfsConfig): Efs {
       cache.records.reset();
     },
     onCaughtUp: (listener, o) => floor.onCaughtUp(listener, o),
-    _internal: { pool, fetch: config.fetch, onRequest: config.onRequest, cache, schedule: {} },
+    _internal: {
+      pool,
+      fetch: config.fetch,
+      onRequest: config.onRequest,
+      cache,
+      pinPast: (heads, o) => pinDeployment(pool, checked, "latest", o, pins, heads),
+      schedule: {},
+    },
   };
   return Object.freeze(efs);
 }

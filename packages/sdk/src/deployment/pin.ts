@@ -3,7 +3,7 @@
 // ERC-1967 implementation slot and five code hashes, compared with the deployment document. Until this passes,
 // nothing describe() says about code is trusted.
 import { decodeFunctionResult, encodeFunctionData, encodeFunctionResult } from "viem";
-import { getBlock, sendAt } from "../chain/basis.js";
+import { getBlock, highestOf, keepHead, type NamedHead, replaced, sendAt } from "../chain/basis.js";
 import { atLeastOf, waitOnBehind } from "../chain/floor.js";
 import {
   type Attempt,
@@ -103,6 +103,8 @@ export async function pinDeployment(
   policy: BasisPolicy,
   o: CallOpts = {},
   memory?: PinMemory,
+  /** The heads this pin must be no older than and on one chain with; one a server names here is added (Efs pinPast). */
+  heads?: NamedHead[],
 ): Promise<PinResult> {
   const floor = pool.floor;
   const atLeast = atLeastOf(o);
@@ -112,6 +114,9 @@ export async function pinDeployment(
   // The endpoints that offered a block below the floor in the latest round, and the floor they were held to.
   let behind: { endpoint: string; blockNumber: bigint }[] = [];
   let heldTo: { blockNumber: bigint; blockHash?: Hex } | undefined;
+  const keep = (b: { number: bigint; hash: Hex }): void => {
+    if (heads) keepHead(heads, { blockNumber: b.number, blockHash: b.hash });
+  };
   const step = async (
     s: Session,
   ): Promise<Step<{ basis: Basis; mismatches: PinMismatch[]; live: LiveDeployment }>> => {
@@ -126,14 +131,18 @@ export async function pinDeployment(
         if (floor.genesis === undefined) {
           requests += 1;
           const g = await getBlock(s, 0n);
-          if (!g.ok) return g;
+          if (!g.ok) {
+            keep(b);
+            return g;
+          }
           floor.genesis = g.value.hash;
         }
         floor.settleSeed(seed, floor.genesis);
       }
     // Never older than a block this client has already read, nor than the caller's atLeast: the higher of the two.
-    const own = floor.need(policy);
-    let need = !atLeast || (own && own.blockNumber >= atLeast.blockNumber) ? own : atLeast;
+    const own = highestOf(heads ?? [], floor.need(policy));
+    let need: { blockNumber: bigint; blockHash?: Hex } | undefined =
+      !atLeast || (own && own.blockNumber >= atLeast.blockNumber) ? own : atLeast;
     // Nor older than the block the ledger was deployed in: there, an endpoint would answer "no code" because it is
     // behind the deploy (the usual case on deploy day), never because the deployment is absent (PM, 2026-12-05).
     if (d.genesisBlock !== undefined && (!need || need.blockNumber < d.genesisBlock))
@@ -154,23 +163,31 @@ export async function pinDeployment(
         ),
       };
     }
-    // atLeast with a hash: is that block still canonical as this head sees it? Once per (endpoint, head, height).
+    keep(b);
+    // The canonical block at a height, as this head sees it: once per (endpoint, head, height).
+    const hashAt = async (height: bigint): Promise<Step<Hex>> => {
+      if (b.number === height) return { ok: true, value: b.hash };
+      const k = `${s.port.label}:${b.hash}:${height}`;
+      const known = floor.hashAt(k);
+      if (known) return { ok: true, value: known };
+      requests += 1;
+      const h = await getBlock(s, height);
+      if (!h.ok) return h;
+      floor.rememberHash(k, h.value.hash);
+      return { ok: true, value: h.value.hash };
+    };
+    for (const h of heads ?? []) {
+      const at = await hashAt(h.blockNumber);
+      if (!at.ok) return at;
+      if (lower(at.value) !== lower(h.blockHash))
+        return { ok: false, retryElsewhere: false, reason: replaced() };
+    }
+    // atLeast with a hash: is that block still canonical?
     let reorgedSince: Basis["reorgedSince"];
     if (atLeast?.blockHash) {
-      let at: Hex | undefined;
-      if (b.number === atLeast.blockNumber) at = b.hash;
-      else {
-        const k = `${s.port.label}:${b.hash}:${atLeast.blockNumber}`;
-        at = floor.hashAt(k);
-        if (!at) {
-          requests += 1;
-          const h = await getBlock(s, atLeast.blockNumber);
-          if (!h.ok) return h;
-          at = h.value.hash;
-          floor.rememberHash(k, at);
-        }
-      }
-      if (at.toLowerCase() !== atLeast.blockHash)
+      const at = await hashAt(atLeast.blockNumber);
+      if (!at.ok) return at;
+      if (lower(at.value) !== atLeast.blockHash)
         reorgedSince = { blockNumber: atLeast.blockNumber, blockHash: atLeast.blockHash };
     }
     const withReorg = (basis: Basis): Basis => (reorgedSince ? { ...basis, reorgedSince } : basis);
@@ -330,13 +347,15 @@ export async function pinDeployment(
     behind = [];
     r = await onEndpoint(pool, step, o);
     attempts.push(...r.attempts);
-    if (r.ok || lastMismatch || behind.length === 0) break;
+    if (r.ok || r.reason.code === "REORGED" || lastMismatch || behind.length === 0) break;
     const wait = waitOnBehind(started, round, floor.behindWaitMs, o);
     if (!wait) break;
     await wait;
   }
   const evidence: Evidence = { attempts, requests };
   if (!r.ok) {
+    if (r.reason.code === "REORGED")
+      return { kind: "efs.pin", status: "UNKNOWN", reason: r.reason, evidence };
     if (lastMismatch)
       return {
         kind: "efs.pin",

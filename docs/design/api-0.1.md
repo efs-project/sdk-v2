@@ -759,8 +759,9 @@ was read through (for a vote, the count chain's), and is the basis itself at the
 again after the pin step's waits (3 sends over 1.5 s), then passed over (`BEHIND`, transient, "this endpoint's head is
 behind the plan"); another block at the basis height is passed over at once (`BASIS_STALE`). Neither counts as an
 endpoint that answered, so neither hides another endpoint's gas cap (`rpcGasCap`). With none left there is no
-estimate and nothing is sent. The head read is not counted anywhere and is in every send's recorded transcript. See
-LIMITATIONS.md, "The estimate gate".
+estimate and nothing is sent. A head that was named counts from then on, also where its endpoint gave no gas answer: the
+next endpoint must have reached it (`BEHIND`), and another block in its place stops the send (`REORGED`, transient). The
+head read is not counted anywhere and is in every send's recorded transcript. See LIMITATIONS.md, "The estimate gate".
 
 `retry` says what can move a stopped operation forward. **transient:** try the same thing again (for a save,
 Continue). **after-reconcile:** settle from the ledger first, then try again. **after-replan:** this plan cannot go
@@ -2251,10 +2252,12 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
   - Only a batch's parts are pre-planned with consecutive native nonces.
   - **Every part's guard is read before the ask,** as only the first part can be estimated: at one block, the estimate's
     or a later one. Something a part rests on that has changed by then stops the save (`STALE`), and the wallet is asked
-    nothing. So is it when no server has reached the estimate's block (`BEHIND`) or another block took its place
-    (`REORGED`), both transient; when a guard can't be read (`RECORD_DAMAGED`); and when a part rests on something an
+    nothing. So is it when no server has reached the latest block one of them named meanwhile (`BEHIND`) or another block
+    took its place (`REORGED`), both transient; when a guard can't be read (`RECORD_DAMAGED`); and when a part rests on something an
     earlier part of the same request changes (`INVALID`), which only parts an app put together itself can do: send those
     one at a time. A change after that look can still cost a fee: that publication reverts.
+  - **Without an estimate a batch is not sent,** as no part sent alone is, and it may go again as it is. One exception:
+    where at least one server refused for its own gas cap, and so did every one that named a head, the batch goes on.
   - **A failed batch makes the rest of that save's batches smaller.** The limit is kept on the sequence record
     (`batchMax`), so a retry or a resume never sends the same batch again.
     - It is halved when the wallet refuses the batch as too large (5740), answers an error it gives no reason

@@ -49,6 +49,42 @@ const block = (r: unknown): Block | null => {
   return id && timestamp !== undefined ? { ...id, timestamp } : null;
 };
 
+/** A block a server named as its head. */
+export interface NamedHead {
+  blockNumber: bigint;
+  blockHash: Hex;
+}
+/**
+ * Keep `head` among the heads one operation was named (each once). A head counts from then on whatever became of the
+ * rest of its server's answer: what is read next comes from that height or a later one, on a chain that holds it.
+ */
+export function keepHead(heads: NamedHead[], head: NamedHead): void {
+  if (!heads.some((h) => h.blockNumber === head.blockNumber && h.blockHash === head.blockHash))
+    heads.push(head);
+}
+/** The highest of them, or `other` where that is higher or there are none. */
+export const highestOf = <T extends { blockNumber: bigint }>(
+  heads: readonly NamedHead[],
+  other: T | undefined,
+): T | NamedHead | undefined =>
+  heads.reduce<T | NamedHead | undefined>(
+    (m, h) => (m === undefined || h.blockNumber > m.blockNumber ? h : m),
+    other,
+  );
+/** Another block is where a head was that this operation has seen: nothing is said of either. */
+export const replaced = (): Reason =>
+  reason(
+    "REORGED",
+    "transient",
+    "another block took the place of one the save was checked at: nothing was sent",
+  );
+
+/** The block a reply to eth_getBlockByNumber(`height`) names, or undefined when it names none of that height. */
+export const blockAt = (out: RpcOutcome | undefined, height: bigint): NamedHead | undefined => {
+  const b = out?.ok ? blockId(out.result) : null;
+  return b?.number === height ? { blockNumber: b.number, blockHash: b.hash } : undefined;
+};
+
 export async function getBlock(s: Session, at: BasisPolicy | bigint): Promise<Step<Block>> {
   const tag = typeof at === "bigint" ? `0x${at.toString(16)}` : at;
   return asStep(await s.request("eth_getBlockByNumber", [tag, false]), block, "block");
@@ -309,7 +345,7 @@ export function headRefusal(
  * one endpoint that balances over backends (Testnet 5's shape) can serve the basis from one and the estimate from
  * another a block behind, which is current a moment later; a valid save then ends sent, not NOT_SENT. Never unbounded.
  * Returns the head's block (`at`: its number and hash) and the answers to `requests`, or the refusal (the read moves to
- * the next endpoint).
+ * the next endpoint; `named`: it did name a head, one that was no use).
  */
 export async function sendAtHead(
   s: Session,
@@ -319,17 +355,19 @@ export async function sendAtHead(
   o?: { timeoutMs: number },
 ): Promise<
   | { head: unknown; at: { blockNumber: bigint; blockHash: Hex }; outs: RpcOutcome[] }
-  | { refused: Reason }
+  | { refused: Reason; named: boolean }
 > {
   const { raw, tell } = unobserved(s);
   const all = [{ method: "eth_getBlockByNumber", params: ["latest", false] }, ...requests];
+  let named = false;
   for (let sent = 0; ; sent++) {
     const answers = await raw.send(all, o);
+    named ||= answers[0]?.ok === true && blockId(answers[0].result) !== null;
     const no = headRefusal(answers[0], basis, floor(), s.port.label);
     const wait = PIN_WAITS_MS[sent];
     if (no === null || !no.behind || wait === undefined) {
       tell(all, answers);
-      if (no) return { refused: no.reason };
+      if (no) return { refused: no.reason, named };
       const [head, ...outs] = answers;
       const result = head?.ok ? head.result : undefined;
       const b = blockId(result) as { number: bigint; hash: Hex }; // judged above: it is a block
