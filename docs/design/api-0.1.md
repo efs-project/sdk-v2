@@ -3959,6 +3959,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `mostVotes` | function | The rule most-votes/1: the choice with the most votes; a tie goes to the earliest of the tied choices (the curator's order); with no votes at all, choice 0. |
 | `NAME_SOURCE` | const | displayName's `source`, as the chain numbers it (EfsProperties.NAME_NONE … NAME_WORD). |
 | `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
+| `nameLanguages` | function | The `langs` for a name read (topicName, topicNames, displayName), from the reader's locale or locales, such as a browser's `navigator.languages`: each with its shorter forms (`fr-CA` → `fr-ca`, `fr`; RFC 4647's lookup, so a single letter or digit never ends one), in order, each once, and English last when it isn't there already. |
 | `nameToShow` | function | The name to show: the label:<language> a poll decides (effectiveProperty), else displayName's answer in that language, saying which. displayName itself is unchanged; a governed label is never its fallback's to claim. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
 | `numberOf` | function | BindingNumber.numberOf: BOUND (1) → strength, MASKED (2) → −1 − strength, any other state → no number. |

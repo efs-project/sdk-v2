@@ -11,7 +11,7 @@ import type { Hex, PrincipalId } from "../src/core/hex.ts";
 import { ledgerReadsAbi, ledgerViewsAbi } from "../src/generated/abis.ts";
 import { FILES, PURPOSES } from "../src/generated/constants.ts";
 import { positionKey, recordId } from "../src/protocol/keys.ts";
-import { topicName, topicNames } from "../src/tags/index.ts";
+import { nameLanguages, topicName, topicNames } from "../src/tags/index.ts";
 import { homeId, labelKey, pathIds, topicTypesOf, wordPageId } from "../src/tags/topics.ts";
 
 const doc = JSON.parse(
@@ -230,7 +230,7 @@ function world() {
 }
 const NONE_SELECTED = 255;
 const lens = { principals: [A, B, C] };
-const o = { lens, langs: ["de", "en"] };
+const o = { lens, langs: nameLanguages("de") };
 const reads = (log: Batch[]) => log.flatMap((b) => b.calls);
 const wire = (log: Batch[]) => log.filter((b) => b.calls.length > 0).length;
 
@@ -269,7 +269,7 @@ describe("every row is topicName's last segment", () => {
         w.say(
           pick([A, B, C]),
           subject,
-          pick(["de", "en", "und", "fr"]),
+          pick(["de", "en", "und", "fr", "en-us"]),
           pick([
             { text: `name ${draw(1000)}` },
             { text: "a much longer name than the others" },
@@ -283,7 +283,15 @@ describe("every row is topicName's last segment", () => {
       const efs = w.client(["n0"]);
       const opts = {
         lens: { principals: pick([[A], [B, A], [C, B, A]]) },
-        langs: pick([[], ["en"], ["de", "en"], ["und", "en"], ["en", "en"]]),
+        langs: pick([
+          [],
+          ["en"],
+          ["de", "en"],
+          ["und", "en"],
+          ["en", "en"],
+          nameLanguages("en-US"),
+          nameLanguages(["de-AT", "fr"]),
+        ]),
         ...(draw(3) ? {} : { maxBytes: pick([1, 4, 12]) }),
       };
       const got = await topicNames(efs, places, opts);

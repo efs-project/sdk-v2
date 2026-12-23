@@ -760,6 +760,8 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   - **The cost:** everything is at one block, each label place and each text is read once however many rows share it,
     and there is no most: the calls go in as many requests as the endpoint takes. 100 folders under one parent, three
     authors, two languages, each with a label: 500 calls in 14 requests; `topicName` one by one makes 800 calls in 200.
+  - **`nameLanguages(locale)`** gives the `langs` from a locale, or from several (`navigator.languages`): each with its
+    shorter forms, then English. `fr-CA` is `["fr-ca", "fr", "en"]`. It never throws and never contains `und`.
   - A mistake in one place (no words, a word the chain refuses) is MISUSE for the call, with the place's index.
 - **`labelOf(efs, subject, { lens, langs })`** is the twin of `label`: in each language the first Lens author who has
   spoken decides; their "not this" hides that language (`hidden: [{ lang, author }]`, the chain's
