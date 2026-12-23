@@ -60,6 +60,7 @@ export type {
 } from "./deployment/manifest.js";
 export { validateDeploymentManifest } from "./deployment/manifest.js";
 export type { Evidence, LiveDeployment, PinMismatch, PinResult } from "./deployment/pin.js";
+export type { AddressesResult, AuthorAddress } from "./files/addresses.js";
 export { PURPOSES } from "./generated/constants.js";
 export { PROTOCOL_INPUTS } from "./generated/inputs.js";
 export type { StableWordCheck, UnstableCheck } from "./names/fold.js";

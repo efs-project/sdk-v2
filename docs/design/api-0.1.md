@@ -185,6 +185,14 @@ export interface LensTools {
   // else { kind: "principal", id }. A match holds forever, so it can be cached. principalDisplay(p, realmOrigin, ...)
   // in @efs/sdk is the same without a client.
   displayOf(principal: PrincipalId, o?: { contracts?: readonly Address[] }): PrincipalDisplay;
+  // The addresses of many authors, a row for each id in order (AddressesResult): PRESENT { address, account: "key" |
+  // "contract" }, ABSENT_PROVEN (never published here) or UNKNOWN (couldn't be read; the other rows stand). A key's is in
+  // its id and is never asked for. A contract that has published is looked up: publicationAt(id, 0), then that
+  // publication's evidence, two rounds for the whole list at one block, as many requests as the endpoint takes. Its
+  // address counts only when the id is made of it in this Realm, and then stays on the device (`cache.bytes`, under the
+  // chain, the ledger and the Realm; checked again when read), so the next time nothing is asked. Reading a file or its
+  // versions leaves its contract authors there too. Pass the addresses to displayOf as `contracts`.
+  addressesOf(ids: readonly PrincipalId[], o?: Pick<CallOpts, "signal">): Promise<AddressesResult>;
 }
 export function checksumAddress(address: Hex): Address;      // EIP-55
 export function keyPrincipal(account: Address): PrincipalId; // the address padded to 32 bytes; MISUSE for a non-address
@@ -1144,7 +1152,7 @@ tier. The result has four parts:
     `total`); every slice must strictly increase.
 - **Authors** here, as in every result, are PrincipalIds: a key principal is its account's address padded to 32
   bytes. `addressOf(author)` (`@efs/sdk`) gives the address back (null for a contract principal, a hash that can't be
-  reversed), `efs.lens.principalOf(address)` makes one to compare with, and `efs.lens.displayOf(author)` is what to
+  reversed; `efs.lens.addressesOf` looks those up), `efs.lens.principalOf(address)` makes one to compare with, and `efs.lens.displayOf(author)` is what to
   show.
 - **Rows**: `{ author, state: "PRESENT", revision, creator }` for a standing version; with `includeRemoved`, also `{
   author, state: "MASKED" | "RELEASED", creator }` for a version hidden or taken back, with no revision (its head
@@ -3508,7 +3516,9 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `WORD_DETAILS` | const | Every WordDetail, for a client that wants to check its message map at runtime too. |
 | `AbortSignalLike` | interface | Minimal structural AbortSignal: the DOM and Node signals both satisfy it. |
 | `Address` | type |  |
+| `AddressesResult` | type | addressesOf's answer: a row for each id, or UNKNOWN when nothing could be said of any. |
 | `Attempt` | interface |  |
+| `AuthorAddress` | type | One author's address, or why there is none to show. |
 | `Basis` | interface |  |
 | `BasisPolicy` | type |  |
 | `ByteStore` | interface | Exact verified bytes, keyed by content id (record id or sha256). |

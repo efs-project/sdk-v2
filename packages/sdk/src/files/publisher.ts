@@ -12,11 +12,12 @@ import { type CallRequest, callsAndBlockAt, callsPerBatch } from "../chain/basis
 import type { Basis, Session, Step } from "../chain/pool.js";
 import type { RpcOutcome } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
-import { type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
+import { type Address, type Hex, lower, type PrincipalId, ZERO_WORD } from "../core/hex.js";
 import { ledgerReadsAbi, ledgerViewsAbi } from "../generated/abis.js";
 import { ACTION } from "../generated/constants.js";
 import { contractPrincipal, keyPrincipal } from "../protocol/keys.js";
 import { chainStatus } from "../protocol/status.js";
+import { keepAddress } from "./addresses.js";
 import { badReply, callOf, decoded, wrongReply } from "./siblings.js";
 
 // A decoded uint64 may still carry high bits. Reject those replies before encoding a dependent call.
@@ -252,5 +253,12 @@ export async function evidenceRowsAt(
         "publicationAt: publisher and nonce do not name this publication and intent",
       );
   }
+  // The address of a contract author is in hand here, checked: the next one who asks for it (addressesOf) needn't.
+  const seen = new Map([...evidence.values()].map((e) => [lower(e.principalId) as PrincipalId, e]));
+  await Promise.all(
+    [...seen].map(([id, e]) =>
+      e.principalKind === 2 && !e.imported ? keepAddress(efs, id, e.author as Address) : undefined,
+    ),
+  );
   return { ok: true, value: out };
 }

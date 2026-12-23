@@ -18,6 +18,7 @@ import {
   parseDeploymentManifest,
 } from "./deployment/manifest.js";
 import { PinMemory, type PinResult, pinDeployment } from "./deployment/pin.js";
+import { type AddressesResult, addressesOf } from "./files/addresses.js";
 import type { PlaceRef } from "./names/links.js";
 import { keyPrincipal, type PrincipalDisplay, principalDisplay } from "./protocol/keys.js";
 
@@ -359,6 +360,14 @@ export interface LensTools {
    * when it is one of `contracts` (recomputed in this deployment's Realm), else the id. Pure; see principalDisplay.
    */
   displayOf(principal: PrincipalId, o?: { contracts?: readonly Address[] }): PrincipalDisplay;
+  /**
+   * The addresses of many authors, a row for each id in the order asked for. An account's is in its id: nothing is
+   * asked for those. A contract that has published here is looked up in the ledger, two rounds for the whole list, and
+   * its address counts only when its id is made of it in this Realm; then it is kept on the device (`cache.bytes`), and
+   * the next time nothing is asked. "Never published" (ABSENT_PROVEN) and "couldn't be read" (UNKNOWN) are rows of their
+   * own; the whole answer is UNKNOWN only when nothing can be said of any id. MISUSE for a word that is no principal id.
+   */
+  addressesOf(ids: readonly PrincipalId[], o?: Pick<CallOpts, "signal">): Promise<AddressesResult>;
 }
 
 export interface Efs {
@@ -470,7 +479,12 @@ const tokenNotLast = (where: string) =>
 export const lensArg = (efs: { lens: LensTools }, input: unknown, arg = "lens"): Lens =>
   resolveLens(input, efs.lens.default, arg);
 
-function lensTools(defaultLens: readonly PrincipalId[], max: number, realmOrigin: Hex): LensTools {
+function lensTools(
+  defaultLens: readonly PrincipalId[],
+  max: number,
+  realmOrigin: Hex,
+  efs: () => Efs,
+): LensTools {
   /** Authors each once in order (a later token dropped from the middle), then EVERYONE when any part named it. */
   const make = (ps: readonly LensEntry[]): Lens => {
     const seen = new Set<string>();
@@ -504,6 +518,7 @@ function lensTools(defaultLens: readonly PrincipalId[], max: number, realmOrigin
       ]),
     principalOf: keyPrincipal,
     displayOf: (principal, o = {}) => principalDisplay(principal, realmOrigin, o.contracts ?? []),
+    addressesOf: (ids, o) => addressesOf(efs(), ids, o),
   };
 }
 
@@ -629,6 +644,7 @@ export function createEfs(config: EfsConfig): Efs {
       deployment.defaultLens,
       deployment.limits.maxLensPrincipals,
       deployment.realmOrigin,
+      () => efs,
     ),
     gateways: checkGateways(config.gateways),
     pin,

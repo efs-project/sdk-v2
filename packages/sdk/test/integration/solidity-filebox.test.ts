@@ -15,6 +15,7 @@ import {
   createPublicClient,
   createWalletClient,
   encodeAbiParameters,
+  getAddress,
   type Hex,
   hexToBytes,
   http,
@@ -28,7 +29,8 @@ import type { Address, PrincipalId } from "../../src/core/hex.ts";
 import { type HomeRef, listFolder } from "../../src/files/folders.ts";
 import { readPath } from "../../src/files/read.ts";
 import { ledgerAbi } from "../../src/generated/abis.ts";
-import { contractPrincipal } from "../../src/protocol/keys.ts";
+import { contractPrincipal, keyPrincipal } from "../../src/protocol/keys.ts";
+import { recordingFetch } from "../../src/testing/index.ts";
 
 const fixture = inject("fixture") as { rpcUrl: string; deployment: string };
 const deployment = JSON.parse(readFileSync(fixture.deployment, "utf8")) as {
@@ -232,5 +234,37 @@ describe("@efs/solidity FileBox on a fixture chain", () => {
     expect(await load("missing.txt")).toEqual([false, new Uint8Array()]);
     await expect(save("x.txt", text("x"), stranger)).rejects.toThrow(/NotOwner/);
     expect(await load("x.txt")).toEqual([false, new Uint8Array()]);
+  });
+
+  it("its author id leads back to its address (addressesOf), without a read once a file of its was opened", async () => {
+    expect((await save(`author-${HELLO}`, text("who wrote this?"))).status).toBe("success");
+    const stranger20 = `0x${"7b".repeat(20)}` as Address;
+    const never = contractPrincipal(deployment.realmOrigin, stranger20);
+    const key = keyPrincipal(owner.address);
+    const calls = recordingFetch(globalThis.fetch as never);
+    const fresh = () =>
+      createEfs({ rpcs: [fixture.rpcUrl], deployment, fetch: calls.fetch as never });
+    const looked = await fresh().lens.addressesOf([P, never, key]);
+    expect(looked).toMatchObject({
+      kind: "efs.addresses",
+      status: "PRESENT",
+      rows: [
+        { status: "PRESENT", id: P, address: getAddress(box), account: "contract" },
+        { status: "ABSENT_PROVEN", id: never },
+        { status: "PRESENT", id: key, address: getAddress(owner.address), account: "key" },
+      ],
+    });
+    // reading the file checks who published it: the address is kept from that
+    const reader = fresh();
+    const r = await readPath(reader, [`author-${HELLO}`], { from: home(), lens: [P] });
+    if (r.status !== "VERIFIED") throw new Error(r.status);
+    const before = calls.calls.length;
+    expect(await reader.lens.addressesOf([P])).toEqual({
+      kind: "efs.addresses",
+      status: "PRESENT",
+      rows: [{ status: "PRESENT", id: P, address: getAddress(box), account: "contract" }],
+      evidence: { attempts: [], requests: 0 },
+    });
+    expect(calls.calls.length).toBe(before);
   });
 });
