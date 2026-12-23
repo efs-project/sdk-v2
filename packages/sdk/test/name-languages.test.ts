@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // nameLanguages: the reader's locale as the list of languages a name is looked for in, English last.
 import { describe, expect, it } from "vitest";
-import { nameLanguages } from "../src/tags/index.ts";
+import { nameLanguage, nameLanguages } from "../src/tags/index.ts";
 import { langTag } from "../src/tags/statements.ts";
 
 describe("nameLanguages", () => {
@@ -60,5 +60,30 @@ describe("nameLanguages", () => {
       expect(new Set(got).size).toBe(got.length);
       expect(got).not.toContain("und");
     }
+  });
+});
+
+describe("nameLanguage", () => {
+  it.each([
+    ["en-US", "en"],
+    ["fr-CA", "fr"],
+    ["fr", "fr"],
+    ["zh-Hant-TW", "zh-hant"],
+    ["zh-TW", "zh"],
+    ["zh-cmn-Hans-CN", "zh-cmn-hans"],
+    ["zh-cmn-CN", "zh"],
+    ["de-CH-1996", "de"],
+    ["en-u-ca-buddhist", "en"],
+    [["en_US", "und", "pt-BR", "de"], "pt"],
+    [undefined, "en"],
+    [null, "en"],
+    [[], "en"],
+    ["C", "en"],
+    ["und-Latn", "en"],
+  ] as [string | string[], string][])("%j is written as %j", (locale, language) => {
+    expect(nameLanguage(locale)).toBe(language);
+    // whoever writes under it finds it again
+    expect(nameLanguages(locale)).toContain(language);
+    expect(langTag(language)).toBe(language);
   });
 });

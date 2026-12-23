@@ -3941,6 +3941,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `fileNames` | function | Names for files shown in a topic, by the spec §3.7 order, at one block: for each file, its tagger's own entry in their home or a folder they created, else its creator's entry, else the first Lens author's, else null. |
 | `fitText` | function | The longest prefix of `text` whose UTF-8 size is at most `maxBytes`, cut only between extended grapheme clusters (Intl.Segmenter, granularity "grapheme"), so an emoji sequence, a flag, a keycap or a letter with its combining marks is kept whole or dropped whole. |
 | `folderRefusal` | function | A folder save's part the ledger refused because a mark named a child place with no record yet (the kernel's E_TARGET_MISSING, before any validator): `child` is the place, `leaf` the action's index in that publication. |
+| `folderWord` | function | Suggest the word for a new folder from the name somebody typed: "Mom's recipes" → `moms_recipes`, "Q: A" → `q_a`, "a/b" → `a_b` (one name, never a path); or why there is none, so the person is asked for another. |
 | `FRONTPAGE_KEY` | const | The front page of a place: a convenience key name for a property a poll may decide. |
 | `homeId` | function | A home: the address as a left-padded word (no record, no hash). |
 | `labelActions` | function | A label of `subject` in `lang`: the text record, then the PROPERTY bind to it. |
@@ -3959,6 +3960,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `mostVotes` | function | The rule most-votes/1: the choice with the most votes; a tie goes to the earliest of the tied choices (the curator's order); with no votes at all, choice 0. |
 | `NAME_SOURCE` | const | displayName's `source`, as the chain numbers it (EfsProperties.NAME_NONE … NAME_WORD). |
 | `namedKeyForm` | function | A named key's canonical form and role id by the authoring profile (header), or why it has none. |
+| `nameLanguage` | function | The language a name somebody types is stored under, from their locale or locales: the first usable one without its region (`en-US` → `en`, `fr-CA` → `fr`), with its script when it names one (`zh-Hant-TW` → `zh-hant`); `en` when none is usable. |
 | `nameLanguages` | function | The `langs` for a name read (topicName, topicNames, displayName), from the reader's locale or locales, such as a browser's `navigator.languages`: each with its shorter forms (`fr-CA` → `fr-ca`, `fr`; RFC 4647's lookup, so a single letter or digit never ends one), in order, each once, and English last when it isn't there already. |
 | `nameToShow` | function | The name to show: the label:<language> a poll decides (effectiveProperty), else displayName's answer in that language, saying which. displayName itself is unchanged; a governed label is never its fallback's to claim. |
 | `notThisAction` | const | "Not this": the author hides `child` in `parent` for their readers (UNBIND strength 0, number −1). |
@@ -4059,6 +4061,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `FolderMarkReview` | interface |  |
 | `FolderPlanResult` | type |  |
 | `FolderReview` | interface |  |
+| `FolderWord` | type |  |
 | `GrammarCheck` | type |  |
 | `HiddenLabel` | interface | "This language is hidden": the first Lens author who has spoken at `lang` said "not this" (a MASKED head). |
 | `Joined` | interface | One topic joined to the asked one: how many hops away, and which Lens author's statement joined it. |
@@ -4084,6 +4087,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `NameSource` | type |  |
 | `NameToShowOpts` | interface |  |
 | `NameToShowResult` | type |  |
+| `NoFolderWord` | type | Why a typed name gives no word, so the person has to type one. |
 | `PassedOver` | interface | An author displayName passed over in a key it read before its answer: "not this", or a value that is no text. |
 | `PlaceCountRow` | interface | A place of a directory (children, word page): its counts are "about" figures, never row counts. |
 | `PlacesOpts` | interface |  |

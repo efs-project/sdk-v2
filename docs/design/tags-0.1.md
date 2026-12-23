@@ -762,6 +762,9 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
     authors, two languages, each with a label: 500 calls in 14 requests; `topicName` one by one makes 800 calls in 200.
   - **`nameLanguages(locale)`** gives the `langs` from a locale, or from several (`navigator.languages`): each with its
     shorter forms, then English. `fr-CA` is `["fr-ca", "fr", "en"]`. It never throws and never contains `und`.
+  - **`nameLanguage(locale)`** gives the one language a typed name is stored under: the first usable locale without its
+    region, with its script when it names one (`en-US` is `en`, `zh-Hant-TW` is `zh-hant`), else `en`. It is always one
+    of `nameLanguages`' for the same locale.
   - A mistake in one place (no words, a word the chain refuses) is MISUSE for the call, with the place's index.
 - **`labelOf(efs, subject, { lens, langs })`** is the twin of `label`: in each language the first Lens author who has
   spoken decides; their "not this" hides that language (`hidden: [{ lang, author }]`, the chain's
@@ -955,6 +958,16 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   that lied in both `headsAt` and `headSnapshots`, or the author's other client releasing a level) refuses that
   publication instead of pinning a folder whose parent does not show. Both cases are tested. With the guard off
   (`guard: "never"`, or a Realm without it) the review lists those levels in `unguarded`; guarded, it is empty.
+- **`folderWord(typed)`** suggests a folder's word from the name somebody typed: "My Awesome Folder!!!" is
+  `my_awesome_folder`, "Mom's recipes" is `moms_recipes`, "a/b" is `a_b` (one name, never a path). It is a suggestion
+  before the person confirms; a word they type instead is used as it is, and no plan, read or link calls it.
+  - A name that is a word already stays (`cpp`, `.git`, `__init__`). Else it is folded, `'` and `’` drop, and every other
+    run of signs, underscores and white space is one `_`; `-`, `_` and `.` go at both ends.
+  - A sign is a punctuation character or symbol the chain's word grammar refuses, so no engine's Unicode decides what
+    stays. What the grammar admits is part of the word: emoji, flags, and the points some scripts write inside words
+    (`col·lecció`). Those points, `-` and `.` are a sign only between two gaps ("A - B" is `a_b`, "v1.5" stays).
+  - No word: `NOTHING_LEFT` ("!!!"), `TOO_LONG` (the name or the word is over 255 bytes), `LOOKS_LIKE_ADDRESS`,
+    `MARK_ON_SIGN` (#️⃣: without its sign the keycap would stand alone) or `NOT_A_WORD`. Ask for another.
 - **planNewFolder** registers the path's missing word pages and path records first, then walks the levels above
   the folder top down (never set or released: a mark of number 0; a yes: nothing; the author's own "not this":
   nothing, listed in `review.hiddenAbove`), then marks the folder itself with bit 0 set, carrying a yes's other bits

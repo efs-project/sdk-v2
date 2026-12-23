@@ -17,7 +17,9 @@
  * See docs/design/tags-0.1.md.
  */
 
-export { nameLanguages } from "../names/languages.js";
+export type { FolderWord, NoFolderWord } from "../names/folder-word.js";
+export { folderWord } from "../names/folder-word.js";
+export { nameLanguage, nameLanguages } from "../names/languages.js";
 export type { TagAt, TagAtOpts } from "./at.js";
 export { tagAt } from "./at.js";
 export type {
