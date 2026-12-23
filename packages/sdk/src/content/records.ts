@@ -153,6 +153,48 @@ async function fromCache(
   return { id: lower(id), status: "PRESENT", typeId, length: body.length, body };
 }
 
+/** Keep a present record (fromCache's entry); a store that can't is no failure. */
+async function toCache(
+  cache: ByteStore | undefined,
+  d: DeploymentInfo,
+  rec: LedgerRecord,
+  scope: readonly Hex[],
+): Promise<void> {
+  const { body } = rec;
+  if (!cache || !body) return;
+  const entry = new Uint8Array(32 + body.length);
+  entry.set(hexToBytes(rec.typeId), 0);
+  entry.set(body, 32);
+  await cachePut(() => cache.put(recordKey(d, rec.id, scope), entry));
+}
+
+/**
+ * @internal Records each on its own: one that can't be read says why, and takes no other with it. `send` makes the
+ * calls (an outcome for each, in order); what the cache holds isn't asked for.
+ */
+export async function readRecordsApart(
+  s: Session,
+  d: DeploymentInfo,
+  ids: readonly Hex[],
+  records: RecordCache | undefined,
+  send: (calls: readonly { to: Hex; data: Hex }[]) => Promise<RpcOutcome[]>,
+): Promise<Step<LedgerRecord>[]> {
+  const scope = records ? await records.scope(s) : undefined;
+  const cache = scope === undefined ? undefined : records?.store;
+  const key: readonly Hex[] = scope ?? [];
+  const out = await Promise.all(ids.map((id) => fromCache(cache, d, id, key)));
+  const misses = ids.filter((_, i) => !out[i]);
+  const got = misses.length ? await send(misses.map((id) => recordCall(d, id))) : [];
+  const read: Step<LedgerRecord>[] = [];
+  for (const [i, id] of misses.entries()) {
+    const r = decodeRecord(lower(id), got[i]);
+    if (r.ok) await toCache(cache, d, r.value, key);
+    read.push(r);
+  }
+  let k = 0;
+  return out.map((hit) => (hit ? { ok: true, value: hit } : (read[k++] as Step<LedgerRecord>)));
+}
+
 export async function readRecords(
   s: Session,
   d: DeploymentInfo,
@@ -182,16 +224,7 @@ export async function readRecords(
       const got = decodeRecord(id, results[j]);
       if (!got.ok) return got;
       const rec = got.value;
-      if (rec.body) {
-        const bytes = rec.body;
-        const h = { typeId: rec.typeId };
-        if (cache) {
-          const entry = new Uint8Array(32 + bytes.length);
-          entry.set(hexToBytes(lower(h.typeId)), 0);
-          entry.set(bytes, 32);
-          await cachePut(() => cache.put(recordKey(d, id, key), entry));
-        }
-      }
+      await toCache(cache, d, rec, key);
       found.set(id, rec);
     }
   }

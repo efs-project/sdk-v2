@@ -85,6 +85,8 @@ export {
 } from "./keyform.js";
 export type { LensTagsOpts, ThingTagRow, ThingTagsPage } from "./lenstags.js";
 export { lensTagsOf } from "./lenstags.js";
+export type { NamedPlace, TopicNamesResult, TopicNamesRow } from "./many-names.js";
+export { topicNames } from "./many-names.js";
 export type {
   FolderAct,
   FolderInput,

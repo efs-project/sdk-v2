@@ -276,11 +276,11 @@ export type TopicNameResult =
     };
 
 /**
- * The Lens's listed authors: names and labels are never read from everyone (James 2026-12-03: a stranger never names a
+ * @internal The Lens's listed authors: names and labels are never read from everyone (James 2026-12-03: a stranger never names a
  * thing for you), so the token is skipped (PM ruling 1, 2026-12-11). An empty array: the token alone, nothing to read.
  * An empty Lens is MISUSE (displayName's E_EFS_READ(WHAT_STATEMENT, INVALID) for an empty author list).
  */
-const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
+export const lensOf = (efs: Efs, lens: LensInput | undefined): PrincipalId[] => {
   const s = splitLens(lensArg(efs, lens));
   if (s.authors.length === 0 && !s.everyone) throw misuse(NO_AUTHORS);
   checkLensSize(efs, s.authors.length);
@@ -291,8 +291,8 @@ const langsOf = (langs: readonly string[] | undefined): string[] => {
     throw misuse("`langs` names at least one language (BCP 47), most preferred first");
   return [...new Set(langs.map(langTag))];
 };
-/** displayName's languages: lowercased, as given (a repeat keeps its place, so `language` is the chain's index). */
-const langListOf = (langs: readonly string[] | undefined): string[] => {
+/** @internal displayName's languages: lowercased, as given (a repeat keeps its place, so `language` is the chain's index). */
+export const langListOf = (langs: readonly string[] | undefined): string[] => {
   if (langs === undefined) return [];
   if (!Array.isArray(langs)) throw misuse("`langs` is a list of BCP 47 tags, most preferred first");
   return langs.map(langTag);
@@ -304,7 +304,8 @@ export const maxBytesOf = (n: number | undefined): number => {
     throw misuse("`maxBytes` is a whole number of bytes, 0 to 4,294,967,295");
   return n;
 };
-const tooLarge = (t: TooLongName): Reason =>
+/** @internal */
+export const tooLarge = (t: TooLongName): Reason =>
   reason(
     "TOO_LARGE",
     "never",
@@ -457,7 +458,8 @@ export type NameAnswer =
   | { ok: false; tooLong: TooLongName; passedOver: PassedOver[] };
 
 const UND = "und";
-const cellKey = (subject: Hex, key: Hex) => `${lower(subject)}:${lower(key)}`;
+/** @internal */
+export const cellKey = (subject: Hex, key: Hex) => `${lower(subject)}:${lower(key)}`;
 
 /** @internal The (subject, key) cells displayName reads for these items: each language and "und", and a path's page's "und". */
 export function nameCells(

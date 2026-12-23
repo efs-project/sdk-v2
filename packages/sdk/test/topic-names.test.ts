@@ -23,6 +23,7 @@ const block = (n: number) => ({
   hash: `0x${n.toString(16).padStart(64, "b")}` as Hex,
   timestamp: "0x65000000",
 });
+const blockNumber = (hash: Hex): number => Number.parseInt(hash.replace(/^0xb*/, ""), 16);
 const [A, B, C] = ["a1", "b2", "c3"].map((x) => `0x${"0".repeat(24)}${x.repeat(20)}`) as [
   PrincipalId,
   PrincipalId,
@@ -87,7 +88,7 @@ function world() {
             const [{ data }, { blockHash }] = r.params as [{ data: Hex }, { blockHash: Hex }];
             for (const abi of [ledgerViewsAbi, ledgerReadsAbi])
               try {
-                const d = decodeFunctionData({ abi, data }) as {
+                const d = decodeFunctionData({ abi, data }) as unknown as {
                   functionName: string;
                   args: Hex[];
                 };
@@ -119,7 +120,11 @@ function world() {
                     ? `0x${(efs.deployment.chainId).toString(16)}`
                     : c
                       ? answer(c, r.params)
-                      : block(head),
+                      : block(
+                          r.method === "eth_getBlockByHash"
+                            ? blockNumber(r.params[0] as Hex)
+                            : head,
+                        ),
               };
             }),
           ),
@@ -160,7 +165,7 @@ function world() {
         abi: ledgerReadsAbi,
         functionName: "record",
         result: [
-          r ? 1 : 3,
+          r ? 2 : 3,
           {
             typeId: r?.typeId ?? ZERO,
             firstAdmission: r ? 1n : 0n,
@@ -195,7 +200,7 @@ function world() {
       };
     });
     const first = all.findIndex((h) => h.state !== 0);
-    const status = first < 0 ? 3 : (all[first] as { state: number }).state === 1 ? 1 : 2;
+    const status = first < 0 ? 3 : (all[first] as { state: number }).state === 1 ? 2 : 4;
     return encodeFunctionResult({
       abi: ledgerViewsAbi,
       functionName: "headsAt",
@@ -364,7 +369,7 @@ describe("what is asked", () => {
       Array.from({ length: 300 }, (_, i) => [`w${i}`]),
       o,
     );
-    expect((r as { names: unknown[] }).names).toHaveLength(300);
+    expect((r as unknown as { names: unknown[] }).names).toHaveLength(300);
     expect(Math.max(...w.log.map((b) => b.methods.length))).toBe(20);
   });
 });
@@ -377,7 +382,7 @@ describe("a row that can't be read is that row's alone", () => {
     return { w, texts, places: many(n) };
   };
   const statuses = (r: unknown) =>
-    (r as { names: { status: string }[] }).names.map((x) => x.status);
+    (r as unknown as { names: { status: string }[] }).names.map((x) => x.status);
   const but = (n: number, bad: number[]) =>
     Array.from({ length: n }, (_, i) => (bad.includes(i) ? "UNKNOWN" : "PRESENT"));
 
@@ -390,7 +395,7 @@ describe("a row that can't be read is that row's alone", () => {
       o,
     );
     expect(statuses(r)).toEqual(but(50, [7, 33]));
-    expect((r as { names: unknown[] }).names[7]).toMatchObject({
+    expect((r as unknown as { names: unknown[] }).names[7]).toMatchObject({
       word: "w7",
       id: w.place("w7"),
       reason: { code: expect.any(String) },
@@ -485,7 +490,7 @@ describe("a server that is down", () => {
     const w = world();
     const efs = w.client(["n0"], () => (wire(w.log) > 2 ? "down" : undefined));
     const r = await topicNames(efs, places, { ...o, langs: [] });
-    const names = (r as { names: { status: string }[] }).names;
+    const names = (r as unknown as { names: { status: string }[] }).names;
     expect(names.filter((x) => x.status === "PRESENT").length).toBeGreaterThan(50);
     expect(names.filter((x) => x.status === "UNKNOWN").length).toBeGreaterThan(5);
     expect(wire(w.log)).toBe(3);

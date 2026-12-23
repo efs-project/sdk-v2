@@ -750,6 +750,17 @@ wordPage(efs, word, { lens? })             // every place the word is used, grou
   segment's prefix: a label of that prefix, else the typed form of its last word, else the word (`segments[i]`:
   `word`, `id`, `name`, `source`, `code`, `language`, `lang`, `author`, `passedOver`). `langs` may be empty. A
   segment too long is TOO_LONG with `segment`. Unlike displayName it does not check that the words are registered.
+- **`topicNames(efs, places, { lens, langs, maxBytes })`** names many places in one read, for a list: each row is
+  what `topicName` gives for that place's last segment. A place is its words, or a path `{ kind: "path", words }`.
+  - **The rows** stand in the order asked for, one for each place: PRESENT with the name (nobody named it: the word,
+    `source: "word"`), TOO_LONG, or UNKNOWN with a `reason` when what this name rests on couldn't be read. A row
+    never takes another with it: what one endpoint can't give is asked of the next, and a request that isn't answered
+    is made again in smaller pieces, as long as the endpoint still answers at all. The whole answer is UNKNOWN only
+    when no name could be read.
+  - **The cost:** everything is at one block, each label place and each text is read once however many rows share it,
+    and there is no most: the calls go in as many requests as the endpoint takes. 100 folders under one parent, three
+    authors, two languages, each with a label: 500 calls in 14 requests; `topicName` one by one makes 800 calls in 200.
+  - A mistake in one place (no words, a word the chain refuses) is MISUSE for the call, with the place's index.
 - **`labelOf(efs, subject, { lens, langs })`** is the twin of `label`: in each language the first Lens author who has
   spoken decides; their "not this" hides that language (`hidden: [{ lang, author }]`, the chain's
   E_EFS_PROPERTY_HIDDEN) and a winning value that is not a text is unusable (`unusable`), the next language tried.
@@ -1102,6 +1113,7 @@ What a contract can do (James's north star: vital things work on chain):
 | `labelKey` (the label helper) | contract-capable: `EfsTopics.labelKey(lang)` (the same ASCII A–Z fold) | contracts `topics.json` `labelKeys` vectors |
 | naming a listed role (`key`, `keyBytes`, `unknown`) | TypeScript only: the chain keeps the role id, never the bytes | |
 | `labelOf`'s "no usable label" and the next language | contract-capable: `EfsProperties.label(t, subject, languages, authors, maxBytes)` (the Lens law, "not this" hides: E_EFS_PROPERTY_HIDDEN; non-text: E_EFS_NOT_TEXT) | contracts `test/consumer/DisplayName.t.sol` |
+| `topicNames`' every row | contract-capable: `displayName` for each place, as for `topicName`'s last segment; reading many at once, and a row that is unknown by itself, are TypeScript only | `test/topic-names.test.ts` holds every row to `topicName` |
 | `displayName`, `topicName`'s every segment | contract-capable: `EfsProperties.displayName(t, subject, languages, authors, maxBytes)` gives the text, source, language and author; topicName is one call per prefix | the 81 rows of display-name.md, asserted by `test/display-name.test.ts` (the SDK) and `DisplayName.t.sol` (the chain) |
 | the typed form's write | contract-capable: a text/1 PUBLISH and `EfsTopics.property(wordPage, labelKey("und"), text, expected)`, the label path | `test/integration/typed-names.test.ts` writes it through the SDK |
 | folding what was typed, and when to keep the typed form (different, a text, trimmed, not yours already) | TypeScript only, and it decides meaning: which word a typing names is the fold's (the chain admits only folded words and never folds), and whether a typed form is kept is the planner's. A contract writer passes the folded word and, if it wants, the typed text | `foldTyped`, `typedLabelsOf`; `test/typed-words.test.ts` |

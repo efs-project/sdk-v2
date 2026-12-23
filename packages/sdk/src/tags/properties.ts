@@ -20,7 +20,9 @@
 // The key (keyform.ts, PM ruling 2026-12-10): three lanes, a named key (the authoring profile, then hashed), exact key
 // bytes (hashed as given) and an exact role id (used as given); every function here takes all three, so a binding
 // written under any spelling can be read, released, replaced and checked.
+import type { CallRequest } from "../chain/basis.js";
 import { type Basis, onEndpoint, type Session, type Step } from "../chain/pool.js";
+import type { RpcOutcome } from "../chain/rpc.js";
 import {
   checkLensSize,
   type Efs,
@@ -167,67 +169,100 @@ export async function headsOf(
   principals: readonly PrincipalId[],
   cells: readonly { subject: Hex; key: Hex }[],
 ): Promise<Step<AuthorHead[][]>> {
-  const d = ctx.efs.deployment;
   ctx.requests += cells.length;
   const outs = await callsIn(
     s,
     basis,
-    cells.map((c) =>
-      callOf(d.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
-        d.ledger,
-        principals as Hex[],
-        lower(positionKey(PURPOSES.property, c.subject, c.key)),
-      ]),
-    ),
+    cells.map((c) => headsCall(ctx.efs, principals, c)),
   );
-  type RawHead = { state: number; target: Hex; targetKind: number };
   const out: AuthorHead[][] = [];
   for (const o of outs) {
-    const h = decoded<[number, unknown, number, readonly RawHead[]]>(ledgerViewsAbi, "headsAt", o);
-    if (!h.ok) return h;
-    const st = chainStatus(h.value[0]);
-    if (st !== "PRESENT" && st !== "MASKED" && st !== "ABSENT_PROVEN")
-      return {
-        ok: false,
-        retryElsewhere: true,
-        reason: reason("RPC_ERROR", "transient", `headsAt reads ${st}`),
-      };
-    const all = h.value[3];
-    if (all.length !== principals.length) return badReply("headsAt (one head per Lens author)");
-    // The reply's own status and selection must be what the Lens law gives for its heads.
-    const states = all.map((x) => headState(Number(x.state)));
-    if (!selectionAgrees(st, Number(h.value[2]), states))
-      return badReply("headsAt (its selection)");
-    const heads: AuthorHead[] = [];
-    for (const [i, head] of all.entries()) {
-      const hs = states[i];
-      const author = principals[i] as PrincipalId;
-      if (hs === "UNRECOGNIZED") return badReply("headsAt (a head state outside the law)");
-      if (hs === "MASKED") {
-        heads.push({ state: "MASKED", author });
-        continue;
-      }
-      if (hs !== "BOUND") {
-        heads.push({ state: "NONE" });
-        continue;
-      }
-      const target = lower(head.target);
-      const kind = Number(head.targetKind);
-      // The kernel binds only to something that exists: a nonzero word of a known kind, an address that is one.
-      if (
-        /^0x0{64}$/.test(target) ||
-        (kind !== FILES.targetKind.RECORD &&
-          kind !== FILES.targetKind.SUBJECT &&
-          kind !== FILES.targetKind.ADDRESS) ||
-        (kind === FILES.targetKind.ADDRESS && !addressWord(target))
-      )
-        return badReply("headsAt (a yes with no target the chain admits)");
-      heads.push({ state: "BOUND", author, target, kind });
-    }
-    out.push(heads);
+    const heads = headsFrom(principals, o);
+    if (!heads.ok) return heads;
+    out.push(heads.value);
   }
   return { ok: true, value: out };
 }
+/** @internal The headsAt call for one cell. */
+export const headsCall = (
+  efs: Efs,
+  principals: readonly PrincipalId[],
+  c: { subject: Hex; key: Hex },
+): CallRequest =>
+  callOf(efs.deployment.readers.ledgerViews, ledgerViewsAbi, "headsAt", [
+    efs.deployment.ledger,
+    principals as Hex[],
+    lower(positionKey(PURPOSES.property, c.subject, c.key)),
+  ]);
+/** @internal One cell's headsAt reply, checked: each Lens author's head. */
+export function headsFrom(
+  principals: readonly PrincipalId[],
+  o: RpcOutcome | undefined,
+): Step<AuthorHead[]> {
+  type RawHead = { state: number; target: Hex; targetKind: number };
+  const h = decoded<[number, unknown, number, readonly RawHead[]]>(ledgerViewsAbi, "headsAt", o);
+  if (!h.ok) return h;
+  const st = chainStatus(h.value[0]);
+  if (st !== "PRESENT" && st !== "MASKED" && st !== "ABSENT_PROVEN")
+    return {
+      ok: false,
+      retryElsewhere: true,
+      reason: reason("RPC_ERROR", "transient", `headsAt reads ${st}`),
+    };
+  const all = h.value[3];
+  if (all.length !== principals.length) return badReply("headsAt (one head per Lens author)");
+  // The reply's own status and selection must be what the Lens law gives for its heads.
+  const states = all.map((x) => headState(Number(x.state)));
+  if (!selectionAgrees(st, Number(h.value[2]), states)) return badReply("headsAt (its selection)");
+  const heads: AuthorHead[] = [];
+  for (const [i, head] of all.entries()) {
+    const hs = states[i];
+    const author = principals[i] as PrincipalId;
+    if (hs === "UNRECOGNIZED") return badReply("headsAt (a head state outside the law)");
+    if (hs === "MASKED") {
+      heads.push({ state: "MASKED", author });
+      continue;
+    }
+    if (hs !== "BOUND") {
+      heads.push({ state: "NONE" });
+      continue;
+    }
+    const target = lower(head.target);
+    const kind = Number(head.targetKind);
+    // The kernel binds only to something that exists: a nonzero word of a known kind, an address that is one.
+    if (
+      /^0x0{64}$/.test(target) ||
+      (kind !== FILES.targetKind.RECORD &&
+        kind !== FILES.targetKind.SUBJECT &&
+        kind !== FILES.targetKind.ADDRESS) ||
+      (kind === FILES.targetKind.ADDRESS && !addressWord(target))
+    )
+      return badReply("headsAt (a yes with no target the chain admits)");
+    heads.push({ state: "BOUND", author, target, kind });
+  }
+  return { ok: true, value: heads };
+}
+
+/** @internal What a verified record reads as: a text when it is a text/1 record of an admitted text. */
+export function recordValue(
+  textType: Hex,
+  id: Hex,
+  typeId: Hex,
+  body: Uint8Array,
+): PropertyValueRead {
+  const text =
+    lower(typeId) === textType && checkText(body).ok ? (decodeScalars(body)?.text ?? null) : null;
+  return text !== null
+    ? { kind: "text", text, record: id }
+    : { kind: "record", record: id, typeId: lower(typeId) };
+}
+/** @internal What a stated word reads as with no read of its own: a file or an address; undefined for a record. */
+export const plainValue = (c: { target: Hex; kind: number }): PropertyValueRead | undefined =>
+  c.kind === FILES.targetKind.SUBJECT
+    ? { kind: "file", subject: c.target }
+    : c.kind === FILES.targetKind.ADDRESS
+      ? { kind: "address", address: addressWord(c.target) as Address }
+      : undefined;
 
 /**
  * @internal What each stated word reads as: a record read back (Type and body checked against its id), a file, an
@@ -260,26 +295,12 @@ export async function readValues(
           retryElsewhere: true,
           reason: reason("RPC_ERROR", "transient", "a property names no record"),
         };
-      const text =
-        lower(rec.typeId) === textType && checkText(rec.body).ok
-          ? (decodeScalars(rec.body)?.text ?? null)
-          : null;
-      records.set(
-        id,
-        text !== null
-          ? { kind: "text", text, record: id }
-          : { kind: "record", record: id, typeId: lower(rec.typeId) },
-      );
+      records.set(id, recordValue(textType, id, rec.typeId, rec.body));
     }
   }
   const found: Stated[] = [];
   for (const c of stated) {
-    const value: PropertyValueRead | undefined =
-      c.kind === FILES.targetKind.SUBJECT
-        ? { kind: "file", subject: c.target }
-        : c.kind === FILES.targetKind.ADDRESS
-          ? { kind: "address", address: addressWord(c.target) as Address }
-          : records.get(c.target);
+    const value = plainValue(c) ?? records.get(c.target);
     if (!value) return badReply("property records (a value not read)");
     found.push({ author: c.author, target: c.target, value });
   }

@@ -376,8 +376,8 @@ token: an empty list never means everyone (PM ruling 2).
   entry and nothing else).
 - **One list per person.** A person's view is one list, `[me, A, B, EVERYONE]`; the client keeps no second list for
   the reads everyone doesn't apply to. Those reads **skip the token** and read the Lens's listed authors: settings
-  (`loadView`'s `lens`; `loadConfig` takes no Lens), names and labels (`labelOf`, `topicName`, `fileNames`,
-  `folderNames`), properties (`propertyOf`, `propertiesAt`), hides (`subFolders`' `hidden` group alone,
+  (`loadView`'s `lens`; `loadConfig` takes no Lens), names and labels (`labelOf`, `topicName`, `topicNames`,
+  `fileNames`, `folderNames`), properties (`propertyOf`, `propertiesAt`), hides (`subFolders`' `hidden` group alone,
   `planHideEntries`), joins (`topicSynonyms`, `topicBroader`: joins never come from strangers, by rule), and anything
   with an effect (every write planner, `openPoll`).
 - **The token alone** (`[EVERYONE]`) there: the read answers what it answers when no listed author said anything,
@@ -418,6 +418,7 @@ token: an empty list never means everyone (PM ruling 2).
 | `loadView` | as `[A]` | ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request |
 | `labelOf` | as `[A]` | ABSENT_PROVEN, `unusable: []`, `NO_LISTED_AUTHORS`, no request |
 | `topicName` | as `[A]` | PRESENT, every segment its word (`source: "none"`), `NO_LISTED_AUTHORS`; no request for given words |
+| `topicNames` | as `[A]` | PRESENT, every row its word, `NO_LISTED_AUTHORS`, no request |
 | `fileNames`, `folderNames` | as `[A]` | as `[]`: the tagger's or reader's and the creator's rules only (reads) |
 | `propertyOf` | as `[A]` | ABSENT_PROVEN, `NO_LISTED_AUTHORS`, no request |
 | `propertiesAt` | as `[A]` | PRESENT, no rows, finished, COMPLETE, `NO_LISTED_AUTHORS`, no request |
@@ -4014,6 +4015,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `topicItems` | function | A page of things at a place. |
 | `topicItemsMerged` | function | A topic's items with its Lens's synonyms, merged newest first: see the header. |
 | `topicName` | function | Every segment's display name for a topic under a Lens: segment k is displayName of the place of the first k + 1 words (the root segment is its word's page; any other is a path, whose fallback is the typed form on its own last word's page, then the word). |
+| `topicNames` | function | The names to show for many places under a Lens, in one read: each row is what topicName gives for that place's last segment (displayName's order: a label in the reader's languages, the typed form, the word), in the order asked for, at one block. |
 | `topicPath` | function | A topic's words, root first, read from its path records, at any depth (the chain has no cap). |
 | `topicSynonyms` | function | The topics a Lens says are the same as `topic`, at both levels (see the file's header), at one block: the places joined to it, and each of its words' word-level synonyms. |
 | `topicTypesOf` | function | The deployment's Topics Type ids (topic-word/1, topic/1, text/1); MISUSE when it registers none. |
@@ -4076,6 +4078,7 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `MissingList` | interface | A list the chain refused: named, so the client can say "N synonyms couldn't be read". |
 | `NamedKeyForm` | type |  |
 | `NamedKeyRefusal` | type | Why a named key has no canonical form. |
+| `NamedPlace` | type | A place `topicNames` names: a path by its words (typed; folded as every read), or as a shared path's ref. |
 | `NameOpts` | interface |  |
 | `NameSource` | type |  |
 | `NameToShowOpts` | interface |  |
@@ -4163,6 +4166,8 @@ Every name each entry point exports, with the first sentence of its JSDoc. Funct
 | `TopicId` | type | A topic's id: the record id of its word page (one word) or of its path record (two or more). |
 | `TopicItemsOpts` | interface |  |
 | `TopicNameResult` | type |  |
+| `TopicNamesResult` | type | topicNames' answer: a row for each place, or UNKNOWN when no name could be read at all. |
+| `TopicNamesRow` | type | One place's name, as topicName's last segment, or why there is none to show. |
 | `TopicPage` | type |  |
 | `TopicPathResult` | type |  |
 | `TopicPlace` | type | A place: a topic by its words or its id, or a home (an address). |
