@@ -254,11 +254,8 @@ export async function evidenceRowsAt(
       );
   }
   // The address of a contract author is in hand here, checked: the next one who asks for it (addressesOf) needn't.
-  const seen = new Map([...evidence.values()].map((e) => [lower(e.principalId) as PrincipalId, e]));
-  await Promise.all(
-    [...seen].map(([id, e]) =>
-      e.principalKind === 2 && !e.imported ? keepAddress(efs, id, e.author as Address) : undefined,
-    ),
-  );
+  for (const e of evidence.values())
+    if (e.principalKind === 2 && !e.imported)
+      keepAddress(efs, lower(e.principalId) as PrincipalId, e.author as Address);
   return { ok: true, value: out };
 }

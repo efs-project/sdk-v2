@@ -369,6 +369,24 @@ describe("addressesOf", () => {
     });
   });
 
+  it("the answer never waits for the store: every address is handed over, and none is waited for", async () => {
+    const all = Array.from({ length: 50 }, (_, i) => account(i));
+    let puts = 0;
+    const store: ByteStore = {
+      get: async () => undefined,
+      put: () => {
+        puts++;
+        return new Promise(() => {}); // a store that never finishes
+      },
+    };
+    expect(
+      await client([{ first: publishing(...all) }], { store }).ask(all.map(idOf)),
+    ).toMatchObject({
+      rows: all.map((a) => present(idOf(a), a)),
+    });
+    expect(puts).toBe(50);
+  });
+
   it("two ledgers on one store keep apart", async () => {
     const a = account(1);
     const entries = new Map<Hex, Uint8Array>();

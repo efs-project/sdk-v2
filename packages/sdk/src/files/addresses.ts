@@ -76,10 +76,13 @@ const KEY: AbiParameter[] = ["bytes32", "uint256", "address", "bytes32", "bytes3
 const keyOf = ({ deployment: d }: Efs, id: PrincipalId): Hex =>
   keccak256(encodeAbiParameters(KEY, [TAG, BigInt(d.chainId), d.ledger, d.realmOrigin, id]));
 
-/** @internal Keep a contract author's address on the device, when it is that author's. A store that can't is no failure. */
-export async function keepAddress(efs: Efs, id: PrincipalId, address: Address): Promise<void> {
+/**
+ * @internal Keep a contract author's address on the device, when it is that author's. Nobody waits for it: a slow store
+ * slows no read, and one that can't is no failure.
+ */
+export function keepAddress(efs: Efs, id: PrincipalId, address: Address): void {
   if (addressOf(id) === null && contractAt(efs, id, address))
-    await cachePut(() => efs._internal.cache.bytes.put(keyOf(efs, id), hexToBytes(address)));
+    void cachePut(() => efs._internal.cache.bytes.put(keyOf(efs, id), hexToBytes(address)));
 }
 async function keptAddress(efs: Efs, id: PrincipalId): Promise<Address | null> {
   const raw = await cacheGet(() => efs._internal.cache.bytes.get(keyOf(efs, id)));
@@ -242,7 +245,7 @@ export async function addressesOf(
         if (!a.ok) unread.set(id, a.reason);
         else if (a.value) {
           found(id, a.value);
-          await keepAddress(efs, id, a.value);
+          keepAddress(efs, id, a.value);
         } else
           rows.set(id, {
             status: "UNKNOWN",
