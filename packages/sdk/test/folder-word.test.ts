@@ -36,6 +36,14 @@ describe("folderWord", () => {
     ["東京、大阪", "東京_大阪"],
     ["½ price", "1_2_price"],
     ["Wait\u2026", "wait"],
+    ["Dr. Who", "dr_who"],
+    ["J. R. R. Tolkien", "j_r_r_tolkien"],
+    ["St. John's", "st_johns"],
+    ["rock -n- roll", "rock_n_roll"],
+    ["e.g. this", "e.g_this"],
+    ["My.Folder", "my.folder"],
+    ["T-Shirts", "t-shirts"],
+    ["1.5", "1.5"],
   ])("%j is %j", (typed, want) => {
     expect(word(typed)).toBe(want);
   });
@@ -45,11 +53,21 @@ describe("folderWord", () => {
       expect(word(typed)).toBe("a_b");
   });
 
-  it("`-` and `.` stay inside a name, and are a sign between two gaps; none stands at an end", () => {
-    for (const typed of ["A - B", "A . B", "A -- B", "A -.- B", "A (-) B", "a: - b", "A _-_ B"])
+  it("`-` and `.` stay between two letters, and are a sign beside a gap or an end", () => {
+    for (const typed of [
+      "A - B",
+      "A . B",
+      "A -- B",
+      "A -.- B",
+      "A (-) B",
+      "a: - b",
+      "A _-_ B",
+      "A -B",
+      "A- B",
+      "A.! B",
+    ])
       expect(word(typed)).toBe("a_b");
     expect(word("Well-Known v1.5")).toBe("well-known_v1.5");
-    expect(word("Dr. Who")).toBe("dr._who");
     for (const typed of ["-A-", "...A...", "_A_", "- A -", "(.A.)", "A!.", "A.!"])
       expect(word(typed)).toBe("a");
   });
@@ -77,11 +95,12 @@ describe("folderWord", () => {
       expect(word(typed)).toBe("MARK_ON_SIGN");
   });
 
-  it("a point some scripts write inside a word stays there, and is a sign between two gaps", () => {
+  it("a point some scripts write inside a word stays there, and is a sign beside a gap or an end", () => {
     expect(word("Col·lecció!")).toBe("col·lecció");
-    expect(word("\u05d2\u05f3!")).toBe("\u05d2\u05f3");
+    expect(word("\u05d2\u05f3\u05d9!")).toBe("\u05d2\u05f3\u05d9");
     expect(word("ハリー・ポッター!")).toBe("ハリー・ポッター");
-    for (const typed of ["A · B", "A ・ B", "· A · B ·"]) expect(word(typed)).toBe("a_b");
+    for (const typed of ["A · B", "A ・ B", "· A · B ·", "A· B", "·A·!B"])
+      expect(word(typed)).toBe("a_b");
     expect(word("Wow ‼ Yes")).toBe("wow_‼_yes");
   });
 

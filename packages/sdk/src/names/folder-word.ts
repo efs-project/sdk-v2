@@ -6,11 +6,12 @@
 // The word fold (efs/fold/1) decides what a word IS and refuses nothing it can keep; it leaves signs to the chain's
 // grammar, which refuses most of them. This is the step before a person's confirmation that takes the signs out:
 //   1. a word the chain admits as typed stays as it is (`cpp`, `.git`, `__init__`);
-//   2. fold; drop ' and ’; every run of signs, underscores and white space is one `_`; `-`, `_` and `.` go at both ends;
+//   2. fold; drop ' and ’; every run of signs, underscores and white space is one `_`, and none at either end;
 //   3. fold and check the result as any typed word.
 // A sign is a punctuation character or a symbol that the chain's word grammar refuses. The ones it admits are part of
 // words: emoji and flags, and the points some scripts write inside a word (col·lecció, the Tibetan tsheg, the geresh).
-// Those points, like `-` and `.`, are a sign only where nothing but gaps stand around them ("A - B", "A · B").
+// Those points, like `-` and `.`, stay between two letters ("t-shirts", "v1.5") and are a sign beside a gap or an end
+// ("A - B", "Dr. Who").
 // A mark on a sign (the keycap of #️⃣) is refused, never left standing on the character before it.
 import { misuse } from "../core/errors.js";
 import { utf8Encode } from "../core/platform.js";
@@ -68,8 +69,8 @@ export function folderWord(typed: string): FolderWord {
   if (!first.ok) return no("NOT_A_WORD");
   const chars = [...first.word];
   let out = "";
-  let points = ""; // points whose right side is not read yet
-  let gap = true; // a gap, or the start, stands before `points`
+  let points = ""; // points after a letter, whose right side is not read yet
+  let gap = false; // a gap stands after the last letter
   for (const [i, ch] of chars.entries()) {
     const quote = ch === "'" || ch === "\u2019";
     let part = partOf(ch);
@@ -78,19 +79,17 @@ export function folderWord(typed: string): FolderWord {
       part = "letter"; // a point stays with its mark
     }
     if (quote) continue;
-    if (part === "point") points += ch;
-    else if (part === "letter") {
-      out += points + ch;
+    if (part === "sign") gap = true;
+    else if (part === "point") points += ch;
+    else {
+      // a gap on either side makes the points part of it; before the first letter there is nothing to part
+      if (out !== "") out += gap ? "_" : points;
+      out += ch;
       points = "";
       gap = false;
-    } else {
-      if (!gap) out += `${points}_`;
-      points = "";
-      gap = true;
     }
   }
-  if (!gap) out += points;
-  const again = foldWord(trimEnds(out));
+  const again = foldWord(out);
   if (!again.ok) return no("NOT_A_WORD");
   const word = again.word;
   if (word === "") return no("NOTHING_LEFT");
@@ -98,13 +97,4 @@ export function folderWord(typed: string): FolderWord {
   const c = checkWord(word);
   if (!c.ok) return no(c.code === 6 ? "LOOKS_LIKE_ADDRESS" : "NOT_A_WORD");
   return checkStableWord(word).ok ? { ok: true, word } : no("NOT_A_WORD");
-}
-
-function trimEnds(s: string): string {
-  const end = (ch: string | undefined) => ch === "_" || ch === "-" || ch === ".";
-  let lo = 0;
-  let hi = s.length;
-  while (lo < hi && end(s[lo])) lo++;
-  while (hi > lo && end(s[hi - 1])) hi--;
-  return s.slice(lo, hi);
 }

@@ -962,10 +962,11 @@ against `test/vectors/folder-marks.json` (`statements`, `pricing`) with the buil
   `my_awesome_folder`, "Mom's recipes" is `moms_recipes`, "a/b" is `a_b` (one name, never a path). It is a suggestion
   before the person confirms; a word they type instead is used as it is, and no plan, read or link calls it.
   - A name that is a word already stays (`cpp`, `.git`, `__init__`). Else it is folded, `'` and `’` drop, and every other
-    run of signs, underscores and white space is one `_`; `-`, `_` and `.` go at both ends.
+    run of signs, underscores and white space is one `_`, and none at either end.
   - A sign is a punctuation character or symbol the chain's word grammar refuses, so no engine's Unicode decides what
     stays. What the grammar admits is part of the word: emoji, flags, and the points some scripts write inside words
-    (`col·lecció`). Those points, `-` and `.` are a sign only between two gaps ("A - B" is `a_b`, "v1.5" stays).
+    (`col·lecció`). Those points, `-` and `.` stay between two letters ("T-Shirts", "v1.5") and are a sign beside a
+    gap or an end ("A - B" is `a_b`, "Dr. Who" is `dr_who`).
   - No word: `NOTHING_LEFT` ("!!!"), `TOO_LONG` (the name or the word is over 255 bytes), `LOOKS_LIKE_ADDRESS`,
     `MARK_ON_SIGN` (#️⃣: without its sign the keycap would stand alone) or `NOT_A_WORD`. Ask for another.
 - **planNewFolder** registers the path's missing word pages and path records first, then walks the levels above
