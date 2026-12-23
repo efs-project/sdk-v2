@@ -66,13 +66,20 @@ describe("the guard's bytes", () => {
       expect.objectContaining({ code: "INVARIANT" }),
     );
   });
-  it("headsOfGuardBytes reads the grid back, every head at the dearest term", () => {
+  it("headsOfGuardBytes reads the grid back, every head with its snapshot, at the dearest term", () => {
     const heads = [head(0, 0), head(0, 1)];
     const back = headsOfGuardBytes(encodeGuard(heads));
     expect(back?.map((h) => [h.principal, h.position, h.term])).toEqual([
       [word(0xa0), word(0x2000), "twoWords"],
       [word(0xa0), word(0x2001), "twoWords"],
     ]);
+    const grid = [head(0, 0), head(1, 0), head(0, 1), head(1, 1)].map((h, i) => ({
+      ...h,
+      expected: word(0x3000 + i),
+    }));
+    expect(headsOfGuardBytes(encodeGuard(grid))).toEqual(
+      grid.map((h) => ({ ...h, term: "twoWords" })),
+    );
     expect(headsOfGuardBytes(EMPTY_GUARD)).toBeNull();
     expect(headsOfGuardBytes(undefined)).toBeNull();
     expect(headsOfGuardBytes("0x1234")).toBeNull();

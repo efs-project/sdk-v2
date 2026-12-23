@@ -3,14 +3,20 @@
 // The same exactly-once rules as sendPlan: under the account's submission lock, every part's journal record is
 // re-read (a part already attempted is never sent again) and written SUBMISSION_POSSIBLE before the one request
 // that might broadcast. The ledger, not the wallet's status report, decides each part (reconcileAttempt).
+import { callsAt } from "../chain/basis.js";
+import { onEndpoint } from "../chain/pool.js";
 import type { Eip1193Like } from "../chain/rpc.js";
 import type { Efs } from "../client.js";
-import { EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
-import type { Hex } from "../core/hex.js";
+import { type CallOpts, EfsFault, type Reason, type RevertInfo, reason } from "../core/errors.js";
+import { type Hex, lower, type PrincipalId } from "../core/hex.js";
 import { setTimer } from "../core/platform.js";
+import { decodeHeadSnapshots, headSnapshotsCall, snapshotChunk } from "../files/guardheads.js";
+import { ACTION } from "../generated/constants.js";
+import { positionKey } from "../protocol/keys.js";
 import { advisoryChanged, advisoryFrom, checkReviewed, unreviewed } from "./advisory.js";
 import { ownWrite } from "./attempt-write.js";
 import { planGasLimit } from "./gaslimit.js";
+import { EMPTY_GUARD, headsOfGuardBytes } from "./guard.js";
 import {
   type AttemptRecord,
   type AttemptStage,
@@ -95,6 +101,104 @@ export async function mayBatch(efs: Efs, provider: Eip1193Like, account: Hex): P
   return atomicBatchSupport(provider, account, efs.deployment.chainId);
 }
 
+/**
+ * The heads these plans rest on, each once, by whose they are: what each has to be. Or why they can't go in one request:
+ *   - a guard that can't be read says nothing of what its plan rests on (none at all is nothing to look at);
+ *   - a head an earlier plan writes and a later one guards is no longer what the later one expects once the first landed.
+ *     A planner's own parts of that kind go one by one (packBatches: `afterMark`), so only an app's own can be such.
+ */
+function headsOf(plans: readonly Plan[]): Map<PrincipalId, Map<Hex, Hex[]>> | Reason {
+  const written = new Set<string>();
+  const want = new Map<PrincipalId, Map<Hex, Hex[]>>();
+  for (const p of plans) {
+    const guard = p.guard ?? EMPTY_GUARD;
+    const heads = guard === EMPTY_GUARD ? [] : headsOfGuardBytes(guard);
+    if (heads === null)
+      return reason("RECORD_DAMAGED", "never", "a part's guard can't be read: nothing was sent");
+    for (const h of heads) {
+      const [who, at] = [lower(h.principal) as PrincipalId, lower(h.position)];
+      if (written.has(`${who}:${at}`))
+        return reason(
+          "INVALID",
+          "never",
+          "a part rests on something an earlier part changes, so it could only fail: send them one at a time",
+        );
+      const of = want.get(who) ?? new Map<Hex, Hex[]>();
+      const [expected, before = []] = [lower(h.expected), of.get(at)];
+      want.set(who, of.set(at, before.includes(expected) ? before : [...before, expected]));
+    }
+    for (const a of p.actions)
+      if (a.kind === ACTION.BIND || a.kind === ACTION.UNBIND || a.kind === ACTION.RELEASE)
+        written.add(`${lower(p.principal)}:${lower(positionKey(a.purpose, a.subject, a.role))}`);
+  }
+  return want;
+}
+
+/**
+ * Whether every head these plans rest on is as they have it, at one block now, at `since` or later. The wallet gets all of
+ * the plans at once, and only the first can be estimated: a head that only a later one rests on is seen here or not at
+ * all. `since`: the block of that estimate. An endpoint still below it would answer for a state the estimate has left
+ * behind, so another is asked; and where another block took its place, nothing is said.
+ */
+async function guardsHold(
+  efs: Efs,
+  want: Map<PrincipalId, Map<Hex, Hex[]>>,
+  since: { blockNumber: bigint; blockHash: Hex },
+  o: CallOpts,
+): Promise<{ ok: true; value: boolean } | { ok: false; reason: Reason }> {
+  const d = efs.deployment;
+  const size = snapshotChunk(d, 1);
+  const asks: { who: PrincipalId; heads: [Hex, Hex[]][] }[] = [];
+  for (const [who, heads] of want) {
+    const all = [...heads];
+    for (let i = 0; i < all.length; i += size) asks.push({ who, heads: all.slice(i, i + size) });
+  }
+  if (asks.length === 0) return { ok: true, value: true };
+  // The caller's own bound stays where it is the higher one.
+  const mine = !o.atLeast || o.atLeast.blockNumber <= since.blockNumber;
+  const pin = await efs.at("latest", mine ? { ...o, atLeast: since } : o);
+  if (pin.status !== "VERIFIED")
+    return {
+      ok: false,
+      reason: pin.status === "UNKNOWN" ? pin.reason : reason("NOT_VERIFIED_DEPLOYMENT", "never"),
+    };
+  if (mine && pin.basis.reorgedSince)
+    return {
+      ok: false,
+      reason: reason(
+        "REORGED",
+        "transient",
+        "another block took the place of the one the save was estimated at: nothing was sent",
+      ),
+    };
+  const r = await onEndpoint<boolean>(
+    efs._internal.pool,
+    async (s) => {
+      const outs = await callsAt(
+        s,
+        pin.basis,
+        asks.map((x) =>
+          headSnapshotsCall(
+            d,
+            [x.who],
+            x.heads.map(([at]) => at),
+          ),
+        ),
+      );
+      let holds = true;
+      for (const [i, x] of asks.entries()) {
+        const now = decodeHeadSnapshots(outs[i], x.heads.length);
+        if (!now.ok) return now;
+        if (x.heads.some(([, e], k) => e.some((y) => y !== lower(now.value.snapshots[k] as Hex))))
+          holds = false;
+      }
+      return { ok: true, value: holds };
+    },
+    o,
+  );
+  return r.ok ? { ok: true, value: r.value } : { ok: false, reason: r.reason };
+}
+
 export async function sendPlansAsBatch(
   efs: Efs,
   journal: Journal,
@@ -116,6 +220,8 @@ export async function sendPlansAsBatch(
       "a fixed-fee chain takes no EIP-5792 batch: its calls carry no fee fields, so each part is sent alone",
     );
   for (const p of plans) checkPlan(efs, p);
+  const heads = headsOf(plans);
+  if (!(heads instanceof Map)) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: heads };
   checkReviewed(o.reviewedAdvisory, lockKey(first));
   let mayHaveBroadcast = false;
   try {
@@ -230,6 +336,16 @@ export async function sendPlansAsBatch(
         const moved = walletMismatch(first, chainId, accounts);
         if (moved) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: moved };
         const atomic = await atomicBatchSupport(provider, first.account, first.chainId);
+        // The estimate spoke for the first part alone. What the others rest on is read last, right before the ask.
+        const since = "head" in est ? est.head : first.basis;
+        const held = await guardsHold(efs, heads, since, o);
+        if (!held.ok) return { kind: "efs.sendBatch", status: "NOT_SENT", reason: held.reason };
+        if (!held.value)
+          return {
+            kind: "efs.sendBatch",
+            status: "STALE",
+            reasons: ["something this save rests on has changed since it was planned"],
+          };
 
         // Write-ahead, every part: from here on a crash or a lost response is AMBIGUOUS, never "safe to resend".
         const records = plans.map((p, k): AttemptRecord => {

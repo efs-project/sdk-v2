@@ -308,7 +308,8 @@ export function headRefusal(
  * (headRefusal). A head behind is sent again after each PIN_WAITS_MS wait, the pin step's bound and for its reason:
  * one endpoint that balances over backends (Testnet 5's shape) can serve the basis from one and the estimate from
  * another a block behind, which is current a moment later; a valid save then ends sent, not NOT_SENT. Never unbounded.
- * Returns the head's block and the answers to `requests`, or the refusal (the read moves to the next endpoint).
+ * Returns the head's block (`at`: its number and hash) and the answers to `requests`, or the refusal (the read moves to
+ * the next endpoint).
  */
 export async function sendAtHead(
   s: Session,
@@ -316,7 +317,10 @@ export async function sendAtHead(
   floor: () => { blockNumber: bigint } | undefined,
   requests: readonly RpcRequest[],
   o?: { timeoutMs: number },
-): Promise<{ head: unknown; outs: RpcOutcome[] } | { refused: Reason }> {
+): Promise<
+  | { head: unknown; at: { blockNumber: bigint; blockHash: Hex }; outs: RpcOutcome[] }
+  | { refused: Reason }
+> {
   const { raw, tell } = unobserved(s);
   const all = [{ method: "eth_getBlockByNumber", params: ["latest", false] }, ...requests];
   for (let sent = 0; ; sent++) {
@@ -327,7 +331,9 @@ export async function sendAtHead(
       tell(all, answers);
       if (no) return { refused: no.reason };
       const [head, ...outs] = answers;
-      return { head: head?.ok ? head.result : undefined, outs };
+      const result = head?.ok ? head.result : undefined;
+      const b = blockId(result) as { number: bigint; hash: Hex }; // judged above: it is a block
+      return { head: result, at: { blockNumber: b.number, blockHash: b.hash }, outs };
     }
     await pause(wait, s.signal);
   }

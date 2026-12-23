@@ -6,16 +6,19 @@
 // test/integration/plan-damaged.test.ts.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { encodeFunctionData, keccak256 } from "viem";
 import { describe, expect, it } from "vitest";
 import { sendPlansAsBatch } from "../src/actions/batch.ts";
 import { memoryJournal } from "../src/actions/index.ts";
-import { checkPlan } from "../src/actions/plan.ts";
+import { actionsHash, checkPlan } from "../src/actions/plan.ts";
 import { sendPlan } from "../src/actions/send.ts";
 import type { Plan } from "../src/actions/types.ts";
 import { createEfs } from "../src/client.ts";
 import { EfsFault } from "../src/core/errors.ts";
 import type { Hex } from "../src/core/hex.ts";
+import { ledgerAbi } from "../src/generated/abis.ts";
 import { ACTION, PURPOSES } from "../src/generated/constants.ts";
+import { nativeIntentDigest } from "../src/protocol/keys.ts";
 import { SAMPLE } from "./journal-contract.ts";
 
 const doc = JSON.parse(
@@ -138,4 +141,55 @@ describe("a plan with a field missing or of the wrong type (issue 67)", () => {
       expect(w.requests).toEqual([]);
     },
   );
+});
+
+describe("a batch with a guard that can't be read", () => {
+  /** The sample's publication with this guard signed into it: whole as a plan, whatever the bytes are. */
+  const guarded = (guard: Hex, nonce: bigint): Plan => {
+    const p = { ...valid, nonce, guard };
+    const { deadline, executionSet, acceptanceProfile } = p;
+    const ctx = {
+      nonce,
+      deadline,
+      expectedExecutionSet: executionSet,
+      expectedAcceptanceProfile: acceptanceProfile,
+    };
+    const calldata = encodeFunctionData({
+      abi: ledgerAbi,
+      functionName: "execute",
+      args: [p.actions as never, p.bodies, ctx, guard],
+    });
+    const digest = nativeIntentDigest({
+      realmId: p.realmId,
+      principal: p.principal,
+      ...ctx,
+      guardHash: keccak256(guard),
+      actionsHash: actionsHash(p.actions),
+    });
+    return { ...p, calldata, digest, id: digest };
+  };
+  const send = async (second: Plan) => {
+    const w = countingWallet();
+    const journal = memoryJournal();
+    const sent = await sendPlansAsBatch(efs, journal, w.provider, [guarded("0x", 1n), second]);
+    return { sent, asked: w.requests, stored: await journal.get(second.id) };
+  };
+  it("is not sent, and nobody is asked: what it rests on can't be looked at", async () => {
+    const odd = guarded("0x1234", 2n);
+    expect(() => checkPlan(efs, odd)).not.toThrow(); // the plan itself is what it says it is
+    expect(await send(odd)).toEqual({
+      sent: {
+        kind: "efs.sendBatch",
+        status: "NOT_SENT",
+        reason: expect.objectContaining({ code: "RECORD_DAMAGED", retry: "never" }),
+      },
+      asked: [],
+      stored: undefined,
+    });
+  });
+  it("without a guard there is nothing to look at: it goes on, here to an endpoint that isn't there", async () => {
+    expect(await send(guarded("0x", 2n))).toMatchObject({
+      sent: { status: "NOT_SENT", reason: { code: "RPC_UNAVAILABLE" } },
+    });
+  });
 });

@@ -2249,6 +2249,12 @@ order and a failure is reconciled part by part. `writer.runSequence(parts)` carr
     the block budget; with no block gas limit in the deployment document, nothing is batched. With no gas model
     for the chain, nothing is batched either.
   - Only a batch's parts are pre-planned with consecutive native nonces.
+  - **Every part's guard is read before the ask,** as only the first part can be estimated: at one block, the estimate's
+    or a later one. Something a part rests on that has changed by then stops the save (`STALE`), and the wallet is asked
+    nothing. So is it when no server has reached the estimate's block (`BEHIND`) or another block took its place
+    (`REORGED`), both transient; when a guard can't be read (`RECORD_DAMAGED`); and when a part rests on something an
+    earlier part of the same request changes (`INVALID`), which only parts an app put together itself can do: send those
+    one at a time. A change after that look can still cost a fee: that publication reverts.
   - **A failed batch makes the rest of that save's batches smaller.** The limit is kept on the sequence record
     (`batchMax`), so a retry or a resume never sends the same batch again.
     - It is halved when the wallet refuses the batch as too large (5740), answers an error it gives no reason

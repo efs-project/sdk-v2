@@ -515,7 +515,10 @@ function revertData(e: { data?: unknown }): unknown {
   return typeof d === "string" ? d : d?.data;
 }
 
-type Estimate = { gas: bigint } | { revert: RevertInfo };
+/** `head`: the block it was judged at, as its endpoint named it. */
+type Estimate = ({ gas: bigint } | { revert: RevertInfo }) & {
+  head: { blockNumber: bigint; blockHash: Hex };
+};
 
 /**
  * A send with no estimate: RPC_ERROR, the estimate's own answer in the detail (a timeout, a node's refusal), and
@@ -578,6 +581,7 @@ export async function estimate(
         { timeoutMs: Math.max(pool.timeoutMs, ESTIMATE_TIMEOUT_MS) },
       );
       if ("refused" in at) return { ok: false, retryElsewhere: true, reason: at.refused };
+      const head = at.at;
       const est = at.outs[0];
       const out: RpcOutcome = est ?? {
         ok: false,
@@ -593,11 +597,11 @@ export async function estimate(
               retryElsewhere: true,
               reason: reason("RPC_ERROR", "transient", "eth_estimateGas answered no quantity"),
             }
-          : { ok: true, value: { gas } };
+          : { ok: true, value: { gas, head } };
       }
       if (out.kind === "rpc") {
         const rev = decodeRevert(revertData(out));
-        if (rev) return { ok: true, value: { revert: rev } };
+        if (rev) return { ok: true, value: { revert: rev, head } };
         // The endpoint's own cap, not the call's fault (PM 2026-12-05): the next endpoint may have none. Read from the
         // node's error, or from the one a wallet wraps in `data` (-32603 "Internal JSON-RPC error."). Geth names its
         // search ceiling, the lowest of the block gas limit, --rpc.gascap and the per-transaction cap: only a number

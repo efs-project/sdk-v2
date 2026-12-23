@@ -232,9 +232,9 @@ export function encodeGuard(heads: readonly GuardHead[]): Hex {
 }
 
 /**
- * The heads a plan's guard bytes name, every one priced at the dearest term (`twoWords`): an upper bound for pricing a
- * plan from its fields alone (the review's floor), where the terms the planner chose are not stored. Null for no guard
- * or bytes that don't decode.
+ * The heads a plan's guard bytes name and the snapshot each has to have, every one priced at the dearest term
+ * (`twoWords`): an upper bound for pricing a plan from its fields alone (the review's floor), where the terms the planner
+ * chose are not stored. Null for no guard or bytes that don't decode.
  */
 export function headsOfGuardBytes(guard: Hex | undefined): GuardHead[] | null {
   if (guard === undefined || guard === EMPTY_GUARD) return null;
@@ -246,15 +246,14 @@ export function headsOfGuardBytes(guard: Hex | undefined): GuardHead[] | null {
         out.push({
           principal: principal as PrincipalId,
           position,
-          expected: EMPTY_WORD,
+          expected: rs.expectedHeads[out.length] as Hex,
           term: "twoWords",
         });
-    return out;
+    return out.length === rs.expectedHeads.length ? out : null;
   } catch {
     return null;
   }
 }
-const EMPTY_WORD = `0x${"00".repeat(32)}` as Hex;
 
 /** @internal Capability b0 (NATIVE_GUARD): the Realm's live execution set has the native read-set guard. */
 export const hasNativeGuard = (capabilities: number): boolean => (capabilities & 1) === 1;
