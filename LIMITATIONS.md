@@ -133,6 +133,9 @@ can still change without notice.
     plays one as it downloads and settles the grade at the end, but only for whole files.
   - Verified seeking into IPFS content is planned as per-block verification against the CID (trustless-gateway raw
     blocks or a CAR), not as unverified range reads, which can never be checked against a whole-file sha256.
+  - Checked range reads of an external file against a manifest its publisher binds to the revision are an EXPERIMENT
+    (issue 73, `docs/design/range-manifest-experiment.md`): internal, exported by no entry point, nothing frozen.
+    `readRange` still reads an external file whole.
 - **A gateway that drips bytes slowly can hold a read.** `timeoutMs` bounds the headers and each pause in the body,
   never the whole download. A gateway that sends a byte just inside every pause can hold one location for up to the
   file's size × `timeoutMs`. The follow-up is a size-scaled overall ceiling, applied to `readBytes` and
