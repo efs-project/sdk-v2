@@ -62,7 +62,8 @@ export const TYPED_LANG = "und";
 export interface TypedLabel {
   word: string;
   typed: string;
-  lang: string;
+  /** Absent: a typed form (`und`). */
+  lang?: string;
   page: Hex;
   record: Hex;
   position: Hex;
@@ -136,6 +137,8 @@ export function typedLabelsOf(
   return [...byPage.values()];
 }
 
+/** @internal The language a kept name is stored under. */
+export const langOf = (l: TypedLabel): string => l.lang ?? TYPED_LANG;
 /** @internal The label of `subject` in `lang` that says `typed`, for typedLabelActions. */
 export const labelFor = (
   t: TopicTypes,
@@ -146,7 +149,7 @@ export const labelFor = (
 ): TypedLabel => ({
   word,
   typed,
-  lang,
+  ...(lang === TYPED_LANG ? {} : { lang }),
   page: lower(subject),
   record: lower(textRecordId(t, typed)),
   position: lower(positionKey(PURPOSES.property, subject, labelKey(lang))),
@@ -260,7 +263,7 @@ export async function readTypedLabels(
       const v = consistentSnapshot(
         heads[i] as HeadRead,
         PURPOSES.property,
-        labelKey((labels[i] as TypedLabel).lang),
+        labelKey(langOf(labels[i] as TypedLabel)),
         sn.value.snapshots[j] as Hex,
         sn.value.targets[j] as Hex,
       );
@@ -323,7 +326,7 @@ export function typedLabelActions(
         : neverBoundHead(head)
           ? "bindPropertyAfterNo"
           : "restoreProperty";
-    const bind = propertyAction(l.page, labelKey(l.lang), l.record, head.revision);
+    const bind = propertyAction(l.page, labelKey(langOf(l)), l.record, head.revision);
     const snap = seen.snapshots[i];
     actions.push({
       action: bind,

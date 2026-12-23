@@ -79,6 +79,7 @@ import {
 } from "./topics.js";
 import {
   labelFor,
+  langOf,
   readTypedLabels,
   sameText,
   type TypedLabel,
@@ -272,13 +273,13 @@ const nameEffect = (
   code: "folders.name",
   args: {
     folder: l.page,
-    lang: l.lang,
+    lang: langOf(l),
     record: l.record,
     part: String(part),
     parts: String(parts),
     stage: "finish",
   },
-  text: `Name /${words.join("/")} "${l.typed}" (${l.lang})`,
+  text: `Name /${words.join("/")} "${l.typed}" (${langOf(l)})`,
 });
 
 async function plan(
@@ -783,7 +784,7 @@ async function plan(
       ? {
           label: {
             text: label.typed,
-            lang: label.lang,
+            lang: langOf(label),
             record: label.record,
             write: kl.write,
             ...(kl.replaces ? { replaces: kl.replaces } : {}),
@@ -792,7 +793,7 @@ async function plan(
                   inView: await shownInView(
                     efs,
                     basis,
-                    { subject: label.page, home: false, lang: label.lang, me },
+                    { subject: label.page, home: false, lang: langOf(label), me },
                     view,
                     o,
                   ),
